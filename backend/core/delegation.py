@@ -18,6 +18,16 @@ With the switch off, a delegation is ``active`` at once, as before; an offer
 left from a time the switch was on can still be withdrawn. Rows that are
 ``active`` when the switch comes on stay ``active``.
 
+FF-04-R004 PR 2, with the switch on: a new offer and its in-app notice to the
+person it names are saved in one transaction (``_save_offer``; C47 decides who
+gets a minor's notice), and the notice
+needs action in the bell while the offer waits for their answer
+(``awaiting_answer``). Accepting re-checks the delegator
+(``_delegator_still_qualifies``, the lead's ruling 6 on #1672): an offer may
+have been made weeks earlier, so ``grant``'s check is made again at the moment
+of acceptance, and a refusal changes nothing. The listing says who may answer
+an offer and who may withdraw it.
+
 #1761: whatever the switch says, a new delegation's window is stored in UTC,
 because every reader that grants compares the stored ``starts_at`` and
 ``ends_at`` text with the time now in UTC, and ISO strings in different offsets
@@ -27,6 +37,7 @@ and each ends within 90 days.
 """
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
@@ -39,6 +50,8 @@ from fastapi import HTTPException
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.permissions import has_capability
 from core.tenancy import resolve_barn_id
+
+logger = logging.getLogger(__name__)
 
 COLLECTION = "delegations"
 DELEGABLE_CAPABILITIES = (
@@ -149,6 +162,8 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         raise HTTPException(422, f"A delegation runs at most {MAX_DAYS} days; renew it if it must go on")
     now = _now().isoformat()
     offered = acceptance_enabled()  # FF-04-R004: an offer, until the person it names accepts it
+    if offered and not await may_offer(db, user.get("id"), user.get("barn_id"), caps):
+        raise HTTPException(403, NOT_CURRENT)  # PR 2: no offer that its acceptance would refuse
     # #1761: stored in UTC, so every reader's text comparison agrees with the moments the window names.
     try:
         start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
@@ -162,8 +177,96 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
         "starts_at": start.isoformat(), "ends_at": end.isoformat(), "created_at": now,
         **({"offered_at": now} if offered else {}),
     }
-    await final_insert(db, COLLECTION, row)
+    if offered:
+        await _save_offer(db, row)
+    else:
+        await final_insert(db, COLLECTION, row)
     return row
+
+
+def _named(capabilities: List[str]) -> str:
+    return ", ".join(str(c).replace(":", " ").replace("_", " ") for c in capabilities)
+
+
+UNSAVED = "The offer could not be confirmed as saved. Check the list before offering again."
+NOT_CURRENT = "Only a current member here who holds each capability can offer it"
+
+
+async def _save_offer(db, row: Dict[str, Any]) -> None:
+    """FF-04-R004 PR 2: an offer and its in-app notice to the person it names, in one transaction, so a notice that
+    cannot be written saves no offer (under the card's editor the offer carries the command's proof, so its receipt
+    never reads complete while the notice write failed). The notice goes through the one notice writer, so C47 decides
+    who gets it: for a minor it may go to their guardian too, to the guardian only, or be held when no guardian may
+    receive it, and the offer is saved all the same. It names the delegate, so a guardian's copy is true for its reader.
+    C47's ids-free routing audit row is written outside the transaction, as for the other notices written in one, so
+    a retried attempt records it again and an aborted one leaves it behind."""
+    from pymongo.errors import OperationFailure, PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    caps = _named(row.get("capabilities") or [])
+    to = row.get("to_name") or "the person it names"
+    notice = {
+        "id": f"delegation-offer:{row['id']}", "user_id": row["to_user_id"], "barn_id": row.get("barn_id"),
+        "event_id": row["id"], "event_type": "delegation.offered", "category": "delegation",
+        "title": f"Delegation offered: {caps}",
+        "summary": f"{row.get('from_name') or 'A colleague'} offers {to} {caps}. It grants nothing until {to} accepts "
+                   "it, in Settings under Delegation, before it ends.",
+        "link": "/settings", "link_label": "Answer", "task_id": None, "subject_horse_ids": [],
+        "occurred_at": row["created_at"], "created_at": row["created_at"], "read_at": None,
+    }
+
+    async def apply(session):
+        await final_insert(db, COLLECTION, row, session=session)
+        await in_app_notices.insert_one(db, dict(notice), session=session)
+
+    try:
+        for name in (COLLECTION, in_app_notices.COLLECTION):  # a collection is not created inside a transaction here
+            try:
+                await db.create_collection(name, check_exists=False)
+            except OperationFailure as error:
+                if error.code != 48:  # NamespaceExists
+                    raise
+        async with await db.client.start_session() as session:
+            await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except PyMongoError:
+        logger.warning("delegation offer %s: not confirmed as saved", row.get("id"), exc_info=True)
+        raise HTTPException(503, UNSAVED) from None
+
+
+async def awaiting_answer(db, delegation_ids, user_id: Optional[str]) -> set:
+    """FF-04-R004 PR 2, for the bell's Action needed: of these delegations, the offers that wait for this person's
+    answer now (the switch on, still ``pending``, offered to them, not lapsed)."""
+    ids = sorted({i for i in delegation_ids or () if isinstance(i, str) and i})
+    if not acceptance_enabled() or not user_id or not ids:
+        return set()
+    moment = _now()
+    rows = await db[COLLECTION].find({"id": {"$in": ids}, "to_user_id": user_id, "status": "pending"},
+                                     {"_id": 0, "id": 1, "ends_at": 1}).to_list(None)
+    return {r["id"] for r in rows if not _lapsed(r, moment)}
+
+
+async def _delegator_still_qualifies(db, row: Dict[str, Any]) -> bool:
+    """The lead's ruling 6 (#1672): ``grant``'s check, made again for the delegator when the offer is accepted."""
+    return await may_offer(db, row.get("from_user_id"), row.get("barn_id"), row.get("capabilities") or [])
+
+
+async def may_offer(db, giver: Any, barn_id: Any, caps: List[str]) -> bool:
+    """Whether ``giver`` may offer ``caps`` at ``barn_id`` now, read from the stored state: a current member there, in
+    a role there that delegates, holding each capability now (by that role, or by a delegation of their own that is
+    live now, as their session would), each still delegable. ``grant`` asks it when it offers (with the switch on), so
+    no offer starts out unacceptable, and ``respond`` asks it again at acceptance."""
+    from core.barn_members import ANY_ROLE, members
+    if not isinstance(giver, str) or not giver:
+        return False
+    role = (await members(db, barn_id, ANY_ROLE, only=[giver])).get(giver)
+    if (role or "").strip().lower() not in DELEGATOR_ROLES:
+        return False
+    delegator: Dict[str, Any] = {"id": giver, "role": role, "barn_id": barn_id}
+    delegator["delegated_capabilities"] = await active_delegated_capabilities(db, delegator)
+    return bool(caps) and all(c in DELEGABLE_CAPABILITIES and has_capability(delegator, c) for c in caps)
 
 
 async def respond(db, user: Dict[str, Any], delegation_id: str, *, decision: str,
@@ -184,6 +287,9 @@ async def respond(db, user: Dict[str, Any], delegation_id: str, *, decision: str
         raise HTTPException(409, "This offer has lapsed")
     now = moment.isoformat()
     if decision == "accept":
+        # Ruling 6: whether the delegator can still pass it on is decided now, not when it was offered.
+        if not await _delegator_still_qualifies(db, row):
+            raise HTTPException(409, "This offer can no longer be accepted")
         changes: Dict[str, Any] = {"status": "active", "accepted_at": now}
     elif decision == "decline":
         changes = {"status": "declined", "declined_at": now,
@@ -249,5 +355,15 @@ async def list_for(db, user: Dict[str, Any]) -> Dict[str, Any]:
         r["live"] = r.get("status") == "active" and r.get("starts_at", "") <= now < r.get("ends_at", "")
         if offers:  # FF-04-R004: an offer nobody answered by its ends_at has lapsed
             r["lapsed"] = r.get("status") == "pending" and _lapsed(r, moment)
-    return {"delegations": rows, "delegable_capabilities": list(DELEGABLE_CAPABILITIES),
-            "can_delegate": role in DELEGATOR_ROLES, "active_for_me": await active_delegated_capabilities(db, user)}
+        if r.get("status") == "pending":
+            # PR 2: who may answer it (the person it names, until it lapses; only with the switch on, as respond) and
+            # who may withdraw it on the card (the delegator or a manager, as revoke, with the switch on or off, while
+            # in a role that delegates: the card withdraws through its editor, which serves only those roles).
+            r["can_respond"] = offers and r.get("to_user_id") == user.get("id") and not r["lapsed"]
+            r["can_withdraw"] = role in DELEGATOR_ROLES and (r.get("from_user_id") == user.get("id")
+                                                             or role in {"admin", "barn_manager"})
+    out = {"delegations": rows, "delegable_capabilities": list(DELEGABLE_CAPABILITIES),
+           "can_delegate": role in DELEGATOR_ROLES, "active_for_me": await active_delegated_capabilities(db, user)}
+    if offers:
+        out["acceptance_required"] = True  # PR 2: the card offers, and says it applies once accepted
+    return out

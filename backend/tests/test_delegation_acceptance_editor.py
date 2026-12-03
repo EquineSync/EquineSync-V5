@@ -3,7 +3,8 @@
 With ``IDENTITY_FEATURES=delegation_acceptance`` on, its grant stores an offer with its window in UTC, and its revoke
 withdraws one. A revoke whose reviewed row has changed since (an acceptance saved in between) is held by the editor
 layer, as any editor command on a changed row is, and changes nothing: the delegator sees it held and sends it again.
-With the switch off, its grant is ``active`` at once, as today. On real MongoDB, through the editor-command harness the
+With the switch off, its grant is ``active`` at once, as today. PR 2: an offer made through it tells the person it
+names in-app, once, even when the command is retried; with the switch off nothing is written to the bell. On real MongoDB, through the editor-command harness the
 access editor tests use."""
 from __future__ import annotations
 
@@ -54,6 +55,10 @@ def test_with_the_switch_on_the_editor_grant_stores_an_offer_and_the_editor_revo
             assert r.status_code in (200, 201), r.text
             row = await db.delegations.find_one({"to_user_id": "trainer"}, {"_id": 0})
             assert row["status"] == "pending" and row["ends_at"] == end.isoformat(), row
+            # PR 2: the person it names is told, once.
+            notices = await db.notifications.find({}, {"_id": 0}).to_list(None)
+            assert [(n["user_id"], n["event_type"], n["event_id"]) for n in notices] == [
+                ("trainer", "delegation.offered", row["id"])], notices
             version = await _version(client, "", "access_delegation", "barn")
             r = await _command(client, "", "access_delegation", "revoke", "barn", version,
                                {"delegation_id": row["id"], "reason": "Not needed"}, "r004-revoke")
@@ -106,5 +111,165 @@ def test_with_the_switch_off_the_editor_grant_is_active_at_once(_require_mongo, 
             assert r.status_code in (200, 201), r.text
             row = await db.delegations.find_one({"to_user_id": "trainer"}, {"_id": 0})
             assert row["status"] == "active" and "offered_at" not in row, row
+            assert await db.notifications.count_documents({}) == 0
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_retried_editor_grant_is_answered_from_its_receipt_with_one_offer_and_one_notice(_require_mongo, monkeypatch):
+    """PR 2: the editor layer answers a retried command from its receipt rather than running the grant again, so a
+    retry adds neither an offer nor a notice."""
+    _switch(monkeypatch, True)
+
+    async def check(db):
+        await access_seed(db)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "trainer", "capabilities": ["training:write"], "ends_at": end,
+                    "reason": "Synthetic coverage"}
+            first = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-retry")
+            again = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-retry")
+            assert first.status_code in (200, 201) and again.status_code in (200, 201), (first.text, again.text)
+            assert again.json() == first.json()
+            assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 1
+            assert await db.notifications.count_documents({"event_type": "delegation.offered"}) == 1
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_grant_whose_notice_cannot_be_written_saves_no_offer(_require_mongo, monkeypatch):
+    """PR 2: through the editor too, the offer and its notice are written in one transaction, so a notice that cannot
+    be written leaves no offer behind (nor the offer's proof for the receipt to find). The caller is told to check the
+    list; the receipt stays unconfirmed, as for any editor command whose outcome the server could not confirm, so a
+    retry of the same input reads pending and runs nothing."""
+    from pymongo.errors import OperationFailure
+
+    from core import in_app_notices
+
+    _switch(monkeypatch, True)
+    write = in_app_notices.insert_one
+
+    async def broken(*args, **kwargs):
+        await write(*args, **kwargs)
+        raise OperationFailure("notice store unavailable")
+
+    async def check(db):
+        await access_seed(db)
+        monkeypatch.setattr(in_app_notices, "insert_one", broken)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "trainer", "capabilities": ["training:write"], "ends_at": end,
+                    "reason": "Synthetic coverage"}
+            r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-grant-unsaved")
+            assert r.status_code == 503, r.text
+            assert r.json()["detail"] == "The offer could not be confirmed as saved. Check the list before offering again."
+            assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 0
+            assert await db.notifications.count_documents({}) == 0
+            monkeypatch.setattr(in_app_notices, "insert_one", write)
+            again = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-grant-unsaved")
+            assert again.status_code == 200 and again.json()["state"] == "pending", again.text
+            assert await db.delegations.count_documents({"to_user_id": "trainer"}) == 0
+            assert await db.notifications.count_documents({}) == 0
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_offer_by_a_delegator_who_is_not_current_here_is_refused_before_its_receipt(_require_mongo,
+                                                                                             monkeypatch):
+    """PR 2: with the switch on, grant's refusal of a delegator its acceptance would refuse is made before the editor
+    claims the command's receipt, so the delegator sees it refused, not held."""
+    _switch(monkeypatch, True)
+
+    async def check(db):
+        await access_seed(db)
+        await db.users.update_one({"id": "manager"}, {"$set": {"role_status": "suspended"}})
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "trainer", "capabilities": ["training:write"], "ends_at": end,
+                    "reason": "Synthetic coverage"}
+            r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-not-current")
+            assert r.status_code == 403, r.text
+            assert r.json()["detail"] == {"code": "editor_command_rejected",
+                                          "message": "Only a current member here who holds each capability can offer it"}, r.text
+            assert await db.registered_editor_command_receipts.count_documents({"request_id": "r004-not-current"}) == 0
+            assert await db.delegations.count_documents({}) == 0
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_an_editor_grant_whose_capabilities_are_not_a_list_is_refused_as_before(_require_mongo, monkeypatch, switch):
+    """PR 2's validator check reads the capabilities only with the switch on and only when they are a list, so a
+    malformed request is refused by the editor's field check before any receipt, whatever the switch says."""
+    _switch(monkeypatch, switch == "on")
+
+    async def check(db):
+        await access_seed(db)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            version = await _version(client, "", "access_delegation", "barn")
+            for n, caps in enumerate((5, True, 1.5)):
+                data = {"to_user_id": "trainer", "capabilities": caps, "reason": "Synthetic coverage",
+                        "ends_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()}
+                r = await _command(client, "", "access_delegation", "grant", "barn", version, data, f"r004-bad-{n}")
+                assert r.status_code == 422, (caps, r.text)
+                assert "Review the required fields for this access action." in r.text, r.text
+            assert await db.registered_editor_command_receipts.count_documents(
+                {"request_id": {"$regex": "^r004-bad-"}}) == 0
+            assert await db.delegations.count_documents({}) == 0
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_with_the_switch_off_an_editor_grant_by_a_manager_whose_role_is_suspended_is_unchanged(_require_mongo,
+                                                                                              monkeypatch):
+    """The validator's check is for offers only: with the switch off the editor grant is as on main."""
+    _switch(monkeypatch, False)
+
+    async def check(db):
+        await access_seed(db)
+        await db.users.update_one({"id": "manager"}, {"$set": {"role_status": "suspended"}})
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await _grant(client, "r004-off-suspended")
+            assert r.status_code in (200, 201), r.text
+            row = await db.delegations.find_one({"to_user_id": "trainer"}, {"_id": 0})
+            assert row["status"] == "active", row
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_offer_of_a_capability_the_session_does_not_hold_keeps_grants_own_words(_require_mongo,
+                                                                                         monkeypatch):
+    """The validator refuses only where grant's own role and capability checks on the session would pass, so a
+    trainer offering a capability their role does not hold hears grant's own refusal, even while not current here."""
+    _switch(monkeypatch, True)
+    trainer = {"id": "trainer", "barn_id": "barn", "role": "trainer"}
+
+    async def check(db):
+        await access_seed(db)
+        await db.users.update_one({"id": "trainer"}, {"$set": {"role_status": "suspended"}})
+        transport = httpx.ASGITransport(app=access_app(db, trainer))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "manager", "capabilities": ["safety_stop:lift"], "reason": "Synthetic coverage",
+                    "ends_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()}
+            r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-own-words")
+            assert r.status_code == 403, r.text
+            assert "You do not hold safety_stop:lift yourself" in r.text, r.text
+            assert "Only a current member here" not in r.text, r.text
+            assert await db.delegations.count_documents({}) == 0
 
     run_db(check)

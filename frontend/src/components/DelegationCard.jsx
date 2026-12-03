@@ -3,50 +3,84 @@ import CareEditorStatus from "./CareEditorStatus";
 // G1 WS-E (ES-FEAT-IDENTITY-012): delegation. Hand a named capability to a
 // named barn member for a window, with a reason; revoke it early; see what
 // has been delegated to you.
+// FF-04-R004 PR 2: while the listing says acceptance_required (the server's
+// IDENTITY_FEATURES=delegation_acceptance), a delegation is an offer the
+// person it names accepts or declines here (a plain request: the editor layer
+// serves only those who can delegate), and the card's copy says so. Whatever
+// the switch, an offer not yet answered reads "offered, not answered", and the
+// listing's can_withdraw offers Withdraw to the delegator or a manager (with
+// the switch off, one can be left from a time it was on); an offer ended
+// before it was answered (withdrawn, or by an account or staff end) reads
+// "offer ended". An answer changes a row the editor reviews: with nothing
+// typed and nothing in flight the editor's baseline is read again quietly;
+// otherwise the editor shows the current record for review, and its baseline
+// (which may be a restored draft's) stays until the person accepts the
+// reviewed values. In its offers-only form (Settings, for the
+// roles that never had the card) it shows only while offers are on and the
+// person has a delegation, and offers no Revoke, which those roles cannot use.
 import React, { useCallback, useEffect, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
-import { fmtDate } from "../lib/api";
+import { api, fmtDate } from "../lib/api";
 import { normalizeStaffDirectory, staffLabel } from "../lib/staffDirectory";
 import { Card, StatusPill } from "./Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
 
-export default function DelegationCard({ className = "" }) {
+export default function DelegationCard({ className = "", offersOnly = false }) {
   const [data, setData] = useState(null);
   const [staff, setStaff] = useState([]);
   const [form, setForm] = useState({ to_user_id: "", capabilities: [], ends_at: "", reason: "" });
   const [busy, setBusy] = useState(false);
   const [revokeId, setRevokeId] = useState(""); const [revokeReason, setRevokeReason] = useState("");
+  const [answering, setAnswering] = useState(""); const [declineId, setDeclineId] = useState(""); const [declineReason, setDeclineReason] = useState("");
   const editor = useCareEditor({ name: "access_delegation", subjectId: null, form: { ...form, revokeId, revokeReason },
     setForm: saved => { const { revokeId: id, revokeReason: reason, ...raw } = saved; setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "", ...raw }); setRevokeId(id || ""); setRevokeReason(reason || ""); },
     label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { setData(null); setStaff([]); } });
   const read = editor.read;
   const load = useCallback(() => read("/delegations").then((r) => setData(r.data)).catch(() => setData(null)), [read]);
-  useEffect(() => { load(); read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read]);
+  useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
   if (!data) return null;
+  const offers = data.acceptance_required === true;
+  if (offersOnly && !(offers && data.delegations.length > 0)) return null;
 
   const submit = async (e) => {
     e.preventDefault(); if (editor.disabled) return; setBusy(true);
     try {
       if (!await editor.execute("grant", { to_user_id: form.to_user_id, capabilities: form.capabilities, ends_at: new Date(form.ends_at).toISOString(), reason: form.reason.trim() })) return;
-      toast.success("Delegated; it applies on their next request"); setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "" }); load();
+      toast.success(offers ? "Offered; it applies once they accept it" : "Delegated; it applies on their next request"); setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "" }); load();
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not delegate"); }
     finally { setBusy(false); }
   };
   const revoke = async (d) => {
     if (!revokeReason.trim() || editor.disabled) return;
-    try { if (!await editor.execute("revoke", { delegation_id: d.id, reason: revokeReason.trim() })) return; toast.success("Revoked"); setRevokeId(""); setRevokeReason(""); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not revoke"); }
+    try { if (!await editor.execute("revoke", { delegation_id: d.id, reason: revokeReason.trim() })) return; toast.success(d.status === "pending" ? "Withdrawn" : "Revoked"); setRevokeId(""); setRevokeReason(""); }
+    catch (err) { toast.error(err?.response?.data?.detail || (d.status === "pending" ? "Could not withdraw" : "Could not revoke")); }
   };
+  const respond = async (d, decision, reason = "") => {
+    if (answering) return; setAnswering(d.id);
+    try {
+      await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
+      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load();
+      const clean = !form.to_user_id && !form.capabilities.length && !form.ends_at && !form.reason && !revokeId && !revokeReason;
+      if (clean && !editor.pending) editor.refreshSource(); else editor.reviewSource();
+    } catch (err) { toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline")); }
+    finally { setAnswering(""); }
+  };
+  const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
+  const pill = (d) => d.live ? "live" : d.status === "active" ? "scheduled or ended" : d.status === "pending" ? (d.lapsed ? "offer lapsed" : "offered, not answered") : unanswered(d) ? "offer ended" : d.status;
   const toggle = (c) => setForm((f) => ({ ...f, capabilities: f.capabilities.includes(c) ? f.capabilities.filter((x) => x !== c) : [...f.capabilities, c] }));
 
   return (
     <Card className={className} data-testid="delegation-card">
       <CareEditorStatus editor={editor} /><div className="label-eyebrow">Cover</div>
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><UserCheck className="w-5 h-5 text-equine-lilac" /> Delegation</h3>
-      <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">Hand one of your capabilities to a named person for a window, with a reason. It applies on their next request and ends on the date or when you revoke it. Nothing here changes anyone's role.</p>
+      <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">{offers && !data.can_delegate
+        ? "A delegation offered to you hands you one or more of the delegator's capabilities for a window. It grants nothing until you accept it, works only while they are a current member here, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role."
+        : offers
+        ? "Offer one or more of your capabilities to a named person for a window, with a reason. It applies once they accept it, while you are a current member here, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role."
+        : "Hand one of your capabilities to a named person for a window, with a reason. It applies on their next request and ends on the date or when you revoke it. Nothing here changes anyone's role."}</p>
       {data.active_for_me.length > 0 && <div className="mt-3 text-[13px] text-equine-ivory" data-testid="delegation-active-for-me">Delegated to you now: {data.active_for_me.map(humanize).join(", ")}</div>}
       {data.can_delegate && (
         <form onSubmit={submit} className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="delegation-form">
@@ -57,7 +91,7 @@ export default function DelegationCard({ className = "" }) {
             {data.delegable_capabilities.map((c) => <label key={c} className="flex items-center gap-1.5 text-[12.5px] text-equine-inkMuted"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={form.capabilities.includes(c)} onChange={() => toggle(c)} data-testid={`delegation-cap-${c}`} /> {humanize(c)}</label>)}
           </div>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="delegation-reason" className={input} /></label>
-          <div className="md:col-span-2 flex justify-end"><button type="submit" disabled={!form.to_user_id || !form.capabilities.length || !form.ends_at || !form.reason.trim() || busy || editor.disabled} data-testid="delegation-submit" className="btn-primary disabled:opacity-40">Delegate</button></div>
+          <div className="md:col-span-2 flex justify-end"><button type="submit" disabled={!form.to_user_id || !form.capabilities.length || !form.ends_at || !form.reason.trim() || busy || editor.disabled} data-testid="delegation-submit" className="btn-primary disabled:opacity-40">{offers ? "Offer" : "Delegate"}</button></div>
         </form>
       )}
       {data.delegations.length > 0 && (
@@ -66,12 +100,16 @@ export default function DelegationCard({ className = "" }) {
             <div key={d.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`delegation-${d.id}`}>
               <div className="min-w-0 text-[13px]">
                 <div className="text-equine-ivory">{d.from_name} → {d.to_name}: {d.capabilities.map(humanize).join(", ")}</div>
-                <div className="text-equine-inkMuted text-[12px]">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · revoked: ${d.revoke_reason}` : ""}</div>
+                <div className="text-equine-inkMuted text-[12px]">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · ${unanswered(d) ? "ended" : "revoked"}: ${d.revoke_reason}` : ""}{d.status === "declined" && d.decline_reason ? ` · declined: ${d.decline_reason}` : ""}</div>
               </div>
-              {revokeId === d.id && <div><input disabled={editor.busy || editor.pending || editor.locked} aria-label="Reason for revoking delegation" value={revokeReason} onChange={e => setRevokeReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!revokeReason.trim() || editor.disabled} onClick={() => revoke(d)}>Confirm revoke</button><button type="button" onClick={() => editor.guardLeave(() => setRevokeId(""))}>Cancel</button></div>}
+              {revokeId === d.id && <div><input disabled={editor.busy || editor.pending || editor.locked} aria-label={d.status === "pending" ? "Reason for withdrawing the offer" : "Reason for revoking delegation"} value={revokeReason} onChange={e => setRevokeReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!revokeReason.trim() || editor.disabled} onClick={() => revoke(d)}>{d.status === "pending" ? "Confirm withdraw" : "Confirm revoke"}</button><button type="button" onClick={() => editor.guardLeave(() => setRevokeId(""))}>Cancel</button></div>}
+              {declineId === d.id && d.can_respond && <div><input disabled={Boolean(answering)} aria-label="Reason for declining (optional)" value={declineReason} onChange={e => setDeclineReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={Boolean(answering)} onClick={() => respond(d, "decline", declineReason)} data-testid={`delegation-decline-confirm-${d.id}`}>Confirm decline</button><button type="button" onClick={() => { setDeclineId(""); setDeclineReason(""); }}>Cancel</button></div>}
               <div className="flex items-center gap-2">
-                <StatusPill tone={d.live ? "success" : d.status === "revoked" ? "critical" : "neutral"}>{d.live ? "live" : d.status === "active" ? "scheduled or ended" : d.status}</StatusPill>
-                {d.status === "active" && <button type="button" onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-revoke-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Revoke</button>}
+                <StatusPill tone={d.live ? "success" : d.status === "revoked" ? "critical" : "neutral"}>{pill(d)}</StatusPill>
+                {d.status === "active" && !offersOnly && <button type="button" onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-revoke-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Revoke</button>}
+                {d.status === "pending" && d.can_withdraw && <button type="button" onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-withdraw-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Withdraw</button>}
+                {d.can_respond && <button type="button" disabled={Boolean(answering)} onClick={() => respond(d, "accept")} data-testid={`delegation-accept-${d.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Accept</button>}
+                {d.can_respond && <button type="button" disabled={Boolean(answering)} onClick={() => { setDeclineId(d.id); setDeclineReason(""); }} data-testid={`delegation-decline-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Decline</button>}
               </div>
             </div>
           ))}
