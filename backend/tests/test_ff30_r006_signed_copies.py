@@ -1632,3 +1632,49 @@ def test_a_write_queued_behind_busy_shared_workers_is_given_up_and_never_runs_la
         assert await copies.fetch_and_verify(db, await stored(db), now=NOW + copies.BACKOFF[0]) == copies.VERIFIED
         assert [key.split("/")[1] for key in puts] == [copies.DOCUMENT_KIND, copies.CERTIFICATE_KIND]
     on_db(scenario)
+
+
+def test_retry_counts_unique_copies_when_pending_finishes_during_selection(on_db, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCursor
+
+    provider = FakeDocuSign()
+    wire(monkeypatch, provider)
+    check = copies.fetch_and_verify
+    to_list = AsyncIOMotorCursor.to_list
+    selected = []
+
+    async def observe_check(db, doc, **kwargs):
+        selected.append(doc["id"])
+        return await check(db, doc, **kwargs)
+
+    async def scenario(db):
+        pending = {"state": "pending", "attempts": 0, "next_at": NOW.isoformat()}
+        await db[REQUESTS].insert_many([request_row(signed_copy=pending), request_row("req-2")])
+        interleaved = False
+
+        async def hold_follow_up(*_args, **_kwargs):
+            # The other worker has stored its verified copy. Leave its
+            # normal follow-up for the retry to pick up.
+            return None
+
+        async def finish_after_read(cursor, length=None):
+            nonlocal interleaved
+            rows = await to_list(cursor, length)
+            if not interleaved and [row.get("id") for row in rows] == ["req-1"]:
+                interleaved = True
+                with monkeypatch.context() as worker:
+                    worker.setattr(copies, "_follow_up", hold_follow_up)
+                    assert await check(db, rows[0], now=NOW) == copies.VERIFIED
+                provider.envelope_json = envelope("req-2")
+            return rows
+
+        monkeypatch.setattr(AsyncIOMotorCursor, "to_list", finish_after_read)
+        monkeypatch.setattr(copies, "fetch_and_verify", observe_check)
+        counts = await copies.retry_due(db, now=NOW, limit=2)
+        assert interleaved and counts["selected"] == 2
+        assert selected == ["req-1", "req-2"]
+        assert counts["ran"] == 1
+        assert (await stored(db, "req-2"))["signed_copy"]["state"] == copies.VERIFIED
+        assert provider.calls.count("/envelopes/env-req-1/documents/combined") == 1
+
+    on_db(scenario)
