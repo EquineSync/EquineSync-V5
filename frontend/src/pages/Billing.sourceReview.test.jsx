@@ -8,10 +8,17 @@ import { toast } from "sonner";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-let mockRestore, mockUser;
+let mockRestore, mockUser, mockSendRestore;
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: ({adapter,onRestore}) => {
   const React = require("react"); const restored=React.useRef(false);
-  React.useEffect(()=>{if(adapter==="invoice_composer"&&mockRestore&&!restored.current){restored.current=true;onRestore(mockRestore);}},[adapter,onRestore]);
+  React.useEffect(() => {
+    const saved = adapter === "invoice_composer" ? mockRestore :
+      adapter === "invoice_send_attempts" ? mockSendRestore : null;
+    if (saved && !restored.current) {
+      restored.current = true;
+      onRestore(saved);
+    }
+  }, [adapter, onRestore]);
   return {ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),update:jest.fn().mockResolvedValue(true),guardLeave:fn=>fn()};
 } }));
 jest.mock("../components/ConnectStatusPanel", () => () => null);
@@ -23,7 +30,7 @@ const basis={version:"facility-invoice-aging-v1",basis:"current_facility_setting
 let invoice, resolveBasis, scroll;
 const originalScroll=HTMLElement.prototype.scrollIntoView;
 beforeEach(()=>{
-  jest.clearAllMocks(); api.post.mockReset().mockResolvedValue({data:{}}); mockRestore=null; resolveBasis=null;
+  jest.clearAllMocks(); api.post.mockReset().mockResolvedValue({data:{}}); mockRestore=null; mockSendRestore=null; resolveBasis=null;
   mockUser = { id: "issuer", barn_id: "barn-a", role: "barn_manager", minor_status: "adult" };
   scroll=jest.fn(); HTMLElement.prototype.scrollIntoView=scroll;
   invoice={id:"source-review",invoice_number:"INV-REVIEW",owner_id:"owner",owner_name:"Owner",status:"draft",issue_date:"2099-10-16",due_date:null,total:695,
@@ -393,5 +400,160 @@ test.each(["definitive", "uncertain"])("round3 Send recovers according to the %s
     await waitFor(() => expect(invoicePosts()).toEqual([[firstPath, first], [firstPath, first]]));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(api.get.mock.calls.filter(([path]) => path === taxReviewPath)).toHaveLength(1);
+  }
+});
+
+
+test.each(["colliding", "distinct"])("round4 New Invoice shows actionable payer choices when labels are %s", async scenario => {
+  // Colliding is intended red. Distinct email and two assignments for one payer are controls.
+  const both = [
+    { id: "payer-one", full_name: "Alex Payer", email: "alex@example.invalid", role: "horse_owner" },
+    { id: "payer-two", full_name: " Alex   PAYER ", email: scenario === "colliding" ? " ALEX@EXAMPLE.INVALID " : "second@example.invalid", role: "parent" },
+  ];
+  const assignments = ["Boarding", "Lessons"].map(terms => ({
+    ...both[0], payer_assignment_id: `assignment-${terms}`, reviewed_terms: terms,
+  }));
+  const rows = scenario === "colliding" ? both : [...both, ...assignments];
+  const ordinaryGet = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path === "/invoices/payers"
+    ? Promise.resolve({ data: rows }) : ordinaryGet(path));
+  show();
+  await userEvent.click(await screen.findByTestId("new-invoice-toggle"));
+  const chooser = screen.getByRole("combobox", { name: "Bill to" });
+  await waitFor(() => expect(chooser).toHaveAttribute("aria-busy", "false"));
+  const actions = within(chooser).getAllByRole("option").filter(option => option.value && !option.disabled);
+  if (scenario === "colliding") {
+    expect(actions).toHaveLength(0);
+    expect(screen.getByText(/payer.*(indistinguishable|same|match|identify)|distinguish.*payer/i)).toBeVisible();
+  } else {
+    expect(actions.map(option => option.value)).toEqual(expect.arrayContaining([
+      "payer-one", "payer-two", "assignment-Boarding", "assignment-Lessons",
+    ]));
+    expect(within(chooser).getByRole("option", { name: /second@example\.invalid/i })).toBeEnabled();
+    expect(within(chooser).getByRole("option", { name: /boarding/i })).toBeEnabled();
+    expect(within(chooser).getByRole("option", { name: /lessons/i })).toBeEnabled();
+  }
+  expect(chooser).not.toHaveTextContent(/payer-one|payer-two|assignment-Boarding|assignment-Lessons/);
+  expect(invoicePosts()).toHaveLength(0);
+});
+
+test("round4 Send explains an indistinguishable reviewed payer and withholds approval", async () => {
+  // Intended red for the actionable review refusal. The disabled Send is a control.
+  taxDraft();
+  mockTaxReview(() => Promise.reject({ response: { status: 409, data: { detail: {
+    code: "invoice_payer_unidentifiable",
+    message: "Eligible payers have the same displayed identity. Review the payer choices before sending.",
+  } } } }));
+  show();
+  await openReview();
+  const review = within(await screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ }));
+  expect(await review.findByRole("alert")).toHaveTextContent(/payer/i);
+  expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+  expect(invoicePosts()).toHaveLength(0);
+  expect(review.getByRole("alert")).toHaveTextContent(/(same|distinguish|identical|match).*(choices|select|resolve|contact|change|review)/i);
+});
+
+test.each(["current", "other-command"])("round4 refreshed Billing uses only %s pending delivery evidence", async scope => {
+  // Current is intended red. An older command's evidence is a control.
+  invoice = { ...invoice, status: "open", sent_at: "2099-10-17T18:00:00Z",
+    last_delivery: { protocol: "invoice-channels-v1", request_id: "current-send", inbox: false,
+      in_app: { status: "pending" }, email: { status: "pending" } },
+    email_delivery: { protocol: "invoice-email-delivery-v1",
+      request_id: scope === "current" ? "current-send" : "old-send", status: "awaiting_receipt",
+      awaiting_receipt: 1, delivered: 0, bounced: 0 } };
+  show();
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
+  await userEvent.click(screen.getByTestId("invoice-expand-source-review"));
+  const status = screen.getByTestId("invoice-notice-source-review");
+  expect(status).not.toHaveTextContent(/delivered to|invoice (was )?viewed/i);
+  if (scope === "current") {
+    expect(status).toHaveTextContent(/accepted.*(delivery.*(pending|not confirmed|unconfirmed)|awaiting.*delivery)/i);
+  } else {
+    expect(status).toHaveTextContent(/email pending confirmation/i);
+    expect(status).not.toHaveTextContent(/accepted/i);
+  }
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("round4 paid invoice checks only its retained original Send command", async () => {
+  // Intended red. The other paid row has no recoverable command or Send action.
+  taxDraft();
+  invoice = { ...invoice, status: "paid", total: 106.25, tax_details: taxDetails };
+  const other = { ...invoice, id: "other-paid", invoice_number: "INV-OTHER" };
+  const ordinaryGet = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path === "/invoices"
+    ? Promise.resolve({ data: [invoice, other] }) : ordinaryGet(path));
+  const original = { request_id: "original-paid-send", tax_review_version: taxReviewVersion,
+    aging_basis_version: basis.basis_version };
+  mockSendRestore = { attempts: { [invoice.id]: original } };
+  api.post.mockResolvedValueOnce({ data: { ...invoice, status: "open",
+    delivery: null, delivery_state: "notification_unknown" } });
+  show();
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
+  const otherRow = within(screen.getByTestId("invoice-row-other-paid"));
+  expect(otherRow.queryByRole("button", { name: /check.*(send|receipt|original|notification)|^send/i })).not.toBeInTheDocument();
+  const row = within(screen.getByTestId("invoice-row-source-review"));
+  expect(row.queryByRole("button", { name: /^send( again)?$|record payment/i })).not.toBeInTheDocument();
+  const check = await row.findByRole("button", { name: /check.*(send|receipt|original|notification)/i });
+  await userEvent.click(check);
+  await waitFor(() => expect(api.post.mock.calls).toEqual([["/invoices/source-review/send", original]]));
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringMatching(/(notification|outcome).*(unavailable|unknown)/i)));
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test.each(["attachment-refusal", "uncertain"])("round4 restored attachment Send recovers after %s", async outcome => {
+  // Definitive 422 is intended red. A lost response retains the exact command.
+  taxDraft();
+  const file = { id: "file-1", name: "Boarding terms.pdf", type: "application/pdf", size: 300, sha256: "a".repeat(64) };
+  invoice = { ...invoice, attachments: [file], attachment_version: 2 };
+  const original = { request_id: "original-attachment-send", attachment_review_hash: "b".repeat(64),
+    tax_review_version: taxReviewVersion, aging_basis_version: basis.basis_version };
+  const freshHash = "c".repeat(64);
+  const freshVersion = "d".repeat(64);
+  mockSendRestore = { attempts: { [invoice.id]: original } };
+  const path = "/invoices/source-review/send";
+  const attachmentPath = "/invoices/source-review/attachment-review";
+  const ordinaryGet = api.get.getMockImplementation();
+  api.get.mockImplementation(url => url === attachmentPath ? Promise.resolve({ data: {
+    invoice_id: invoice.id, attachments: invoice.attachments, attachment_version: invoice.attachment_version,
+    payer: { id: "owner", display_name: "Current Reviewed Payer" }, attachment_review_hash: freshHash,
+  } }) : ordinaryGet(url));
+  mockTaxReview(() => Promise.resolve({ data: {
+    tax_details: taxDetails, tax_review_version: freshVersion, reviewed_invoice: reviewTerms(),
+  } }));
+  api.post.mockRejectedValueOnce(outcome === "attachment-refusal" ? { response: { status: 422, data: { detail: {
+    code: "invoice_attachment_review_required", message: "Review the current attachments and payer before sending this invoice.",
+  } } } } : new Error("Synthetic lost response"));
+  show();
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
+  const activate = async () => {
+    const row = within(screen.getByTestId("invoice-row-source-review"));
+    await userEvent.click(row.getByRole("button", { name: /^send$|check.*(send|receipt|original|notification)/i }));
+  };
+  await activate();
+  await waitFor(() => expect(toast.error).toHaveBeenCalled());
+  expect(invoicePosts()).toEqual([[path, original]]);
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.warning).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Working…" })).not.toBeInTheDocument());
+  await activate();
+  if (outcome === "uncertain") {
+    await waitFor(() => expect(invoicePosts()).toEqual([[path, original], [path, original]]));
+    expect(api.get).not.toHaveBeenCalledWith(attachmentPath);
+    expect(api.get).not.toHaveBeenCalledWith(taxReviewPath);
+  } else {
+    expect(await screen.findByText("Recipient: Current Reviewed Payer")).toBeVisible();
+    const approve = screen.getByRole("checkbox", { name: /approve sharing/i });
+    expect(approve).not.toBeChecked();
+    expect(invoicePosts()).toEqual([[path, original]]);
+    await userEvent.click(approve);
+    await userEvent.click(screen.getByRole("button", { name: "Continue to send" }));
+    await confirmRound3Send(within(await screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ })));
+    const [, [target, corrected]] = invoicePosts();
+    expect(target).toBe(path);
+    expect(corrected).toMatchObject({ attachment_review_hash: freshHash, tax_review_version: freshVersion });
+    expect(corrected.request_id).toBeTruthy();
+    expect(corrected.request_id).not.toBe(original.request_id);
   }
 });
