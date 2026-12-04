@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtDateTime } from "../lib/api";
+import { Card } from "./Primitives";
 import CalendarImportPreview, { CalendarTrainerSelect, ImportResults, summarizeImport } from "./CalendarImportPreview";
 
 const CONNECTIONS = "/calendar-import/connections";
@@ -24,6 +25,83 @@ function errorWords(error, action) {
   if (action === "preview") return "The calendar could not be read. Retry the preview, replace the link, or disconnect it.";
   if (action === "disconnect") return "The disconnect could not be confirmed. Check the connection and try again.";
   return "The link could not be saved. Check the calendar address and try again.";
+}
+
+function ConfirmDisconnect({ label, onConfirm, onCancel }) {
+  return <div className="mt-3 space-y-2">
+    <p>Disconnect {label}? Previously imported lessons and training stay on the schedule.</p>
+    <button type="button" className="btn-secondary mr-2" onClick={onConfirm}>Confirm disconnect</button>
+    <button type="button" className="btn-secondary" onClick={onCancel}>Keep link</button>
+  </div>;
+}
+
+export function RemovableCalendarLinks({ scope: { capture, requestConfig } }) {
+  const [choices, setChoices] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [listFailed, setListFailed] = useState(false);
+  const [notice, setNotice] = useState("");
+  const refresh = useCallback(async () => {
+    const current = capture();
+    if (!current()) return;
+    setBusy(true);
+    try {
+      const { data } = await api.get("/calendar-import/removable-connections", requestConfig);
+      if (!current()) return;
+      if (!Array.isArray(data?.connections) || !data.connections.every(link =>
+        typeof link?.id === "string" && link.id && link.label === "Private calendar")) throw new Error();
+      setChoices(data.connections.map(({ id, label }) => ({ id, label })));
+      setListFailed(false);
+    } catch (error) {
+      if (!current()) return;
+      setChoices([]);
+      setListFailed(![401, 403, 404].includes(error?.response?.status));
+    } finally {
+      if (current()) setBusy(false);
+    }
+  }, [capture, requestConfig]);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const disconnect = async () => {
+    const current = capture();
+    if (!current() || busy || !choices.some(({ id }) => id === selected)) return;
+    setBusy(true);
+    setSelected(null);
+    try {
+      const { data } = await api.delete(linkPath(selected), requestConfig);
+      if (!current()) return;
+      if (data?.disconnected !== true) throw new Error();
+      setNotice("Calendar link disconnected.");
+    } catch (error) {
+      if (!current()) return;
+      setChoices([]);
+      setNotice([403, 404].includes(error?.response?.status) ? "This calendar connection is no longer available."
+        : "The disconnect could not be confirmed. Check the connection list before trying again.");
+    }
+    await refresh();
+  };
+
+  if (!choices.length && !notice && !listFailed) return null;
+  return <section className="sentry-block mb-6" aria-label="Saved calendar connections" data-sentry-block>
+    <Card hover={false}>
+      <h2 className="font-display text-2xl mb-3">Saved calendar connections</h2>
+      <fieldset disabled={busy}>
+        {choices.map(connection => {
+          const label = connectionLabel(connection);
+          return <div key={connection.id} role="group" aria-label={label} className="mt-3">
+            <h3 className="font-semibold break-words">{label}</h3>
+            {selected === connection.id
+              ? <ConfirmDisconnect label={label} onConfirm={disconnect} onCancel={() => setSelected(null)} />
+              : <button type="button" className="btn-secondary" onClick={() => {
+                  setSelected(connection.id); setNotice("");
+                }}>Disconnect</button>}
+          </div>;
+        })}
+        {listFailed && <button type="button" className="btn-secondary" onClick={refresh}>Retry connection list</button>}
+      </fieldset>
+      {notice && <p className="text-sm" role="status">{notice}</p>}
+    </Card>
+  </section>;
 }
 
 function LinkForm({ replacement = false, trainers, target, onTargetChange, disabled, onSave }) {
@@ -191,11 +269,8 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
             </div>
             {connection.can_use === true && action?.kind === "replace" && action.id === id &&
               <LinkForm replacement disabled={busy} onSave={url => save(url, null, id)} />}
-            {connection.can_disconnect === true && action?.kind === "disconnect" && action.id === id && <div className="mt-3 space-y-2">
-              <p>Disconnect {label}? Previously imported lessons and training stay on the schedule.</p>
-              <button type="button" className="btn-secondary mr-2" onClick={() => disconnect(id)}>Confirm disconnect</button>
-              <button type="button" className="btn-secondary" onClick={() => setAction(null)}>Keep link</button>
-            </div>}
+            {connection.can_disconnect === true && action?.kind === "disconnect" && action.id === id &&
+              <ConfirmDisconnect label={label} onConfirm={() => disconnect(id)} onCancel={() => setAction(null)} />}
             {showDetails && connection.can_use === true && outcome?.rows && outcome.id === id && <ImportResults outcome={outcome} />}
             {showDetails && connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data}
               busy={busy} sourceLabel={label} onConfirm={rows => confirm(id, rows)} />}

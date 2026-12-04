@@ -813,15 +813,14 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
 
-        # CAL-10: index and sweep only when private calendar links are in use.
+        # CAL-10: retained credentials and owed notices outlive public imports.
         async def _calendar_link_expiry_loop():
             from core import training_features
 
             prepared = False
             while True:
                 try:
-                    if (training_features.enabled(training_features.CALENDAR_IMPORT)
-                            and training_features.enabled(training_features.CALENDAR_PRIVATE_LINKS)):
+                    if training_features.calendar_link_retention_enabled():
                         from core import calendar_link_connections
                         if not prepared:
                             await calendar_link_connections.prepare_expiry(db)

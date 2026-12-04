@@ -1,4 +1,4 @@
-"""Private calendar connections. All endpoints share the two dormant import switches."""
+"""Private calendar imports and removal of retained connections in the active barn."""
 from typing import Any
 
 from fastapi import Body, Depends, HTTPException, Request
@@ -41,11 +41,24 @@ def attach(router, db, get_current_user, commit_rows):
         role = barn_scope.role_of(user)
         can_select = role in calendar_import.IMPORTING_MANAGEMENT
         can_supply = can_select or role == "trainer"
-        private = training_features.enabled(training_features.CALENDAR_PRIVATE_LINKS)
-        if not calendar_import.enabled() or not (can_supply or (private and role == "barn_owner")):
+        file_import = calendar_import.enabled() and can_supply
+        private = links.enabled() and role in barn_scope.BARN_LEAD_ROLES
+        offered = {"file_import": file_import, "private_links": private, "can_supply": file_import,
+                   "can_select_trainer": file_import and can_select}
+        if not private and role in barn_scope.BARN_LEAD_ROLES and training_features.calendar_link_retention_enabled():
+            from core import calendar_link_connections as connections
+            if await connections.removable_connections(db, user):
+                offered["disconnect_only"] = True
+        if not (file_import or private or offered.get("disconnect_only")):
             raise HTTPException(404, "Not found")
-        return {"file_import": can_supply, "private_links": private, "can_supply": can_supply,
-                "can_select_trainer": can_select}
+        return offered
+
+    @router.get("/calendar-import/removable-connections", dependencies=[Depends(links.require_retention)])
+    async def removable_connections(user=Depends(get_current_user)):
+        from core import calendar_link_connections as connections
+        if links.enabled():
+            raise HTTPException(404, "Not found")
+        return {"connections": await connections.removable_connections(db, user)}
 
     @router.get(PATH, dependencies=gate)
     async def list_connections(user=Depends(get_current_user)):
@@ -63,10 +76,13 @@ def attach(router, db, get_current_user, commit_rows):
         from core import calendar_link_connections as connections
         return await connections.replace_connection(db, user, connection_id, body.get("url"))
 
-    @router.delete(PATH + "/{connection_id}", dependencies=gate)
+    @router.delete(PATH + "/{connection_id}", dependencies=[Depends(links.require_retention)])
     async def disconnect(connection_id: str, user=Depends(get_current_user)):
         from core import calendar_link_connections as connections
-        await connections.disconnect(db, user, connection_id)
+        if links.enabled():
+            await connections.disconnect(db, user, connection_id)
+        else:
+            await connections.disconnect_retained(db, user, connection_id)
         return {"disconnected": True}
 
     @router.post(PATH + "/{connection_id}/preview", dependencies=gate)

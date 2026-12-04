@@ -18,18 +18,20 @@ from datetime import datetime, timezone
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core.barn_members import SCHEDULE_TRAINER_ROLES
-from core.barn_scope import BARN_MANAGEMENT_ROLES
+from core.barn_scope import BARN_LEAD_ROLES, BARN_MANAGEMENT_ROLES, role_of
 from core.calendar_import_authority import (IMPORTING_MANAGEMENT, ImportAuthorityChanged, actor_role, current_people,
                                             guard_schedule_write)
 from core.tenancy import resolve_barn_id
+from core.training_features import calendar_link_retention_enabled
 
 BARN_LIMIT = 10
 FETCH_LIMIT = 10
 COLLECTION = "calendar_link_connections"
 EXPIRY_NOTICES = "calendar_link_expiry_notices"
+LABEL = "Private calendar"
 
 
 def _now():
@@ -159,7 +161,7 @@ def _visible(row, actor, people):
 
 def _summary(row, actor, people):
     return {"id": row["id"], "trainer_user_id": row["trainer_user_id"], "supplier_user_id": row["supplier_user_id"],
-            "supplier_name": people[row["supplier_user_id"]].get("full_name") or "Barn member", "label": "Private calendar",
+            "supplier_name": people[row["supplier_user_id"]].get("full_name") or "Barn member", "label": LABEL,
             "status": row["status"], "last_fetched_at": row.get("last_fetched_at"),
             "can_use": actor == row["supplier_user_id"], "can_disconnect": True}
 
@@ -264,6 +266,57 @@ async def disconnect(db, user, connection_id):
     await db[COLLECTION].delete_one({"_id": row["_id"], "id": row["id"]})
 
 
+async def _removable(db, user, *, connection_id=None, session=None):
+    """Read only removal authority. Expiry and pruning belong to other paths."""
+    role = role_of(user)
+    if role not in BARN_LEAD_ROLES:
+        return [], {}
+    barn = resolve_barn_id(user)
+    actor = user["id"]
+    query = {**_scope(barn), "expires_at": {"$gt": _now()}}
+    fields = {"_id": 0, "id": 1, "supplier_user_id": 1, "trainer_user_id": 1}
+    if role == "trainer":
+        query["$or"] = [{"supplier_user_id": actor}, {"trainer_user_id": actor}]
+    if connection_id is not None:
+        query["id"] = connection_id
+        fields["_id"] = 1
+    rows = await db[COLLECTION].find(query, fields, session=session).sort("_id", 1).to_list(BARN_LIMIT)
+    if not rows:
+        return [], {}
+    ids = [actor, *(r[k] for r in rows for k in ("supplier_user_id", "trainer_user_id"))]
+    people = await current_people(db, barn, ids, session)
+    if actor_role(user, people) is None:
+        return [], {}
+    return [r for r in rows if _valid(r, people) and _visible(r, actor, people)], people
+
+
+async def removable_connections(db, user):
+    rows, _ = await _removable(db, user)
+    return [{"id": row["id"], "label": LABEL} for row in rows]
+
+
+async def disconnect_retained(db, user, connection_id):
+    if not isinstance(connection_id, str) or not connection_id:
+        raise _not_found()
+
+    async def remove(session):
+        rows, people = await _removable(db, user, connection_id=connection_id, session=session)
+        if not rows:
+            raise _not_found()
+        row, = rows
+        await guard_schedule_write(db, resolve_barn_id(user), people, row["trainer_user_id"], session)
+        selected = {"_id": row["_id"], "id": connection_id, "expires_at": {"$gt": _now()}}
+        removed = await db[COLLECTION].delete_one(selected, session=session)
+        if not removed.deleted_count:
+            raise _not_found()
+
+    try:
+        await _transaction(db, remove)
+    except PyMongoError:
+        raise _error(503, "disconnect_unconfirmed",
+                     "The disconnect could not be confirmed. Check the connection list.") from None
+
+
 async def start_fetch(db, user, connection_id, *, expected_revision=None):
     row, _ = await _current(db, user, connection_id, supplier_only=True, revision=expected_revision)
     _, keys = _keys()
@@ -341,15 +394,23 @@ async def mark_used(db, user, lease):
 
 
 async def prepare_expiry(db):
+    if not calendar_link_retention_enabled():
+        return
     await db[COLLECTION].create_index("expires_at", name="calendar_links_due")
     await db[EXPIRY_NOTICES].create_index("created_at", name="calendar_link_notices_owed")
 
 
-async def _expire_one(db, row, now):
-    """Make the credential disappear even when the in-app notice writer is unavailable."""
+async def _transaction(db, operation):
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
 
+    async with await db.client.start_session() as session:
+        return await session.with_transaction(operation, read_concern=ReadConcern("snapshot"),
+                                              write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+
+
+async def _expire_one(db, row, now):
+    """Make the credential disappear even when the in-app notice writer is unavailable."""
     async def expire(session):
         removed = await db[COLLECTION].delete_one({**_version(row), "expires_at": {"$lte": now}}, session=session)
         if not removed.deleted_count:
@@ -359,9 +420,7 @@ async def _expire_one(db, row, now):
                                             "barn_id": row["barn_id"], "created_at": now}, session=session)
         return True
 
-    async with await db.client.start_session() as session:
-        return await session.with_transaction(expire, read_concern=ReadConcern("snapshot"),
-                                              write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    return await _transaction(db, expire)
 
 
 async def _deliver_expiry(db, owed):
@@ -371,7 +430,8 @@ async def _deliver_expiry(db, owed):
     notice = {"id": notice_id, "user_id": owed["supplier_user_id"], "barn_id": owed["barn_id"],
               "event_id": notice_id, "event_type": "calendar_link.expired", "category": "account",
               "title": "Unused calendar link removed",
-              "summary": "Your private calendar link was removed after 12 months without use. You can add it again.",
+              "summary": ("Your private calendar link was removed after 12 months without use. "
+                          "You can add it again when private calendar imports are available."),
               "read_at": None, "occurred_at": at, "created_at": at}
     written = await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
     # A definitive minor-notice policy hold is audited by the shared writer. Do not claim a delivery.
@@ -382,9 +442,8 @@ async def _deliver_expiry(db, owed):
 
 async def sweep_expired(db, *, now=None):
     """One daily pass. A single failed row or unavailable notice leaves work for the next pass."""
-    from core import calendar_import, training_features
     counts = {"expired": 0, "notified": 0, "held": 0, "errors": 0}
-    if not (calendar_import.enabled() and training_features.enabled(training_features.CALENDAR_PRIVATE_LINKS)):
+    if not calendar_link_retention_enabled():
         return counts
     if now is not None and now.tzinfo is None:
         raise ValueError("Expiry sweep time must include its timezone.")
