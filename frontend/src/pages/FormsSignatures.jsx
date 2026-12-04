@@ -41,6 +41,7 @@ export default function FormsSignatures() {
   const [requests, setRequests] = useState([]);
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): a request can say why it's asked for and when it's due.
   const [contextsOn, setContextsOn] = useState(false);
+  const [boardingTermsOn, setBoardingTermsOn] = useState(false);
   const [documentSetup, setDocumentSetup] = useState({ pending: true, failure: null });
   const requestExplanationId = useId();
   const listsFailed = Boolean(documentSetup.failure);
@@ -96,6 +97,7 @@ export default function FormsSignatures() {
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
+      setBoardingTermsOn(requestsRes.data.boarding_agreement_terms_enabled === true);
       setListVersion((version) => version + 1);
       setDocumentSetup({ pending: false, failure: null });
     } catch {
@@ -138,6 +140,9 @@ export default function FormsSignatures() {
   ])), [records]);
   const documentTypeOptions = useMemo(() => Object.keys(documentTypes).sort(), [documentTypes]);
   const templateOptions = useMemo(() => templates.map((template) => template.id), [templates]);
+  const showsBoardingTerm = form => boardingTermsOn && Boolean(form.subject_user_id) &&
+    !["minor_13_to_17", "under_13"].includes(form.minor_status) && templates.some(template =>
+    template.id === form.template_id && template.document_type === "boarding_facility_services_agreement");
   const listedTemplates = templates.filter((template, index) => allTemplates || index < 5 || shownTemplates.current.has(template.id));
   listedTemplates.forEach((template) => shownTemplates.current.add(template.id));
 
@@ -424,6 +429,8 @@ export default function FormsSignatures() {
           { key: "minor_status", label: "Minor status", kind: "select", opts: MINOR_STATUSES },
           { key: "guardian_user_ids", label: "Guardian user IDs", placeholder: "Comma-separated, if required", full: true },
           { key: "facility_countersigner_user_id", label: "Facility countersigner", placeholder: "Optional user ID", full: true },
+          { key: "boarding_effective_from", label: "Boarding effective date (adult horse owner)", type: "date", showWhen: showsBoardingTerm },
+          { key: "boarding_effective_through", label: "Boarding end date (no continuation)", type: "date", showWhen: showsBoardingTerm },
           { key: "expires_at", label: "Expires at", type: "date" },
           ...(contextsOn ? [
             { key: "purpose", label: "Purpose (shown to the signer)", placeholder: "Why the barn needs this, 200 characters at most", full: true },
@@ -433,8 +440,12 @@ export default function FormsSignatures() {
         ]}
         endpoint="/document-signatures/requests"
         initialValues={{ minor_status: "unknown" }}
-        transform={({ purpose, due_at, ...form }) => ({
+        transform={({ purpose, due_at, boarding_effective_from, boarding_effective_through, ...form }) => ({
           ...form,
+          ...(showsBoardingTerm(form) && (boarding_effective_from || boarding_effective_through) ? {
+            boarding_term: { effective_from: boarding_effective_from, effective_through: boarding_effective_through,
+              continuation: "none" },
+          } : {}),
           // A purpose or due date restored from a draft is sent only while the form shows those fields.
           ...(contextsOn ? { purpose, due_at } : {}),
           guardian_user_ids: String(form.guardian_user_ids || "")

@@ -89,6 +89,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
         title = str(doc.get("display_name") or template.get("display_name") or "Agreement")
         if envelopes.is_minor(doc, student):
+            if doc.get("boarding_term") is not None:
+                raise HTTPException(status_code=422, detail="The fixed boarding offer requires an adult owner.")
             return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode)
         try:
             signers = await envelopes.resolve_signers(

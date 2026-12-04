@@ -3,7 +3,8 @@
 The isolated Mongo fixture injects a fictional manager at the auth dependency.
 Only provider creation/lookup, signed-copy HTTP and private storage use the
 existing substitutes. The outbound PDF is real; the returned "signed copy"
-reuses those bytes with synthetic signer metadata and certificate evidence.
+adds a fictional PDF comment to those bytes. Signer metadata and certificate
+evidence come from the synthetic provider.
 Review also reads an unaccepted offer created as a separate ordinary draft.
 """
 import asyncio
@@ -143,6 +144,20 @@ def document_bytes(body):
     return base64.b64decode(pdf["documentBase64"], validate=True)
 
 
+def provider_completion(provider, rid, envelope_id, body, *, both_signed=True):
+    provider.document = document_bytes(body) + b"\n% Fictional provider completion\n"
+    provider.envelope_json = envelope(
+        rid, envelopeId=envelope_id, completedDateTime=COMPLETED_AT, customFields=body["customFields"],
+        recipients={"signers": [
+            {"recipientId": "1", "routingOrder": "1", "status": "completed",
+             "signedDateTime": "2025-10-01T14:00:00Z"},
+            {"recipientId": "2", "routingOrder": "2",
+             **({"status": "completed", "signedDateTime": COMPLETED_AT} if both_signed else {"status": "delivered"})},
+        ]},
+    )
+    provider.status = 200
+
+
 async def completed_callback(api, envelope_id):
     payload = event("completed", COMPLETED_AT, envelope=envelope_id, name="envelope-completed")
     payload["data"]["accountId"] = SANDBOX["DOCUSIGN_ACCOUNT_ID"]
@@ -169,8 +184,8 @@ async def review_on(api, monkeypatch, day):
     return item
 
 
-def test_retry_adopts_the_shared_pdf_and_original_offered_term(ordinary_boarding, ds):
-    async def scenario(db, api, template_id, version, _provider, _store):
+def test_retry_adopts_the_shared_pdf_and_original_offered_term(ordinary_boarding, ds, monkeypatch):
+    async def scenario(db, api, template_id, version, provider, _store):
         rid = await create_request(api, template_id, TERM)
         ds.create_result = RuntimeError("Fictional provider accepted the envelope before the response was lost")
         failed = response_json(await send(api, rid), 502)
@@ -189,6 +204,8 @@ def test_retry_adopts_the_shared_pdf_and_original_offered_term(ordinary_boarding
             "docusign_send.claimed_at": (SENT_AT - timedelta(minutes=11)).isoformat(),
         }})
         await save_text(api, template_id, REVISED_TEXT, 1)
+        assert response_json(await api.get(REQUESTS))[TERM_CAPABILITY] is True
+        monkeypatch.setenv("COMMS_FEATURES", COMMS)
         ds.create_result = None
         ds.existing = [{"envelope_id": "fictional-first-envelope", "attempt_id": attempt["attempt_id"],
                         "status": "sent", "created": SENT_AT.isoformat()}]
@@ -228,7 +245,18 @@ def test_retry_adopts_the_shared_pdf_and_original_offered_term(ordinary_boarding
         assert adopted["docusign_send"]["sent"]["boarding_term"] == TERM
         assert adopted["boarding_term"] == TERM
         assert adopted.get("accepted_boarding_term") is None
-        assert response_json(await api.get(REQUESTS))[TERM_CAPABILITY] is True
+
+        # The original envelope was adopted during the pause and can complete.
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS},docusign_signed_copies")
+        provider_completion(provider, rid, adopted["provider_envelope_id"], body)
+        await completed_callback(api, adopted["provider_envelope_id"])
+        await copies.drain()
+        accepted = (await stored(db, rid))["accepted_boarding_term"]
+        assert accepted["attempt_id"] == attempt["attempt_id"]
+        assert accepted["offer_sha256"] == attempt["contents"]["offer_sha256"]
+        assert accepted["pdf_sha256"] == sha256(pdf).hexdigest() and accepted["version_id"] == version["id"]
+        assert accepted["signers"][1]["user_id"] == COUNTERSIGNER["id"]
+        assert {key: accepted[key] for key in TERM} == TERM
 
     ordinary_boarding(scenario, terms=True)
 
@@ -264,20 +292,11 @@ def test_only_verified_completion_records_one_boarding_term(
         if offered_term is not None:
             review = await review_on(api, monkeypatch, "2026-12-04")
             assert "completion_evidence_callback_only" in review["uncertain"]
+            assert review["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
             assert review.get("agreement_term") is None
 
         [body] = ds.created
-        provider.document = document_bytes(body)
-        provider.envelope_json = envelope(
-            rid, envelopeId=envelope_id, completedDateTime=COMPLETED_AT, customFields=body["customFields"],
-            recipients={"signers": [
-                {"recipientId": "1", "routingOrder": "1", "status": "completed",
-                 "signedDateTime": "2025-10-01T14:00:00Z"},
-                {"recipientId": "2", "routingOrder": "2",
-                 **({"status": "completed", "signedDateTime": COMPLETED_AT} if both_signed else {"status": "delivered"})},
-            ]},
-        )
-        provider.status = 200
+        provider_completion(provider, rid, envelope_id, body, both_signed=both_signed)
         producer = COMMS_WITH_TERMS if offered_term is not None else COMMS
         monkeypatch.setenv("COMMS_FEATURES", f"{producer},docusign_signed_copies")
         assert (await completed_callback(api, envelope_id))["outcome"] == "duplicate"
@@ -290,7 +309,9 @@ def test_only_verified_completion_records_one_boarding_term(
             review = await review_on(api, monkeypatch, "2026-12-04")
             assert review.get("agreement_term") is None
             assert "completion_evidence_callback_only" in review["uncertain"]
-            assert "agreement_term_not_recorded" not in review["uncertain"]
+            assert "agreement_term_not_recorded" in review["uncertain"]
+            assert review["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
+            assert "document_key" not in checked["signed_copy"] and "certificate_key" not in checked["signed_copy"]
             return
 
         assert checked["provider_completion_evidence"] == "signed_copy_verified"
@@ -326,7 +347,26 @@ def test_only_verified_completion_records_one_boarding_term(
         assert accepted is not None, "Verified two-signer completion must establish the offered boarding term"
         public_term = {**TERM, "request_id": rid, "version_id": version["id"]}
         assert {key: accepted[key] for key in public_term} == public_term
-        assert accepted["envelope_id"] == envelope_id
+        assert (accepted["barn_id"], accepted["template_id"], accepted["envelope_id"]) == (BARN, template_id, envelope_id)
+        assert accepted["text_sha256"] == version["sha256"]
+        assert accepted["pdf_sha256"] != copy["document_sha256"]
+        assert accepted["document_sha256"] == copy["document_sha256"]
+        assert accepted["certificate_sha256"] == copy["certificate_sha256"]
+        assert accepted["signers"] == [
+            {"role": "subject", "user_id": OWNER, **copy["signers"][0]},
+            {"role": "facility_countersigner", "user_id": COUNTERSIGNER["id"], **copy["signers"][1]},
+        ]
+        assert "accepted_boarding_term" not in copy
+        assert "accepted_boarding_term" not in response_json(await api.get(f"{REQUESTS}/{rid}"))
+        from routes.document_signatures import build_router
+        owner = await db.users.find_one({"id": OWNER}, {"_id": 0})
+        owner_app = FastAPI()
+        owner_app.include_router(build_router(db=db, get_current_user=lambda: owner, include_webhook=False),
+                                 prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=owner_app), base_url="http://test") as owner_api:
+            [listed] = response_json(await owner_api.get("/api/owner-portal/documents"))["documents"]
+        assert listed["id"] == rid and listed["status"] == "completed"
+        assert {"boarding_term", "accepted_boarding_term", "docusign_send", "provider_envelope_id"}.isdisjoint(listed)
         assert await db.document_requests.count_documents({"accepted_boarding_term": {"$type": "object"}}) == 1
 
         await completed_callback(api, envelope_id)
@@ -363,3 +403,77 @@ def test_only_verified_completion_records_one_boarding_term(
         assert await db.document_requests.count_documents({"accepted_boarding_term": {"$type": "object"}}) == 1
 
     ordinary_boarding(scenario, terms=offered_term is not None)
+
+
+def test_retry_without_original_attempt_evidence_never_adopts_current_terms(ordinary_boarding, ds):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        ds.create_result = RuntimeError("Fictional provider lost the response")
+        response_json(await send(api, rid), 502)
+        await db.document_requests.update_one({"id": rid}, {"$set": {
+            "docusign_send.claimed_at": (SENT_AT - timedelta(minutes=11)).isoformat(),
+        }})
+        ds.existing = [{"envelope_id": "fictional-unidentified-attempt", "attempt_id": None,
+                        "status": "sent", "created": SENT_AT.isoformat()}]
+        response_json(await send(api, rid))
+        row = await stored(db, rid)
+        assert len(ds.created) == 1 and row["provider_envelope_id"] == "fictional-unidentified-attempt"
+        assert "boarding_term" not in row["docusign_send"]["sent"]
+        assert "offer_sha256" not in row["docusign_send"]["sent"]
+        assert "accepted_boarding_term" not in row
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_interrupted_verified_write_recovers_once_with_the_producer_paused(ordinary_boarding, ds, monkeypatch):
+    async def scenario(db, api, template_id, version, provider, store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await send(api, rid))
+        envelope_id = (await stored(db, rid))["provider_envelope_id"]
+        [body] = ds.created
+        provider_completion(provider, rid, envelope_id, body)
+        at = datetime(2025, 10, 1, 15, 1, tzinfo=timezone.utc)
+        monkeypatch.setattr(copies, "_now", lambda now=None: now or at)
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS},docusign_signed_copies")
+
+        async def interrupted(db, row, fields, at, claim=None):
+            assert fields["state"] == copies.VERIFIED
+            raise RuntimeError("Fictional worker stopped before its final write")
+
+        with monkeypatch.context() as stopped:
+            stopped.setattr(copies, "_write", interrupted)
+            await completed_callback(api, envelope_id)
+            await copies.drain()
+        pending = await stored(db, rid)
+        assert pending["signed_copy"]["state"] == copies.PENDING and len(store.puts) == 2
+        assert pending["provider_completion_evidence"] == "callback_only" and "accepted_boarding_term" not in pending
+
+        due = at + copies.CLAIM + timedelta(seconds=1)
+        await asyncio.gather(copies.retry_due(db, now=due), copies.retry_due(db, now=due))
+        recovered = await stored(db, rid)
+        assert recovered["provider_completion_evidence"] == "signed_copy_verified"
+        fact = recovered["accepted_boarding_term"]
+        assert (fact["envelope_id"], fact["version_id"], fact["request_id"]) == (envelope_id, version["id"], rid)
+        assert {key: fact[key] for key in TERM} == TERM
+        assert len(store.puts) == 4 and store.puts[:2] == store.puts[2:]
+        await completed_callback(api, envelope_id)
+        await copies.drain()
+        assert (await stored(db, rid))["accepted_boarding_term"] == fact and len(store.puts) == 4
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_only_complete_calendar_dates_can_be_offered_while_enabled(ordinary_boarding, ds, monkeypatch):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        body = {"template_id": template_id, "subject_user_id": OWNER, "facility_countersigner_user_id": COUNTERSIGNER["id"]}
+        for edits in [{"effective_from": "20251001"}, {"effective_from": "2025-02-29"},
+                      {"effective_through": None}, {"effective_through": "2025-09-30"}, {"continuation": "monthly"}]:
+            response = await api.post(REQUESTS, json={**body, "boarding_term": {**TERM, **edits}})
+            assert response.status_code == 422, edits
+        rid = await create_request(api, template_id, TERM)
+        monkeypatch.setenv("COMMS_FEATURES", COMMS)
+        assert (await api.post(REQUESTS, json={**body, "boarding_term": TERM})).status_code == 422
+        assert response_json(await send(api, rid), 409)["detail"]["code"] == "boarding_offers_paused"
+        assert len(ds.created) == 0 and await db.document_requests.count_documents({}) == 1
+
+    ordinary_boarding(scenario, terms=True)

@@ -14,6 +14,7 @@ follow-up is a person's choice through the existing document request flow.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from core import boarding_agreement_terms
 from core.document_workflows import (
     ACKNOWLEDGEMENT_DOCUMENT_TYPES, DOCUMENT_REQUESTS_COLLECTION, DOCUMENT_TEMPLATES_COLLECTION,
 )
@@ -104,6 +105,14 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
             # meaning (signing deadline or validity), so it cannot decide.
             item["uncertain"].append("request_expiry_date_passed_meaning_unsettled")
         if item["document_type"] in ROLE_REQUIRED_AGREEMENTS:
+            if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE:
+                term = boarding_agreement_terms.review_term(row, now.date().isoformat())
+                if term:
+                    item["agreement_term"] = term
+                    if term["status"] != "in_force":
+                        reason = "agreement_term_ended" if term["status"] == "ended" else "agreement_term_not_started"
+                        return {**item, "finding": "gap", "reason": reason}
+                    return {**item, "finding": "match", "reason": "completed_on_current_version"}
             item["uncertain"].append("agreement_term_not_recorded")
             item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
         else:

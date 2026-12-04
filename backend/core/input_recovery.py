@@ -206,7 +206,9 @@ FORM_FIELDS.update({
     "quick_add_lesson": {"rider_id", "horse_id", "start_time", "duration_min", "focus"},
     "quick_add_training": {"horse_id", "date", "discipline", "exercises", "notes", "rating", "homework"},
     "quick_add_document_template": {"document_type", "provider_template_id", "version", "status"},
-    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status", "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note"},
+    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status",
+                                   "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note",
+                                   "boarding_effective_from", "boarding_effective_through"},
 })
 for _adapter in FORM_FIELDS:
     if _adapter.startswith("quick_add_"):

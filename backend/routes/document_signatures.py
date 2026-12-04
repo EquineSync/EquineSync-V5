@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from core import agreement_text_receipts
 from core import barn_scope
+from core import boarding_agreement_terms
 from core import guardian_envelopes
 from core import audit
 from core import comms_features
@@ -95,6 +96,7 @@ class DocumentTemplateCreate(BaseModel):
 
 class DocumentRequestCreate(BaseModel):
     template_id: str
+    boarding_term: Optional[Dict[str, Any]] = None
     subject_user_id: Optional[str] = None
     subject_student_profile_id: Optional[str] = None
     minor_status: Optional[str] = None
@@ -656,6 +658,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             from core import signed_copy_readers
             await signed_copy_readers.annotate_staff_rows(database, rows=listed, requests=rows)
         return {"requests": listed,
+                "boarding_agreement_terms_enabled": boarding_agreement_terms.enabled(),
                 "owner_contexts_enabled": owner_document_contexts.enabled()}
 
     @router.post("/document-signatures/requests")
@@ -700,6 +703,12 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             minor_status=minor_status,
         )
         signer_roles = list(signer_contract["signer_roles"])
+        if body.boarding_term is not None:
+            from core.quick_add_commands import refusal_writes_nothing
+            async with refusal_writes_nothing():
+                await boarding_agreement_terms.validate_offer(
+                    database, body.boarding_term, template=template, minor_status=minor_status,
+                    subject_id=body.subject_user_id)
         if SIGNER_GUARDIAN in signer_roles and not student:
             if minor_status == MINOR_STATUS_UNKNOWN:
                 # No age on file (an invited rider with none is a possible minor, FF-04-R008): recording it is the fix.
@@ -756,6 +765,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "signer_roles": signer_roles,
             "required_signer_user_ids": required_signer_user_ids,
             "required_signer_count": len(required_signer_user_ids),
+            **({"boarding_term": body.boarding_term} if body.boarding_term is not None else {}),
             "signed_user_ids": [],
             "signed_count": 0,
             "provider_envelope_id": None,
@@ -810,6 +820,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         doc = await _load_request_or_404(database, user, request_id)
         if doc.get("provider_envelope_id"):
             raise HTTPException(status_code=409, detail="Document request already has a provider envelope")
+        if doc.get("boarding_term") is not None:
+            raise HTTPException(status_code=422, detail="Use Send for signature to include the offered boarding dates.")
         if doc.get("workflow_kind") != WORKFLOW_PROVIDER_SIGNATURE or doc.get("provider") != PROVIDER_DOCUSIGN:
             raise HTTPException(status_code=422, detail="Document request is not a DocuSign provider-signature workflow")
 

@@ -228,7 +228,8 @@ def _anchor(kind: str, order: int) -> str:
 ANCHOR_PREFIX = "/es_"
 
 
-def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: List[Dict[str, Any]]) -> bytes:
+def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: List[Dict[str, Any]],
+               boarding_term: Optional[dict] = None) -> bytes:
     """The stored agreement text, as written, with one signature block per
     signer. DocuSign places its tabs on the hidden anchors in each block, and
     on every other match, so text or a name carrying the anchor prefix is
@@ -244,10 +245,15 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
         f'<p>Signature: <span class="anchor">{_anchor("sig", s["routing_order"])}</span></p>'
         f'<p>Date: <span class="anchor">{_anchor("date", s["routing_order"])}</span></p></div>'
         for s in signers)
+    term_block = ""
+    if boarding_term is not None:
+        term_block = (f'<p>Fixed boarding term<br/>Effective date: {html.escape(boarding_term["effective_from"])}'
+                      f'<br/>End date: {html.escape(boarding_term["effective_through"])} (inclusive)'
+                      '<br/>No continuation.</p>')
     content = (f'<html><body><h1>{html.escape(title)}</h1>'
                f'<p class="ref">Agreement text version {html.escape(str(reference["version"]))} · '
                f'sha256 {html.escape(reference["sha256"])}</p>'
-               f'<div class="text">{html.escape(text)}</div>{blocks}</body></html>')
+               f'<div class="text">{html.escape(text)}</div>{term_block}{blocks}</body></html>')
     style = '''body { font-family: sans-serif; font-size: 10.5pt; line-height: 1.4; color: #182824; }
       h1 { font-size: 18pt; margin: 4pt 0 8pt; } .ref { font-size: 8pt; color: #555; }
       .text { white-space: pre-wrap; margin: 10pt 0 18pt; }
@@ -527,6 +533,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     import asyncio
     from core import agreement_text_receipts as receipts
     from core import agreement_texts as texts
+    from core import boarding_agreement_terms as boarding
     from core.document_signing import DOCUSIGN_SANDBOX_SIGNER_EMAIL
     from core.document_workflows import provider_status_to_local_status
     from pymongo import ReturnDocument
@@ -534,8 +541,13 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     sandbox_inbox = e.get(DOCUSIGN_SANDBOX_SIGNER_EMAIL, "").strip() if send_mode == MODE_SANDBOX else None
     if send_mode == MODE_SANDBOX and not sandbox_inbox:
         raise SendRefused(409, "sandbox_inbox_missing", "The sandbox signer inbox is not configured.")
+    term = doc.get("boarding_term")
+    if term is not None and (not boarding.valid_term(term) or doc.get("document_type") != boarding.DOCUMENT_TYPE
+                             or doc.get("minor_status") != "adult" or doc.get("guardian_envelope_of")
+                             or [s["role"] for s in signers] != ["subject", "facility_countersigner"]):
+        raise SendRefused(422, "invalid_boarding_offer", "This fixed boarding offer cannot be sent for signature.")
     pdf_bytes = await asyncio.to_thread(render_pdf, title=title, text=text_row["text"],
-                                        reference=texts.reference(text_row), signers=signers)
+                                        reference=texts.reference(text_row), signers=signers, boarding_term=term)
     contents = {"text": texts.reference(text_row), "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
                 "signers": [{"role": s["role"], "user_id": s["user_id"], "routing_order": s["routing_order"]} for s in signers],
                 "mode": send_mode,
@@ -543,6 +555,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
                 "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     now = _now()
     attempt_id = uuid.uuid4().hex
+    if term is not None:
+        contents.update(boarding_term=term, attempt_id=attempt_id)
+        contents["offer_sha256"] = boarding.offer_digest(doc, contents)
     key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
     mine = {**key, f"{SEND_FIELD}.attempt_id": attempt_id}
     before = await db[collection].find_one_and_update(
@@ -586,6 +601,14 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
                 # Found in this account, so it is in this account.
                 "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if found is None:
+        if term is not None and not boarding.enabled():
+            # An already issued envelope can still be adopted while paused.
+            # This attempt has issued nothing. Keep any older unresolved attempts.
+            await db[collection].update_one(mine, {
+                "$set": {f"{SEND_FIELD}.state": "unresolved" if uncertain else FAILED},
+                "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}},
+            })
+            raise SendRefused(409, "boarding_offers_paused", "New fixed-term boarding offers are paused.")
         body = envelope_body(title=title, pdf=pdf_bytes, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
                              sandbox_inbox=sandbox_inbox)
         try:

@@ -427,11 +427,17 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
         raise Transient("storage_unavailable")
     except Exception:  # noqa: BLE001 - the store's own error is not recorded
         raise Transient("storage_write_failed")
-    return {**checked, "document_sha256": document_sha, "certificate_sha256": certificate_sha,
+    sent = (row.get("docusign_send") or {}).get("sent") or {}
+    kept = {**checked, "document_sha256": document_sha, "certificate_sha256": certificate_sha,
             "document_bytes": len(document), "certificate_bytes": len(certificate),
             "document_key": document_key, "certificate_key": certificate_key,
-            # The mode the envelope was sent in, else this deployment's.
-            "mode": ((row.get("docusign_send") or {}).get("sent") or {}).get("mode") or _mode(env)}
+            "mode": sent.get("mode") or _mode(env)}
+    if sent.get("boarding_term") is not None:
+        from core import boarding_agreement_terms
+        fact = boarding_agreement_terms.accepted_fact(row, envelope, kept)
+        if fact is not None:
+            kept["accepted_boarding_term"] = fact
+    return kept
 
 
 async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, claim: Optional[str] = None) -> str:
@@ -443,6 +449,17 @@ async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, 
     if state == VERIFIED:
         update["provider_completion_evidence"] = EVIDENCE
     match: Dict[str, Any] = {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}}
+    if state == VERIFIED and "accepted_boarding_term" in fields:
+        # A single claim-guarded document write publishes the proof and the
+        # accepted term together. If the worker stops first, the pending-copy
+        # sweep retries after its claim expires.
+        copy = dict(fields)
+        update["accepted_boarding_term"] = copy.pop("accepted_boarding_term")
+        update[FIELD] = copy
+        match.update({"accepted_boarding_term": {"$exists": False}, "local_status": "completed",
+                      "template_id": row["template_id"], "subject_user_id": row["subject_user_id"],
+                      "provider_envelope_id": row["provider_envelope_id"],
+                      "docusign_send.sent": row["docusign_send"]["sent"]})
     if claim:
         match[f"{FIELD}.claimed_until"] = claim
     result = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(match, {"$set": update})
