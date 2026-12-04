@@ -2,7 +2,7 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {api} from '../lib/api';
 import useWorkspaceEditor from './useWorkspaceEditor';
 
-export default function useNotificationSettings({adapter,url,defaults,label,fromServer=data=>data}){
+export default function useNotificationSettings({adapter,url,defaults,label,fromServer=data=>data,loadAfterSource=false}){
  const [form,setRaw]=useState(defaults),[loaded,setLoaded]=useState(false),[loadError,setLoadError]=useState('');
  const edited=useRef(false),live=useRef(null),sequence=useRef(0),defaultsRef=useRef(defaults),fromServerRef=useRef(fromServer);
  const setForm=value=>{edited.current=true;setRaw(value);};
@@ -15,6 +15,10 @@ export default function useNotificationSettings({adapter,url,defaults,label,from
  const editor=useWorkspaceEditor({adapter,form,setForm:setRaw,emptyForm:defaults,label,dirty:edited.current,
   onRestore:()=>{edited.current=true;setLoaded(true);},onLock:()=>{edited.current=false;setLoaded(false);sequence.current+=1;},
   onSuccess:async()=>{edited.current=false;await load();},onDiscard:()=>{edited.current=false;load();}});
- live.current=editor;useEffect(()=>{load();},[load]);
+ live.current=editor;
+ // A later policy read can cause a stale-version refusal. An earlier policy
+ // read could show old values alongside a newer version and allow overwriting.
+ const canLoad=!loadAfterSource||editor.sourceLoaded;
+ useEffect(()=>{if(canLoad)load();},[canLoad,load]);
  return {form,setForm,loaded,loadError,editor,reload:load};
 }

@@ -390,6 +390,84 @@ def test_registered_acknowledgement_templates_default_to_yearly_renewal():
     }
 
 
+def test_barn_renewal_applies_to_registered_acknowledgements_and_minor_waiver():
+    # Exercise the matcher directly. Registered local completion has its own follow-up.
+    document_types = (*ACKNOWLEDGEMENT_DOCUMENT_TYPES, "minor_participant_liability_waiver", "media_photo_release")
+    completed_at = (NOW - timedelta(days=366)).isoformat()
+    for document_type in document_types:
+        registered = build_template_contract(document_type, template_id="t-renewal", barn_id="barn", status="active")
+        registered["expires_after_days"] = 730
+        completion = request(
+            "r-renewal", "t-renewal", document_type, "completed", updated_at=completed_at,
+            workflow_kind=registered["workflow_kind"], provider=registered["provider"],
+        )
+        args = ([registered], [completion], {"t-renewal": 1}, "adult", NOW)
+        before = pr.match(*args)
+        after = pr.match(*args, barn_renewal_days=365)
+        assert before["finding"] == "match"
+        assert after["sources"] == before["sources"]
+        if document_type == "media_photo_release":
+            assert after == before
+        else:
+            assert after["finding"] == "gap"
+
+
+def test_paperwork_renewal_recovers_superseded_receipt_with_current_authority(on_mongo, monkeypatch):
+    from core import audit, editor_commands, paperwork_renewal
+
+    async def ignore_audit(**kwargs):
+        pass
+
+    monkeypatch.setattr(audit, "record", ignore_audit)
+    monkeypatch.setattr(audit, "record_denial", lambda *args: None)
+
+    async def scenario(db):
+        from fastapi import APIRouter
+
+        actor = {"id": "manager", "barn_id": "barn", "role": "barn_manager"}
+        await db.barns.insert_one({"id": "barn", "name": "Synthetic Barn"})
+        router = APIRouter()
+        paperwork_renewal.register(router, db, lambda: dict(actor))
+        app = FastAPI()
+        app.include_router(router, prefix="/api")
+        source = "/api/editor-sources/paperwork_renewal"
+        save = "/api/editor-commands/paperwork_renewal/save"
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def version():
+                response = await client.get(source, params={"subject_id": "barn"})
+                assert response.status_code == 200, response.text
+                return response.json()["source_version"]
+
+            original = {
+                "request_id": "first-renewal-save", "base_version": await version(),
+                "context": {"subject_id": "barn", "source_version": "everyday-editor:v1"},
+                "data": {"paperwork_renewal_days": 730},
+            }
+            first = await client.post(save, json=original)
+            assert first.status_code == 200, first.text
+            key = editor_commands.identity(actor, "paperwork_renewal", "save", original["request_id"])
+            await db[editor_commands.COLLECTION].update_one(
+                key, {"$set": {"state": "pending"}, "$unset": {"result": "", "completed_at": ""}},
+            )
+            await db.paperwork_renewal_editor_effects.delete_one({"_id": key["_id"]})
+            reset = {**original, "request_id": "yearly-renewal-save", "data": {"paperwork_renewal_days": 365}}
+            assert (await client.post(save, json=reset)).status_code == 409
+            assert (await client.post(save, json={**reset, "base_version": await version()})).status_code == 200
+
+            receipt_url = f"{save}/{original['request_id']}"
+            actor["role"] = "rider"
+            assert (await client.get(receipt_url)).status_code == 403
+            assert (await client.post(save, json=original)).status_code == 403
+            actor["role"] = "barn_manager"
+            assert (await client.get(receipt_url)).json() == first.json()
+            assert (await client.post(save, json=original)).json() == first.json()
+            barn = await db.barns.find_one({"id": "barn"})
+            assert (barn["name"], barn["paperwork_renewal_days"]) == ("Synthetic Barn", 365)
+
+    on_mongo(scenario)
+
+
 def test_unknown_age_and_provider_attention_are_uncertain_not_guessed(on_mongo):
     async def scenario(db):
         await db.users.update_one({"id": "rider-1"}, {"$unset": {"minor_status": ""}})

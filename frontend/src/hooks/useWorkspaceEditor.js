@@ -33,7 +33,7 @@ export default function useWorkspaceEditor(options) {
     } catch { if(current()) setSourceError(SOURCE_UNCHECKED);return false; }
   }, [options.adapter,options.subjectId,options.recordId,options.routePrefix]);
   useEffect(() => { if (options.enabled !== false && editor.recovery.ready && !baseVersion) loadSource(); },[options.enabled,editor.recovery.ready,baseVersion,loadSource]);
-  return {...editor,sourceError,sourceReview,refreshSource:loadSource,
+  return {...editor,sourceError,sourceReview,sourceLoaded:Boolean(baseVersion),refreshSource:loadSource,
     reviewSource:()=>loadSource(true),
     acceptReviewedSource:()=>{if(editor.locked || editor.pending || !sourceReview?.source_version)return;setBaseVersion(sourceReview.source_version);setSourceReview(null);setSourceError('');editor.setError('');options.onReviewAccepted?.();},disabled:editor.disabled || !baseVersion || Boolean(sourceError), execute:async(...args)=>!baseVersion||sourceError?null:editor.execute(...args)};
 }

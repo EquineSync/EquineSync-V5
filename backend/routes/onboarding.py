@@ -30,10 +30,11 @@ from core.onboarding_import_kinds import (
 )
 from core.tenancy import barn_filter, resolve_barn_id
 from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
-from core import audit
+from core import audit, paperwork_renewal
 from core import onboarding_commands as commands
 from core import csv_import_receipts as csv_receipts
 from core.inventory_stock import confirmed_quantity, inventory_view_for
+from core.recovery_notifications import require_paperwork_renewal
 
 
 ONBOARDING_STEPS: List[Dict[str, Any]] = [
@@ -96,6 +97,14 @@ class BarnSettings(BaseModel):
     quiet_hours_enabled: Optional[bool] = False
     quiet_hours_start: Optional[str] = "21:00"
     quiet_hours_end: Optional[str] = "06:30"
+    paperwork_renewal_days: Optional[paperwork_renewal.RenewalDays] = None
+
+    @field_validator("paperwork_renewal_days")
+    @classmethod
+    def require_renewal_days_when_submitted(cls, value):
+        if value is None:
+            raise ValueError("Enter a positive whole number of days.")
+        return value
 
 
 class StepAssignmentIn(BaseModel):
@@ -603,6 +612,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
 
     # ---------- Barn settings ----------
 
+    paperwork_renewal.register(router, db, get_current_user)
+
     _BARN_PROFILE_DEFAULTS = {"name": "", "facility_type": "boarding", "disciplines": [], "address": "",
                               "timezone": "America/New_York", "contact_email": "", "contact_phone": "",
                               "logo_url": "", "banner_url": ""}
@@ -614,6 +625,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             if field in doc:
                 out[field] = doc[field]
         out["timezone_stored"] = bool(doc.get("timezone"))  # the zone above may only be the default, which nobody chose
+        renewal_days = await paperwork_renewal.saved_days(db, barn_id)
+        out["paperwork_renewal_days"] = renewal_days if renewal_days is not None else paperwork_renewal.DEFAULT_DAYS
+        out["paperwork_renewal_stored"] = renewal_days is not None
         return out
 
     @router.get("/barn")
@@ -628,20 +642,30 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def update_barn(body: BarnSettings, request: Request, user=Depends(get_current_user)):
         require_setup_role(user)
         barn_id = resolve_barn_id(user)
-        doc = body.model_dump()
+        saves_renewal = body.paperwork_renewal_days is not None
+        if saves_renewal:
+            require_paperwork_renewal(user)
+            doc = body.model_dump(exclude_unset=True)
+        else:
+            doc = body.model_dump(exclude={"paperwork_renewal_days"})
+        current = (await find_barn_doc(db, barn_id) or {}) if saves_renewal or not doc.get("timezone") else {}
+        if saves_renewal and not current.get("profile_in_barns"):
+            # Moving a legacy profile must carry over values the caller omitted.
+            doc = {**{field: current[field] for field in BARN_PROFILE_FIELDS if field in current}, **doc}
         if not doc.get("timezone"):
             # Only a zone someone submitted is written. A stored one stays, carried across only if this save moves a legacy barn.
-            current = await find_barn_doc(db, barn_id) or {}
             doc.pop("timezone", None)
             if current.get("timezone") and not current.get("profile_in_barns"):
                 doc["timezone"] = current["timezone"]
         from core.barn_clock import valid_hhmm, valid_timezone
         if doc.get("timezone") and not valid_timezone(doc["timezone"]):
             raise HTTPException(422, "timezone must be an IANA zone such as America/Chicago")
-        if doc.get("quiet_hours_enabled"):
-            if not (valid_hhmm(doc.get("quiet_hours_start")) and valid_hhmm(doc.get("quiet_hours_end"))):
+        quiet_changed = {"quiet_hours_enabled", "quiet_hours_start", "quiet_hours_end"} & body.model_fields_set
+        quiet = {**current, **doc} if saves_renewal else doc
+        if (quiet_changed or not saves_renewal) and quiet.get("quiet_hours_enabled"):
+            if not (valid_hhmm(quiet.get("quiet_hours_start")) and valid_hhmm(quiet.get("quiet_hours_end"))):
                 raise HTTPException(422, "Quiet hours need start and end as HH:MM")
-            if doc["quiet_hours_start"] == doc["quiet_hours_end"]:
+            if quiet["quiet_hours_start"] == quiet["quiet_hours_end"]:
                 raise HTTPException(422, "Quiet hours cannot start and end at the same time")
         doc["id"] = barn_id
         doc["updated_at"] = _iso(_now_utc())

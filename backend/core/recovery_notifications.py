@@ -6,16 +6,26 @@ from core.tenancy import resolve_barn_id
 FORM_FIELDS={
  'notification_preferences':{'inbox_enabled','email_enabled','push_enabled','digest_enabled','inbox_rules','email_rules'},
  'notification_barn_clock':{'timezone','quiet_hours_enabled','quiet_hours_start','quiet_hours_end'},
+ 'paperwork_renewal':{'paperwork_renewal_days'},
  'notification_sms_proof':{'phone_number'},
  'service_request_editor':{'horse_id','type','details','arena_name','requested_date','requested_time','rental_duration'},
  'service_decision_notice':{'target_id','reason'},'service_decision_portal':{'target_id','reason'},
 }
 FIELDS={key:{'form','baseVersion','pendingCreate'} for key in FORM_FIELDS}
 ACTIONS={'notification_preferences':{'save'},'notification_barn_clock':{'save'},'notification_sms_proof':{'send'},'service_request_editor':{'create','create_owner_request'},'service_decision_notice':{'approve','decline'},'service_decision_portal':{'approve','decline'}}
+ACTIONS['paperwork_renewal']={'save'}
+
+def require_paperwork_renewal(user):
+    require(user, 'barn:manage')
+    if resolve_barn_id(user).startswith('acct_owner_'):
+        raise HTTPException(403, 'Paperwork renewal is available in a facility.')
+
+
 async def authorize(db,user,context):
     adapter=context.get('adapter')
     if adapter not in FIELDS or context.get('source_version')!='everyday-editor:v1' or context.get('subject_id')!=resolve_barn_id(user) or context.get('record_id'):raise HTTPException(403,'This editor context is not available.')
     if adapter=='notification_barn_clock':barn_scope.require_barn_management(user)
+    if adapter=='paperwork_renewal':require_paperwork_renewal(user)
     if adapter=='notification_sms_proof':require_platform_role(user,'super_admin','platform_admin')
     if adapter.startswith('service_decision_'):require(user,'service_request:decline')
 
