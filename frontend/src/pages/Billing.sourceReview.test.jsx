@@ -163,3 +163,38 @@ test("Billing keeps the historical total and PDF available when tax details were
   expect(detail.getByText("Tax details were not recorded")).toBeVisible();
   expect(invoicePosts()).toHaveLength(0);
 });
+
+test("Billing publishes and updates the selected facility tax source with its reviewed version", async () => {
+  const path = "/billing/facility-tax-source";
+  const ordinaryGet = api.get.getMockImplementation();
+  let current = null;
+  api.get.mockImplementation((url, ...args) => url === path
+    ? Promise.resolve({ data: current }) : ordinaryGet(url, ...args));
+  api.post.mockImplementation(async (url, body) => {
+    if (url !== path) throw Error("Unexpected write");
+    current = { ...body, barn_id: "barn-a", version: (current?.version || 0) + 1 };
+    return { data: current };
+  });
+  show();
+  await userEvent.click(await screen.findByRole("button", { name: "Facility tax settings" }));
+  const settings = within(await screen.findByRole("region", { name: "Facility tax settings" }));
+  for (const [name, value] of [
+    ["Jurisdiction code", "TC-FICTION"], ["Jurisdiction name", "Fictional TC jurisdiction"],
+    ["Category code", "tc-board"], ["Category name", "Fictional boarding"],
+    ["Effective from", "2026-01-01"], ["Effective through", "2027-12-31"], ["Tax rate (%)", "6.25"],
+  ]) {
+    fireEvent.change(settings.getByLabelText(name), { target: { value } });
+  }
+  await userEvent.selectOptions(settings.getByLabelText("Tax treatment"), "taxable");
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(settings.getByRole("button", { name: "Publish tax version" }));
+  expect(await settings.findByText("Current version 1")).toBeVisible();
+  fireEvent.change(settings.getByLabelText("Tax rate (%)"), { target: { value: "8.00" } });
+  await userEvent.click(settings.getByRole("button", { name: "Publish tax version" }));
+  expect(await settings.findByText("Current version 2")).toBeVisible();
+  expect(api.post.mock.calls).toEqual([
+    [path, expect.objectContaining({ expected_version: null, rate_basis_points: 625, request_id: expect.any(String) })],
+    [path, expect.objectContaining({ expected_version: 1, rate_basis_points: 800, request_id: expect.any(String) })],
+  ]);
+  expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
+});

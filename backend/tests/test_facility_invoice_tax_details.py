@@ -1,4 +1,6 @@
 """FC-9 through the assembled facility Billing routes with fictional tax sources."""
+import hashlib
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -146,9 +148,23 @@ def test_facility_tax_review_issue_and_exact_replay_freeze_original(billing, mod
     assert (issued["status"], issued["subtotal"], issued["discount"], issued["tax_rate"],
             issued["tax_amount"], issued["total"]) == ("open", 110, 10, 6.25, 6.25, 106.25)
     assert issued["tax_details"] == tax_display()
+    if mode == "send":
+        attempt = db.invoice_send_attempts.find_one({
+            "barn_id": BARN, "invoice_id": issued["id"], "request_id": command["request_id"],
+        })
+        assert attempt["status"] == "complete"
+        assert attempt["evidence"]["amount_cents"] == 10625
+    else:
+        saved = db.invoices.find_one({"barn_id": BARN, "id": issued["id"]})
+        assert saved["creation_evidence"]["amount_cents"] == 10625
+
     ref = issued[invoice_documents.REFERENCE]
     [original] = list(db[invoice_documents.COLLECTION].find())
-    assert original["sha256"] == ref["sha256"]
+    frozen_payload = {key: value for key, value in original.items() if key not in {"_id", "sha256"}}
+    canonical = json.dumps(frozen_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    digest = hashlib.sha256(canonical).hexdigest()
+    assert original["sha256"] == ref["sha256"] == digest
+    assert original["_id"] == ref["id"] == f"invoice_document_{digest}"
     assert original["body"]["tax_details"] == tax_display()
     assert original["actor_id"] == "issuer"
     provenance = original["tax_provenance"]
@@ -320,3 +336,98 @@ def test_legacy_issue_and_historical_document_hash(billing, monkeypatch, enable_
                               json={"request_id": "tc-legacy-send", "aging_basis_version": basis}))
         assert (sent["status"], sent["tax_amount"], sent["total"]) == ("open", 6.25, 106.25)
         notify.assert_awaited_once()
+
+
+TAX_SOURCE = "/api/billing/facility-tax-source"
+
+
+def publication(**changes):
+    details = tax_display()
+    return {**{key: details[key] for key in ("jurisdiction_code", "jurisdiction_label", "category_code",
+                "category_label", "treatment", "rate_basis_points", "currency")},
+            "effective_from": "2026-01-01", "effective_through": "2027-12-31",
+            "request_id": "tc-tax-publish-v1", "expected_version": None, **changes}
+
+
+def test_current_facility_issuer_publishes_and_supersedes_tax_source_without_repricing(billing):
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    assert db[TAX_VERSIONS].count_documents({}) == 0
+    command = publication()
+    first = ok(client.post(TAX_SOURCE, headers=issuer, json=command))
+    assert (first["version"], first["barn_id"]) == (1, BARN)
+    assert ok(client.get(TAX_SOURCE, headers=issuer)) == first
+    old = db[TAX_VERSIONS].find_one({"barn_id": BARN, "version": 1})
+    assert (old["issuer_id"], old["approved_by_user_id"], old["approved_by_role"]) == (BARN, "issuer", "barn_manager")
+
+    draft = ok(client.post(INVOICES, headers=issuer, json=payload()))
+    basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
+    review = ok(draft_review(client, issuer, draft))
+    issued = ok(client.post(f"{INVOICES}/{draft['id']}/send", headers=issuer, json={
+        "request_id": "tc-published-tax-send", "aging_basis_version": basis,
+        "tax_review_version": review["tax_review_version"],
+    }))
+    assert issued["tax_details"] == tax_display()
+    original = db[invoice_documents.COLLECTION].find_one({"_id": issued[invoice_documents.REFERENCE]["id"]})
+    assert original["tax_provenance"]["source_id"] == old["id"]
+
+    update = publication(request_id="tc-tax-publish-v2", expected_version=1, rate_basis_points=800,
+                         category_label="Revised fictional boarding")
+    second = ok(client.post(TAX_SOURCE, headers=issuer, json=update))
+    assert (second["version"], second["rate_basis_points"]) == (2, 800)
+    assert ok(client.post(TAX_SOURCE, headers=issuer, json=update)) == second
+    assert ok(client.post(TAX_SOURCE, headers=issuer, json=command)) == first
+    assert ok(client.get(TAX_SOURCE, headers=issuer)) == second
+    assert db[TAX_VERSIONS].count_documents({"barn_id": BARN}) == 2
+    prior = db[TAX_VERSIONS].find_one({"_id": old["_id"]})
+    assert {key: prior[key] for key in old if key != "status"} == {key: old[key] for key in old if key != "status"}
+
+    before = effects(db)
+    for rejected in ({**update, "request_id": "tc-stale-publication"}, {**update, "rate_basis_points": 900}):
+        assert client.post(TAX_SOURCE, headers=issuer, json=rejected).status_code == 409
+    assert effects(db) == before
+
+    later = ok(client.post(INVOICES, headers=issuer, json=payload(request_id="tc-post-update-draft")))
+    latest_review = ok(draft_review(client, issuer, later))
+    assert latest_review["tax_details"] == {
+        **tax_display(rate=800, tax=800), "category_label": "Revised fictional boarding",
+    }
+    [bill] = ok(client.get("/api/billing/my-invoices", headers=headers["payer"]))
+    assert bill["tax_details"] == tax_display() and "tax_provenance" not in bill
+    assert client.get(TAX_SOURCE, headers=headers["payer"]).status_code in {403, 404}
+    text = pdf_text(client.get(f"{INVOICES}/{draft['id']}/document", headers=headers["payer"]))
+    assert "Fictional boarding" in text and "106.25" in text
+    assert "Revised fictional boarding" not in text
+    assert db[invoice_documents.COLLECTION].find_one({"_id": original["_id"]}) == original
+    notify.assert_awaited_once()
+
+
+def test_tax_source_publication_rechecks_authority_and_validates_scope(billing):
+    client, db, headers, notify = billing
+    grant = client.post("/api/barn-grants/invoice-draft-preparation", headers=headers["owner"],
+                        json={"trainer_user_id": "preparer"})
+    assert grant.status_code == 201, grant.text
+    assert ok(client.post(INVOICES, headers=headers["preparer"], json=payload()))["status"] == "draft"
+    db.users.insert_one({"id": "other-owner", "barn_id": HOME, "role": "barn_owner", "minor_status": "adult",
+                         "email": "other-owner@example.invalid", "email_verified": True, "account_status": "active"})
+    other = {"Authorization": f"Bearer {create_token('other-owner', 'barn_owner', HOME)}", "X-Active-Barn": BARN}
+    before = effects(db)
+    draft_only, minor, other_barn = [
+        client.post(TAX_SOURCE, headers=actor, json=publication()).status_code
+        for actor in (headers["preparer"], headers["minor"], other)
+    ]
+    grant = client.post("/api/barn-grants/invoice-authority", headers=headers["owner"],
+                        json={"trainer_user_id": "preparer"})
+    assert grant.status_code == 201, grant.text
+    item_six = client.post(TAX_SOURCE, headers=headers["preparer"], json=publication()).status_code
+    assert (draft_only, minor, other_barn, item_six) == (403, 403, 403, 403)
+    bad_inputs = [
+        publication(barn_id=HOME, issuer_id=HOME),
+        publication(effective_from="2028-01-01"),
+        publication(treatment="exempt", rate_basis_points=0, exemption_label="Fictional exemption",
+                    exemption_reference="unknown-restricted-evidence"),
+    ]
+    for body in bad_inputs:
+        assert client.post(TAX_SOURCE, headers=headers["active"], json=body).status_code in {409, 422}
+    assert effects(db) == before
+    notify.assert_not_awaited()
