@@ -233,7 +233,13 @@ def test_waiver_uses_yearly_default_in_ordinary_review(on_mongo, manager_review,
     on_mongo(scenario)
 
 
-def test_barn_settings_and_registered_save_control_the_same_waiver_renewal(on_mongo, manager_review, monkeypatch):
+@pytest.mark.parametrize("legacy_days,unset_finding,override_days,override_finding", [
+    pytest.param(None, "gap", 730, "match", id="catalog-default"),
+    pytest.param(730, "match", 360, "gap", id="legacy-template-period"),
+])
+def test_barn_settings_and_registered_save_control_the_same_waiver_renewal(
+    on_mongo, manager_review, monkeypatch, legacy_days, unset_finding, override_days, override_finding,
+):
     from fastapi import Request
 
     from core import audit
@@ -273,6 +279,8 @@ def test_barn_settings_and_registered_save_control_the_same_waiver_renewal(on_mo
         waiver_template = build_template_contract(
             document_type, template_id="t-renewal", barn_id="barn", status="active",
         )
+        if legacy_days is not None:
+            waiver_template["expires_after_days"] = legacy_days
         await db.document_templates.insert_one(waiver_template)
         completed_at = (NOW - timedelta(days=366)).isoformat()
         await db.document_requests.insert_one(request(
@@ -302,7 +310,12 @@ def test_barn_settings_and_registered_save_control_the_same_waiver_renewal(on_mo
                 }
 
             assert await read_days() == 365
-            assert (await manager_review(db))[document_type]["finding"] == "gap"
+            assert policy_field not in await db.barns.find_one({"id": "barn"})
+            assert (await manager_review(db))[document_type]["finding"] == unset_finding
+            profile_save = await client.put(settings, json={"name": "Synthetic Barn"})
+            assert profile_save.status_code == 200, profile_save.text
+            assert policy_field not in await db.barns.find_one({"id": "barn"})
+            assert (await manager_review(db))[document_type]["finding"] == unset_finding
             saved = await client.put(settings, json={"name": "Synthetic Barn", policy_field: 540})
             assert saved.status_code == 200, saved.text
             assert await read_days() == 540
@@ -328,13 +341,13 @@ def test_barn_settings_and_registered_save_control_the_same_waiver_renewal(on_mo
             actor["role"] = "barn_manager"
             assert await read_days() == 540
 
-            override = command(730, version, request_id="paperwork-renewal-override")
+            override = command(override_days, version, request_id="paperwork-renewal-override")
             saved = await client.post(save, json=override)
             assert saved.status_code == 200, saved.text
             assert saved.json()["state"] == "completed"
-            assert await read_days() == 730
+            assert await read_days() == override_days
             waiver = (await manager_review(db))[document_type]
-            assert waiver["finding"] == "match"
+            assert waiver["finding"] == override_finding
             assert waiver["template"] == {"id": "t-renewal", "version": 1}
             assert any(entry["id"] == "r-renewal" for entry in waiver["sources"])
 
@@ -351,7 +364,11 @@ def test_barn_settings_and_registered_save_control_the_same_waiver_renewal(on_mo
             assert waiver["finding"] == "gap"
             assert waiver["template"] == {"id": "t-renewal", "version": 1}
             assert any(entry["id"] == "r-renewal" for entry in waiver["sources"])
-            assert (await db.barns.find_one({"id": "barn"}))["name"] == "Renamed Synthetic Barn"
+            barn = await db.barns.find_one({"id": "barn"})
+            assert barn["name"] == "Renamed Synthetic Barn"
+            assert barn[policy_field] == 365
+            persisted_template = await db.document_templates.find_one({"id": "t-renewal"})
+            assert persisted_template["expires_after_days"] == waiver_template["expires_after_days"]
             actor.update(id="other-manager", barn_id="other")
             assert await read_days() == 365
             assert policy_field not in await db.barns.find_one({"id": "other"})
