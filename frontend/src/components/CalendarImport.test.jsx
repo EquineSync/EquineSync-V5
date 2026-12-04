@@ -68,20 +68,25 @@ test.each([
   })]);
 });
 
-test("same-name rider and horse options show distinct labels and keep their selected IDs", () => {
+test.each([
+  ["exact names", "Casey Lane", "Casey Lane"],
+  ["canonically equivalent names", "José", "Jose\u0301"],
+])("same-name rider and horse options show distinct labels and keep their selected IDs (%s)", (_case, first, second) => {
+  const sameNameRiders = [{ id: "rider-a", full_name: first }, { id: "rider-b", full_name: second }];
   const confirm = jest.fn();
   const preview = review({ ...lesson, status: "needs_choice" }, { ...training, status: "needs_choice" });
   const show = (people, mounts) => (
     <CalendarImportPreview preview={preview} riders={people} horses={mounts} onConfirm={confirm} />
   );
-  const { rerender } = render(show(riders, horses));
+  const { rerender } = render(show(sameNameRiders, horses));
   const labels = ["Rider for Morning lesson", "Lesson horse for Morning lesson (optional)", "Horse for Schooling"];
   const byPicker = labels.map(optionsFor);
+  expect(byPicker[0]).toEqual({ "rider-a": `${first} · rider-a`, "rider-b": `${second} · rider-b` });
   for (const options of byPicker) {
     expect(Object.keys(options)).toHaveLength(2);
     expect(new Set(Object.values(options)).size).toBe(2);
   }
-  rerender(show([...riders].reverse(), [...horses].reverse()));
+  rerender(show([...sameNameRiders].reverse(), [...horses].reverse()));
   expect(labels.map(optionsFor)).toEqual(byPicker);
 
   fireEvent.change(screen.getByLabelText(labels[0]), { target: { value: "rider-b" } });

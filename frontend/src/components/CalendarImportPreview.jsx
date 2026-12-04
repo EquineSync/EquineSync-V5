@@ -32,7 +32,7 @@ export function CalendarTrainerSelect({ label, people, value, onChange }) {
 function Pick({ caption, value, people, onChange, placeholder = "Choose…" }) {
   const options = people.map(person => {
     const name = (person.full_name || person.name || person.id).trim().replace(/\s+/g, " ");
-    return { id: person.id, name, normalized: name.toLowerCase() };
+    return { id: person.id, name, normalized: name.normalize("NFC").toLowerCase() };
   });
   const counts = new Map();
   for (const { normalized } of options) counts.set(normalized, (counts.get(normalized) || 0) + 1);
