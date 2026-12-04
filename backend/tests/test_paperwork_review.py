@@ -235,6 +235,38 @@ def test_waiver_uses_yearly_default_in_ordinary_review(on_mongo, manager_review,
     on_mongo(scenario)
 
 
+def test_legacy_null_waiver_period_uses_cited_yearly_default(on_mongo, manager_review):
+    async def scenario(db):
+        document_type = "general_liability_waiver"
+        await db.barns.insert_one({"id": "barn", "name": "Synthetic Barn"})
+        registered = build_template_contract(document_type, template_id="t-legacy", barn_id="barn", status="active")
+        registered["expires_after_days"] = None
+        await db.document_templates.insert_one(registered)
+        recent = (NOW - timedelta(days=364)).isoformat()
+        await db.document_requests.insert_one(request(
+            "r-legacy", "t-legacy", document_type, "completed", updated_at=recent,
+            provider_status_changed_at=recent, provider_completion_evidence="signed_copy_verified",
+            workflow_kind=registered["workflow_kind"], provider=registered["provider"],
+        ))
+        assert (await manager_review(db))[document_type]["finding"] == "match"
+
+        due = (NOW - timedelta(days=365)).isoformat()
+        await db.document_requests.update_one({"id": "r-legacy"}, {"$set": {
+            "updated_at": due, "provider_status_changed_at": due,
+        }})
+        waiver = (await manager_review(db))[document_type]
+        assert waiver["finding"] == "gap"
+        assert waiver["sources"] == [
+            {"kind": "document_template", "id": "t-legacy", "version": 1},
+            {"kind": "document_request", "id": "r-legacy", "template_id": "t-legacy", "status": "completed",
+             "updated_at": due, "status_changed_at": due, "expires_at": None},
+        ]
+        assert "paperwork_renewal_days" not in await db.barns.find_one({"id": "barn"})
+        assert waiver["reason"] == "completed_request_older_than_yearly_default"
+
+    on_mongo(scenario)
+
+
 @pytest.mark.parametrize("legacy_days,unset_finding,override_days,override_finding", [
     pytest.param(None, "gap", 730, "match", id="catalog-default"),
     pytest.param(730, "match", 360, "gap", id="legacy-template-period"),

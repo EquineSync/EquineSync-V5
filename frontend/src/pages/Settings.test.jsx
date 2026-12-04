@@ -4,8 +4,11 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import Settings from "./Settings";
 import PrivateDrafts from "./PrivateDrafts";
 import { activeBarn, api } from "../lib/api";
+import { encryptDraft, importDraftKey } from "../lib/protectedDraftJournal";
 
 let mockUser;
+let mockRealRecovery = false;
+let mockDraftJournal;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, refreshMe: jest.fn(), logout: jest.fn() }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn().mockResolvedValue({ data: {} }), post: jest.fn(), put: jest.fn() } }));
 jest.mock("../components/QuietHoursCard", () => ({ __esModule: true, default: () => <div data-testid="barn-clock-card" /> }));
@@ -21,12 +24,22 @@ jest.mock("../components/OwnerUpdateEmailCard", () => ({ __esModule: true, defau
 jest.mock("../components/SmsProofCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/PushProofCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/PrivateCustodyControls", () => ({ __esModule: true, default: () => null }));
-jest.mock("../hooks/useProtectedDraft", () => () => ({
+jest.mock("../hooks/useProtectedDraft", () => options => mockRealRecovery
+  ? jest.requireActual("../hooks/useProtectedDraft").default(options) : ({
   ready: true,
   preserve: jest.fn(async () => true),
   complete: jest.fn(async () => true),
   guardLeave: action => action(),
 }));
+jest.mock("../lib/protectedDraftJournal", () => {
+  const actual = jest.requireActual("../lib/protectedDraftJournal");
+  return {
+    ...actual,
+    ProtectedDraftSession: class extends actual.ProtectedDraftSession {
+      constructor(options) { super({ ...options, journal: mockDraftJournal }); }
+    },
+  };
+});
 
 beforeEach(() => {
   api.get.mockReset().mockResolvedValue({ data: {} });
@@ -197,4 +210,170 @@ test("Open editor returns a paperwork renewal draft to Settings in the current m
   } finally {
     active.mockRestore();
   }
+});
+
+describe("paperwork renewal recovery lifecycle", () => {
+  const source = "/editor-sources/paperwork_renewal";
+  const save = "/editor-commands/paperwork_renewal/save";
+  const open = "/recovery-drafts/open";
+  const rawKey = Buffer.alloc(32, 7).toString("base64");
+  const binding = {
+    draft_id: "renewal-draft", adapter: "paperwork_renewal", user_id: "manager", barn_id: "barn",
+    subject_id: "barn", record_id: null, source_version: "everyday-editor:v1", schema_version: 1,
+  };
+  const state = (days, pendingCreate = null) => ({
+    form: { paperwork_renewal_days: days }, baseVersion: "policy-current", pendingCreate,
+  });
+  const serviceError = status => ({ response: { status } });
+  const renderSettings = () => render(<MemoryRouter initialEntries={["/settings"]}><Settings /></MemoryRouter>);
+  const saveButton = () => screen.queryByRole("button", { name: "Save paperwork renewal" });
+  const expectSaveUnavailable = () => { if (saveButton()) expect(saveButton()).toBeDisabled(); };
+  const receiptConfig = { _expectedUser: "manager", _expectedBarn: "barn" };
+  let originals;
+  let revision, snapshot, offered, failSource, failRecovery, checkReceipt;
+
+  const draft = () => ({ data: { binding, draft_id: binding.draft_id, key_b64: rawKey, revision, snapshot } });
+
+  beforeEach(() => {
+    mockRealRecovery = true;
+    mockUser = { id: "manager", barn_id: "barn", role: "barn_manager" };
+    const { TextDecoder, TextEncoder } = require("util");
+    const globals = { crypto: require("crypto").webcrypto, TextDecoder, TextEncoder };
+    originals = Object.fromEntries(Object.keys(globals).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+    for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true });
+    mockDraftJournal = { list: jest.fn(async () => []), put: jest.fn(async () => []),
+      acknowledge: jest.fn(async () => true), finish: jest.fn(async () => {}), archive: jest.fn(async () => {}) };
+    revision = 0; snapshot = null; offered = true; failSource = false; failRecovery = false; checkReceipt = null;
+    api.get.mockImplementation(async (url, config) => {
+      if (url === "/account/context") return managerContext;
+      if (url === "/barn") return { data: {
+        id: "barn", paperwork_renewal_enabled: offered, paperwork_renewal_stored: true, paperwork_renewal_days: 730,
+      } };
+      if (url === source) {
+        if (!offered) throw serviceError(404);
+        if (failSource) { failSource = false; throw serviceError(503); }
+        return { data: { source_version: "policy-current", ...(config?.params?.review ? {
+          review: [{ label: "current barn interval", values: { paperwork_renewal_days: 730 } }],
+        } : {}) } };
+      }
+      if (url === `/recovery-drafts/${binding.draft_id}`) return draft();
+      if (url === "/recovery-drafts/catalogue") return { data: { items: [{
+        draft_id: binding.draft_id, adapter: binding.adapter, subject_id: "barn", state: "active", revision,
+      }] } };
+      if (url.startsWith(`${save}/`)) return checkReceipt();
+      return { data: {} };
+    });
+    api.post.mockImplementation(async url => {
+      if (url === open) {
+        if (failRecovery) { failRecovery = false; throw serviceError(503); }
+        return draft();
+      }
+      return { data: {} };
+    });
+    api.put.mockImplementation(async (_url, body) => {
+      revision += 1;
+      snapshot = { revision, nonce_b64: body.nonce_b64, ciphertext_b64: body.ciphertext_b64 };
+      return { data: { revision } };
+    });
+  });
+
+  afterEach(() => {
+    mockRealRecovery = false;
+    for (const [name, descriptor] of Object.entries(originals)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  test.each(["never enabled", "paused with a saved interval"])(
+    "ordinary Settings leaves protected recovery untouched when paperwork renewal is %s", async status => {
+      offered = false;
+      if (status === "never enabled") {
+        const read = api.get.getMockImplementation();
+        api.get.mockImplementation(async (url, config) => url === "/barn"
+          ? { data: { id: "barn", paperwork_renewal_enabled: false, paperwork_renewal_stored: false, paperwork_renewal_days: 365 } }
+          : read(url, config));
+      }
+      await act(async () => { renderSettings(); });
+      expect(screen.getByTestId("barn-clock-card")).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Paperwork renewal" })).not.toBeInTheDocument();
+      expect([...api.get.mock.calls, ...api.post.mock.calls, ...api.put.mock.calls]
+        .filter(([url]) => url.startsWith("/recovery-drafts"))).toEqual([]);
+    },
+  );
+
+  test("enabled Settings exposes retained paperwork copies before allowing a save", async () => {
+    const key = await importDraftKey(rawKey);
+    revision = 1;
+    snapshot = { revision, ...await encryptDraft(key, binding, 1, state(730)) };
+    mockDraftJournal.list.mockResolvedValue([{
+      id: "offline-copy", write_id: "offline-write", draft_id: binding.draft_id, expected_revision: 0, revision: 1,
+      ...await encryptDraft(key, binding, 1, state(540)),
+    }]);
+    renderSettings();
+    const review = await screen.findByRole("button", { name: "Review retained copies" });
+    expectSaveUnavailable();
+    fireEvent.click(review);
+    expect(await screen.findByText(/Copy saved to your account/)).toBeInTheDocument();
+    expect(screen.getByText(/Saved private copy on this device/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Continue with this copy" }).length).toBeGreaterThanOrEqual(2);
+    expectSaveUnavailable();
+    expect(api.post.mock.calls.some(([url]) => url === save)).toBe(false);
+  });
+
+  test.each(["recovery service", "editor source"])(
+    "enabled Settings can retry an initial paperwork %s failure before saving", async failure => {
+      failRecovery = failure === "recovery service";
+      failSource = failure === "editor source";
+      renderSettings();
+      const retry = await screen.findByRole("button", {
+        name: failure === "recovery service" ? /retry.*recovery|try again/i : /review current renewal interval|retry.*(source|paperwork)|try again/i,
+      });
+      expectSaveUnavailable();
+      fireEvent.click(retry);
+      const next = await waitFor(() => {
+        const action = screen.queryByRole("button", { name: "Continue with my entry" }) || saveButton();
+        expect(action).toBeEnabled();
+        return action;
+      });
+      if (next !== saveButton()) {
+        expectSaveUnavailable();
+        fireEvent.click(next);
+      }
+      expect(await screen.findByRole("spinbutton", { name: "Paperwork renewal days" })).toHaveValue(730);
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      expect(api.post.mock.calls.some(([url]) => url === save)).toBe(false);
+    },
+  );
+
+  test("explicit draft navigation after pause checks the original paperwork receipt without submitting", async () => {
+    offered = false;
+    const requestId = "already-submitted-renewal";
+    const receipt = { request_id: requestId, adapter: binding.adapter, action: "save" };
+    const key = await importDraftKey(rawKey);
+    revision = 1;
+    snapshot = { revision, ...await encryptDraft(key, binding, 1, state(730, { request_id: requestId, action: "save", state: "unknown" })) };
+    checkReceipt = jest.fn().mockResolvedValueOnce({ data: { ...receipt, state: "pending" } })
+      .mockResolvedValueOnce({ data: { ...receipt, state: "completed", result: { ok: true, status: "saved" } } });
+    render(<MemoryRouter initialEntries={["/account/private-drafts"]}><Routes>
+      <Route path="/account/private-drafts" element={<PrivateDrafts />} />
+      <Route path="/settings" element={<Settings />} />
+    </Routes></MemoryRouter>);
+    const link = await screen.findByRole("link", { name: "Open editor" });
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.click(link);
+    const check = await screen.findByRole("button", { name: "Check action receipt" });
+    expect(checkReceipt).not.toHaveBeenCalled();
+    expectSaveUnavailable();
+    fireEvent.click(check);
+    await screen.findByText(/still awaiting a verified receipt/);
+    await waitFor(() => expect(check).toBeEnabled());
+    fireEvent.click(check);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check action receipt" })).not.toBeInTheDocument());
+    expect(api.get.mock.calls.filter(([url]) => url.startsWith(`${save}/`))).toEqual([
+      [`${save}/${requestId}`, receiptConfig], [`${save}/${requestId}`, receiptConfig],
+    ]);
+    expect(api.post.mock.calls.some(([url]) => url === save)).toBe(false);
+    expectSaveUnavailable();
+  });
 });
