@@ -1316,6 +1316,7 @@ async def move_owner_to_another_home_barn(db, *, member=True, account_only=False
 @pytest.mark.parametrize("draft_case", [
     "active-issuing-membership", "outside-issuing-barn", "owner-before-dates", "current-forward-profile", "corrected-owner",
     "owner-before-template", "corrected-countersigner", "corrected-profile", "dates-before-owner-correction",
+    "profile-before-template", "countersigner-before-template",
 ])
 def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordinary_boarding, monkeypatch, draft_case):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -1327,7 +1328,7 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         member = draft_case != "outside-issuing-barn"
         await move_owner_to_another_home_barn(db, member=member)
         subject = {"subject_user_id": OWNER}
-        if draft_case in ("current-forward-profile", "corrected-profile"):
+        if draft_case in ("current-forward-profile", "corrected-profile", "profile-before-template"):
             profile = "fictional-current-boarder-profile"
             await db.student_profiles.insert_one(
                 {"id": profile, "barn_id": BARN, "linked_user_id": OWNER, "minor_status": "adult"})
@@ -1347,9 +1348,28 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
             "template_id": template_id, **subject,
             "purpose": "Please review the fictional boarding agreement.", "due_at": "2025-09-25",
         }
-        if draft_case == "corrected-countersigner":
+        if draft_case in ("corrected-countersigner", "countersigner-before-template"):
             form["facility_countersigner_user_id"] = COUNTERSIGNER["id"]
         revision = 0
+        early_field = {
+            "profile-before-template": "subject_student_profile_id",
+            "countersigner-before-template": "facility_countersigner_user_id",
+        }.get(draft_case)
+        if early_field:
+            refused = await api.put(draft_url, json=encrypted(
+                opened, {"form": {early_field: form[early_field][:-3]}, "submission": None},
+                write_id="fictional-pre-template-prefix"))
+            assert response_json(refused, 422)["detail"] == {
+                "code": "boarding_draft_input_invalid", "message": "Check the boarding request input and try again."}
+            unchanged = response_json(await api.get(draft_url))
+            assert (unchanged["revision"], unchanged["snapshot_write_id"], unchanged["snapshot"]) == (0, None, None)
+            corrected = {early_field: form[early_field]}
+            for edit in (corrected, {**corrected, "template_id": template_id, **subject}):
+                saved = await api.put(draft_url, json=encrypted(
+                    opened, {"form": edit, "submission": None}, revision=revision,
+                    write_id=f"fictional-pre-template-corrected-{revision}"))
+                revision += 1
+                assert response_json(saved)["revision"] == revision
         if draft_case == "dates-before-owner-correction":
             partial = {"subject_user_id": OWNER[:-3]}
             selected = {**partial, "template_id": template_id}
@@ -1441,6 +1461,8 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         assert reopened["draft_id"] == opened["draft_id"] and reopened["revision"] == revision
         if draft_case == "dates-before-owner-correction":
             assert reopened["snapshot_write_id"] == "fictional-draft-edit-0"
+        if early_field:
+            assert (revision, reopened["snapshot_write_id"]) == (3, "fictional-draft-edit-2")
         snap = reopened["snapshot"]
         plain = AESGCM(recovery.unb64(reopened["key_b64"])).decrypt(
             recovery.unb64(snap["nonce_b64"]), recovery.unb64(snap["ciphertext_b64"]),
@@ -1459,7 +1481,7 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         row = await stored(db, created["id"])
         assert row["barn_id"] == BARN and row["subject_user_id"] == OWNER and row["minor_status"] == "adult"
         assert row.get("subject_student_profile_id") == subject.get("subject_student_profile_id")
-        if draft_case == "corrected-countersigner":
+        if draft_case in ("corrected-countersigner", "countersigner-before-template"):
             assert row["required_signer_user_ids"] == [OWNER, COUNTERSIGNER["id"]]
         assert row["boarding_term"] == TERM
         assert (row["purpose"], row["due_at"]) == (form["purpose"], form["due_at"])
@@ -1969,22 +1991,27 @@ def test_dated_boarding_uses_time_from_the_observed_event(ordinary_boarding, ds,
     ordinary_boarding(scenario, terms=True)
 
 
-@pytest.mark.parametrize("webhook_mode,provider_event,timed", [
-    pytest.param("gated", "sent", True, id="gated-affirmative-sent"),
-    pytest.param("legacy", "sent", False, id="legacy-untimed-affirmative-sent"),
-    pytest.param("legacy", "delivered", True, id="legacy-timed-view"),
-    pytest.param("gated", "delivered", False, id="gated-unknown-view"),
+@pytest.mark.parametrize("webhook_mode,provider_event,timed,after_completion", [
+    pytest.param("gated", "sent", True, False, id="gated-affirmative-sent"),
+    pytest.param("legacy", "sent", False, False, id="legacy-untimed-affirmative-sent"),
+    pytest.param("legacy", "delivered", True, False, id="legacy-timed-view"),
+    pytest.param("gated", "delivered", False, False, id="gated-unknown-view"),
+    pytest.param("gated", "sent", True, True, id="gated-sent-after-completion"),
+    pytest.param("gated", "delivered", True, True, id="gated-view-after-verified-completion"),
+    pytest.param("legacy", "delivered", True, True, id="legacy-view-after-completion"),
 ])
 def test_boarding_receipt_retry_preserves_original_observation(ordinary_boarding, ds, monkeypatch,
-                                                              webhook_mode, provider_event, timed):
-    async def scenario(db, api, template_id, version, _provider, _store):
+                                                              webhook_mode, provider_event, timed, after_completion):
+    async def scenario(db, api, template_id, version, provider, _store):
         is_sent = provider_event == "sent"
         status = "sent" if is_sent else "viewed"
+        verify_copy = after_completion and not is_sent and webhook_mode == "gated"
+        id_only_create = is_sent or (after_completion and webhook_mode == "legacy")
 
         def create(env, body):
             issued = ds.create(env, body)
-            if is_sent:
-                # Parsed ID-only acknowledgement. A later callback affirms the send.
+            if id_only_create:
+                # The parsed ID-only acknowledgement does not affirm a send.
                 return {**issued, "status": "", "status_changed_at": None}
             return {**issued, "status_changed_at": SENT_AT.isoformat()}
 
@@ -1995,7 +2022,7 @@ def test_boarding_receipt_retry_preserves_original_observation(ordinary_boarding
         eid = sent["provider_envelope_id"]
         initial = sent.get(receipts.RECEIPTS_FIELD, {})
         assert sent["local_status"] == "sent"
-        if is_sent:
+        if id_only_create:
             assert "sent" not in initial
         else:
             assert initial["sent"]["provider_status_changed_at"] == SENT_AT.isoformat()
@@ -2023,26 +2050,76 @@ def test_boarding_receipt_retry_preserves_original_observation(ordinary_boarding
         assert observation == {"status": status, "changed_at": expected_time, "at": arrival}
         assert failures == [arrival] and status not in row.get(receipts.RECEIPTS_FIELD, {})
 
+        reference = row
+        if after_completion:
+            if verify_copy:
+                [body] = ds.created
+                provider_completion(provider, rid, eid, body)
+                fields = sent["docusign_send"]["sent"]["execution_proof"]["appearance"]["signature_fields"]
+                provider.document = specimen_completion(body, fields)
+                monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},docusign_signed_copies")
+            completion = datetime.fromisoformat(COMPLETED_AT.replace("Z", "+00:00"))
+            completed_arrival = (completion + timedelta(minutes=1)).isoformat()
+            monkeypatch.setattr("routes.document_signatures._now_iso", lambda: completed_arrival)
+            await completed_callback(api, eid)
+            await copies.drain()
+            reference = await stored(db, rid)
+            assert reference["local_status"] == "completed"
+            assert reference["provider_completion_evidence"] == ("signed_copy_verified" if verify_copy else "callback_only")
+            assert reference["webhook_last_applied"]["status"] == "completed"
+            signed = reference[receipts.RECEIPTS_FIELD]["signed"]
+            assert (signed["provider_status_changed_at"], signed["recorded_at"]) == (COMPLETED_AT, completed_arrival)
+            assert (signed["version_id"], signed["sha256"]) == (version["id"], version["sha256"])
+            assert reference["docusign_send"]["receipt_envelopes"]["signed"] == eid
+            assert status not in reference[receipts.RECEIPTS_FIELD]
+            if verify_copy:
+                fact = reference["accepted_boarding_term"]
+                assert fact["envelope_id"] == eid and {field: fact[field] for field in TERM} == TERM
+            # An ordinary late progress notification cannot establish an
+            # original observation for a stage that was never retained.
+            if id_only_create and not is_sent:
+                assert "sent" not in reference["docusign_send"]["first_progress"]
+                late = (completion + timedelta(minutes=5)).isoformat()
+                monkeypatch.setattr("routes.document_signatures._now_iso", lambda: late)
+                assert (await status_callback(api, eid, "sent", SENT_AT.isoformat()))["status"] == "completed"
+                assert (await stored(db, rid))[receipts.RECEIPTS_FIELD] == reference[receipts.RECEIPTS_FIELD]
+
+        final_status = reference["local_status"]
+        final_time = COMPLETED_AT if after_completion else expected_time
         recovered = None
         for minute in (20, 30):
-            repeat = (SENT_AT + timedelta(minutes=minute)).isoformat()
+            repeat_start = completion if after_completion else SENT_AT
+            repeat = (repeat_start + timedelta(minutes=minute)).isoformat()
             monkeypatch.setattr("routes.document_signatures._now_iso", lambda: repeat)
-            response = await status_callback(api, eid, provider_event, repeat, event_only=True)
-            assert response["status"] == status
+            exact_repeat = after_completion and minute == 20
+            response = await status_callback(api, eid, provider_event, provider_time if exact_repeat else repeat,
+                                             event_only=not exact_repeat)
+            assert response["status"] == final_status
             saved = await stored(db, rid)
+            assert status in saved[receipts.RECEIPTS_FIELD]
             claim = saved[receipts.RECEIPTS_FIELD][status]
             assert (claim["provider_status_changed_at"], claim["recorded_at"]) == (expected_time, arrival)
             assert (claim["version_id"], claim["sha256"]) == (version["id"], version["sha256"])
             assert saved["docusign_send"]["receipt_envelopes"][status] == eid
-            assert saved["webhook_last_applied"] == observation
-            if not is_sent:
+            assert saved["webhook_last_applied"] == reference["webhook_last_applied"]
+            if "sent" in initial:
                 assert saved[receipts.RECEIPTS_FIELD]["sent"] == initial["sent"]
+            if after_completion:
+                assert saved[receipts.RECEIPTS_FIELD] == {**reference[receipts.RECEIPTS_FIELD], status: claim}
+                for key in ("provider_status_changed_at", "provider_completion_evidence", "accepted_boarding_term", "signed_copy"):
+                    assert saved.get(key) == reference.get(key)
             if recovered is not None:
                 assert claim == recovered
             recovered = claim
             review = await review_on(api, monkeypatch, "2026-12-04")
             source = next(s for s in review["sources"] if s["id"] == rid)
-            assert (source["status"], source["status_changed_at"]) == (status, expected_time)
+            assert (source["status"], source["status_changed_at"]) == (final_status, final_time)
+            if after_completion:
+                assert source["provider_completion_evidence"] == reference["provider_completion_evidence"]
+            if verify_copy:
+                term = review["agreement_term"]
+                assert (term["request_id"], term["status"]) == (rid, "in_force")
+                assert {field: term[field] for field in TERM} == TERM
 
     ordinary_boarding(scenario, terms=True)
 
