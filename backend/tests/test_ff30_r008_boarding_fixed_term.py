@@ -781,9 +781,7 @@ def lookup_http(monkeypatch, response, *, request_id=None):
         assert url.endswith("/accounts/test/envelopes")
         if request_id is not None:
             assert params["custom_field"] == f"{envelopes.REQUEST_ID_FIELD}={request_id}"
-        reply = requests.Response()
-        reply.status_code, reply._content = 200, response
-        return reply
+        return httpx.Response(200, content=response)
 
     monkeypatch.setattr(requests, "get", get)
 
@@ -2112,10 +2110,7 @@ def test_dated_boarding_uses_time_from_the_observed_event(ordinary_boarding, ds,
 
             def acknowledge(url, *, json, timeout, headers):
                 assert url.endswith("/envelopes")
-                reply = requests.Response()
-                reply.status_code = 201
-                reply._content = b'{"envelopeId":"fictional-acknowledged-envelope"}'
-                return reply
+                return httpx.Response(201, content=b'{"envelopeId":"fictional-acknowledged-envelope"}')
 
             monkeypatch.setattr(envelopes, "_session", lambda env: {
                 "base": "https://demo.docusign.net/restapi/v2.1/accounts/test", "auth": "Bearer specimen"})
