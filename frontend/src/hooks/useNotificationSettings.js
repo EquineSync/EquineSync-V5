@@ -2,12 +2,14 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {api} from '../lib/api';
 import useWorkspaceEditor from './useWorkspaceEditor';
 
-export default function useNotificationSettings({adapter,url,defaults,label,fromServer=data=>data,loadAfterSource=false}){
+export default function useNotificationSettings({adapter,url,defaults,label,fromServer=data=>data,onRead,loadAfterSource=false}){
  const [form,setRaw]=useState(defaults),[loaded,setLoaded]=useState(false),[loadError,setLoadError]=useState('');
- const edited=useRef(false),live=useRef(null),sequence=useRef(0),defaultsRef=useRef(defaults),fromServerRef=useRef(fromServer);
+ const edited=useRef(false),live=useRef(null),sequence=useRef(0),defaultsRef=useRef(defaults),fromServerRef=useRef(fromServer),onReadRef=useRef(onRead);
+ onReadRef.current=onRead;
  const setForm=value=>{edited.current=true;setRaw(value);};
  const load=useCallback(async()=>{const editor=live.current;if(!editor||editor.locked)return;const current=editor.capture(),attempt=++sequence.current;
   try{const {data}=await api.get(url,editor.requestConfig);if(!current()||attempt!==sequence.current)return;
+   onReadRef.current?.(data);
    const read=fromServerRef.current(data);if(!edited.current)setRaw(Object.fromEntries(Object.entries(defaultsRef.current).map(([key,value])=>[key,read?.[key]??value])));
    setLoaded(true);setLoadError('');
   }catch{if(current()&&attempt===sequence.current)setLoadError('Current settings could not be loaded. Your private input remains available.');}

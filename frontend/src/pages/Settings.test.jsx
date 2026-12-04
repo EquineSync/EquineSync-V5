@@ -105,10 +105,10 @@ test("a barn manager saves and reloads the paperwork renewal interval from Setti
 test("a barn manager can save 730 again after a yearly reset without reopening Settings", async () => {
   mockUser = { id: "manager", barn_id: "barn", role: "barn_manager" };
   let storedDays = 365;
-  const sourceVersion = () => `version-for-${storedDays}`;
   const receipts = new Map();
   const reads = [];
   const writes = [];
+  const sourceVersion = () => `revision-${writes.length}-for-${storedDays}`;
   api.get.mockImplementation(async url => {
     if (url === "/account/context") return managerContext;
     if (url === "/barn") {
@@ -167,7 +167,7 @@ test("Settings hides paperwork renewal when its server offer is off", async () =
 });
 
 test("Open editor returns a paperwork renewal draft to Settings in the current manager and barn scope", async () => {
-  mockUser = { id: "manager", barn_id: "home-barn", role: "barn_manager" };
+  mockUser = { id: "manager", barn_id: "acct_owner_manager", role: "horse_owner" };
   const active = jest.spyOn(activeBarn, "get").mockReturnValue("active-barn");
   try {
     api.get.mockImplementation(async url => {

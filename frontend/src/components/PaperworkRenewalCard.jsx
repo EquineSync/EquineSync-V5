@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import useNotificationSettings from "../hooks/useNotificationSettings";
@@ -15,32 +16,45 @@ export default function PaperworkRenewalCard(props) {
 }
 
 function PaperworkRenewalEditor({ className }) {
+  const { hash } = useLocation();
+  const [offered, setOffered] = useState(null);
   const { form, setForm, loaded, loadError, editor, reload } = useNotificationSettings({
     adapter: "paperwork_renewal",
     url: "/barn",
     label: "Paperwork renewal",
     defaults,
     fromServer,
+    onRead: data => setOffered(data?.paperwork_renewal_enabled === true),
     loadAfterSource: true,
   });
+  const unavailable = offered === false || editor.sourceStatus === 404 || editor.sourceStatus === 403;
+  useEffect(() => {
+    if (offered && !unavailable && hash === "#paperwork-renewal") {
+      document.getElementById("paperwork-renewal")?.scrollIntoView?.();
+    }
+  }, [hash, offered, unavailable]);
+  if (unavailable || (offered === null && !editor.sourceError && !loadError)) {
+    return editor.pending ? <OperationalRecoveryStatus editor={editor} /> : null;
+  }
   const days = Number(form.paperwork_renewal_days);
   const valid = Number.isSafeInteger(days) && days > 0;
   const reviewing = editor.pending ? null : editor.sourceReview;
   const reviewedDays = reviewing?.review[0]?.values?.paperwork_renewal_days;
   const save = async (event) => {
     event.preventDefault();
-    if (!valid || editor.disabled) return;
+    if (!offered || !valid || editor.disabled || editor.error) return;
     if (await editor.execute("save", { paperwork_renewal_days: days })) {
       toast.success("Paperwork renewal saved");
     }
   };
 
   return (
-    <Card className={className}>
+    <Card className={className} id="paperwork-renewal">
       <h3 className="font-display text-2xl text-equine-ivory">Paperwork renewal</h3>
       <p className="mt-2 max-w-xl text-sm text-equine-inkMuted" id="paperwork-renewal-description">
         This interval applies to waivers and registered acknowledgments in paperwork review.
-        Until you save a barn interval, each template keeps its own renewal period, with 365 days as the default.
+        Until you save a barn interval, paperwork review uses renewal periods from current templates, with a default of 365 days.
+        When several templates share the current version, review uses the longest recorded period.
         Save 365 days to set yearly renewal for the barn.
       </p>
       <OperationalRecoveryStatus editor={editor} />
@@ -64,9 +78,9 @@ function PaperworkRenewalEditor({ className }) {
           </button>
         </div>
       )}
-      {loaded && (
+      {loaded && offered && (
         <form onSubmit={save} className="mt-4">
-          <fieldset disabled={editor.disabled || Boolean(loadError) || Boolean(reviewing)} className="flex flex-wrap items-end gap-3">
+          <fieldset disabled={editor.disabled || Boolean(editor.error) || Boolean(loadError) || Boolean(reviewing)} className="flex flex-wrap items-end gap-3">
             <label className="block">
               <span className="block text-sm mb-1.5">Paperwork renewal days</span>
               <input

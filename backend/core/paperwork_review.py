@@ -108,14 +108,17 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
             item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
         else:
             days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
+            expiry_reason = "completed_request_older_than_template_term"
             if item["document_type"] in BARN_RENEWAL_TYPES:
                 days = barn_renewal_days or (days if days > 0 else DEFAULT_DAYS)
+                if barn_renewal_days:
+                    expiry_reason = "completed_request_older_than_barn_renewal_interval"
             if days:
                 done_at = _parse(row.get("provider_status_changed_at") or row.get("updated_at"))
                 if done_at is None:
                     item["uncertain"].append("completion_time_unknown_expiry_unsettled")
                 elif (now - done_at).days >= days:
-                    return {**item, "finding": "gap", "reason": "completed_request_older_than_template_term"}
+                    return {**item, "finding": "gap", "reason": expiry_reason}
         return {**item, "finding": "match", "reason": "completed_on_current_version"}
     if completed:
         known = [versions.get(r.get("template_id")) for r in completed]

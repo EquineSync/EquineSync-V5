@@ -190,7 +190,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     // provider_client_editor: a client request refused before anything was written, by the mail limit, by its re-run
     // checks or its own (own address, plan, changed records), or by a duplicate key on its insert.
     if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite" || adapter === "workspace_invite_action"
-        || adapter === "provider_client_editor")
+        || adapter === "provider_client_editor" || adapter === "paperwork_renewal")
         && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
       // The base stays the version the person last read: a stale one is refused before any claim, never written over.
       // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required

@@ -628,6 +628,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         renewal_days = await paperwork_renewal.saved_days(db, barn_id)
         out["paperwork_renewal_days"] = renewal_days if renewal_days is not None else paperwork_renewal.DEFAULT_DAYS
         out["paperwork_renewal_stored"] = renewal_days is not None
+        out["paperwork_renewal_enabled"] = paperwork_renewal.enabled()
         return out
 
     @router.get("/barn")
@@ -642,10 +643,35 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def update_barn(body: BarnSettings, request: Request, user=Depends(get_current_user)):
         require_setup_role(user)
         barn_id = resolve_barn_id(user)
+        if body.paperwork_renewal_days is not None:
+            await require_paperwork_renewal(db, user)
+            paperwork_renewal.require_enabled()
+        if body.model_fields_set == {paperwork_renewal.INTERVAL_FIELD}:
+            key = {"id": barn_id}
+            snapshot = await db.barns.find_one(key, {paperwork_renewal.INTERVAL_FIELD: 1, paperwork_renewal.REVISION_FIELD: 1})
+            paperwork_renewal.require_enabled()
+            await commands.cas_fields(db.barns, key, snapshot, paperwork_renewal.renewal_fields(body.paperwork_renewal_days))
+        else:
+            await _save_barn_profile(body, barn_id)
+        await audit.record(
+            action="barn.settings.updated", user=user, request=request,
+            resource_type="barn", resource_id=barn_id,
+            metadata={"updated_fields": sorted(body.model_fields_set)},
+        )
+        return await _barn_profile(barn_id)
+
+    async def _save_barn_profile(body: BarnSettings, barn_id: str):
         saves_renewal = body.paperwork_renewal_days is not None
+        snapshot = None
+        key = {"id": barn_id}
         if saves_renewal:
-            require_paperwork_renewal(user)
-            doc = body.model_dump(exclude_unset=True)
+            # A profile save can migrate the legacy row. Read the canonical CAS
+            # snapshot first so a concurrent migration or edit cannot be lost.
+            snapshot = await db.barns.find_one(key, {
+                field: 1 for field in (*BARN_PROFILE_FIELDS, "profile_in_barns", "updated_at",
+                                       paperwork_renewal.INTERVAL_FIELD, paperwork_renewal.REVISION_FIELD)
+            })
+            doc = body.model_dump(exclude_unset=True, exclude={paperwork_renewal.INTERVAL_FIELD})
         else:
             doc = body.model_dump(exclude={"paperwork_renewal_days"})
         current = (await find_barn_doc(db, barn_id) or {}) if saves_renewal or not doc.get("timezone") else {}
@@ -669,13 +695,13 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 raise HTTPException(422, "Quiet hours cannot start and end at the same time")
         doc["id"] = barn_id
         doc["updated_at"] = _iso(_now_utc())
-        await write_barn_profile(db, barn_id, doc)
-        await audit.record(
-            action="barn.settings.updated", user=user, request=request,
-            resource_type="barn", resource_id=barn_id,
-            metadata={"updated_fields": sorted(body.model_dump(exclude_unset=True).keys())},
-        )
-        return await _barn_profile(barn_id)
+        if saves_renewal:
+            paperwork_renewal.require_enabled()
+            await commands.cas_fields(db.barns, key, snapshot, {
+                **doc, **paperwork_renewal.renewal_fields(body.paperwork_renewal_days), "profile_in_barns": True,
+            })
+        else:
+            await write_barn_profile(db, barn_id, doc)
 
     # ---------- Locations ----------
 

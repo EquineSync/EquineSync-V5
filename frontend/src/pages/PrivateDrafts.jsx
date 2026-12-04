@@ -53,6 +53,7 @@ export const privateDraftHome = (adapter, subject, record, role) => {
   if (adapter === 'provider_finance') return '/service-provider/invoices';
   if (adapter === 'lesson_action' || adapter === 'lesson_completion') return '/lessons';
   if (adapter === 'training_action') return '/training';
+  if (adapter === 'paperwork_renewal') return '/settings#paperwork-renewal';
   if (adapter === 'rider_financial_identity') return '/riders';
   if (adapter === 'trainer_financial_operations') return '/billing/trainer-agreements';
   if (adapter === 'trainer_legacy_binding') return `/billing/trainer-agreements?legacyProgram=${encoded}`;

@@ -7,6 +7,7 @@ const SOURCE_UNCHECKED = 'The current record could not be checked. Keep this inp
 export default function useWorkspaceEditor(options) {
   const [baseVersion,setBaseVersion] = useState('');
   const [sourceError,setSourceError] = useState('');
+  const [sourceStatus,setSourceStatus] = useState(null);
   const [sourceReview,setSourceReview] = useState(null);
   // After a completed action the version is read before the page's onSuccess reloads its rows, so a change landing
   // between the two reads is refused as changed, never written over. If onSuccess throws, the rows may not have
@@ -29,11 +30,14 @@ export default function useWorkspaceEditor(options) {
       if (!response.data?.source_version) throw new Error('No source version');
       if(review===true) {if(!Array.isArray(response.data.review))throw new Error('Current values unavailable');setSourceReview(response.data);}
       else {setBaseVersion(response.data.source_version);setSourceReview(null);}
-      setSourceError(''); return true;
-    } catch { if(current()) setSourceError(SOURCE_UNCHECKED);return false; }
+      setSourceError(''); setSourceStatus(null); return true;
+    } catch (error) {
+      if(current()) {setSourceError(SOURCE_UNCHECKED);setSourceStatus(error?.response?.status ?? null);}
+      return false;
+    }
   }, [options.adapter,options.subjectId,options.recordId,options.routePrefix]);
   useEffect(() => { if (options.enabled !== false && editor.recovery.ready && !baseVersion) loadSource(); },[options.enabled,editor.recovery.ready,baseVersion,loadSource]);
-  return {...editor,sourceError,sourceReview,sourceLoaded:Boolean(baseVersion),refreshSource:loadSource,
+  return {...editor,sourceError,sourceStatus,sourceReview,sourceLoaded:Boolean(baseVersion),refreshSource:loadSource,
     reviewSource:()=>loadSource(true),
     acceptReviewedSource:()=>{if(editor.locked || editor.pending || !sourceReview?.source_version)return;setBaseVersion(sourceReview.source_version);setSourceReview(null);setSourceError('');editor.setError('');options.onReviewAccepted?.();},disabled:editor.disabled || !baseVersion || Boolean(sourceError), execute:async(...args)=>!baseVersion||sourceError?null:editor.execute(...args)};
 }

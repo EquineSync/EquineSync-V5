@@ -563,17 +563,18 @@ def test_legacy_profile_and_renewal_put_preserve_other_settings(
     async def scenario(db):
         platform = {"id": "barn", "status": "active", "profile_in_barns": False}
         legacy = {"id": "barn", "name": "Legacy Barn", "timezone": "America/Chicago", "contact_email": "barn@example.test"}
-        await db.barns.insert_many([platform.copy(), {"id": "home-barn", "status": "active"}])
+        home = "acct_owner_manager"
+        await db.barns.insert_many([platform.copy(), {"id": home, "account_type": "individual_owner", "status": "active"}])
         await db.barn.insert_one(legacy.copy())
         await db.account_memberships.insert_one({
             "user_id": "manager", "barn_id": "barn", "account_type": "facility",
             "role": "barn_manager", "membership_status": "active",
         })
-        actor = {"id": "manager", "role": "barn_manager", "barn_id": "home-barn", "workspace": "barn"}
+        actor = {"id": "manager", "role": "horse_owner", "barn_id": home, "workspace": "private"}
         transport = renewal_settings_app(db, {"manager": actor})
         headers = {"X-Test-Actor": "manager", HEADER: "barn"}
         async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as client:
-            await renewal_source(client)
+            base = await renewal_source(client)
             payload = {"paperwork_renewal_days": 730}
             if combined:
                 payload["name"] = "Renamed Barn"
@@ -600,11 +601,13 @@ def test_legacy_profile_and_renewal_put_preserve_other_settings(
                 monkeypatch.setattr(collection_type, "find_one", original_find)
             stored = await db.barns.find_one({"id": "barn"}, {"_id": 0})
             assert await db.barn.find_one({"id": "barn"}, {"_id": 0}) == legacy
-            assert "paperwork_renewal_days" not in await db.barns.find_one({"id": "home-barn"})
+            assert "paperwork_renewal_days" not in await db.barns.find_one({"id": home})
             if not combined:
                 assert response.status_code == 200, response.text
                 assert response.json()["name"] == legacy["name"]
+                assert stored.pop("paperwork_renewal_revision")
                 assert stored == {**platform, "paperwork_renewal_days": 730}
+                assert await renewal_source(client) != base
             else:
                 assert len(concurrent) == 1 and concurrent[0].status_code == 200
                 assert stored["timezone"] == "America/Denver"
@@ -714,6 +717,10 @@ def test_paperwork_renewal_off_refuses_new_saves_and_preserves_policy_and_receip
             disabled = renewal_command("disabled-renewal-save", await renewal_source(client), 365)
 
             monkeypatch.delenv("COMMS_FEATURES")
+            source = await client.get(RENEWAL_SOURCE, params={"subject_id": "barn"})
+            assert source.status_code == 404, source.text
+            profile_read = await client.get("/api/barn")
+            assert profile_read.status_code == 200 and profile_read.json()["paperwork_renewal_enabled"] is False
             old_receipt = await client.get(f'{RENEWAL_SAVE}/{first["request_id"]}')
             assert old_receipt.status_code == 200 and old_receipt.json() == saved.json(), old_receipt.text
             registered = await client.post(RENEWAL_SAVE, json=disabled)

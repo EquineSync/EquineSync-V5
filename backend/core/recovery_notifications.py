@@ -1,6 +1,7 @@
 """Private raw preferences/request inputs; consent and OTP are never snapshots."""
 from fastapi import HTTPException
 from core import barn_scope
+from core.billing_workspace import is_personal_row
 from core.permissions import require,require_platform_role
 from core.tenancy import resolve_barn_id
 FORM_FIELDS={
@@ -15,9 +16,11 @@ FIELDS={key:{'form','baseVersion','pendingCreate'} for key in FORM_FIELDS}
 ACTIONS={'notification_preferences':{'save'},'notification_barn_clock':{'save'},'notification_sms_proof':{'send'},'service_request_editor':{'create','create_owner_request'},'service_decision_notice':{'approve','decline'},'service_decision_portal':{'approve','decline'}}
 ACTIONS['paperwork_renewal']={'save'}
 
-def require_paperwork_renewal(user):
+async def require_paperwork_renewal(db, user):
     require(user, 'barn:manage')
-    if resolve_barn_id(user).startswith('acct_owner_'):
+    barn_id = resolve_barn_id(user)
+    row = await db.barns.find_one({'id': barn_id}, {'billing_scope': 1, 'account_type': 1})
+    if is_personal_row({**(row or {}), 'id': barn_id}):
         raise HTTPException(403, 'Paperwork renewal is available in a facility.')
 
 
@@ -25,7 +28,7 @@ async def authorize(db,user,context):
     adapter=context.get('adapter')
     if adapter not in FIELDS or context.get('source_version')!='everyday-editor:v1' or context.get('subject_id')!=resolve_barn_id(user) or context.get('record_id'):raise HTTPException(403,'This editor context is not available.')
     if adapter=='notification_barn_clock':barn_scope.require_barn_management(user)
-    if adapter=='paperwork_renewal':require_paperwork_renewal(user)
+    if adapter=='paperwork_renewal':await require_paperwork_renewal(db,user)
     if adapter=='notification_sms_proof':require_platform_role(user,'super_admin','platform_admin')
     if adapter.startswith('service_decision_'):require(user,'service_request:decline')
 
