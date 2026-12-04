@@ -82,7 +82,7 @@ def project_envelope(value):
 
 # Enrichment and authorization use the full invoice. Only the current payer's
 # terms, readable document references and computed payment/status views leave
-# the two personal list routes; management command history stays in storage.
+# personal invoice reads; management command history stays in storage.
 PAYER_INVOICE_FIELDS = (
     'id', 'invoice_number', 'barn_id', 'owner_id', 'owner_name', 'horse_id', 'horse_name',
     'rider_id', 'rider_name', 'student_profile_id', 'payer_assignment_id', 'payer_assignment_version',
@@ -98,6 +98,8 @@ PAYER_INVOICE_FIELDS = (
 def payer_invoice(invoice):
     from core import invoice_attachments, invoice_documents
     row = select(invoice, PAYER_INVOICE_FIELDS)
+    if invoice.get('created_by_role') == 'trainer' and invoice.get('created_by_user_id'):
+        row['created_by_user_id'] = invoice['created_by_user_id']
     for key, fields in (('items', invoice_documents.LINE_FIELDS), ('attachments', invoice_attachments.PUBLIC_FIELDS)):
         if isinstance(row.get(key), list):
             row[key] = [select(item, fields) for item in row[key] if isinstance(item, dict)]

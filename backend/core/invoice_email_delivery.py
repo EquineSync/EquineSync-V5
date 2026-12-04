@@ -135,15 +135,42 @@ async def project_current(db, invoice):
             attempt.get(k) != value for k, value in scope.items()) or any(
             attempt.get('binding', {}).get(k) != invoice.get(k) for k in BINDING):
         return None
-    ids = attempt['email_dispatch_ids']
-    if not isinstance(ids, list) or len(ids) > 100:
+    rows = await bound_dispatches(db, attempt)
+    return delivery_projection(attempt, rows) if rows is not None else None
+
+
+async def bound_dispatches(db, attempt):
+    """Only the prepared recipient set for this exact notice can supply evidence."""
+    ids = attempt.get('email_dispatch_ids')
+    if not isinstance(ids, list) or len(ids) > 100 or not (ids or attempt.get('email_dispatch_held_count')):
         return None
     rows = await db.invoice_email_dispatches.find({'_id': {'$in': ids}}).to_list(length=100)
     if len(rows) != len(ids) or any(
-            row.get('notice_attempt_id') != identifier or row.get('protocol') != PROTOCOL or
-            any(row.get(k) != value for k, value in scope.items()) for row in rows):
+            row.get('notice_attempt_id') != attempt['_id'] or row.get('protocol') != PROTOCOL or
+            any(row.get(k) != attempt[k] for k in ('barn_id', 'invoice_id', 'request_id')) for row in rows):
         return None
-    return delivery_projection(attempt, rows)
+    return rows
+
+
+def recover_transport(delivery, attempt, rows):
+    """An interrupted aggregation may have durable individual transport results."""
+    if delivery['email']['status'] not in {'pending', 'unknown'}:
+        return delivery
+    counts = {key: 0 for key in ('provider_accepted', 'failed', 'disabled', 'sandbox', 'unknown')}
+    counts['held'] = int(attempt.get('email_dispatch_held_count') or 0)
+    pending = 0
+    for row in rows:
+        status = row.get('transport_status')
+        if status == 'pending':
+            pending += 1
+        counts[status if status in {'provider_accepted', 'failed', 'disabled', 'sandbox'} else 'unknown'] += 1
+    if pending == len(rows) and not counts['held']:
+        return delivery
+    states = [key for key, value in counts.items() if value]
+    email = {**counts, 'status': states[0] if len(states) == 1 else 'partial'}
+    if not pending:
+        email['attempted'] = len(rows)
+    return {**delivery, 'emails': counts['provider_accepted'], 'email': email}
 
 
 async def ingest(db, event):

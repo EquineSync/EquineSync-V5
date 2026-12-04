@@ -41,6 +41,8 @@ import json
 import logging
 import math
 import os
+import unicodedata
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Dict, List, Literal, Optional
@@ -56,6 +58,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 from core.tenancy import barn_filter, find_barn_doc, stamp_barn
+from core.active_barn import strict_membership_reads
 from core.horse_scope import NOT_MERGED
 from core.minor_communication import resolve_delivery_recipients
 from core import invoice_email_delivery
@@ -618,12 +621,19 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
     """Founder notes, 30 Sep 2026: sending an invoice tells the owner. Shared
     by Send on the staff form and the monthly recurring run."""
     if invoice.get("payer_assignment_id"):
+        governed_send = bool(request_id and invoice.get("tax_details"))
         try:
-            await br.resolve_assignment(db, actor, invoice)
-        except HTTPException:
+            with strict_membership_reads() if governed_send else nullcontext():
+                await br.resolve_assignment(db, actor, invoice)
+        except HTTPException as err:
+            if governed_send and err.status_code != 409:
+                raise
             delivery = {"inbox": False, "emails": 0, "in_app": {"status": "held", "reason": "responsibility_changed"},
                         "email": {"status": "held", "attempted": 0, "provider_accepted": 0, "delivered": 0, "held": 1,
                                   "outcomes": [{"status": "held", "reason": "responsibility_changed"}]}, "attempted_at": _iso(_now_utc())}
+            if governed_send:
+                attempt, _ = await invoice_notices.begin(db, invoice, actor, request_id, held_delivery=delivery)
+                return attempt.get("original_delivery") or invoice_notices.projection(attempt)
             await db.invoices.update_one(barn_filter(actor, {"id": invoice["id"]}), {"$set": {"last_delivery": delivery}})
             return delivery
     barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
@@ -1090,7 +1100,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         response.headers["Cache-Control"] = "no-store, private"
         return await facility_tax.publish(db, user, body)
 
-    async def validate_issue_parties(db, user, binding, *, delegated=False):
+    async def validate_issue_parties(db, user, binding, *, delegated=False, for_issue=False):
         if binding.get("payer_assignment_id"):
             if not delegated:
                 br.require_issuer(user)
@@ -1104,12 +1114,26 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if recipient.get("role") not in billing_access.PAYER_ROLES:
                 raise HTTPException(409, "Choose an accepted adult payer responsibility")
             if binding.get("horse_id"):
-                horse = await db.horses.find_one(barn_filter(user, {"id": binding.get("horse_id"), "owner_id": binding["owner_id"]}), {"_id": 0, "id": 1})
+                horse_scope = barn_filter(user, {"id": binding["horse_id"], "owner_id": binding["owner_id"]})
+                horse = await db.horses.find_one(horse_scope, {"_id": 0, "id": 1})
                 if not horse:
                     raise HTTPException(409, "Choose an accepted responsibility for a horse belonging to another person")
+                if for_issue:
+                    await facility_tax.fence(db, "horses", horse_scope)
+            if for_issue:
+                await facility_tax.fence_payer(db, recipient)
 
-    async def resolve_tax(store, actor, invoice, *, for_issue=False):
-        assignment = await validate_issue_parties(store, actor, invoice)
+    async def resolve_tax(store, actor, invoice, *, for_issue=False, send_claim=False):
+        try:
+            with strict_membership_reads():
+                assignment = await validate_issue_parties(store, actor, invoice, for_issue=for_issue)
+        except HTTPException as err:
+            # Only a definitive eligibility refusal before inserting a new
+            # Send claim releases the client to start a different command.
+            if send_claim and err.status_code == 409 and isinstance(err.detail, str):
+                raise HTTPException(409, {"code": "invoice_responsibility_changed",
+                                          "message": "Review the current payer and billing responsibility before sending."}) from None
+            raise
         if assignment:
             bound = {key: assignment.get(key) for key in (
                 "id", "barn_id", "status", "version", "accepted_version", "payer_user_id",
@@ -1123,7 +1147,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     def first_issue_input(body, items):
         return {**body.model_dump(mode="json"), "items": items, "issue_date": body.issue_date or _today_iso()}
 
-    async def dated_draft(store, invoice, issue_date, due_date):
+    async def dated_draft(store, actor, invoice, issue_date, due_date):
         fields = (*invoice_documents.SOURCE_FIELDS, "attachments", "attachment_version",
                   "guardian_guard_scope_reference", "guardian_guard_state_token")
         lines = invoice.get("items")
@@ -1136,8 +1160,27 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if any(_finite_decimal(saved["amount"], "Line amount") != Decimal(str(line["amount"]))
                for saved, line in zip(lines, normalized)):
             facility_tax.hold()
-        names = await invoice_documents.names(store, invoice)
-        terms = {"owner_name": names["payer"], "horse_name": names["horse"] or ("Name unavailable" if invoice.get("horse_id") else None),
+        payer = await store.users.find_one({"id": invoice.get("owner_id")}, {"full_name": 1, "email": 1}) or {}
+        name = (payer.get("full_name") or "").strip()
+        email = (payer.get("email") or "").strip()
+        if not email:
+            # Older accounts may only have a name. It identifies the reviewed
+            # payer only when the issuer's ordinary chooser can distinguish it.
+            def name_key(value):
+                return unicodedata.normalize("NFC", " ".join((value or "").split())).casefold()
+
+            matches = set()
+            if name:
+                with strict_membership_reads():
+                    choices = await br.payer_choices(store, actor)
+                matches = {row["id"] for row in choices if name_key(row.get("full_name")) == name_key(name)}
+            if matches != {invoice.get("owner_id")}:
+                raise HTTPException(409, {"code": "invoice_payer_unidentifiable",
+                                          "message": "Payer identification unavailable. Review the selected payer before sending."})
+        horse = await store.horses.find_one({"id": invoice["horse_id"], "barn_id": invoice["barn_id"]},
+                                           {"name": 1}) if invoice.get("horse_id") else None
+        terms = {"owner_name": name or None, "owner_email": email or None,
+                 "horse_name": (horse or {}).get("name") or ("Name unavailable" if invoice.get("horse_id") else None),
                  "issue_date": issue_date or invoice.get("issue_date"), "due_date": due_date or invoice.get("due_date"),
                  "items": [{k: line[k] for k in invoice_documents.LINE_FIELDS if k in line} for line in normalized]}
         terms.update({k: invoice[k] for k in service_periods.FIELDS if invoice.get(k)})
@@ -1169,7 +1212,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         draft = await _load_facility_invoice(barn_filter(actor, {"id": invoice_id, "status": "draft"}))
         if not draft or not invoice_aging.facility(draft):
             raise HTTPException(404, "Facility invoice draft not found")
-        invoice = await dated_draft(db, draft, issue_date and issue_date.isoformat(), due_date and due_date.isoformat())
+        invoice = await dated_draft(db, actor, draft, issue_date and issue_date.isoformat(), due_date and due_date.isoformat())
         money, proof = await resolve_tax(db, actor, invoice)
         response.headers["Cache-Control"] = "no-store, private"
         return {"tax_details": money["tax_details"], "tax_review_version": proof["review_version"],
@@ -1217,8 +1260,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     "_id": attempt_key, "request_id": request_id, "invoice_id": invoice_id,
                     "barn_id": attempt["barn_id"], "actor_id": command["actor_id"], "protocol": invoice_notices.PROTOCOL,
                 })
-                if notice:
+                if notice and notice.get("binding") == {k: result.get(k) for k in invoice_notices.BINDING}:
                     delivery = notice.get("original_delivery") or invoice_notices.projection(notice)
+                    rows = await invoice_email_delivery.bound_dispatches(store, notice)
+                    if rows is not None:
+                        delivery = invoice_email_delivery.recover_transport(delivery, notice, rows)
+                        result = {**result, "email_delivery": invoice_email_delivery.delivery_projection(notice, rows)}
                     result = {**result, "last_delivery": delivery, "delivery": delivery}
                     result["delivery_state"] = invoice_delivery_state(result)
                 return result
@@ -1243,8 +1290,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if not facility_tax.enabled() or existing.get("status") != "draft" or not body.tax_review_version:
                     facility_tax.hold()
                 await facility_tax.fence_issuer(db, actor)
-                reviewed_invoice = await dated_draft(db, existing, body.issue_date, body.due_date)
-                tax_money, tax_proof = await resolve_tax(db, actor, reviewed_invoice, for_issue=True)
+                reviewed_invoice = await dated_draft(db, actor, existing, body.issue_date, body.due_date)
+                tax_money, tax_proof = await resolve_tax(db, actor, reviewed_invoice, for_issue=True, send_claim=True)
                 if tax_proof["review_version"] != body.tax_review_version:
                     facility_tax.hold()
             if existing.get("status") == "draft":

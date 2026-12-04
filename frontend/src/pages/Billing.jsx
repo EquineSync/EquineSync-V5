@@ -81,8 +81,9 @@ export const invoiceNoticeSummary = (delivery, evidence) => {
 
 const showInvoiceSendOutcome = (invoice, ownerName) => {
   const delivery = invoice.delivery;
-  const message = `Invoice ${invoice.invoice_number || ""} issued to ${ownerName || "the owner"}. ${invoiceNoticeSummary(delivery)}`.replace(/\s+/g, " ");
-  if (delivery?.inbox && delivery?.email?.status === "provider_accepted") toast.success(message);
+  const message = `Invoice ${invoice.invoice_number || ""} issued to ${ownerName || "the owner"}. ${invoiceNoticeSummary(delivery, invoice.email_delivery)}`.replace(/\s+/g, " ");
+  const adverseEvidence = invoice.email_delivery?.bounced || invoice.email_delivery?.conflicting;
+  if (delivery?.inbox && delivery?.email?.status === "provider_accepted" && !adverseEvidence) toast.success(message);
   else toast.warning(message);
 };
 
@@ -250,16 +251,20 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
         setReviewed(false);
         setTaxResult({ path: reviewPath, ...data });
       } else if (active) setTaxResult({ path: reviewPath, error: "Tax details are unavailable" });
-    }).catch(() => { if (active) setTaxResult({ path: reviewPath, error: "Tax details are unavailable" }); });
+    }).catch(err => {
+      const unidentified = err?.response?.data?.detail?.code === "invoice_payer_unidentifiable";
+      if (active) setTaxResult({ path: reviewPath, error: unidentified ? "Payer identification unavailable. Review the selected payer." : "Tax details are unavailable" });
+    });
     return () => { active = false; };
   }, [reviewPath, basisAttempt]);
   const tax = taxResult?.path === reviewPath ? taxResult : null;
-  const taxReady = !taxRequired || Boolean(tax?.tax_review_version && approvedTax === tax.tax_review_version);
+  const terms = tax?.reviewed_invoice;
+  const payerLabel = [terms?.owner_name?.trim(), terms?.owner_email?.trim()].filter(Boolean).join(" · ");
+  const taxReady = !taxRequired || Boolean(payerLabel && tax?.tax_review_version && approvedTax === tax.tax_review_version);
   const recovery = useProtectedDraft({ adapter: "invoice_send_date", subjectId: inv.id, recordId: inv.id,
     sourceVersion: inv.updated_at || inv.sent_at || null, value: { due_date: dueDate },
     onRestore: (value) => setDueDate(value.due_date || ""), onLock: () => { setDueDate(""); setReviewed(false); setBasis(null); }, label: "Invoice sending details",
     onSubmit: async () => false, onDiscard: () => setDueDate("") });
-  const terms = tax?.reviewed_invoice;
   const originalIssue = taxRequired ? tax?.saved_issue_date ?? terms?.issue_date : inv.issue_date;
   const savedDue = taxRequired ? terms?.due_date : inv.due_date;
   const needsDueDate = taxRequired ? Boolean(dueDate || (terms && !isInvoiceDate(savedDue))) : !isInvoiceDate(inv.due_date);
@@ -290,7 +295,7 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
           onChange={e => setIssueToday(e.target.value === "today")}><option value="original">{originalIssue ? `Keep ${originalIssue}` : "Keep saved issue date"}</option>
           <option value="today">Date it today ({todayIso()})</option></select></label>}
         {terms ? <>
-          <p>Payer: {terms.owner_name || "Name unavailable"}</p>
+          <p>Payer: {payerLabel || "Payer identification unavailable"}</p>
           {terms.horse_name && <p>Horse: {terms.horse_name}</p>}
           {terms.rider_name && <p>Rider: {terms.rider_name}</p>}
           {terms.student_name && <p>Student: {terms.student_name}</p>}
@@ -298,7 +303,7 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
           <InvoiceLineItems invoiceId={inv.id} lines={normalizeInvoiceForDisplay(terms).lines} formatMoney={reviewMoney.format} />
           {terms.discount > 0 && <p>Invoice discount: {reviewMoney.format(terms.discount)}</p>}
           <InvoiceTaxDetails details={tax.tax_details} />
-          <label><input type="checkbox" checked={taxReady} onChange={e => setApprovedTax(e.target.checked ? tax.tax_review_version : null)} /> I reviewed the tax details.</label></>
+          <label><input type="checkbox" disabled={!payerLabel} checked={taxReady} onChange={e => setApprovedTax(e.target.checked ? tax.tax_review_version : null)} /> I reviewed the tax details.</label></>
           : tax?.error ? <><p role="alert">{tax.error}</p><button type="button" onClick={() => setBasisAttempt(n => n + 1)}>Retry tax review</button></>
           : <p role="status">Loading tax details…</p>}
       </div>}
@@ -790,8 +795,13 @@ function BillingWorkspace({ user }) {
       const agingChanged = err?.response?.status === 409 && detail?.code === "invoice_aging_basis_changed";
       const taxChanged = err?.response?.status === 409 && detail?.code === "invoice_tax_review_required";
       const rejected = err?.response?.status === 409 && detail?.code === "invoice_send_rejected";
-      if ((!submitted && !previousAttempt) || [400, 403, 404, 422].includes(err?.response?.status) || rejected || agingChanged || taxChanged) delete sendAttempts.current[inv.id];
+      const payerChanged = err?.response?.status === 409 && ["invoice_responsibility_changed", "invoice_payer_unidentifiable"].includes(detail?.code);
+      const denied = [400, 403, 404, 422].includes(err?.response?.status);
+      // A denied receipt check cannot establish what happened to the earlier Send.
+      const definitiveDenial = denied && !(previousAttempt && body.tax_review_version);
+      if ((!submitted && !previousAttempt) || definitiveDenial || rejected || agingChanged || taxChanged || payerChanged) delete sendAttempts.current[inv.id];
       toast.error(!submitted ? (err.message || "Private recovery is unavailable. No send was attempted.") :
+        payerChanged ? "Review the current payer and billing responsibility, then reopen Send." :
         taxChanged ? "Review the facility tax settings, then reopen Send to review the current tax details." :
         agingChanged ? "The facility timezone changed before issuing. Open Send and review the current due date and timezone before sending again." :
         rejected ? "The invoice changed before sending. Review its current details and attachments before starting a new send." :

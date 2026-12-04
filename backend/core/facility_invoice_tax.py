@@ -114,15 +114,19 @@ async def fence_issuer(db, actor):
                     "user_id": actor["id"], "membership_status": "active", "account_type": "facility"})
 
 
+async def fence_payer(db, payer):
+    await fence(db, "users", {"id": payer["id"]})
+    membership = await selected_membership(db, payer)
+    if membership:
+        await fence(db, "account_memberships", {"_id": membership["_id"], "membership_status": "active"})
+
+
 async def fence_responsibility(db, actor, binding):
     await fence(db, billing_responsibility.COLLECTION, binding)
     # Revoke changes the assignment itself. The accepted payer or service
     # subject can also leave independently while that assignment still exists.
     payer = await billing_responsibility.member_in_context(db, actor, binding["payer_user_id"])
-    await fence(db, "users", {"id": payer["id"]})
-    membership = await selected_membership(db, payer)
-    if membership:
-        await fence(db, "account_memberships", {"_id": membership["_id"], "membership_status": "active"})
+    await fence_payer(db, payer)
     for key, collection in (("horse_id", "horses"), ("rider_id", "riders"), ("student_profile_id", "student_profiles")):
         if binding.get(key):
             await fence(db, collection, {"id": binding[key], "barn_id": actor["barn_id"]})

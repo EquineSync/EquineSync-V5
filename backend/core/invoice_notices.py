@@ -43,7 +43,7 @@ async def publish(db, attempt):
     return value
 
 
-async def begin(db, invoice, actor, request_id):
+async def begin(db, invoice, actor, request_id, *, held_delivery=None):
     barn = actor.get('barn_id') or 'primary'
     identifier = key(barn, invoice['id'], request_id)
     row = {'_id': identifier, 'invoice_id': invoice['id'], 'barn_id': barn,
@@ -51,6 +51,11 @@ async def begin(db, invoice, actor, request_id):
            'binding': {k: invoice.get(k) for k in BINDING}, 'status': 'processing',
            'created_at': now(), 'delivery': {'inbox': False, 'emails': 0,
                'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'attempted_at': now()}}
+    if held_delivery is not None:
+        # The hold is the final observation for this command, even if publishing
+        # last_delivery or completing the enclosing Send is interrupted.
+        row.update(status='complete', completed_at=now(), delivery=held_delivery)
+        row['original_delivery'] = projection(row)
     try:
         await db.invoice_notice_attempts.insert_one(row)
     except DuplicateKeyError:
@@ -59,8 +64,12 @@ async def begin(db, invoice, actor, request_id):
             raise HTTPException(409, 'Invoice notice identity needs review') from None
         return prior, False
     scope = {'id': invoice['id'], 'barn_id': barn, **row['binding']}
+    if held_delivery is not None:
+        # A later deliberate Send may already have updated this invoice. Its
+        # current notice stays in place; this command still has its own hold.
+        scope['sent_at'] = invoice.get('sent_at')
     result = await db.invoices.update_one(scope, {'$set': {'last_delivery': projection(row)}})
-    if result.matched_count != 1:
+    if result.matched_count != 1 and held_delivery is None:
         raise HTTPException(409, 'Invoice recipient changed before notification')
     return row, True
 
