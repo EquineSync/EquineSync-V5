@@ -751,7 +751,14 @@ def test_empty_lookup_issues_the_current_wording_to_the_eligible_named_pair(ordi
     ordinary_boarding(scenario, terms=True)
 
 
+def test_zero_total_lookup_can_omit_the_envelope_list(monkeypatch):
+    lookup_http(monkeypatch, b'{"resultSetSize":"0","totalSetSize":"0"}')
+    assert envelopes.find_envelopes({}, request_id="fictional-boarding-request", since=SENT_AT) == []
+
+
 @pytest.mark.parametrize("reply", [
+    pytest.param(b'{"envelopes":[],"nextUri":"/envelopes?start_position=1"}', id="continued-page"),
+    pytest.param(b'{"envelopes":[],"resultSetSize":"0","totalSetSize":"1"}', id="inconsistent-total"),
     pytest.param(b"temporarily unavailable", id="unreadable"),
     pytest.param(b'{"resultSetSize":"1","totalSetSize":"1"}', id="missing-results"),
 ])
@@ -802,6 +809,9 @@ def test_adopted_completion_keeps_the_actual_evidence_source(ordinary_boarding, 
         assert row["signed_copy"]["reason"] == "envelope_signer_not_completed"
         assert (row.get("provider_completion_evidence") == "callback_only") is observed_callback
         item = await review_on(api, monkeypatch, "2026-12-04")
+        source = next(s for s in item["sources"] if s["id"] == rid)
+        assert source["provider_completion_evidence"] == ("callback_only" if observed_callback else "provider_lookup_only")
+        assert ("completion_evidence_provider_lookup_only" in item["uncertain"]) is (not observed_callback)
         assert ("completion_evidence_callback_only" in item["uncertain"]) is observed_callback
         assert item["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
         assert item.get("agreement_term") is None and row.get("accepted_boarding_term") is None
@@ -822,6 +832,8 @@ def test_recovery_confirmation_uses_the_unnamed_original_countersigner(ordinary_
         [listed] = response_json(await api.get(REQUESTS))["requests"]
         confirmation = listed["boarding_offer"]
         assert confirmation["countersigner_name"] == MANAGER["full_name"]
+        assert confirmation["fresh_offer"]["countersigner_name"] == COUNTERSIGNER["full_name"]
+        assert MANAGER["email"] not in json.dumps(confirmation) and COUNTERSIGNER["email"] not in json.dumps(confirmation)
         assert all(confirmation[key] == value for key, value in TERM.items())
         assert original["attempt_id"] not in json.dumps(confirmation)
         ds.existing = [{"envelope_id": "fictional-original-envelope", "attempt_id": original["attempt_id"],
@@ -850,7 +862,7 @@ def test_fresh_issue_needs_usable_term_proof(ordinary_boarding, ds, monkeypatch,
     ordinary_boarding(scenario, terms=True)
 
 
-def specimen_completion(body):
+def specimen_completion(body, fields):
     """Print fictional specimen marks at the four positions sent to DocuSign."""
     import pymupdf
 
@@ -862,8 +874,11 @@ def specimen_completion(body):
                 [(page_number, box)] = [(page.number, hit) for page in pdf
                                         for hit in page.search_for(tab["anchorString"])]
                 page = pdf[page_number]
+                [allowed] = [pymupdf.Rect(rect) for rect in fields[page_number] if pymupdf.Rect(rect).contains(box)]
+                before = page.get_pixmap(clip=allowed).samples
                 page.insert_text((box.x0 + 2, box.y1), label, fontsize=8,
                                  fontname="heit" if tab_type == "signHereTabs" else "helv")
+                assert page.get_pixmap(clip=allowed).samples != before
                 assert any(abs(mark.x0 - box.x0) < 4 and abs(mark.y1 - box.y1) < 6
                            for mark in page.search_for(label))
         return pdf.tobytes()
@@ -877,7 +892,8 @@ def test_optional_proof_retries_after_copy_is_readable(ordinary_boarding, ds, mo
         envelope_id = (await stored(db, rid))["provider_envelope_id"]
         [body] = ds.created
         provider_completion(provider, rid, envelope_id, body)
-        provider.document = specimen_completion(body)
+        sent = (await stored(db, rid))["docusign_send"]["sent"]
+        provider.document = specimen_completion(body, sent["execution_proof"]["appearance"]["signature_fields"])
         from core import boarding_agreement_terms as boarding
 
         dispatch = copies._within
@@ -923,7 +939,17 @@ def test_optional_proof_retries_after_copy_is_readable(ordinary_boarding, ds, mo
         review = await review_on(api, monkeypatch, "2026-12-04")
         assert review["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
         due = at + timedelta(days=1)
-        await copies.retry_due(db, now=due)
+        if temporary == "boarding_proof_unavailable":
+            async def not_ready(key):
+                return None
+
+            with monkeypatch.context() as paused:
+                paused.setattr(store, "fetch", not_ready)
+                await copies.retry_due(db, now=due)
+            waiting = await stored(db, rid)
+            assert waiting["signed_copy"] == copy and waiting.get("accepted_boarding_term") is None
+            due += timedelta(days=1)
+        await asyncio.gather(copies.retry_due(db, now=due), copies.retry_due(db, now=due))
         settled = await stored(db, rid)
         fact = settled["accepted_boarding_term"]
         assert {key: fact[key] for key in TERM} == TERM and fact["document_sha256"] == copy["document_sha256"]

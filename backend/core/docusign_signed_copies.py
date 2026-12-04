@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 FEATURE = comms_features.DOCUSIGN_SIGNED_COPIES
 FIELD = "signed_copy"
+TERM_PENDING = "docusign_send.pending_boarding_proof"
 EVIDENCE = "signed_copy_verified"
 PENDING, VERIFIED, FAILED, MISMATCH = "pending", "verified", "failed", "mismatch"
 FINAL = (VERIFIED, FAILED, MISMATCH)
@@ -398,7 +399,7 @@ def _read_pdf(session: Dict[str, str], path: str, params: Optional[Dict[str, str
     return data, hashlib.sha256(data).hexdigest()
 
 
-async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, str]]) -> Dict[str, Any]:
+async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, str]]) -> tuple[dict, Optional[bytes]]:
     import storage
     envelope_id = row["provider_envelope_id"]
     session = await _within("docusign_sign_in_failed", _session, env)
@@ -436,17 +437,55 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
             "mode": sent.get("mode") or _mode(env)}
     if sent.get("execution_proof"):
         from core import boarding_agreement_terms as boarding
-        try:
-            matches = await _within("boarding_proof_unavailable", boarding.execution_matches, row, envelope, document)
-        except Transient as failure:
-            if failure.args[0] == "docusign_busy":
-                raise  # retry an interrupted check that never examined the document
-            matches = False
-        if matches:
-            fact = boarding.fact_from_proof(row, sent, kept)
-            if fact is not None:
-                kept["accepted_boarding_term"] = fact
-    return kept
+        if boarding.recipients_match(row, envelope):
+            return kept, document
+    return kept, None
+
+
+async def _settle_boarding_proof(db, row, pending, *, now, document=None):
+    """Only the term is outstanding. Use the already-kept copy and the
+    recipient match recorded at verification. The dated offer, envelope and
+    both retained hashes must still be the ones that established that match.
+    """
+    import storage
+    from core import boarding_agreement_terms as boarding
+
+    sent = row["docusign_send"]["sent"]
+    copy = row[FIELD]
+    scope = {"id": row["id"], "barn_id": row["barn_id"], "template_id": row["template_id"],
+             "subject_user_id": row["subject_user_id"], "provider_envelope_id": pending["envelope_id"],
+             "local_status": "completed", "provider_completion_evidence": EVIDENCE,
+             "accepted_boarding_term": {"$exists": False}, "docusign_send.sent": sent,
+             f"{FIELD}.state": VERIFIED, f"{FIELD}.document_sha256": pending["document_sha256"],
+             f"{FIELD}.certificate_sha256": pending["certificate_sha256"]}
+    if sent.get("offer_sha256") != pending["offer_sha256"]:
+        return
+    requests = db[DOCUMENT_REQUESTS_COLLECTION]
+    claim = pending
+    if document is None:
+        at = _now(now)
+        if pending["next_at"] > at.isoformat():
+            return
+        claim = {**pending, "attempts": pending["attempts"] + 1, "next_at": (at + CLAIM).isoformat()}
+        result = await requests.update_one({**scope, TERM_PENDING: pending}, {"$set": {TERM_PENDING: claim}})
+        if not result.matched_count:
+            return
+    held = {**scope, TERM_PENDING: claim}
+    try:
+        if document is None:
+            document = await asyncio.wait_for(storage.get_provider().fetch(copy["document_key"]), STORE_DEADLINE)
+        if not document or len(document) > MAX_BYTES or hashlib.sha256(document).hexdigest() != pending["document_sha256"]:
+            raise Transient("kept_document_unavailable")
+        matches = await _within("boarding_proof_unavailable", boarding.execution_matches, sent, document)
+        fact = boarding.fact_from_proof(row, sent, copy) if matches else None
+    except Exception:  # Storage and worker failures leave the independent obligation due again.
+        delay = BACKOFF[min(claim["attempts"], len(BACKOFF)) - 1]
+        await requests.update_one(held, {"$set": {f"{TERM_PENDING}.next_at": (_now(now) + delay).isoformat()}})
+        return
+    update = {"$unset": {TERM_PENDING: ""}}
+    if fact:
+        update["$set"] = {"accepted_boarding_term": fact}
+    await requests.update_one(held, update)
 
 
 async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, claim: Optional[str] = None) -> str:
@@ -454,20 +493,15 @@ async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, 
     only by the check that still holds the claim: one whose claim was taken over records nothing (CodeRabbit on
     #1668), whatever it found."""
     state = fields["state"]
-    update: Dict[str, Any] = {FIELD: fields}
+    copy = dict(fields)
+    pending = copy.pop("pending_boarding_proof", None)
+    update: Dict[str, Any] = {FIELD: copy}
     if state == VERIFIED:
         update["provider_completion_evidence"] = EVIDENCE
     match: Dict[str, Any] = {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}}
-    if state == VERIFIED and "accepted_boarding_term" in fields:
-        # A single claim-guarded document write publishes the proof and the
-        # accepted term together. If the worker stops first, the pending-copy
-        # sweep retries after its claim expires.
-        copy = dict(fields)
-        update["accepted_boarding_term"] = copy.pop("accepted_boarding_term")
-        update[FIELD] = copy
-        match.update({"accepted_boarding_term": {"$exists": False}, "local_status": "completed",
-                      "template_id": row["template_id"], "subject_user_id": row["subject_user_id"],
-                      "provider_envelope_id": row["provider_envelope_id"],
+    if pending:
+        update[TERM_PENDING] = pending
+        match.update({"local_status": "completed", "provider_envelope_id": row["provider_envelope_id"],
                       "docusign_send.sent": row["docusign_send"]["sent"]})
     if claim:
         match[f"{FIELD}.claimed_until"] = claim
@@ -550,13 +584,12 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         # The claim's end was set before its update ran. An update so slow that the claim no longer covers a whole
         # check (its sign-in, three reads and two writes, each to its deadline) starts none: another check could take
         # the copy over halfway and repeat the work (CodeRabbit on #1668). No try is counted; the claim runs out.
-        proof_time = READ_DEADLINE + WAIT_MARGIN if sent.get("execution_proof") else 0
-        if _clock() - asked > CLAIM.total_seconds() - _whole_check() - proof_time:
+        if _clock() - asked > CLAIM.total_seconds() - _whole_check():
             return PENDING
         if report is not None:
             report["ran"] = True
         try:
-            kept = await _check_and_store(row, env=env)
+            kept, term_document = await _check_and_store(row, env=env)
         except Mismatch as exc:
             if not (exc.args[0].endswith("_not_found") and not sent.get("account_id")):
                 return await _finish(db, row, {"state": MISMATCH, "reason": exc.args[0], "attempts": attempts,
@@ -572,8 +605,22 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
             logger.warning("signed copy check for document request %s failed: %s", row["id"], type(exc).__name__)
             code = "unexpected"
         else:
-            return await _finish(db, row, {"state": VERIFIED, **kept, "attempts": attempts,
-                                           "fetched_at": at.isoformat()}, at, claim, report, now)
+            copy = {"state": VERIFIED, **kept, "attempts": attempts, "fetched_at": at.isoformat()}
+            fields = copy
+            if term_document is not None:
+                pending = {"envelope_id": row["provider_envelope_id"], "offer_sha256": sent.get("offer_sha256"),
+                           "document_sha256": kept["document_sha256"], "certificate_sha256": kept["certificate_sha256"],
+                           "next_at": (_now(now) + CLAIM).isoformat(), "attempts": 1}
+                fields = {**copy, "pending_boarding_proof": pending}
+            state = await _finish(db, row, fields, at, claim, report, now)
+            if term_document is not None and state == VERIFIED:
+                try:
+                    await _settle_boarding_proof(db, {**row, FIELD: copy}, pending, now=now, document=term_document)
+                except Exception:  # The copy is final. Its outstanding claim survives a failed database write.
+                    logger.warning("boarding proof result could not be recorded for request %s", row["id"])
+                    if report is not None:
+                        report["unrecorded"] = True
+            return state
         if attempts >= MAX_ATTEMPTS:
             return await _finish(db, row, {"state": FAILED, "attempts": attempts, "last_error": code,
                                            "failed_at": at.isoformat()}, at, claim, report, now)
@@ -710,4 +757,14 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
             # pass rather than pile more up (review at 8a08740d), and the count says so (review at 460b6703).
             counts["deferred"] = len(rows) - done
             break
+    # A verified copy has no remaining custody tries. Its optional term
+    # work gets its own bounded pass even when the ordinary queue is full.
+    due_terms = await requests_.find({f"{FIELD}.state": VERIFIED, f"{TERM_PENDING}.next_at": {"$lte": at.isoformat()}},
+                                     {"_id": 0}).sort(f"{TERM_PENDING}.next_at", 1).to_list(limit)
+    for row in due_terms:
+        try:
+            await _settle_boarding_proof(db, row, row["docusign_send"]["pending_boarding_proof"], now=now)
+        except Exception:
+            logger.warning("boarding proof result could not be recorded for request %s", row["id"])
+            counts["unrecorded"] += 1
     return counts

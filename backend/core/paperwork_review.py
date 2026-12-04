@@ -84,7 +84,7 @@ def _boarding_periods(item, completed, current_ids, now):
     for row in completed:
         source = sources[row["id"]]
         evidence = row.get("provider_completion_evidence")
-        if evidence in {"callback_only", "signed_copy_verified"}:
+        if evidence in {"callback_only", "provider_lookup_only", "signed_copy_verified"}:
             source["provider_completion_evidence"] = evidence
         term = boarding_agreement_terms.review_term(row, now.date().isoformat())
         qualifications = []
@@ -96,6 +96,8 @@ def _boarding_periods(item, completed, current_ids, now):
             qualifications.append("agreement_term_not_recorded")
         if evidence == "callback_only":
             qualifications.append("completion_evidence_callback_only")
+        elif evidence == "provider_lookup_only":
+            qualifications.append("completion_evidence_provider_lookup_only")
         expires = _parse(row.get("expires_at"))
         if expires and expires <= now:
             qualifications.append("request_expiry_date_passed_meaning_unsettled")
@@ -109,12 +111,18 @@ def _boarding_periods(item, completed, current_ids, now):
             item["uncertain"].extend(q for q in qualifications if q not in item["uncertain"])
     if missing:
         item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+    if "completion_evidence_provider_lookup_only" in item["uncertain"]:
+        item.setdefault("uncertainty_messages", {})["completion_evidence_provider_lookup_only"] = (
+            "Provider lookup reports completion. Signed-copy verification is unconfirmed.")
     covering = [term for term in periods if term["status"] == "in_force"]
     if len(covering) > 1:
         return {**item, "finding": "unsettled", "reason": "overlapping_boarding_terms"}
     if covering:
         return {**item, "agreement_term": covering[0], "finding": "match", "reason": "completed_on_current_version"}
     if missing:
+        if not any(r.get("boarding_term") or r.get("accepted_boarding_term") for r in completed
+                   if r.get("template_id") in current_ids):
+            return {**item, "finding": "match", "reason": "completed_on_current_version"}
         return {**item, "finding": "unsettled", "reason": "agreement_term_not_recorded"}
     if not periods:
         return None  # existing template-version rules decide
@@ -211,6 +219,11 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     roles = sorted({m.get("role") for m in memberships if m.get("role")})
     minor_status = normalize_minor_status((subject or {}).get("minor_status") or MINOR_STATUS_UNKNOWN)
     templates = await db[DOCUMENT_TEMPLATES_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+    if len(templates) == 500:
+        boarding_type = boarding_agreement_terms.DOCUMENT_TYPE
+        templates = [t for t in templates if t.get("document_type") != boarding_type]
+        templates.extend(await db[DOCUMENT_TEMPLATES_COLLECTION].find(
+            {"barn_id": barn_id, "document_type": boarding_type}, {"_id": 0}).to_list(None))
     versions = {t.get("id"): int(t.get("version") or 1) for t in templates}
     current = _current_versions([t for t in templates if t.get("status") == "active"])
     required = {key: rows for key, rows in current.items()

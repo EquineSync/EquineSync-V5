@@ -132,6 +132,22 @@ test("ordinary Send confirms the exact dates and named signing pair", async () =
   ));
 });
 
+test("retry confirmation distinguishes the earlier countersigner from a possible fresh send", async () => {
+  const term = { effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none",
+    subject_name: "Fictional Adult Owner" };
+  wireBoarding(true, [{
+    id: "fictional-retry", display_name: "Fictional Boarding Agreement", document_type: "boarding_facility_services_agreement",
+    status: "draft", minor_status: "adult", workflow_kind: "provider_signature",
+    boarding_offer: { ...term, recovery: true, countersigner_name: "Fictional First Manager",
+      fresh_offer: { ...term, countersigner_name: "Fictional Second Manager" } },
+  }]);
+  render(<FormsSignatures />);
+  fireEvent.click(await screen.findByRole("button", { name: /Send for signature/ }));
+  const confirmation = screen.getByRole("group", { name: /Send for signature/ });
+  expect(confirmation).toHaveTextContent(/earlier attempt.*Fictional First Manager countersigns/i);
+  expect(confirmation).toHaveTextContent(/if a new send is needed.*Fictional Second Manager countersigns/i);
+});
+
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {
   const { form, template } = await openBoardingRequest(false);
   act(() => mockRestoreDraft({

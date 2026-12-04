@@ -422,22 +422,66 @@ def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, 
     response = requests.get(f"{s['base']}/envelopes", headers={"Authorization": s["auth"]}, timeout=timeout,
                             params={"from_date": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
                                     "custom_field": f"{REQUEST_ID_FIELD}={request_id}", "include": "custom_fields"})
+    if response.status_code != 200:
+        raise RuntimeError("docusign_envelope_lookup_failed")
     try:
         payload = response.json()
     except ValueError:
-        payload = {}
-    if response.status_code != 200:
-        raise RuntimeError("docusign_envelope_lookup_failed")
+        raise RuntimeError("docusign_envelope_lookup_failed") from None
+    return _lookup_page(payload, request_id)
+
+
+def _lookup_page(payload, request_id):
+    # An incomplete search cannot authorize a new send or choose the oldest
+    # of several envelopes. Keep the journal for the next complete lookup.
+    incomplete = RuntimeError("docusign_envelope_lookup_incomplete")
+    if (not isinstance(payload, dict) or "errorCode" in payload
+            or any(payload.get(key) not in ("", None) for key in ("nextUri", "previousUri"))):
+        raise incomplete
+    rows = payload.get("envelopes", [] if str(payload.get("totalSetSize")) == "0" else None)
+    if not isinstance(rows, list):
+        raise incomplete
+    for field, expected in (("resultSetSize", len(rows)), ("totalSetSize", len(rows)), ("startPosition", 0)):
+        if field in payload and str(payload[field]) != str(expected):
+            raise incomplete
+    if "endPosition" in payload:
+        last = str(payload["endPosition"])
+        if last != str(len(rows) - 1) and not (not rows and last == "0"):
+            raise incomplete
     found = []
-    for row in payload.get("envelopes") or []:
-        if not row.get("envelopeId") or str(row.get("status") or "").lower() in {"voided", "deleted"}:
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise incomplete
+        eid, status = row.get("envelopeId"), row.get("status")
+        if (not isinstance(eid, str) or not eid or eid != eid.strip() or eid in seen
+                or not isinstance(status, str) or not status or status != status.strip()):
+            raise incomplete
+        seen.add(eid)
+        custom = row.get("customFields", {})
+        if not isinstance(custom, dict) or not isinstance(custom.get("textCustomFields", []), list):
+            raise incomplete
+        fields = {}
+        for field in custom.get("textCustomFields", []):
+            if not isinstance(field, dict) or not isinstance(field.get("name"), str):
+                raise incomplete
+            name = field["name"]
+            if name in (REQUEST_ID_FIELD, ATTEMPT_ID_FIELD):
+                if name in fields or not isinstance(field.get("value"), str) or not field["value"].strip():
+                    raise incomplete
+                fields[name] = field["value"]
+        if fields.get(REQUEST_ID_FIELD) != request_id:
+            raise incomplete
+        if status.lower() in {"voided", "deleted"}:
             continue
-        fields = {f.get("name"): f.get("value") for f in ((row.get("customFields") or {}).get("textCustomFields") or [])}
-        if fields.get(REQUEST_ID_FIELD) not in (None, request_id):
-            continue
-        found.append({"envelope_id": str(row["envelopeId"]), "status": str(row.get("status") or "sent").lower(),
-                      "attempt_id": fields.get(ATTEMPT_ID_FIELD), "created": str(row.get("createdDateTime") or "")})
-    return sorted(found, key=lambda r: r["created"])
+        found.append({"envelope_id": eid, "status": status.lower(), "attempt_id": fields.get(ATTEMPT_ID_FIELD),
+                      "created": row.get("createdDateTime") or ""})
+    if len(found) > 1:
+        from core.signature_webhook_gate import _instant
+        if any(not isinstance(r["created"], str) or not _instant(r["created"]) for r in found):
+            raise incomplete
+        found.sort(key=lambda r: _instant(r["created"]))
+    return found
 
 
 def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, timeout: int = 15) -> str:
@@ -537,10 +581,13 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
                 "mode": send_mode, "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if term is not None:
         wording = " ".join((text_row["text"], *boarding.term_lines(term)))
-        contents.update(boarding_term=term, attempt_id=attempt_id, execution_proof={
-            "appearance": boarding.document_appearance(pdf, offered_wording=wording),
-            "recipients": [boarding.recipient_digest(r) for r in body["recipients"]["signers"]],
-        })
+        appearance = boarding.document_appearance(pdf, offered_wording=wording)
+        recipients = [boarding.recipient_digest(r) for r in body["recipients"]["signers"]]
+        if not appearance or None in recipients or len(set(recipients)) != 2:
+            raise SendRefused(422, "boarding_proof_unavailable",
+                              "The fixed term and both distinct signer positions must be identifiable before sending.")
+        contents.update(boarding_term=term, attempt_id=attempt_id,
+                        execution_proof={"appearance": appearance, "recipients": recipients})
         contents["offer_sha256"] = boarding.offer_digest(doc, contents)
     return contents, body
 
@@ -660,6 +707,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                               "DocuSign did not confirm the envelope. Try again in ten minutes; it will not be sent twice.")
         found = {**created, "attempt_id": attempt_id}
     stamp = _now().isoformat()
+    adopted_boarding = prepare_boarding_issue is not None and found.get("attempt_id") != attempt_id
     provider_status = found["status"] or "sent"
     local_status = provider_status_to_local_status(provider_status)
     text_ref = sent_contents.get("text")
@@ -676,6 +724,15 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     }
     if local_status == "provider_attention":
         update["provider_attention"] = True
+    recover_completion = adopted_boarding and local_status in {"draft", "sent", "viewed", "completed"}
+    observed = None
+    if recover_completion:
+        from core import signature_webhook_gate as gate
+        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"])
+        if observed:
+            update.update(observed)
+        elif local_status == "completed":
+            update["provider_completion_evidence"] = "provider_lookup_only"
     result = await db[collection].update_one(mine, {"$set": update})
     if result.matched_count != 1:
         if found.get("attempt_id") == attempt_id:
@@ -693,6 +750,16 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     if others:
         await db[collection].update_one(here, {"$addToSet": {f"{SEND_FIELD}.extra_envelope_ids": {"$each": others}}})
     await db[collection].update_one(here, {"$pull": {f"{SEND_FIELD}.extra_envelope_ids": found["envelope_id"]}})
+    if recover_completion and not observed:
+        # Cover an event quarantined between the first read and attachment.
+        # The webhook also rechecks attachment after its quarantine write.
+        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"])
+        if observed:
+            await db[collection].update_one(
+                {**here, "provider_envelope_id": found["envelope_id"],
+                 "local_status": {"$in": ["draft", "sent", "viewed", "completed"]},
+                 "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}}, {"$set": observed})
     recorded = await db[collection].find_one(here, {"_id": 0})
-    await receipts.record_receipt(db, collection, recorded, local_status=local_status, now=stamp)
+    receipt_status = recorded["local_status"] if adopted_boarding else local_status
+    await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
     return update

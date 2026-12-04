@@ -50,6 +50,14 @@ def named_countersigner(row):
     return None
 
 
+def _attempt_plan(attempt):
+    contents = attempt.get("contents") or {}
+    term, signers = contents.get("boarding_term"), contents.get("signers") or []
+    if valid_term(term) and [s.get("role") for s in signers] == ["subject", "facility_countersigner"]:
+        return term, signers[0].get("user_id"), signers[1].get("user_id")
+    return None
+
+
 async def annotate_draft_offers(db, requests, listed, manager):
     drafts = [(row, projection) for row, projection in zip(requests, listed)
               if row.get("document_type") == DOCUMENT_TYPE and row.get("local_status") == "draft"
@@ -59,13 +67,37 @@ async def annotate_draft_offers(db, requests, listed, manager):
     from core.facility_maintenance import barn_principals
     from core.tenancy import resolve_barn_id
 
-    ids = {uid for row, _ in drafts for uid in (row["subject_user_id"], named_countersigner(row) or manager["id"])}
-    people = await barn_principals(db, resolve_barn_id(manager), list(ids))
+    plans = []
+    ids = set()
     for row, projection in drafts:
-        owner = people.get(row["subject_user_id"]) or {}
-        counter = people.get(named_countersigner(row) or manager["id"]) or {}
-        projection["boarding_offer"] = {**row["boarding_term"], "subject_name": owner.get("name"),
-                                        "countersigner_name": counter.get("name")}
+        fresh = (row["boarding_term"], row["subject_user_id"], named_countersigner(row) or manager["id"])
+        attempts = (row.get("docusign_send") or {}).get("uncertain") or []
+        earlier = _attempt_plan(attempts[0]) if attempts else None
+        if earlier and any(_attempt_plan(attempt) != earlier for attempt in attempts[1:]):
+            earlier = None
+        plans.append((projection, fresh, bool(attempts), earlier))
+        ids.update(fresh[1:])
+        if earlier:
+            ids.update(earlier[1:])
+    people = await barn_principals(db, resolve_barn_id(manager), list(ids))
+
+    def display_name(uid):
+        name = people.get(uid, {}).get("name")
+        return name if name and "@" not in name else None
+
+    def describe(plan):
+        term, owner, counter = plan
+        return {**term, "subject_name": display_name(owner), "countersigner_name": display_name(counter)}
+
+    issuing = enabled()
+    for projection, fresh, recovering, earlier in plans:
+        if recovering:
+            # Until lookup identifies the envelope, state only an earlier plan
+            # shared by every possible attempt. Never expose attempt or user IDs.
+            projection["boarding_offer"] = {**(describe(earlier) if earlier else {}),
+                                            "recovery": True, "fresh_offer": describe(fresh) if issuing else None}
+        else:
+            projection["boarding_offer"] = describe(fresh)
 
 
 def term_lines(term):
@@ -126,6 +158,8 @@ def document_appearance(pdf, *, signature_fields=None, offered_wording=None):
                     pixels.set_rect(pymupdf.IRect(box), (255, 255, 255))
                 digest.update(pixels.samples_mv)
             if issuing:
+                if sum(len(boxes) for boxes in fields) != 4:
+                    return None
                 readable = unicodedata.normalize("NFKC", " ".join(words))
                 if not offered_wording or unicodedata.normalize("NFKC", " ".join(offered_wording.split())) not in readable:
                     return None
@@ -144,8 +178,8 @@ def offer_digest(row, contents):
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def execution_matches(row, envelope, document):
-    """Match the completed provider document and both resolved recipients to this attempt."""
+def recipients_match(row, envelope):
+    """Bind the checked provider positions to the original envelope and attempt."""
     from core.docusign_envelopes import ATTEMPT_ID_FIELD
 
     sent = (row.get("docusign_send") or {}).get("sent") or {}
@@ -158,9 +192,12 @@ def execution_matches(row, envelope, document):
     if [(s.get("recipientId"), s.get("routingOrder")) for s in recipients] != [("1", "1"), ("2", "2")]:
         return False
     identities = [recipient_digest(s) for s in recipients]
-    if None in identities or len(set(identities)) != 2 or identities != proof.get("recipients"):
-        return False
-    appearance = proof.get("appearance")
+    return None not in identities and len(set(identities)) == 2 and identities == proof.get("recipients")
+
+
+def execution_matches(sent, document):
+    """Compare the retained signed document with the original visible offer."""
+    appearance = (sent.get("execution_proof") or {}).get("appearance")
     if not appearance or not isinstance(appearance.get("signature_fields"), list):
         return False
     return document_appearance(document, signature_fields=appearance["signature_fields"]) == appearance

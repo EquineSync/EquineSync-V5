@@ -127,18 +127,43 @@ def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str],
     return APPLY
 
 
-def quarantine_key(envelope_id: str, provider_status: str, changed_at: Optional[str]) -> str:
-    raw = "\x1f".join((envelope_id, provider_status, changed_at or ""))
+def quarantine_key(envelope_id: str, provider_status: str, changed_at: Optional[str], account: Optional[str] = None) -> str:
+    parts = [envelope_id, provider_status, changed_at or ""]
+    if account:
+        parts.append(account)
+    raw = "\x1f".join(parts)
     return "dsq_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
 
 
-async def quarantine(db, *, envelope_id: str, provider_status: str, changed_at: Optional[str], now: str) -> None:
+async def quarantine(db, *, envelope_id: str, provider_status: str, changed_at: Optional[str], now: str,
+                     completion_account: Optional[str] = None) -> None:
     """Record an event for an envelope with no local request. Idempotent."""
+    key = quarantine_key(envelope_id, provider_status, changed_at, completion_account)
+    record = {"envelope_id": envelope_id, "provider_status": provider_status, "provider_status_changed_at": changed_at,
+              "reason": "unknown_envelope", "first_received_at": now}
+    if completion_account:
+        record["completion_account"] = completion_account
     await db[QUARANTINE_COLLECTION].update_one(
-        {"_id": quarantine_key(envelope_id, provider_status, changed_at)},
-        {"$setOnInsert": {"envelope_id": envelope_id, "provider_status": provider_status,
-                          "provider_status_changed_at": changed_at, "reason": "unknown_envelope",
-                          "first_received_at": now},
+        {"_id": key},
+        {"$setOnInsert": record,
          "$set": {"last_received_at": now}, "$inc": {"count": 1}},
         upsert=True,
     )
+
+
+async def observed_completion(db, envelope_id, account):
+    """Only a completion observed by Connect in this envelope's account."""
+    if not account:
+        return None
+    row = await db[QUARANTINE_COLLECTION].find_one(
+        {"envelope_id": envelope_id, "provider_status": "completed", "completion_account": account},
+        {"_id": 0, "provider_status_changed_at": 1, "first_received_at": 1}, sort=[("first_received_at", 1)])
+    if not row:
+        return None
+    changed, received = row.get("provider_status_changed_at"), row["first_received_at"]
+    fields = {"status": "completed", "local_status": "completed", "provider_status": "completed",
+              "provider_completion_evidence": "callback_only", "provider_event_at": changed or received,
+              "webhook_last_applied": {"status": "completed", "changed_at": changed, "at": received}}
+    if changed:
+        fields.update(provider_status_changed_at=changed, provider_status_changed_basis=CHANGED_AT_BASIS)
+    return fields

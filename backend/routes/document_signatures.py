@@ -975,10 +975,11 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 raise HTTPException(status_code=409, detail="Document request changed; retry the event")
             doc.update(update)
         if (outcome == webhook_gate.DUPLICATE and dated_completion(doc, local_status)
-                and not doc.get("provider_completion_evidence")):
+                and doc.get("provider_completion_evidence") in (None, "provider_lookup_only")):
             # An adopted envelope may already have completed at lookup.
             await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
-                {"id": doc["id"], **match_filter, "local_status": "completed", "provider_completion_evidence": None},
+                {"id": doc["id"], **match_filter, "local_status": "completed",
+                 "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}},
                 {"$set": {"provider_completion_evidence": "callback_only"}})
         if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
             # Write-once: a retry after a lost receipt write records it then.
@@ -1046,12 +1047,23 @@ def build_webhook_router(*, db=None) -> APIRouter:
         gated = comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE)
         if not doc:
             await guardian_envelopes.settle_after_status(database, {})  # FF-30-R006: retry unfinished voids
-            if gated:
-                await webhook_gate.quarantine(
-                    database, envelope_id=envelope_id, provider_status=docusign_webhook_status(payload),
-                    changed_at=webhook_gate.status_changed_at(payload), now=_now_iso())
+            if not gated:
+                return {"accepted": True, "matched": False}
+            status = docusign_webhook_status(payload)
+            account = str(payload["data"]["accountId"]).strip()
+            completed = (status == "completed"
+                         and str(payload.get("event") or "").lower() not in webhook_gate.AUTORESPONDED_EVENTS)
+            await webhook_gate.quarantine(database, envelope_id=envelope_id, provider_status=status,
+                                          changed_at=webhook_gate.status_changed_at(payload), now=_now_iso(),
+                                          completion_account=account if completed else None)
+            if completed:
+                # Adoption may have attached the offer while this event was being
+                # recorded. Process it normally if both sides are now visible.
+                doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+                    {**match_filter, "document_type": boarding_agreement_terms.DOCUMENT_TYPE,
+                     "boarding_term": {"$type": "object"}, "docusign_send.sent.account_id": account}, {"_id": 0})
+            if not doc:
                 return {"accepted": True, "matched": False, "quarantined": True}
-            return {"accepted": True, "matched": False}
 
         provider_status = docusign_webhook_status(payload)
         local_status = provider_status_to_local_status(provider_status)

@@ -30,6 +30,11 @@ const aboutAMinor = (request) => request.minor_status !== "adult";
 
 const copies = (n) => `${n} guardian${n === 1 ? "'s copy" : "s' copies"}`;
 
+function boardingPlan(offer) {
+  return `Boarding runs from ${offer.effective_from} through ${offer.effective_through}, with no continuation. `
+    + `${offer.subject_name || "The owner"} signs first. ${offer.countersigner_name || "The facility manager"} countersigns for the barn.`;
+}
+
 function confirmText(request) {
   const countersigns = (request.signer_roles || []).includes("facility_countersigner");
   const missing = copiesNotSent(request);
@@ -40,8 +45,14 @@ function confirmText(request) {
   }
   if (request.boarding_offer) {
     const offer = request.boarding_offer;
-    return `Boarding runs from ${offer.effective_from} through ${offer.effective_through}, with no continuation. `
-      + `${offer.subject_name || "The owner"} signs first. ${offer.countersigner_name || "The facility manager"} countersigns for the barn.`;
+    if (offer.recovery) {
+      const earlier = offer.effective_from ? ` The earlier attempt used this plan. ${boardingPlan(offer)}` : "";
+      const fresh = offer.fresh_offer
+        ? ` If a new send is needed, eligibility is checked again for this plan. ${boardingPlan(offer.fresh_offer)}`
+        : " New fixed-term sends are paused.";
+      return "DocuSign will be checked for an earlier envelope. If found, that envelope is kept." + earlier + fresh;
+    }
+    return boardingPlan(offer);
   }
   if (!aboutAMinor(request)) {
     return "DocuSign emails the signer a copy of the stored agreement text to sign."
