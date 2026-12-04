@@ -8,7 +8,7 @@ from pymongo.errors import DuplicateKeyError
 from core import billing_responsibility as br, billing_access
 from core.tenancy import barn_filter, resolve_barn_id
 from core.minor_safety import WORKFLOW_PAYMENT, load_verified_guardian_linked_students, minor_status_for_student
-from core.rider_access import adult_on_every_record
+from core.rider_access import adult_on_every_record, is_live_record
 from core.lesson_coverage_safety import agreement_write
 
 PROGRAMS = 'trainer_billing_programs'
@@ -108,28 +108,44 @@ async def fence_withdrawal_party(store, party):
         membership = await unique(store, 'account_memberships', {'id': membership_id, 'user_id': party['id'],
                                   'membership_status': 'active', 'account_type': 'facility'})
         await fence(store, 'account_memberships', membership)
-    if party.get('minor_status') != 'adult':
-        key = billing_age.evidence_key(party['id'], party['barn_id'])
-        await fence(store, billing_age.COLLECTION, await unique(store, billing_age.COLLECTION, {'_id': key}))
+    # Eligibility already checked these mutable self records in this snapshot.
+    # A correction to one must contend with the decision. The declaration is an immutable receipt.
+    for collection, query in billing_age.self_age_queries(party).items():
+        async for source in store[collection].find(query, {'_id': 1}):
+            await fence(store, collection, source)
+
+
+async def _subject_record(db, user, collection, identity, projection, *, current_guardian):
+    query = barn_filter(user, {'id': identity})
+    if current_guardian and collection == 'student_profiles':
+        profiles = await db.student_profiles.find(query, projection).to_list(2)
+        return profiles[0] if len(profiles) == 1 and is_live_record(profiles[0]) else None
+    return await db[collection].find_one(query, projection)
 
 
 async def subject(db, user, payer_id, kind, subject_id, *, current_guardian=False, fence_authority=False):
     payer = await br.require_adult(db, user, payer_id)
     collection = {'horse': 'horses', 'rider': 'riders', 'student': 'student_profiles'}[kind]
     projection = None if fence_authority else {'_id': 0}
-    row = await db[collection].find_one(barn_filter(user, {'id': subject_id}), projection)
+    row = await _subject_record(db, user, collection, subject_id, projection, current_guardian=current_guardian)
     if not row or row.get('deleted_at') or row.get('status') in {'deleted', 'inactive', 'archived'}:
         raise HTTPException(409, 'The service beneficiary is unavailable')
     student = row if kind == 'student' else None
     if kind == 'rider':
+        if current_guardian and not is_live_record(row):
+            raise HTTPException(409, 'The service beneficiary is unavailable')
         if row.get('student_profile_id'):
-            student = await db.student_profiles.find_one(barn_filter(user, {'id': row['student_profile_id']}), projection)
+            student = await _subject_record(db, user, 'student_profiles', row['student_profile_id'], projection,
+                                            current_guardian=current_guardian)
             if not student:
                 raise HTTPException(409, 'Review the rider identity before recording responsibility')
         elif not await adult_on_every_record(db, row):
             raise HTTPException(409, 'A minor or unknown-age rider needs a verified student and guardian link')
     guardian = None
-    if student and minor_status_for_student(student) != 'adult':
+    needs_guardian = student is not None and minor_status_for_student(student) != 'adult'
+    if current_guardian and kind == 'rider' and student and not needs_guardian:
+        needs_guardian = not await adult_on_every_record(db, row)
+    if needs_guardian:
         links = await load_verified_guardian_linked_students(db, barn_id=resolve_barn_id(user),
             guardian_user_id=payer_id, authority_as_of=datetime.now(timezone.utc) if current_guardian else None,
             include_link_mongo_id=fence_authority, unrestricted_workflow=WORKFLOW_PAYMENT if current_guardian else None)
