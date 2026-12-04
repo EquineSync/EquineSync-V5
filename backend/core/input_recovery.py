@@ -810,6 +810,8 @@ class RecoveryStore:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
                 if paperwork:
+                    from core.recovery_disposition import require_current_policy
+
                     require_current_policy(row)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
