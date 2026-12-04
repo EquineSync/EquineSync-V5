@@ -474,9 +474,6 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await identity_duplicates.ensure_indexes(db)
             # FF-30-R012 — immutable agreement text versions (core/agreement_texts.py).
             await agreement_texts.ensure_indexes(db)
-            from core import event_estimate_reviews
-            if event_estimate_reviews.enabled():
-                await event_estimate_reviews.indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
@@ -633,6 +630,19 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
             runtime_state.mark_index_block("horse_ledger", False)
+            if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                raise
+
+        try:
+            from core import event_estimate_reviews
+            if event_estimate_reviews.enabled():
+                await event_estimate_reviews.indexes(db)
+                runtime_state.mark_index_block("estimate_review", True)
+            else:
+                runtime_state.mark_index_block_skipped("estimate_review")
+        except Exception:
+            logger.exception("Estimate review index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("estimate_review", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 

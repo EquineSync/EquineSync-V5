@@ -130,7 +130,8 @@ async def _record(db, event, **options) -> Dict[str, Any]:
 
 async def _entries(db, event):
     te = _te()
-    return await db[te.ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0}).to_list(5000)
+    query = {"event_id": event["id"], "barn_id": event["barn_id"], "active": True, "state": te.ENTERED}
+    return await db[te.ENTRIES].find(query, {"_id": 0}).to_list(5000)
 
 
 async def adult_payer_riders(db, user, event_id: str) -> List[str]:

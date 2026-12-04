@@ -205,9 +205,8 @@ async def listings(db, user, capability=False):
 async def source(store, event):
     scope = {"barn_id": event["barn_id"], "event_id": event["id"]}
     record = await store[costs.COSTS].find_one(scope, {"version": 1, "items": 1}) or {"version": 0, "items": []}
-    active = await limited(store[te.ENTRIES].find({**scope, "active": True},
+    entries = await limited(store[te.ENTRIES].find({**scope, "active": True, "state": te.ENTERED},
         {"_id": 0, "id": 1, "rider_id": 1, "horse_id": 1, "state": 1}), 5000)
-    entries = [entry for entry in active if entry["state"] == te.ENTERED]
     basis = costs.estimate_version(record, entries)
     entry_ids = {}
     for entry in entries:
