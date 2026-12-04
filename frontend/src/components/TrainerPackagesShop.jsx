@@ -17,7 +17,7 @@ import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
 
 export const LESSON_PACKAGE_DESCRIPTION =
   "Buy a block of lesson credits from a trainer in your barn. " +
-  "One credit is used each time a lesson with that trainer is completed for the rider. " +
+  "When a package covers a lesson, one credit is used when that rider’s lesson with the trainer is completed. " +
   "A rider's credits are shared: any of them can be used for the rider's lessons with that trainer, whoever bought them.";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
