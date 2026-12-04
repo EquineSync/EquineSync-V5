@@ -1,7 +1,8 @@
 """FF-36-R001. In-process party nominations and versioned planning responses."""
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
+from fastapi import HTTPException
 
 from core.minor_safety import GUARDIAN_AUTHORITY_SCOPES, student_workflow_scope
 from test_training_event_costs import (
@@ -321,3 +322,240 @@ def test_guardian_conflict_requires_individual_recovery_and_new_acceptance(clien
     assert subject["event_id"] == show["id"] and subject["rider_id"] == "r_teen"
     assert set(subject) == {"barn_name", "rider_name", "event_title", "event_id", "rider_id"}
     assert not ok(client.get(base + "/choices", headers=h("robin_tc")))["own_nomination"]
+
+
+@pytest.fixture
+def accepted_personal_review(client, show, db, monkeypatch):
+    add_adult(db, monkeypatch, "sam_tc", "barn_owner", "Sam")
+    row = nominate(client, db, show, "r_adult", "ada_tc", "Sam", email="sam_tc@example.test")
+    path, version = accept(client, db, row, "sam_tc", "Ada")
+    assert ok(client.get(ASSIGNMENTS + "/subjects", headers=h("sam_tc")))["items"] == []
+    assert client.get(f"{ROOT}/{show['id']}", headers=h("sam_tc")).status_code == 403
+    return row, path, version
+
+
+@pytest.mark.parametrize("source,restore", [
+    pytest.param("cost", False, id="common-cost-A-B"),
+    pytest.param("cost", True, id="common-cost-A-B-A"),
+    pytest.param("entry", False, id="withdrawal-A-B"),
+    pytest.param("entry", True, id="withdrawal-and-entry-A-B-A"),
+    pytest.param("budget", False, id="private-budget-only"),
+])
+def test_review_continuity_after_finance_reopens(client, show, db, monkeypatch, accepted_personal_review, source, restore):
+    actor, rider = "sam_tc", "r_adult"
+    row, path, version = accepted_personal_review
+    active = ok(client.get(ASSIGNMENTS, headers=h(actor)))["items"]
+    assert len(active) == 1 and active[0]["status"] == "active" and active[0]["version"] == version
+    first = read_review(client, path, actor)["current"]
+    original = respond(client, db, path, actor, version, first, "reviewed_for_planning", "before-closure")
+    from core.event_estimate_reviews import PARTIES, SHARES
+    accepted_at = db[PARTIES].find_one({"_id": row["id"]})["accepted_at"]
+    saved = db[SHARES].find_one({"estimate_version": first["estimate_version"]})
+    assert saved and saved["payer"] == actor and saved["version"] == version and saved["designation"] == row["id"]
+
+    event_path = f"{ROOT}/{show['id']}"
+    before = estimate(client, show, "ada_tc")
+    monkeypatch.delenv("FINANCE_FEATURES")
+    if source == "cost":
+        raised = [{**ITEMS[0], "amount_cents": ITEMS[0]["amount_cents"] + 5000}, *ITEMS[1:]]
+        ok(set_items(client, show, rid="raise-coaching", items=raised))
+    elif source == "entry":
+        oz, = [e for e in ok(client.get(event_path, headers=h()))["entries"] if e["rider_id"] == "r_other"]
+        ok(client.post(f"{event_path}/entries/{oz['id']}/withdraw", headers=h(), json={
+            "version": oz["version"], "request_id": "off-withdraw-oz", "reason": "Plans changed"}))
+    else:
+        ok(budget(client, show, "ada_tc", "off-budget", rider_id=rider, max_cents=61824))
+
+    middle = estimate(client, show, "ada_tc")
+    if source == "budget":
+        assert middle["my_budgets"][rider]["max_cents"] == 61824
+        assert middle["parties"] == before["parties"]
+    else:
+        assert middle["parties"][rider]["total_cents"] > first["total_cents"]
+    if restore and source == "entry":
+        ok(client.post(event_path + "/entries", headers=h(), json={"request_id": "off-reenter-oz",
+            "intent": "enter", "rider_id": "r_other", "horse_id": None, "division_id": oz["division_id"]}))
+    elif restore:
+        ok(set_items(client, show, rid="restore-coaching", items=ITEMS))
+    final = estimate(client, show, "ada_tc")
+    if restore:
+        assert final["parties"] == before["parties"]
+    if source == "entry":
+        assert final["version"] == before["version"]
+    assert client.get(path, headers=h(actor)).status_code == 404
+    assert db[SHARES].count_documents({"designation": row["id"]}) == 1
+    monkeypatch.setenv("FINANCE_FEATURES", "estimate_review")
+    reopened_at = datetime.now(timezone.utc)
+    stored = planning_records(db)
+    reopened = client.get(path, headers=h(actor))
+    again = client.get(path, headers=h(actor))
+    assert (again.status_code, again.json()) == (reopened.status_code, reopened.json())
+    assert planning_records(db) == stored, "Opening the personal review must not share or rewrite a snapshot"
+    assert ok(client.get(ASSIGNMENTS, headers=h(actor)))["items"] == active
+    if source == "budget":
+        assert ok(reopened) == {"current": original, "history": [original]}
+        assert db[SHARES].find_one({"_id": saved["_id"]}) == saved
+        return
+
+    assert reopened.status_code in (200, 409)
+    stale = reopened.json()
+    new_decision = response_body(version, first, "declined", "attempt-on-retired-share")
+    assert client.post(path, headers=h(actor), json=new_decision).status_code == 409
+    assert stale.get("current") is None, "The earlier answered estimate is still being presented as current"
+    assert stale.get("can_recover_current") is True, "The accepted payer has no actionable recovery on their personal review"
+    assert ok(reopened) == {"current": None, "history": [original], "can_recover_current": True}
+    replay = response_body(version, first, "reviewed_for_planning", "before-closure")
+    assert client.post(path, headers=h(actor), json=replay).status_code == 409
+    assert planning_records(db) == stored
+
+    # Only the accepted payer's explicit personal action starts the new share.
+    sharing_started = datetime.now(timezone.utc)
+    recovered = post_with_retry(client, db, path + "/recover-current", actor, {
+        "designation_version": version, "previous_estimate_version": first["estimate_version"],
+        "request_id": "recover-current-share"})
+    sharing_finished = datetime.now(timezone.utc)
+    assert db[SHARES].count_documents({"designation": row["id"], "version": version, "payer": actor}) == 2
+    stored_after_share = planning_records(db)
+    view = read_review(client, path, actor)
+    assert planning_records(db) == stored_after_share
+    assert recovered == view
+    fresh = view["current"]
+    assert fresh["estimate_version"] != first["estimate_version"]
+    assert_shared(fresh, final["parties"][rider])
+    assert reopened_at <= sharing_started <= datetime.fromisoformat(fresh["shared_at"]) <= sharing_finished
+    assert view["history"] == [original]
+    declined = respond(client, db, path, actor, version, fresh, "declined", "after-reopening")
+    assert read_review(client, path, actor) == {"current": declined, "history": [original, declined]}
+    assert ok(client.get(ASSIGNMENTS, headers=h(actor)))["items"] == active
+    assert db[PARTIES].find_one({"_id": row["id"]})["accepted_at"] == accepted_at
+    assert db[SHARES].count_documents({"designation": row["id"], "version": version, "payer": actor}) == 2
+    assert db[SHARES].find_one({"_id": saved["_id"]}) == saved
+
+
+def test_unanswered_share_refuses_a_first_decision_after_off_period_round_trip(
+        client, show, db, monkeypatch, accepted_personal_review):
+    _, path, version = accepted_personal_review
+    first = read_review(client, path, "sam_tc")["current"]
+    assert first["state"] == "shared" and first["responded_at"] is None
+    monkeypatch.delenv("FINANCE_FEATURES")
+    raised = [{**ITEMS[0], "amount_cents": ITEMS[0]["amount_cents"] + 5000}, *ITEMS[1:]]
+    higher = ok(set_items(client, show, rid="raise-unanswered", items=raised))
+    restored = ok(set_items(client, show, rid="restore-unanswered", items=ITEMS))
+    assert higher["parties"]["r_adult"]["total_cents"] > first["total_cents"]
+    assert_shared(first, restored["parties"]["r_adult"])
+    monkeypatch.setenv("FINANCE_FEATURES", "estimate_review")
+    stored = planning_records(db)
+    decision = response_body(version, first, "reviewed_for_planning", "late-first-decision")
+    result = client.post(path, headers=h("sam_tc"), json=decision)
+    assert result.status_code == 409, "A restored price cannot revive an unanswered, superseded share"
+    assert planning_records(db) == stored
+
+
+@pytest.mark.parametrize("source,field", [
+    *(pytest.param("student", field, id="indirect-student-" + field) for field in
+      ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id", "birthdate")),
+    *(pytest.param("rider", field, id="rider-" + field) for field in
+      ("user_id", "rider_user_id", "minor_user_id", "student_user_id", "birthdate")),
+    pytest.param("profile-linked-rider", "student_user_id", id="rider-reached-only-through-student"),
+    pytest.param("control", None, id="unlinked-corroborating-student"),
+    pytest.param("control", "no-rider", id="adult-without-rider"),
+])
+def test_adult_resolver_checks_each_corroborating_record(client, isolated_app_database, source, field):
+    from core.db import db as app_store
+    from core.event_estimate_authority import Authority
+
+    db = isolated_app_database
+    uid = "fixture-adult"
+    db.barns.insert_one({"id": BARN, "name": "Fixture barn", "status": "active"})
+    person = {"id": uid, "role": "parent", "barn_id": BARN, "birthdate": "1985-02-04"}
+    student = {"id": "fixture-student", "barn_id": BARN, "birthdate": "1985-02-04", "minor_status": "adult"}
+    rider = {"id": "fixture-rider", "barn_id": BARN, "student_profile_id": student["id"], "user_id": uid}
+    if source == "control" and field is None:
+        person.pop("birthdate")  # The unique, unlinked student supplies the positive age band.
+    elif source != "control":
+        record = student if source == "student" else rider
+        if source == "profile-linked-rider":
+            student["linked_user_id"] = uid
+            del rider["user_id"]
+        elif source == "rider" and field == "user_id":
+            rider["rider_user_id"] = uid  # Keep the rider in the resolver's normal candidate set.
+        record[field] = "1988-04-05" if field == "birthdate" else "inconsistent-fixture-value"
+    db.users.insert_one(person)
+    if field != "no-rider":
+        db.riders.insert_one(rider)
+        db.student_profiles.insert_one(student)
+    resolve = Authority(app_store, BARN).adult
+    if source == "control":
+        found, _ = client.portal.call(resolve, uid)
+        assert found["id"] == uid
+    else:
+        with pytest.raises(HTTPException) as refusal:
+            client.portal.call(resolve, uid)
+        assert refusal.value.status_code == 404
+
+
+@pytest.mark.parametrize("names", [("Lee", "Lee"), (" Lee  Ray ", "lee ray"), ("", "   ")],
+                         ids=["same-name", "normalized-name", "privacy-fallback"])
+def test_guardian_choices_withhold_indistinguishable_payers(client, show, db, monkeypatch, names):
+    two_guardians(client, show, db, monkeypatch)
+    # Robin can nominate but is not one of the two paying guardians.
+    add_adult(db, monkeypatch, "pat_tc", "parent", "Pat")
+    ok(client.post(STUDENT + "/guardian-links", headers=h(), json={"guardian_user_id": "pat_tc", "is_primary": False}))
+    ok(client.post(STUDENT + "/guardian-consents", headers=h(), json={"guardian_user_id": "pat_tc",
+        "workflow": "payment", "scope_reference": student_workflow_scope("sp_teen_tc", "payment"),
+        "policy_version": "billing-payment-v1"}))
+    path = nomination_path(show, "r_teen") + "/choices"
+    def choices():
+        return ok(client.get(path, headers=h("robin_tc")))
+    assert sorted(c["display_name"] for c in choices()["items"] if c["choice_id"]) == ["Lee", "Pat"]
+    for uid, name in zip(("guardian_tc", "pat_tc"), names):
+        db.users.update_one({"id": uid}, {"$set": {"full_name": name}})
+    offered = choices()
+    assert offered["can_address"] is False
+    assert not [c for c in offered["items"] if c.get("choice_id") and c.get("disabled") is not True], (
+        "Neither paying guardian has a distinguishing label that Robin is allowed to use")
+    assert not any(value in str(offered) for value in ("@", "guardian_tc", "pat_tc", "sp_teen_tc"))
+
+
+@pytest.mark.parametrize("audience", ["nominator", "nominee"])
+def test_same_title_parties_project_their_own_event_date(client, show, db, monkeypatch, audience):
+    first_date, next_date = "2027-03-06", "2027-03-20"
+    ok(client.patch(f"{ROOT}/{show['id']}", headers=h(), json={
+        "version": show["version"], "request_id": "date-first-show", "start_date": first_date}))
+    other = ok(client.post(ROOT, headers=h(), json={"request_id": "second-show", "title": "Show",
+        "start_date": next_date, "notes": "Staff setup note", "divisions": [{"name": "A"}]}))
+    other_path = f"{ROOT}/{other['id']}"
+    ok(client.post(other_path + "/status", headers=h(), json={
+        "request_id": "open-second-show", "version": other["version"], "status": "open"}))
+    ok(client.post(other_path + "/entries", headers=h(), json={
+        "request_id": "enter-second-show", "rider_id": "r_adult", "division_id": other["divisions"][0]["id"], "intent": "enter"}))
+    if audience == "nominee":
+        add_adult(db, monkeypatch, "sam_tc", "barn_owner", "Sam")
+    expected = {}
+    for index, (event, date) in enumerate(((show, first_date), (other, next_date))):
+        if audience == "nominator":
+            expected[event["id"]] = date
+        else:
+            path = nomination_path(event, "r_adult")
+            choice = ok(client.post(path + "/lookup", headers=h("ada_tc"), json={"email": "sam_tc@example.test"}))
+            designation = ok(client.post(path, headers=h("ada_tc"), json={
+                "choice_id": choice["choice_id"], "request_id": f"offer-dated-show-{index}"}))
+            expected[designation["id"]] = date
+    if audience == "nominator":
+        # The existing account payer sees their ordinary estimate, and has no nomination subject.
+        assert "r_adult" in estimate(client, show, "adult_tc")["parties"]
+        assert ok(client.get(ASSIGNMENTS + "/subjects", headers=h("adult_tc")))["items"] == []
+        rows = ok(client.get(ASSIGNMENTS + "/subjects", headers=h("ada_tc")))["items"]
+        key = "event_id"
+    else:
+        rows = ok(client.get(ASSIGNMENTS, headers=h("sam_tc")))["items"]
+        key = "id"
+        assert all(r["status"] == "pending" for r in rows)
+    assert len(rows) == 2 and {r[key] for r in rows} == set(expected)
+    for r in rows:
+        assert (r["barn_name"], r["event_title"], r["rider_name"]) == ("TC Barn", "Show", "Ada")
+        assert not ({"notes", "location", "parties", "lines", "total_cents", "budgets", "email", "entries"} & r.keys())
+        assert "Staff setup note" not in str(r)
+        assert expected[r[key]] in str(r), "Two actual same-title parties need their own permitted event date"
+        other_date = next_date if expected[r[key]] == first_date else first_date
+        assert other_date not in str(r)

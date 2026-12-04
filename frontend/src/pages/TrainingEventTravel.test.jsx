@@ -1,5 +1,6 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, isInaccessible, render, screen, waitFor, within } from "@testing-library/react";
+import { computeAccessibleDescription, computeAccessibleName } from "dom-accessibility-api";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import TrainingEventTravel from "./TrainingEventTravel";
 import { estimateFields } from "../components/EventEstimates";
@@ -890,4 +891,184 @@ test("FF-36-R001 TC Barn / Show / Tia keeps the $295 planning review when the pa
     [path + "/review", { designation_version: 7, estimate_version: "share-revised", decision: "declined", request_id: requestId }],
   ]);
   expect(api.post.mock.calls[2][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
+});
+
+const partyChoicePath = base + "/estimate/r1/designations";
+const personalReviews = "/event-estimate-designations";
+
+test("an accepted payer recovers the current estimate and responds from the same personal assignment", async () => {
+  mockUser = { id: "sam", role: "barn_owner", barn_id: "local", minor_status: "adult" };
+  const assigned = { id: "ada-show", version: 4, status: "active", barn_name: "TC Barn", event_title: "Show", rider_name: "Ada" };
+  const path = personalReviews + "/" + assigned.id + "/review";
+  const coaching = cents => ({
+    label: "Coaching", kind: "coaching", basis: "per_rider", cents, inputs: { amount_cents: cents },
+    method: (cents / 100).toFixed(2) + " per rider",
+  });
+  const original = { estimate_version: "share-first", state: "reviewed_for_planning", total_cents: 15000,
+    lines: [coaching(15000)], shared_at: "2026-12-01T12:00:00+00:00", responded_at: "2026-12-01T12:05:00+00:00" };
+  const fresh = { estimate_version: "share-after-reopening", state: "shared", total_cents: 17500,
+    lines: [coaching(17500)], shared_at: "2026-12-04T14:00:00+00:00", responded_at: null };
+  const declined = { ...fresh, state: "declined", responded_at: "2026-12-04T14:05:00+00:00" };
+  answers[personalReviews] = { items: [assigned] };
+  answers[personalReviews + "/subjects"] = { items: [] };
+  answers[path] = { current: null, history: [original], can_recover_current: true };
+  api.post.mockImplementationOnce(async () => {
+    answers[path] = { current: fresh, history: [original] };
+    return { data: answers[path] };
+  }).mockImplementationOnce(async () => {
+    answers[path] = { current: declined, history: [original, declined] };
+    return { data: declined };
+  });
+  function checkHistory() {
+    const history = screen.getByRole("heading", { name: "Superseded estimate · $150.00" }).closest("section");
+    expect(within(history).getByText(/^Reviewed for planning/, { selector: "p" })).toBeVisible();
+    expect([...history.querySelectorAll("time")].map(time => time.dateTime)).toEqual([original.shared_at, original.responded_at]);
+    expect(within(history).queryByRole("button")).toBeNull();
+  }
+
+  render(<EventEstimateReviews />);
+  fireEvent.click(await screen.findByRole("button", { name: "View estimate" }));
+  await screen.findByRole("heading", { name: "Superseded estimate · $150.00" });
+  checkHistory();
+  expect(screen.queryByRole("heading", { name: /Current estimate/ })).toBeNull();
+  expect(screen.queryAllByRole("button", { name: /accept planning review|manage nomination|reviewed for planning|decline estimate/i })).toHaveLength(0);
+  expect(api.post).not.toHaveBeenCalled();
+  const recovery = screen.queryByRole("button", { name: "Share current estimate" });
+  expect(recovery).toBeInTheDocument();
+  expect(recovery).toBeEnabled();
+  fireEvent.click(recovery);
+  await screen.findByRole("heading", { name: "Current estimate · $175.00" });
+  expect(screen.getByText("Awaiting response")).toBeVisible();
+  checkHistory();
+  fireEvent.click(screen.getByRole("button", { name: "Decline estimate" }));
+  await waitFor(() => expect(screen.getByText(/^Declined/, { selector: "p" })).toBeVisible());
+  checkHistory();
+  expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([
+    [path + "/recover-current", { designation_version: assigned.version, previous_estimate_version: original.estimate_version,
+      request_id: expect.stringMatching(/\S/) }],
+    [path, { designation_version: assigned.version, estimate_version: fresh.estimate_version,
+      decision: "declined", request_id: expect.stringMatching(/\S/) }],
+  ]);
+  expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
+  expect(api.get.mock.calls.every(([url]) => [personalReviews, personalReviews + "/subjects", path].includes(url))).toBe(true);
+});
+
+const nominationChoices = (items, canAddress = false) => ({
+  items, can_address: canAddress, own_nomination: false, status: "unassigned", version: 0,
+});
+const ambiguity = /ambig|same (?:display )?(?:name|date|details|title)|cannot (?:tell|identify|distinguish)|can.t (?:tell|identify|distinguish)|indistinguishable|more than one|identical|too similar/i;
+const actionable = button => !button.disabled && button.getAttribute("aria-disabled") !== "true";
+
+function expectPublicControlLabels(container) {
+  const privateValue = /opaque-|example\.test|\$/i;
+  expect(container.textContent).not.toMatch(privateValue);
+  for (const el of within(container).queryAllByRole("button")) {
+    expect(computeAccessibleName(el)).not.toMatch(privateValue);
+    expect(computeAccessibleDescription(el)).not.toMatch(privateValue);
+  }
+}
+
+function expectAmbiguityNotice(container) {
+  const readablyShown = within(container).queryAllByText(ambiguity).filter(el => !isInaccessible(el));
+  expect(readablyShown.length).toBeGreaterThan(0);
+  expect(readablyShown[0]).toBeVisible();
+}
+
+test.each([
+  ["same name", "Lee", "Lee"], ["normalized name", "  Lee   Ray ", "lee ray"],
+  ["private-name fallback", "Named adult", "Named adult"],
+])("paying guardian choices hold the %s collision and allow a distinct guardian", async (_, first, second) => {
+  answers[base + "/estimate"] = { ...estimates, nomination_parties: ["r1"] };
+  answers[partyChoicePath + "/choices"] = nominationChoices([
+    { display_name: first, choice_id: "opaque-first" }, { display_name: second, choice_id: "opaque-second" },
+    { display_name: "Jordan", choice_id: "opaque-jordan" },
+  ]);
+  api.post.mockResolvedValueOnce({ data: { id: "assignment", status: "pending", version: 1 } });
+  open("costs", false);
+  const card = await screen.findByRole("group", { name: "Planning reviewer" });
+  const buttons = within(card).getAllByRole("button").filter(actionable);
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]).toHaveTextContent(/Jordan/);
+  expect(buttons[0]).toHaveAccessibleName(/Jordan/);
+  expectAmbiguityNotice(card);
+  expectPublicControlLabels(card);
+  fireEvent.click(buttons[0]);
+  await waitFor(() => expect(api.post.mock.calls.map(([url, body]) => [url, body.choice_id]))
+    .toEqual([[partyChoicePath, "opaque-jordan"]]));
+});
+
+test("an adult can distinguish self from an identically named privately addressed nominee", async () => {
+  answers[base + "/estimate"] = { ...estimates, nomination_parties: ["r1"] };
+  answers[partyChoicePath + "/choices"] = nominationChoices([{ display_name: "Ada", choice_id: "opaque-self" }], true);
+  api.post.mockResolvedValueOnce({ data: { display_name: "Ada", choice_id: "opaque-addressed" } })
+    .mockResolvedValueOnce({ data: { id: "assignment", status: "pending", version: 1 } });
+  open("costs", false, { role: "rider" });
+  const card = await screen.findByRole("group", { name: "Planning reviewer" });
+  const view = within(card);
+  fireEvent.change(view.getByLabelText(/adult.s email/i), { target: { value: "candidate@example.test" } });
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: /find adult/i })); });
+  expect(api.post.mock.calls[0].slice(0, 2)).toEqual([partyChoicePath + "/lookup", { email: "candidate@example.test" }]);
+  const buttons = view.getAllByRole("button").filter(b => actionable(b) && !/find adult/i.test(computeAccessibleName(b)));
+  expect(buttons).toHaveLength(2);
+  const self = /\b(me|myself|self|you|yourself)\b/i;
+  const addressed = /addressed|looked up|found|entered|by email|selected adult/i;
+  expect(buttons.filter(b => self.test(b.textContent) && self.test(computeAccessibleName(b)))).toHaveLength(1);
+  const matches = buttons.filter(b => addressed.test(b.textContent) && addressed.test(computeAccessibleName(b)));
+  expect(matches).toHaveLength(1);
+  expectPublicControlLabels(card);
+  fireEvent.click(matches[0]);
+  await waitFor(() => expect(api.post.mock.calls.slice(1).map(([url, body]) => [url, body.choice_id]))
+    .toEqual([[partyChoicePath, "opaque-addressed"]]));
+});
+
+function sameTitleReviews(audience, days) {
+  mockUser = { id: "actor", role: audience === "nominee" ? "parent" : "rider", barn_id: "local", minor_status: "adult" };
+  const rows = days.map((start_date, i) => {
+    const party = { barn_name: "TC Barn", event_title: "Show", rider_name: "Ada", start_date };
+    return audience === "nominee" ? { ...party, id: "opaque-assignment-" + i, version: 3, status: "pending" }
+      : { ...party, rider_id: "opaque-rider", event_id: "opaque-event-" + i };
+  });
+  answers[personalReviews] = { items: audience === "nominee" ? rows : [] };
+  answers[personalReviews + "/subjects"] = { items: audience === "nominator" ? rows : [] };
+  render(<EventEstimateReviews />);
+}
+
+test.each(["nominator", "nominee"])("a %s can identify and act on the later of two same-title Show parties", async audience => {
+  const laterChoice = "/training-events/opaque-event-1/estimate/opaque-rider/designations";
+  answers[laterChoice + "/choices"] = nominationChoices([{ display_name: "Ada", choice_id: "opaque-choice" }], true);
+  api.post.mockResolvedValueOnce({ data: { id: "opaque-assignment-1", status: audience === "nominee" ? "active" : "pending", version: 3 } });
+  await act(async () => { sameTitleReviews(audience, ["2027-03-06", "2027-03-20"]); });
+  const action = audience === "nominee" ? /accept/i : /manag.*nominat|nominate/i;
+  const buttons = screen.queryAllByRole("button", { name: action }).filter(actionable);
+  expect(buttons).toHaveLength(2);
+  const days = [/\b0?6\b/, /\b20\b/];
+  const controls = days.map(day => {
+    const matching = buttons.filter(b => {
+      const card = b.closest("section, article, li") || b;
+      return day.test(card.textContent) && day.test(computeAccessibleName(b) + " " + computeAccessibleDescription(b));
+    });
+    expect(matching).toHaveLength(1);
+    expect(matching[0]).toBeVisible();
+    return matching[0];
+  });
+  expect(controls[0]).not.toBe(controls[1]);
+  expectPublicControlLabels(screen.getByRole("main"));
+  fireEvent.click(controls[1]);
+  if (audience === "nominator") {
+    fireEvent.click(await screen.findByRole("button", { name: /nominate.*(Ada|myself)/i }));
+  }
+  const expected = audience === "nominee"
+    ? [personalReviews + "/opaque-assignment-1/accept", { version: 3, accept: true, request_id: expect.any(String) }]
+    : [laterChoice, { choice_id: "opaque-choice", request_id: expect.any(String) }];
+  await waitFor(() => expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([expected]));
+});
+
+test.each(["nominator", "nominee"])("a %s has no actionable confirmation for two otherwise identical Show parties", async audience => {
+  await act(async () => { sameTitleReviews(audience, ["2027-03-06", "2027-03-06"]); });
+  const page = screen.getByRole("main");
+  expect(within(page).queryAllByRole("button").filter(actionable)
+    .filter(b => /accept|decline|end.*designation|nominat/i.test(computeAccessibleName(b)))).toHaveLength(0);
+  expectAmbiguityNotice(page);
+  expectPublicControlLabels(page);
+  expect(api.post).not.toHaveBeenCalled();
 });
