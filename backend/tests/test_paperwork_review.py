@@ -233,6 +233,132 @@ def test_waiver_uses_yearly_default_in_ordinary_review(on_mongo, manager_review,
     on_mongo(scenario)
 
 
+def test_barn_settings_and_registered_save_control_the_same_waiver_renewal(on_mongo, manager_review, monkeypatch):
+    from fastapi import Request
+
+    from core import audit
+    from core.active_barn import HEADER, apply_active_barn
+    from core.permissions import require_setup_role
+    from routes import onboarding
+
+    async def ignore_profile_audit(**kwargs):
+        pass
+
+    monkeypatch.setattr(audit, "record", ignore_profile_audit)
+    monkeypatch.setattr(audit, "record_denial", lambda *args: None)
+
+    async def scenario(db):
+        actor = {"id": "manager", "role": "barn_manager", "barn_id": "barn"}
+
+        async def current_user(request: Request):
+            user = dict(actor)
+            await apply_active_barn(db, user, request.headers.get(HEADER))
+            return user
+
+        async def list_collection(name, query, sort_field=None):
+            return await db[name].find(query, {"_id": 0}).to_list(100)
+
+        app = FastAPI()
+        app.include_router(onboarding.build_router(
+            db=db, get_current_user=current_user, require_setup_role=require_setup_role,
+            roles=["barn_manager", "rider"], list_collection=list_collection,
+            clean=lambda row: {key: value for key, value in row.items() if key != "_id"},
+            new_id=lambda: uuid.uuid4().hex,
+        ), prefix="/api")
+        await db.barns.insert_many([
+            {"id": "barn", "name": "Synthetic Barn", "profile_in_barns": True},
+            {"id": "other", "name": "Second Synthetic Barn", "profile_in_barns": True},
+        ])
+        document_type = "general_liability_waiver"
+        waiver_template = build_template_contract(
+            document_type, template_id="t-renewal", barn_id="barn", status="active",
+        )
+        await db.document_templates.insert_one(waiver_template)
+        completed_at = (NOW - timedelta(days=366)).isoformat()
+        await db.document_requests.insert_one(request(
+            "r-renewal", "t-renewal", document_type, "completed",
+            workflow_kind=waiver_template["workflow_kind"], provider=waiver_template["provider"],
+            updated_at=completed_at, provider_status_changed_at=completed_at,
+            provider_completion_evidence="signed_copy_verified",
+        ))
+
+        settings = "/api/barn"
+        source = "/api/editor-sources/paperwork_renewal"
+        save = "/api/editor-commands/paperwork_renewal/save"
+        policy_field = "paperwork_renewal_days"
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async def read_days():
+                response = await client.get(settings)
+                assert response.status_code == 200, response.text
+                return response.json()[policy_field]
+
+            def command(days, version, subject_id="barn", request_id="paperwork-renewal-reset"):
+                return {
+                    "request_id": request_id,
+                    "base_version": version,
+                    "context": {"subject_id": subject_id, "source_version": "everyday-editor:v1"},
+                    "data": {policy_field: days},
+                }
+
+            assert await read_days() == 365
+            assert (await manager_review(db))[document_type]["finding"] == "gap"
+            saved = await client.put(settings, json={"name": "Synthetic Barn", policy_field: 540})
+            assert saved.status_code == 200, saved.text
+            assert await read_days() == 540
+            # Existing profile writers can omit the renewal setting.
+            profile_save = await client.put(settings, json={"name": "Renamed Synthetic Barn"})
+            assert profile_save.status_code == 200, profile_save.text
+            assert await read_days() == 540
+            assert (await manager_review(db))[document_type]["finding"] == "match"
+
+            assert (await client.get(settings, headers={HEADER: "other"})).status_code == 403
+            assert (await client.get(source, params={"subject_id": "other"})).status_code == 403
+            current = await client.get(source, params={"subject_id": "barn"})
+            assert current.status_code == 200, current.text
+            version = current.json()["source_version"]
+            foreign = command(365, version, subject_id="other", request_id="paperwork-renewal-foreign")
+            assert (await client.post(save, json=foreign)).status_code == 403
+
+            actor["role"] = "rider"
+            assert (await client.put(settings, json={policy_field: 365})).status_code == 403
+            assert (await client.get(source, params={"subject_id": "barn"})).status_code == 403
+            refused = command(365, version, request_id="paperwork-renewal-rider")
+            assert (await client.post(save, json=refused)).status_code == 403
+            actor["role"] = "barn_manager"
+            assert await read_days() == 540
+
+            override = command(730, version, request_id="paperwork-renewal-override")
+            saved = await client.post(save, json=override)
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["state"] == "completed"
+            assert await read_days() == 730
+            waiver = (await manager_review(db))[document_type]
+            assert waiver["finding"] == "match"
+            assert waiver["template"] == {"id": "t-renewal", "version": 1}
+            assert any(entry["id"] == "r-renewal" for entry in waiver["sources"])
+
+            actor.update(id="other-manager", barn_id="other")
+            assert await read_days() == 365
+            actor.update(id="manager", barn_id="barn")
+            current = await client.get(source, params={"subject_id": "barn"})
+            assert current.status_code == 200, current.text
+            reset = await client.post(save, json=command(365, current.json()["source_version"]))
+            assert reset.status_code == 200, reset.text
+            assert reset.json()["state"] == "completed"
+            assert await read_days() == 365
+            waiver = (await manager_review(db))[document_type]
+            assert waiver["finding"] == "gap"
+            assert waiver["template"] == {"id": "t-renewal", "version": 1}
+            assert any(entry["id"] == "r-renewal" for entry in waiver["sources"])
+            assert (await db.barns.find_one({"id": "barn"}))["name"] == "Renamed Synthetic Barn"
+            actor.update(id="other-manager", barn_id="other")
+            assert await read_days() == 365
+            assert policy_field not in await db.barns.find_one({"id": "other"})
+
+    on_mongo(scenario)
+
+
 def test_registered_acknowledgement_templates_default_to_yearly_renewal():
     durations = {
         document_type: build_template_contract(
