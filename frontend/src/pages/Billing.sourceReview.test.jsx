@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Billing from "./Billing";
 import { api } from "../lib/api";
+import { toast } from "sonner";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -11,7 +12,7 @@ let mockRestore, mockUser;
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: ({adapter,onRestore}) => {
   const React = require("react"); const restored=React.useRef(false);
   React.useEffect(()=>{if(adapter==="invoice_composer"&&mockRestore&&!restored.current){restored.current=true;onRestore(mockRestore);}},[adapter,onRestore]);
-  return {ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:fn=>fn()};
+  return {ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),update:jest.fn().mockResolvedValue(true),guardLeave:fn=>fn()};
 } }));
 jest.mock("../components/ConnectStatusPanel", () => () => null);
 jest.mock("../components/BarnCatalogCard", () => () => null);
@@ -22,7 +23,7 @@ const basis={version:"facility-invoice-aging-v1",basis:"current_facility_setting
 let invoice, resolveBasis, scroll;
 const originalScroll=HTMLElement.prototype.scrollIntoView;
 beforeEach(()=>{
-  jest.clearAllMocks(); api.post.mockResolvedValue({data:{}}); mockRestore=null; resolveBasis=null;
+  jest.clearAllMocks(); api.post.mockReset().mockResolvedValue({data:{}}); mockRestore=null; resolveBasis=null;
   mockUser = { id: "issuer", barn_id: "barn-a", role: "barn_manager", minor_status: "adult" };
   scroll=jest.fn(); HTMLElement.prototype.scrollIntoView=scroll;
   invoice={id:"source-review",invoice_number:"INV-REVIEW",owner_id:"owner",owner_name:"Owner",status:"draft",issue_date:"2099-10-16",due_date:null,total:695,
@@ -305,4 +306,92 @@ test("Billing sends the version of the payer, horse, dates and lines visible in 
       aging_basis_version: basis.basis_version, tax_review_version: currentVersion,
     })],
   ]));
+});
+
+async function confirmRound3Send(panel) {
+  await userEvent.click(panel.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
+  await userEvent.click(panel.getByRole("checkbox", { name: /reviewed.*tax details/i }));
+  await userEvent.click(panel.getByRole("button", { name: "Send invoice" }));
+}
+
+test.each([
+  ["first equal name", "Equal Payer", "first@example.invalid"],
+  ["second equal name", "Equal Payer", "second@example.invalid"],
+  ["unnamed with chooser email", null, "second@example.invalid"],
+  ["unidentifiable", null, null],
+])("round3 Send identifies the reviewed payer (%s)", async (scenario, name, email) => {
+  taxDraft();
+  invoice = { ...invoice, owner_name: "Old list payer" };
+  const reviewedVersion = (scenario === "first equal name" ? "e" : "f").repeat(64);
+  mockTaxReview(() => Promise.resolve({ data: {
+    tax_details: taxDetails, tax_review_version: reviewedVersion,
+    reviewed_invoice: { ...reviewTerms(), owner_name: name, owner_email: email },
+  } }));
+  show();
+  await openReview();
+  const review = within(await screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ }));
+  if (!email) {
+    await waitFor(() => expect(review.getByText(/payer.*(unavailable|identify|identification)|name unavailable|tax details are unavailable/i)).toBeVisible());
+    await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
+    const taxCheck = review.queryByRole("checkbox", { name: /reviewed.*tax details/i });
+    if (taxCheck && !taxCheck.disabled) await userEvent.click(taxCheck);
+    expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+    expect(invoicePosts()).toHaveLength(0);
+  } else {
+    expect(await review.findByText((_, element) => [...element.childNodes].some(node => node.nodeType === 3 && node.textContent.includes(email)))).toBeVisible();
+    if (name) expect(review.getByText(/Equal Payer/)).toBeVisible();
+    expect(review.queryByText(/Old list payer/)).not.toBeInTheDocument();
+    expect(review.queryByText(new RegExp(email.startsWith("first") ? "second@example" : "first@example"))).not.toBeInTheDocument();
+    await confirmRound3Send(review);
+    const [[url, command]] = invoicePosts();
+    expect(url).toBe("/invoices/source-review/send");
+    expect(command.tax_review_version).toBe(reviewedVersion);
+    expect(command.request_id).toBeTruthy();
+  }
+});
+
+test.each(["definitive", "uncertain"])("round3 Send recovers according to the %s outcome", async outcome => {
+  taxDraft();
+  const freshVersion = "e".repeat(64);
+  let reviewVersion = taxReviewVersion;
+  mockTaxReview(() => Promise.resolve({ data: {
+    tax_details: taxDetails, tax_review_version: reviewVersion,
+    reviewed_invoice: { ...reviewTerms(), owner_email: "owner@example.invalid" },
+  } }));
+  const refusal = { response: { status: 409, data: { detail: {
+    code: "invoice_responsibility_changed", message: "Billing responsibility changed. Review the current assignment.",
+  } } } };
+  api.post.mockRejectedValueOnce(outcome === "definitive" ? refusal : new Error("Synthetic lost response"));
+  show();
+  await openReview();
+  const dialog = () => screen.findByRole("dialog", { name: /Review invoice INV-REVIEW/ });
+  await confirmRound3Send(within(await dialog()));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.warning).not.toHaveBeenCalled();
+  const [[firstPath, first]] = invoicePosts();
+  expect(first.tax_review_version).toBe(taxReviewVersion);
+  reviewVersion = freshVersion;
+  api.post.mockResolvedValueOnce({ data: {
+    invoice_number: "INV-REVIEW", status: "open", delivery_state: "notification_unknown", delivery: null,
+  } });
+  if (outcome === "definitive") {
+    expect(screen.queryByText(/outcome needs confirmation/i)).not.toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/responsibility|review/i));
+    await userEvent.click(screen.getByTestId("send-source-review"));
+    const reopened = within(await dialog());
+    expect(reopened.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+    await confirmRound3Send(reopened);
+    const [, [path, corrected]] = invoicePosts();
+    expect(path).toBe(firstPath);
+    expect(corrected.tax_review_version).toBe(freshVersion);
+    expect(corrected.request_id).toBeTruthy();
+    expect(corrected.request_id).not.toBe(first.request_id);
+  } else {
+    expect(screen.getByText(/outcome needs confirmation/i)).toBeVisible();
+    await userEvent.click(screen.getByTestId("send-source-review"));
+    await waitFor(() => expect(invoicePosts()).toEqual([[firstPath, first], [firstPath, first]]));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(api.get.mock.calls.filter(([path]) => path === taxReviewPath)).toHaveLength(1);
+  }
 });

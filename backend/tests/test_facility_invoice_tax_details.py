@@ -28,7 +28,10 @@ RESPONSIBILITIES = "/api/billing/responsibilities"
 def billing(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     monkeypatch.setenv("FINANCE_FEATURES", FLAG)
+    from routes import billing as routes
+
     notify = AsyncMock(return_value={"emails": 0, "inbox": False})
+    notify.original_notifier = routes.notify_owner_barn_invoice
     monkeypatch.setattr("routes.billing.notify_owner_barn_invoice", notify)
     def no_payment_provider(*args, **kwargs):
         pytest.fail("No payment provider belongs in tax review or issuance")
@@ -902,6 +905,14 @@ def test_payer_invoice_allowlist_statically_excludes_internal_change_history():
 
 def test_post_fix_only_current_payer_lists_omit_former_payer_change_history(billing):
     """Select this runtime verification only after reviewing the payer projection fix."""
+    check_reassigned_current_payer_lists(billing)
+
+
+def test_round3_post_fix_only_owner_portal_omits_former_payer_history(billing):
+    check_reassigned_current_payer_lists(billing, portal=True)
+
+
+def check_reassigned_current_payer_lists(billing, *, portal=False):
     client, db, headers, _ = billing
     issuer = headers["active"]
     source(db, effective_from="2020-01-01", effective_through="2099-12-31")
@@ -939,11 +950,298 @@ def test_post_fix_only_current_payer_lists_omit_former_payer_change_history(bill
     saved = db.invoices.find_one({"id": issued["id"], "barn_id": BARN})
     assert saved["payer_change_history"][0]["from"]["payer_assignment_id"] == former["id"]
     assert saved["payer_change_history"][0]["preview_id"] == plan["preview_id"]
-    for path in (INVOICES, "/api/billing/my-invoices"):
-        [bill] = ok(client.get(path, headers=headers["tc-current-payer"]))
+    paths = ("/api/owner-portal/billing",) if portal else (INVOICES, "/api/billing/my-invoices")
+    for path in paths:
+        result = ok(client.get(path, headers=headers["tc-current-payer"]))
+        if portal:
+            assert result["payment_profiles"] == result["recurring_rules"] == []
+            assert result["payment_provider"] == "stripe_ready"
+        [bill] = result["invoices"] if portal else result
         assert (bill["id"], bill["owner_id"], bill["tax_details"]) == (issued["id"], "tc-current-payer", tax_display())
         assert bill["payer_assignment_id"] == current["id"]
         assert {"payer_change_history", "payer_change_revision", "payer_changed_at",
                 "creation_evidence", "tax_provenance"}.isdisjoint(bill)
         public = json.dumps(bill)
         assert all(private not in public for private in (former["id"], former_reference, plan["preview_id"]))
+    if portal:
+        # The linked owner model remains available, alongside the current
+        # account's invoices and the existing non-invoice envelopes.
+        payer_id = "tc-current-payer"
+        db.owners.insert_one({"id": "tc-linked-owner", "user_id": payer_id, "barn_id": BARN})
+        db.invoices.insert_one({
+            "id": "tc-linked-invoice", "owner_id": "tc-linked-owner", "barn_id": BARN,
+            "status": "open", "total": 30, "issue_date": day.isoformat(), "due_date": DUE,
+        })
+        db.payment_profiles.insert_one({"id": "tc-portal-profile", "owner_id": "tc-linked-owner", "barn_id": BARN})
+        db.recurring_billing_rules.insert_one({"id": "tc-portal-rule", "owner_id": "tc-linked-owner", "barn_id": BARN})
+        view = ok(client.get(paths[0], headers=headers[payer_id]))
+        assert {row["id"] for row in view["invoices"]} == {issued["id"], "tc-linked-invoice"}
+        assert [row["id"] for row in view["payment_profiles"]] == ["tc-portal-profile"]
+        assert [row["id"] for row in view["recurring_rules"]] == ["tc-portal-rule"]
+        staff = ok(client.get(paths[0], headers=issuer))
+        original = next(row for row in staff["invoices"] if row["id"] == issued["id"])
+        assert original["payer_change_history"] == saved["payer_change_history"]
+
+
+@pytest.mark.parametrize("mode", ["direct", "send"])
+@pytest.mark.parametrize("context", ["home", "selected"])
+def test_round3_conventional_payer_and_horse_share_issue_transaction(billing, monkeypatch, mode, context):
+    client, db, headers, notify = billing
+    source(db)
+    issuer = headers["owner" if context == "home" else "active"]
+    issuer_id = "owner" if context == "home" else "issuer"
+    if context == "selected":
+        db.users.update_one({"id": "payer"}, {"$set": {"barn_id": HOME, "role": "horse_owner"}})
+        db.account_memberships.insert_one({
+            "id": "tc-payer-membership", "compatibility_key": f"invite:{BARN}:payer:parent",
+            "user_id": "payer", "source": "invite", "account_type": "facility", "account_id": BARN,
+            "barn_id": BARN, "role": "parent", "membership_status": "active", "role_status": "active",
+            "is_primary": False,
+        })
+    basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
+    command = {"request_id": "tc-conventional-issue", "aging_basis_version": basis}
+    if mode == "direct":
+        url = INVOICES
+        command = payload("open", **command)
+        review = ok(client.post(f"{url}/tax-review", headers=issuer, json=command))
+    else:
+        draft = ok(client.post(INVOICES, headers=issuer, json=payload()))
+        url = f"{INVOICES}/{draft['id']}/send"
+        review = ok(draft_review(client, issuer, draft))
+    command["tax_review_version"] = review["tax_review_version"]
+
+    targets = [
+        ("users", db.users.find_one({"id": issuer_id})),
+        ("users", db.users.find_one({"id": "payer"})),
+        ("horses", db.horses.find_one({"id": "tc-horse", "barn_id": BARN, "owner_id": "payer"})),
+    ]
+    if context == "selected":
+        targets.extend(("account_memberships", db.account_memberships.find_one({"id": ident}))
+                       for ident in ("tc-issuer-membership", "tc-payer-membership"))
+    writes = []
+
+    def observe(method):
+        async def write(collection, query, *args, **kwargs):
+            session = kwargs.get("session")
+            if session and session.in_transaction:
+                writes.append((collection.name, query, session))
+            return await method(collection, query, *args, **kwargs)
+        return write
+
+    with monkeypatch.context() as spy:
+        for method in ("update_one", "find_one_and_update"):
+            spy.setattr(AsyncIOMotorCollection, method, observe(getattr(AsyncIOMotorCollection, method)))
+        issued = ok(client.post(url, headers=issuer, json=command))
+        assert (issued["owner_id"], issued["status"], issued["total"], issued["tax_details"]) == (
+            "payer", "open", 106.25, tax_display(),
+        )
+        saved = effects(db)
+        after = [db[name].find_one({"_id": row["_id"]}) for name, row in targets]
+        first_writes = list(writes)
+        assert ok(client.post(url, headers=issuer, json=command)) == issued
+        assert effects(db) == saved
+        assert [db[name].find_one({"_id": row["_id"]}) for name, row in targets] == after
+    assert notify.await_count == (1 if mode == "send" else 0)
+    assert len(saved["invoices"]) == len(saved[invoice_documents.COLLECTION]) == 1
+    issuance_sessions = {id(session) for name, query, session in first_writes
+                         if name == ("invoices" if mode == "send" else "invoice_create_receipts")}
+    observed = {
+        row["id"] for name, row in targets
+        if any(col == name and id(session) in issuance_sessions
+               and (query.get("_id") == row["_id"] or query.get("id") == row["id"])
+               for col, query, session in first_writes)
+    }
+    assert observed == {row["id"] for _, row in targets}
+
+
+def test_round3_portal_applies_payer_allowlist_in_scoped_role_branch():
+    # Source-only witness. No invoice row is read by this case.
+    path = Path(__file__).resolve().parents[1] / "routes" / "backlog.py"
+    route = next(node for node in ast.walk(ast.parse(path.read_text()))
+                 if isinstance(node, ast.AsyncFunctionDef) and node.name == "owner_portal_billing")
+    source_text = ast.unparse(route)
+    assert "_owner_link_ids_for_user(db, user, barn_id)" in source_text
+    assert "_owner_account_clauses(owner_ids, user.get('id'))" in source_text
+    projected_keys = {node.value for node in ast.walk(route) if isinstance(node, ast.Constant)
+                      and isinstance(node.value, str)}
+    assert {"invoices", "payment_profiles", "recurring_rules", "payment_provider"} <= projected_keys
+    called = {node.func.id for node in ast.walk(route)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    referenced = {node.id for node in ast.walk(route) if isinstance(node, ast.Name)}
+    assert "payer_invoice" in called or "payer_invoice" in referenced, (
+        "Owner and parent invoice rows still use the management projection"
+    )
+    assert "public_invoice" in referenced
+
+
+def test_round3_switch_off_personal_list_preserves_legacy_trainer_binding(billing, monkeypatch):
+    client, db, headers, _ = billing
+    monkeypatch.delenv("FINANCE_FEATURES")
+    db.invoices.insert_one({
+        "id": "tc-historical-trainer", "barn_id": BARN, "owner_id": "payer", "status": "open",
+        "created_by_role": "trainer", "created_by_user_id": "tc-legacy-trainer",
+        "total": 50, "issue_date": ISSUE, "due_date": DUE, "items": [],
+    })
+    [bill] = ok(client.get("/api/billing/my-invoices", headers=headers["payer"]))
+    projection = bill["financial_projection"]
+    assert (projection["issuer_kind"], projection["issuer_id"], projection["collectable"]) == (
+        "trainer", "tc-legacy-trainer", False,
+    )
+    assert "explicit reviewed program and payee binding" in projection["collection_hold"]
+    assert bill.get("created_by_user_id") == projection["issuer_id"]
+
+
+def test_round3_changed_responsibility_is_a_definite_preclaim_refusal(billing):
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    assignment = accepted_responsibility(client, headers)
+    url, command = assigned_issue(client, issuer, assignment, "send")
+    revoke_responsibility(client, issuer, assignment)
+    before = effects(db)
+    response = client.post(url, headers=issuer, json=command)
+    assert response.status_code == 409
+    assert effects(db) == before
+    assert not db.invoice_send_attempts.find_one({"request_id": command["request_id"]})
+    notify.assert_not_awaited()
+    detail = response.json()["detail"]
+    assert isinstance(detail, dict) and detail.get("code") == "invoice_responsibility_changed"
+
+
+def test_round3_send_review_identifies_equal_names_and_unnamed_payer(billing):
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    db.users.insert_one({
+        "id": "tc-other-payer", "role": "parent", "barn_id": BARN, "minor_status": "adult",
+        "full_name": "Payer", "email": "other-payer@example.invalid", "email_verified": True,
+        "account_status": "active", "role_status": "active",
+    })
+    choices = ok(client.get(f"{INVOICES}/payers", headers=issuer))
+    addresses = {row["id"]: row["email"] for row in choices if row["id"] in {"payer", "tc-other-payer"}}
+    assert addresses == {"payer": "payer@example.invalid", "tc-other-payer": "other-payer@example.invalid"}
+    drafts = {
+        payer_id: ok(client.post(INVOICES, headers=issuer, json=payload(
+            owner_id=payer_id, horse_id=None, request_id=f"tc-draft-{payer_id}",
+        )))
+        for payer_id in addresses
+    }
+    before = effects(db)
+    reviews = {payer_id: ok(draft_review(client, issuer, draft)) for payer_id, draft in drafts.items()}
+    for payer_id, review in reviews.items():
+        assert review["reviewed_invoice"]["owner_name"] == "Payer"
+        assert review["reviewed_invoice"].get("owner_email") == addresses[payer_id]
+        assert all(other not in json.dumps(review) for other in addresses.values() if other != addresses[payer_id])
+    db.users.update_one({"id": "tc-other-payer"}, {"$unset": {"full_name": ""}})
+    unnamed = ok(draft_review(client, issuer, drafts["tc-other-payer"]))
+    assert not unnamed["reviewed_invoice"].get("owner_name")
+    assert unnamed["reviewed_invoice"].get("owner_email") == addresses["tc-other-payer"]
+    assert unnamed["tax_review_version"] != reviews["tc-other-payer"]["tax_review_version"]
+    assert effects(db) == before
+    notify.assert_not_awaited()
+
+
+@pytest.mark.parametrize("event", ["responsibility-held", "same-command-email", "same-command-delivered", "other-command-email"])
+def test_round3_send_recovery_uses_only_original_command_channel_evidence(billing, monkeypatch, event):
+    from core import invoice_email_delivery, invoice_notices
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    if event == "responsibility-held":
+        assignment = accepted_responsibility(client, headers)
+        url, command = assigned_issue(client, issuer, assignment, "send")
+    else:
+        draft = ok(client.post(INVOICES, headers=issuer, json=payload()))
+        url = f"{INVOICES}/{draft['id']}/send"
+        command = {
+            "request_id": "tc-channel-evidence",
+            "aging_basis_version": ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"],
+            "tax_review_version": ok(draft_review(client, issuer, draft))["tax_review_version"],
+        }
+    real_notify = notify.original_notifier
+    no_external_mail = AsyncMock(side_effect=AssertionError("No mail transport in receipt recovery"))
+    monkeypatch.setattr(routes, "mailer_send", no_external_mail)
+
+    async def interrupt(store, invoice, *, actor, new_id, request_id):
+        if event == "responsibility-held":
+            # Model an ordinary revocation already recorded before the notifier's check.
+            updated = await store.billing_responsibilities.update_one(
+                {"id": assignment["id"], "barn_id": BARN, "status": "active", "version": assignment["version"]},
+                {"$set": {"status": "revoked"}, "$inc": {"version": 1}},
+            )
+            assert updated.matched_count == 1
+            delivery = await real_notify(store, invoice, actor=actor, new_id=new_id, request_id=request_id)
+            assert delivery["email"]["status"] == "held"
+        else:
+            evidence_request = "tc-separate-send" if event == "other-command-email" else request_id
+            attempt, fresh = await invoice_notices.begin(store, invoice, actor, evidence_request)
+            assert fresh
+            [dispatch_id] = await invoice_email_delivery.prepare(
+                store, attempt, [{"user_id": "payer", "address": "payer@example.invalid"}], 0,
+            )
+            await invoice_email_delivery.record_transport(
+                store, dispatch_id, {"status": "provider_accepted", "provider_id": "tc-fictional-message"},
+            )
+            if event == "same-command-delivered":
+                observation = await invoice_email_delivery.ingest(store, {
+                    "_id": "tc-fictional-delivery-event", "event_type": "email.delivered",
+                    "dispatch_id": dispatch_id, "provider_id": "tc-fictional-message",
+                    "event_at": "2026-10-18T12:00:00Z", "body_sha256": "c" * 64,
+                    "recipient_digest": invoice_email_delivery.digest_address("payer@example.invalid"),
+                })
+                assert observation["status"] == "applied"
+        raise RuntimeError("Synthetic interruption before send response aggregation")
+
+    notify.side_effect = interrupt
+    with monkeypatch.context() as isolated:
+        isolated.setattr(client._transport, "raise_server_exceptions", False)
+        assert client.post(url, headers=issuer, json=command).status_code == 500
+    notify.assert_awaited_once()
+    invoice_id = url.split("/")[-2]
+    saved = db.invoices.find_one({"id": invoice_id, "barn_id": BARN})
+    assert saved["tax_details"] == tax_display()
+    if event == "responsibility-held":
+        assert saved["last_delivery"]["email"]["status"] == "held"
+    else:
+        dispatch = db.invoice_email_dispatches.find_one({"invoice_id": invoice_id, "barn_id": BARN})
+        assert dispatch["transport_status"] == "provider_accepted"
+        expected_request = "tc-separate-send" if event == "other-command-email" else command["request_id"]
+        assert dispatch["request_id"] == expected_request
+        assert bool(dispatch.get("delivered_at")) == (event == "same-command-delivered")
+        attempt = db.invoice_notice_attempts.find_one({"_id": dispatch["notice_attempt_id"]})
+        assert attempt["delivery"]["email"]["status"] == "pending"
+
+    def snapshot():
+        return {**effects(db), **{name: list(db[name].find().sort("_id", 1)) for name in (
+            "invoice_notice_attempts", "invoice_email_dispatches", "invoice_email_messages", "invoice_email_events",
+        )}}
+
+    before = snapshot()
+    receipt = ok(client.post(url, headers=issuer, json=command))
+    assert (receipt["id"], receipt["status"], receipt["tax_details"], receipt[invoice_documents.REFERENCE]) == (
+        invoice_id, "open", tax_display(), saved[invoice_documents.REFERENCE],
+    )
+    assert snapshot() == before
+    assert len(before["invoice_send_attempts"]) == 1
+    notify.assert_awaited_once()
+    no_external_mail.assert_not_called()
+    delivery = receipt.get("delivery") or {}
+    email = delivery.get("email") or {}
+    if event == "other-command-email":
+        assert receipt["delivery_state"] in {"notification_pending", "notification_unknown"}
+        assert not delivery.get("emails")
+        assert email.get("status") not in {"provider_accepted", "delivered"}
+    elif event == "responsibility-held":
+        assert delivery.get("request_id") == command["request_id"]
+        assert (delivery.get("in_app") or {}).get("status") == email.get("status") == "held"
+    else:
+        assert delivery.get("request_id") == command["request_id"]
+        if event == "same-command-delivered":
+            # A later delivery observation is distinct from synchronous transport.
+            evidence = receipt.get("email_delivery") or email
+            assert evidence.get("status") == "delivered" or evidence.get("delivered") == 1
+        else:
+            assert email.get("provider_accepted") == 1
+            assert not email.get("delivered") and email.get("status") != "delivered"
