@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import Settings from "./Settings";
 import PrivateDrafts from "./PrivateDrafts";
 import { activeBarn, api } from "../lib/api";
-import { encryptDraft, importDraftKey } from "../lib/protectedDraftJournal";
+import { decryptDraft, encryptDraft, importDraftKey } from "../lib/protectedDraftJournal";
 
 let mockUser;
 let mockRealRecovery = false;
@@ -35,6 +35,7 @@ jest.mock("../lib/protectedDraftJournal", () => {
   const actual = jest.requireActual("../lib/protectedDraftJournal");
   return {
     ...actual,
+    createDraftJournal: (...args) => mockDraftJournal ?? actual.createDraftJournal(...args),
     ProtectedDraftSession: class extends actual.ProtectedDraftSession {
       constructor(options) { super({ ...options, journal: mockDraftJournal }); }
     },
@@ -348,6 +349,101 @@ describe("paperwork renewal recovery lifecycle", () => {
       expect(api.post.mock.calls.some(([url]) => url === save)).toBe(false);
     },
   );
+
+  test("enabled Settings can reopen private recovery after its initial open conflicts", async () => {
+    api.post.mockImplementationOnce(async url => {
+      expect(url).toBe(open);
+      throw { response: { status: 409, data: { detail: { code: "recovery_conflict" } } } };
+    });
+    renderSettings();
+    expect(await screen.findByText(/private draft conflict/i)).toBeInTheDocument();
+    expectSaveUnavailable();
+    fireEvent.click(await screen.findByRole("button", { name: /(?:reopen|retry).*recovery/i }));
+    expect(await screen.findByRole("spinbutton", { name: "Paperwork renewal days" })).toHaveValue(730);
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    const opens = api.post.mock.calls.filter(([url]) => url === open);
+    expect(opens).toHaveLength(2);
+    expect(opens[1]).toEqual(opens[0]);
+    expect(opens[1][2]).toEqual(receiptConfig);
+    expect(api.post.mock.calls.some(([url]) => url === save)).toBe(false);
+  });
+
+  test("explicit device discovery after pause checks a locally preserved paperwork receipt without resubmitting", async () => {
+    const records = new Map();
+    mockDraftJournal.put.mockImplementation(async record => { records.set(record.id, record); return []; });
+    mockDraftJournal.list.mockImplementation(async id => [...records.values()].filter(record => record.draft_id === id));
+    mockDraftJournal.adopt = jest.fn(async (record, id) => {
+      const adopted = { ...record, id };
+      records.delete(record.id);
+      records.set(id, adopted);
+      return adopted;
+    });
+    mockDraftJournal.draftIds = jest.fn(async () => [...new Set([...records.values()].map(record => record.draft_id))]);
+    api.put.mockRejectedValue(serviceError(503));
+    const recoveryPost = api.post.getMockImplementation();
+    api.post.mockImplementation(async (url, ...args) => {
+      if (url === save) throw { message: "The save reply was lost." };
+      return recoveryPost(url, ...args);
+    });
+
+    const first = renderSettings();
+    const input = await screen.findByRole("spinbutton", { name: "Paperwork renewal days" });
+    fireEvent.change(input, { target: { value: "540" } });
+    fireEvent.click(saveButton());
+    await screen.findByRole("button", { name: "Check action receipt" });
+    expect(await screen.findByText("The save reply was lost.")).toBeInTheDocument();
+    const submissions = api.post.mock.calls.filter(([url]) => url === save);
+    expect(submissions).toHaveLength(1);
+    const [, submitted, submitScope] = submissions[0];
+    expect(submitScope).toEqual(receiptConfig);
+    const retained = [...records.values()];
+    expect(retained).toHaveLength(1);
+    expect(retained[0]).toMatchObject({ draft_id: binding.draft_id, expected_revision: 0, acknowledged: false });
+    expect(await decryptDraft(await importDraftKey(rawKey), binding, retained[0])).toEqual(
+      state(540, { request_id: submitted.request_id, action: "save", state: "unknown" }),
+    );
+    expect(snapshot).toBeNull();
+    first.unmount();
+
+    offered = false;
+    const read = api.get.getMockImplementation();
+    api.get.mockImplementation(async (url, config) => {
+      if (url === "/recovery-drafts/catalogue") return { data: { items: [] } };
+      if (url === "/recovery-drafts" && config?.params?.adapter === binding.adapter) {
+        expect(config).toMatchObject(receiptConfig);
+        return { data: { drafts: [{
+          draft_id: binding.draft_id, subject_id: binding.subject_id, record_id: null, source_version: binding.source_version,
+        }], has_more: false } };
+      }
+      return read(url, config);
+    });
+    checkReceipt = jest.fn().mockResolvedValue({ data: {
+      request_id: submitted.request_id, adapter: binding.adapter, action: "save", state: "completed",
+      result: { ok: true, status: "saved" },
+    } });
+    const postCount = api.post.mock.calls.length;
+    render(<MemoryRouter initialEntries={["/account/private-drafts"]}><Routes>
+      <Route path="/account/private-drafts" element={<PrivateDrafts />} />
+      <Route path="/settings" element={<Settings />} />
+    </Routes></MemoryRouter>);
+    await screen.findByText(/no accessible active drafts/i);
+    expect(screen.queryByRole("link", { name: "Open editor" })).not.toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(postCount);
+    fireEvent.click(await screen.findByRole("button", { name: /(?:find|check|recover).*this device/i }));
+    fireEvent.click(await screen.findByRole("link", { name: "Open editor" }));
+    const check = await screen.findByRole("button", { name: "Check action receipt" });
+    expect(checkReceipt).not.toHaveBeenCalled();
+    expectSaveUnavailable();
+    fireEvent.click(check);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check action receipt" })).not.toBeInTheDocument());
+    expect(api.get).toHaveBeenCalledWith(`${save}/${submitted.request_id}`, receiptConfig);
+    expect(checkReceipt).toHaveBeenCalledTimes(1);
+    const recoveryOpens = api.post.mock.calls.slice(postCount).filter(([url]) => url === open);
+    expect(recoveryOpens.length).toBeGreaterThan(0);
+    expect(recoveryOpens.every(([, body, scope]) => body.draft_id === binding.draft_id
+      && scope._expectedUser === binding.user_id && scope._expectedBarn === binding.barn_id)).toBe(true);
+    expect(api.post.mock.calls.filter(([url]) => url === save)).toHaveLength(1);
+  });
 
   test("explicit draft navigation after pause checks the original paperwork receipt without submitting", async () => {
     offered = false;
