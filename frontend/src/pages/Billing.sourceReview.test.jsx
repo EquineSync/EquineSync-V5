@@ -90,3 +90,76 @@ test("opening review focuses and scrolls its own panel once without approving or
   expect(invoicePosts()).toHaveLength(0);await userEvent.click(screen.getByTestId("send-source-review"));
   expect(await screen.findByRole("dialog",{name:"Review invoice INV-REVIEW before sending"})).toHaveFocus();expect(scroll).toHaveBeenCalledTimes(2);
 });
+
+const taxDetails = {
+  jurisdiction_code: "TC-FICTION", jurisdiction_label: "Fictional TC jurisdiction",
+  category_code: "tc-board", category_label: "Fictional boarding",
+  treatment: "taxable", rate_basis_points: 625, taxable_base_cents: 10000,
+  tax_cents: 625, total_cents: 10625, currency: "USD",
+};
+const taxReviewVersion = "b".repeat(64);
+const taxReviewPath = "/invoices/source-review/tax-review";
+
+function taxDraft() {
+  Object.assign(invoice, { due_date: "2099-11-02", subtotal: 110, discount: 10, total: 100,
+    items: [{ description: "Fictional board", quantity: 1, unit_amount: 110 }] });
+}
+
+function mockTaxReview(readTaxReview) {
+  const ordinaryGet = api.get.getMockImplementation();
+  api.get.mockImplementation(path => {
+    if (path === "/billing/aging-basis") return Promise.resolve({ data: { ...basis, tax_review_required: true } });
+    if (path === taxReviewPath) return readTaxReview();
+    return ordinaryGet(path);
+  });
+}
+
+test("Billing reviews fictional facility tax before sending the saved draft", async () => {
+  taxDraft();
+  mockTaxReview(() => Promise.resolve({ data: { tax_details: taxDetails, tax_review_version: taxReviewVersion } }));
+  show();
+  await openReview();
+  const review = within(await screen.findByRole("dialog", { name: "Review invoice INV-REVIEW before sending" }));
+  expect(await review.findByText("Fictional TC jurisdiction")).toBeVisible();
+  expect(review.getByText("Fictional boarding")).toBeVisible();
+  for (const amount of ["$100.00", "$6.25", "$106.25"]) {
+    expect(review.getByText(amount, { exact: true })).toBeVisible();
+  }
+  expect(invoicePosts()).toHaveLength(0);
+  expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+  await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
+  await userEvent.click(review.getByRole("checkbox", { name: /reviewed.*tax details/i }));
+  await userEvent.click(review.getByRole("button", { name: "Send invoice" }));
+  await waitFor(() => expect(invoicePosts()).toEqual([
+    ["/invoices/source-review/send", expect.objectContaining({
+      request_id: expect.any(String), aging_basis_version: basis.basis_version, tax_review_version: taxReviewVersion,
+    })],
+  ]));
+});
+
+test("Billing holds Send when draft tax details are missing", async () => {
+  taxDraft();
+  mockTaxReview(() => Promise.reject({ response: { status: 409, data: { detail: "Tax details are unavailable" } } }));
+  show();
+  await openReview();
+  const review = within(await screen.findByRole("dialog", { name: "Review invoice INV-REVIEW before sending" }));
+  expect(await review.findByText("Tax details are unavailable")).toBeVisible();
+  await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
+  expect(review.getByRole("button", { name: "Send invoice" })).toBeDisabled();
+  expect(invoicePosts()).toHaveLength(0);
+});
+
+test("Billing keeps the historical total and PDF available when tax details were never recorded", async () => {
+  taxDraft();
+  invoice = { ...invoice, id: "historical-tax", invoice_number: "INV-HISTORICAL", status: "paid",
+    total: 106.25, tax_amount: 6.25, tax_rate: 6.25,
+    issued_document: { id: "document-old", sha256: "c".repeat(64) } };
+  show();
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
+  await userEvent.click(screen.getByTestId("invoice-expand-historical-tax"));
+  const detail = within(screen.getByTestId("invoice-detail-historical-tax"));
+  expect(detail.getByRole("button", { name: "Download invoice PDF" })).toBeEnabled();
+  expect(within(screen.getByTestId("invoice-original-amount-historical-tax")).getByText("$106.25", { exact: true })).toBeVisible();
+  expect(detail.getByText("Tax details were not recorded")).toBeVisible();
+  expect(invoicePosts()).toHaveLength(0);
+});
