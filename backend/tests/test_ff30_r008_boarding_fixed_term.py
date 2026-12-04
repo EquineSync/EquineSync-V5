@@ -1304,7 +1304,7 @@ async def move_owner_to_another_home_barn(db, *, member=True, account_only=False
 
 @pytest.mark.parametrize("draft_case", [
     "active-issuing-membership", "outside-issuing-barn", "owner-before-dates", "current-forward-profile", "corrected-owner",
-    "owner-before-template", "corrected-countersigner", "corrected-profile",
+    "owner-before-template", "corrected-countersigner", "corrected-profile", "dates-before-owner-correction",
 ])
 def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordinary_boarding, monkeypatch, draft_case):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -1339,6 +1339,20 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         if draft_case == "corrected-countersigner":
             form["facility_countersigner_user_id"] = COUNTERSIGNER["id"]
         revision = 0
+        if draft_case == "dates-before-owner-correction":
+            partial = {"subject_user_id": OWNER[:-3]}
+            selected = {**partial, "template_id": template_id}
+            starting = {**selected, "boarding_effective_from": TERM["effective_from"]}
+            dated = {**starting, "boarding_effective_through": TERM["effective_through"]}
+            for step, edit in enumerate((partial, selected, starting, dated)):
+                refused = await api.put(draft_url, json=encrypted(
+                    opened, {"form": edit, "submission": None}, revision=revision,
+                    write_id=f"fictional-unresolved-owner-{step}"))
+                assert response_json(refused, 422)["detail"] == {
+                    "code": "boarding_draft_input_invalid", "message": "Check the boarding request input and try again."}
+                unchanged = response_json(await api.post(f"{path}/open", json=context))
+                for key in ("revision", "snapshot_write_id", "snapshot"):
+                    assert unchanged.get(key) == opened.get(key)
         if draft_case == "owner-before-dates":
             for edit in ({"template_id": template_id}, form):
                 saved = await api.put(draft_url, json=encrypted(
@@ -1404,6 +1418,8 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         assert response_json(save)["revision"] == revision
         reopened = response_json(await api.post(f"{path}/open", json=context))
         assert reopened["draft_id"] == opened["draft_id"] and reopened["revision"] == revision
+        if draft_case == "dates-before-owner-correction":
+            assert reopened["snapshot_write_id"] == "fictional-draft-edit-0"
         snap = reopened["snapshot"]
         plain = AESGCM(recovery.unb64(reopened["key_b64"])).decrypt(
             recovery.unb64(snap["nonce_b64"]), recovery.unb64(snap["ciphertext_b64"]),
@@ -1922,6 +1938,83 @@ def test_dated_boarding_uses_time_from_the_observed_event(ordinary_boarding, ds,
         await status_callback(api, eid, "completed", "2025-10-01T16:05:00Z", event_only=True)
         assert (await stored(db, rid))[receipts.RECEIPTS_FIELD] == recorded
         assert await review_source("completed") == at
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("webhook_mode,provider_event,timed", [
+    pytest.param("gated", "sent", True, id="gated-affirmative-sent"),
+    pytest.param("legacy", "delivered", True, id="legacy-timed-view"),
+    pytest.param("gated", "delivered", False, id="gated-unknown-view"),
+])
+def test_boarding_receipt_retry_preserves_original_observation(ordinary_boarding, ds, monkeypatch,
+                                                              webhook_mode, provider_event, timed):
+    async def scenario(db, api, template_id, version, _provider, _store):
+        is_sent = provider_event == "sent"
+        status = "sent" if is_sent else "viewed"
+
+        def create(env, body):
+            issued = ds.create(env, body)
+            if is_sent:
+                # Parsed ID-only acknowledgement. A later callback affirms the send.
+                return {**issued, "status": "", "status_changed_at": None}
+            return {**issued, "status_changed_at": SENT_AT.isoformat()}
+
+        monkeypatch.setattr(envelopes, "create_envelope", create)
+        rid = await create_request(api, template_id, TERM)
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
+        sent = await stored(db, rid)
+        eid = sent["provider_envelope_id"]
+        initial = sent.get(receipts.RECEIPTS_FIELD, {})
+        assert sent["local_status"] == "sent"
+        if is_sent:
+            assert "sent" not in initial
+        else:
+            assert initial["sent"]["provider_status_changed_at"] == SENT_AT.isoformat()
+        if webhook_mode == "legacy":
+            monkeypatch.setenv("COMMS_FEATURES", "docusign_send,boarding_agreement_terms")
+
+        record = receipts._record
+        failures = []
+
+        async def interrupt_once(db, collection, doc, event_name, now):
+            if doc["id"] == rid and event_name == status and not failures:
+                failures.append(now)
+                raise OSError("Fictional temporary receipt-store failure")
+            return await record(db, collection, doc, event_name, now)
+
+        monkeypatch.setattr(receipts, "_record", interrupt_once)
+        provider_time = (SENT_AT + timedelta(minutes=10)).isoformat()
+        arrival = (SENT_AT + timedelta(minutes=11)).isoformat()
+        expected_time = provider_time if timed else None
+        monkeypatch.setattr("routes.document_signatures._now_iso", lambda: arrival)
+        observed = await status_callback(api, eid, provider_event, provider_time, event_only=not timed)
+        assert observed["status"] == status
+        row = await stored(db, rid)
+        observation = row["webhook_last_applied"]
+        assert observation == {"status": status, "changed_at": expected_time, "at": arrival}
+        assert failures == [arrival] and status not in row.get(receipts.RECEIPTS_FIELD, {})
+
+        recovered = None
+        for minute in (20, 30):
+            repeat = (SENT_AT + timedelta(minutes=minute)).isoformat()
+            monkeypatch.setattr("routes.document_signatures._now_iso", lambda: repeat)
+            response = await status_callback(api, eid, provider_event, repeat, event_only=True)
+            assert response["status"] == status
+            saved = await stored(db, rid)
+            claim = saved[receipts.RECEIPTS_FIELD][status]
+            assert (claim["provider_status_changed_at"], claim["recorded_at"]) == (expected_time, arrival)
+            assert (claim["version_id"], claim["sha256"]) == (version["id"], version["sha256"])
+            assert saved["docusign_send"]["receipt_envelopes"][status] == eid
+            assert saved["webhook_last_applied"] == observation
+            if not is_sent:
+                assert saved[receipts.RECEIPTS_FIELD]["sent"] == initial["sent"]
+            if recovered is not None:
+                assert claim == recovered
+            recovered = claim
+            review = await review_on(api, monkeypatch, "2026-12-04")
+            source = next(s for s in review["sources"] if s["id"] == rid)
+            assert (source["status"], source["status_changed_at"]) == (status, expected_time)
 
     ordinary_boarding(scenario, terms=True)
 
