@@ -575,7 +575,8 @@ def test_stale_shared_allocation_cannot_approve(client, db, winter_show, change)
 
 
 def test_complete_5000_entry_preview_refuses_approval_after_5001st_entry(client, db, winter_show, monkeypatch):
-    from motor.motor_asyncio import AsyncIOMotorCollection
+    from motor.motor_asyncio import AsyncIOMotorCollection, AsyncIOMotorCursor
+    from server import db as app_db
 
     scope = {"barn_id": BARN, "event_id": winter_show["id"]}
     entries = db[te.ENTRIES]
@@ -634,6 +635,58 @@ def test_complete_5000_entry_preview_refuses_approval_after_5001st_entry(client,
     assert capped["shared_allocation_parties"] is None and capped["shared_allocations"] == []
     assert db[ALLOCATIONS].count_documents(scope) == 0
     assert database_rows(db) == before
+
+    # Withdraw Oz only after Mongo has returned the initial estimate roster.
+    # The old second query can now see the smaller roster and wrongly enable
+    # the editor with Oz still present and the last rider missing.
+    fetched = []
+    matched = []
+    find = AsyncIOMotorCollection.find
+    to_list = AsyncIOMotorCursor.to_list
+    oz = entries.find_one({**entered, "rider_id": OZ})
+    trainer = db.users.find_one({"id": "trainer_tc"}, {"_id": 0})
+
+    def watch_estimate_roster(collection, *args, **kwargs):
+        cursor = find(collection, *args, **kwargs)
+        query = args[0] if args else kwargs.get("filter")
+        if collection.full_name == entries.full_name and query == entered:
+            matched.append(cursor)
+        return cursor
+
+    async def withdraw_after_fetch(cursor, *args, **kwargs):
+        rows = await to_list(cursor, *args, **kwargs)
+        if any(cursor is match for match in matched):
+            fetched.append([row.get("id") for row in rows])
+            if len(fetched) == 1:
+                await te.withdraw_entry(app_db, trainer, winter_show["id"], oz["id"], {
+                    "request_id": "split-cap-withdraw-oz", "reason": "Cannot attend", "version": oz["version"],
+                })
+        return rows
+
+    with monkeypatch.context() as between_reads:
+        between_reads.setattr(AsyncIOMotorCollection, "find", watch_estimate_roster)
+        between_reads.setattr(AsyncIOMotorCursor, "to_list", withdraw_after_fetch)
+        raced = estimate(client, winter_show)
+    assert set(fetched[0][:5000]) == {entry["id"] for entry in roster}
+    assert fetched[0][5000:] in ([], [later["id"]])
+    exited = entries.find_one({**scope, "id": oz["id"]})
+    assert (exited["active"], exited["state"], exited["version"]) == (False, te.WITHDRAWN, oz["version"] + 1)
+    assert entries.count_documents(entered) == 5000
+
+    after_withdrawal = database_rows(db)
+    current = estimate(client, winter_show)
+    assert current["can_preview_shared_allocation"] is True
+    assert {rid: party["total_cents"] for rid, party in current["parties"].items()} == {ADA: 5001, "r_curious": 5000}
+    assert {party["rider_id"]: party["entry_ids"] for party in current["shared_allocation_parties"]} == {
+        ADA: sorted(entry["id"] for entry in roster if entry["rider_id"] == ADA),
+        "r_curious": [later["id"]],
+    }
+    assert current["estimate_version"] != raced["estimate_version"]
+    assert database_rows(db) == after_withdrawal
+    assert raced["version"] == ordinary["version"]
+    assert raced["parties"] == ordinary["parties"] and raced["estimate_version"] == ordinary["estimate_version"]
+    assert raced["shared_allocation_parties"] is None
+    assert len(fetched) == 1
 
 
 def test_invalid_shared_allocation_inputs_and_forged_terms_never_approve(client, db, winter_show):
@@ -707,7 +760,27 @@ def test_shared_allocation_is_scoped_to_event_authority_and_both_switches(client
     assert client.get("/api/feature-modules/expenses", headers=h()).status_code == 403
 
 
-def test_same_barn_manager_can_edit_training_but_only_trainer_can_use_shared_allocations(client, db, winter_show):
+@pytest.fixture
+def guest_trainer(db):
+    guest_id, home_barn = "split_guest_trainer", "split_guest_home"
+    db.barns.insert_one({"id": home_barn, "name": "Guest home barn", "status": "active"})
+    db.users.insert_one({
+        "id": guest_id, "email": "split_guest_trainer@example.test", "full_name": "Guest Trainer",
+        "role": "barn_manager", "barn_id": home_barn, "email_verified": True,
+        "account_status": "active", "role_status": "active",
+    })
+    db.account_memberships.insert_one({
+        "id": "split_guest_membership", "compatibility_key": f"invite:{BARN}:{guest_id}:trainer",
+        "user_id": guest_id, "source": "invite", "account_type": "facility", "account_id": BARN,
+        "barn_id": BARN, "role": "trainer", "membership_status": "active", "role_status": "active",
+        "is_primary": False,
+    })
+    home = {"Authorization": f"Bearer {create_token(guest_id, 'barn_manager', home_barn)}"}
+    active = {**home, "X-Active-Barn": BARN}
+    return guest_id, home_barn, home, active
+
+
+def test_same_barn_manager_can_edit_training_but_only_trainer_can_use_shared_allocations(client, db, winter_show, guest_trainer):
     manager_id = "split_tc_manager"
     db.users.insert_one({
         "id": manager_id, "email": "split_tc_manager@example.test", "full_name": "TC Manager", "barn_id": BARN,
@@ -724,21 +797,7 @@ def test_same_barn_manager_can_edit_training_but_only_trainer_can_use_shared_all
     assert ok(client.get(event_path + "/withdrawal-preview", headers=manager))["scope"] == "event"
     assert not ok(client.get(event_path + "/estimate", headers=manager)).get("can_preview_shared_allocation")
 
-    guest_id, home_barn = "split_guest_trainer", "split_guest_home"
-    db.barns.insert_one({"id": home_barn, "name": "Guest home barn", "status": "active"})
-    db.users.insert_one({
-        "id": guest_id, "email": "split_guest_trainer@example.test", "full_name": "Guest Trainer",
-        "role": "barn_manager", "barn_id": home_barn, "email_verified": True,
-        "account_status": "active", "role_status": "active",
-    })
-    db.account_memberships.insert_one({
-        "id": "split_guest_membership", "compatibility_key": f"invite:{BARN}:{guest_id}:trainer",
-        "user_id": guest_id, "source": "invite", "account_type": "facility", "account_id": BARN,
-        "barn_id": BARN, "role": "trainer", "membership_status": "active", "role_status": "active",
-        "is_primary": False,
-    })
-    home = {"Authorization": f"Bearer {create_token(guest_id, 'barn_manager', home_barn)}"}
-    active = {**home, "X-Active-Barn": BARN}
+    _, home_barn, home, active = guest_trainer
     home_actor = ok(client.get("/api/auth/me", headers=home))
     active_actor = ok(client.get("/api/auth/me", headers=active))
     assert (home_actor["barn_id"], home_actor["role"]) == (home_barn, "barn_manager")
@@ -765,6 +824,72 @@ def test_same_barn_manager_can_edit_training_but_only_trainer_can_use_shared_all
     assert client.post(path + "/approve", headers=manager, json=command).status_code in {403, 404}
     assert client.get(f"{path}/{receipt['id']}", headers=manager).status_code in {403, 404}
     assert database_rows(db) == before
+
+
+@pytest.mark.parametrize("target", ["entry", "event"])
+def test_impact_membership_store_failure_is_retryable(client, db, winter_show, guest_trainer, monkeypatch, target):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import AutoReconnect
+
+    guest_id, _, home, active = guest_trainer
+    oz, = [entry for entry in active_entries(db, winter_show) if entry["rider_id"] == OZ]
+    path = f"{ROOT}/{winter_show['id']}/withdrawal-preview"
+    params = {"entry_id": oz["id"]} if target == "entry" else {}
+    body = preview_body()
+    receipt = ok(approve(client, winter_show, approval_body(
+        body, preview(client, winter_show, body), "split-impact-membership-approval")))
+    find = AsyncIOMotorCollection.find
+    failures = []
+    private_error = "synthetic strict membership storage interruption"
+
+    def fail_membership_snapshot(collection, *args, **kwargs):
+        # Ordinary authentication uses the same collection without the allocation snapshot session.
+        query = (args[0] if args else kwargs.get("filter")) or {}
+        if (collection.full_name == db.account_memberships.full_name
+                and query == {"user_id": guest_id, "membership_status": "active", "account_type": "facility"}
+                and kwargs.get("session") is not None):
+            failures.append(query)
+            raise AutoReconnect(private_error)
+        return find(collection, *args, **kwargs)
+
+    before = database_rows(db)
+    with monkeypatch.context() as outage:
+        outage.setattr(AsyncIOMotorCollection, "find", fail_membership_snapshot)
+        outage.setattr(client._transport, "raise_server_exceptions", False)
+        actor = ok(client.get("/api/auth/me", headers=active))
+        assert (actor["barn_id"], actor["role"]) == (BARN, "trainer")
+        failed = client.get(path, headers=active, params=params)
+        assert failures
+
+        outage.delenv("FINANCE_FEATURES")
+        count = len(failures)
+        ordinary = ok(client.get(path, headers=active, params=params))
+        assert ordinary["scope"] == target and ordinary["preview_version"]
+        assert ordinary["downstream"]["shared_costs"] == "not_recorded_in_equinesync"
+        assert "shared_allocations" not in ordinary and "shared_allocation_approved_cents" not in ordinary
+        assert len(failures) == count
+
+    recovered = ok(client.get(path, headers=active, params=params))
+    assert recovered["scope"] == target and recovered["preview_version"]
+    assert recovered["shared_allocations"] == [
+        {"allocation_id": receipt["id"], "version": 1, "label": receipt["label"]},
+    ]
+    if target == "entry":
+        assert recovered["shared_allocation_approved_cents"] == {receipt["id"]: 3333}
+    assert database_rows(db) == before
+    # Capability refusal can log an audit. Keep it outside the read-only snapshot.
+    assert client.get(path, headers=home, params=params).status_code == 404
+    assert client.get(path, headers=h("adult_tc"), params=params).status_code == 403
+
+    assert failed.status_code == 503, failed.text
+    public = failed.json()
+    assert set(public) == {"detail"}
+    detail = public["detail"]
+    if isinstance(detail, dict):
+        assert set(detail) <= {"code", "message"}
+        detail = detail["message"]
+    assert "retry" in detail.lower()
+    assert private_error not in failed.text and receipt["id"] not in failed.text
 
 
 def test_switch_off_preserves_ordinary_training_estimate_and_withdrawal_preview(client, db, winter_show, monkeypatch):
@@ -845,3 +970,20 @@ def test_synthetic_qualified_term_readback_keeps_original_split(synthetic_terms,
         assert unresolved["withdrawals"] == [
             {**withdrawal, "status": "unresolved", "approved_cents": 3333, "accepted_term": None},
         ]
+
+    rival = {**term, "id": "competing-term", "content_digest": "synthetic-competing-term",
+             "disposition": "released" if outcome == "retained" else "retained"}
+    for competing in (rival, {**rival, "status": "disputed"}):
+        for evidence_rows in ((term, competing), (competing, term)):
+            unresolved = allocation_readback(receipt, [withdrawal], accepted_terms=evidence_rows)
+            assert unresolved["receipt"] == original
+            assert unresolved["withdrawals"] == [
+                {**withdrawal, "status": "unresolved", "approved_cents": 3333, "accepted_term": None},
+            ], evidence_rows
+
+    for field, distinct in (("barn_id", "other-barn"), ("event_id", "other-event"), ("line_id", "other-line"),
+                            ("rider_id", ADA), ("allocation_version", 2)):
+        qualified = allocation_readback(receipt, [withdrawal], accepted_terms=({**rival, field: distinct}, term))
+        assert qualified["receipt"] == original
+        assert qualified["withdrawals"] == readback["withdrawals"], field
+    assert receipt == original and term == supplied
