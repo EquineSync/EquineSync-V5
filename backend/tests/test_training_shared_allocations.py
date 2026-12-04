@@ -7,6 +7,7 @@ import pytest
 from core import training_events as te
 from core.auth import create_token
 from test_training_event_costs import BARN, ROOT, code, db, estimate, h, ok, on, set_items
+from test_training_event_withdrawals import pin_active_page
 
 ADA, OZ, TIA = "r_adult", "r_other", "r_teen"
 START, END = "2026-12-04", "2026-12-05"
@@ -258,6 +259,159 @@ def test_tc_approval_retry_impact_and_withdrawals_preserve_v1_then_link_v2(clien
     assert db[ALLOCATIONS].find_one({"_id": stored_v1["_id"]}) == stored_v1
     assert db[ALLOCATIONS].count_documents({"barn_id": BARN, "event_id": winter_show["id"], "line_id": LINE}) == 2
     assert collection_rows(db, DOWNSTREAM) == before
+
+
+def test_named_withdrawal_beyond_active_page_reviews_complete_queue_and_saved_split(client, db, winter_show, monkeypatch):
+    event = winter_show
+    path = f"{ROOT}/{event['id']}"
+    scope = {"barn_id": BARN, "event_id": event["id"]}
+    entries = db[te.ENTRIES]
+    target, = [row for row in active_entries(db, event) if row["rider_id"] == OZ]
+    body = preview_body()
+    approval = approval_body(body, preview(client, event, body), "split-off-page-approval")
+    receipt = ok(approve(client, event, approval))
+    assert {row["rider_id"]: row["cents"] for row in receipt["rows"]} == {ADA: 6668, OZ: 3333}
+    template = entries.find_one({**scope, "id": target["id"]}, {"_id": 0})
+
+    def row(key, state, division_id, **extra):
+        return {**template, "id": key, "create_request_id": key, "rider_id": key, "state": state,
+                "division_id": division_id, "entered_at": None, "entered_revision": None, **extra}
+
+    second = event["divisions"][1]["id"]
+    requested_states = (te.WAITLISTED, te.INTERESTED, te.REQUESTED, te.AWAITING_TRAINER)
+    tail = [row(f"zz-queue-{state}", state, target["division_id"]) for state in requested_states]
+    tail[0].update(waitlist_position=2, waitlist_seq=100)
+    controls = [
+        row("zz-foreign-event", te.WAITLISTED, target["division_id"], event_id="split-foreign-event"),
+        row("zz-foreign-barn", te.REQUESTED, target["division_id"], barn_id="split-foreign-barn"),
+        row("zz-inactive", te.WITHDRAWN, target["division_id"], active=False, withdrawn_from_state=te.INTERESTED),
+    ]
+    entries.insert_many([
+        *(row(f"aa-queue-{i:04d}", te.INTERESTED, second) for i in range(5000)),
+        *tail, *controls,
+    ])
+    old_page = pin_active_page(db, scope, monkeypatch, order="id")
+    first_page = old_page()
+    assert len(first_page) == 5000
+    off_page = {target["id"], *(row["id"] for row in tail)}
+    assert off_page.isdisjoint(first_page)
+    assert entries.count_documents({**scope, "active": True, "id": {"$in": list(off_page)}}) == len(off_page)
+    assert entries.count_documents({**scope, "active": True, "division_id": target["division_id"],
+                                    "state": {"$in": list(requested_states)}}) == 5
+
+    for missing in [*(r["id"] for r in controls), "tee-does-not-exist"]:
+        assert client.get(path + "/withdrawal-preview", headers=h(), params={"entry_id": missing}).status_code == 404
+    # The capped roster UI already sends this unbound form of the command.
+    direct = {"request_id": "split-unbound-withdrawal", "reason": "Cannot attend", "version": 1}
+    direct_path = path + "/entries/" + first_page[0] + "/withdraw"
+    ok(client.post(direct_path, headers=h(), json=direct))
+    direct_record = entries.find_one({**scope, "id": first_page[0]})
+    assert (direct_record["state"], direct_record["active"], direct_record["version"]) == (te.WITHDRAWN, False, 2)
+    ok(client.post(direct_path, headers=h(), json=direct))
+    assert entries.find_one({**scope, "id": first_page[0]}) == direct_record
+    # Replace the padding row so the exact target remains outside the tested page.
+    entries.insert_one(row("aa-replacement", te.INTERESTED, second))
+    assert off_page.isdisjoint(old_page())
+
+    downstream = collection_rows(db, DOWNSTREAM)
+    before = database_rows(db)
+    shown = impact(client, event, target)
+    assert [(r["entry_id"], r["version"], r["state"]) for r in shown["affected"]] == [
+        (target["id"], target["version"], te.ENTERED),
+    ]
+    assert shown["scope"] == "entry" and shown["places_freed"] == 1
+    assert shown["waitlist"] == [{"division": "Open", "places_freed": 1, "waiting": 2,
+                                 "other_requests": 3, "admitted_automatically": 0}]
+    assert shown["shared_allocations"] == [{"allocation_id": receipt["id"], "version": 1, "label": body["label"]}]
+    assert shown["shared_allocation_approved_cents"] == {receipt["id"]: 3333}
+    assert database_rows(db) == before
+
+    live_waiter = tail[0]
+    ok(client.post(path + "/entries/" + live_waiter["id"] + "/withdraw", headers=h(), json={
+        "request_id": "split-off-page-queue-change", "reason": "No longer waiting", "version": live_waiter["version"],
+    }))
+    unchanged = database_rows(db)
+    target_path = path + "/entries/" + target["id"] + "/withdraw"
+    command = {"request_id": "split-off-page-confirm", "version": target["version"], "reason": "Cannot attend",
+               "preview_version": shown["preview_version"]}
+    stale = client.post(target_path, headers=h(), json=command)
+    assert stale.status_code == 409 and code(stale) == "preview_changed"
+    assert database_rows(db) == unchanged
+    fresh = impact(client, event, target)
+    assert fresh["preview_version"] != shown["preview_version"]
+    assert fresh["waitlist"] == [{**shown["waitlist"][0], "waiting": 1}]
+    assert fresh["shared_allocations"] == shown["shared_allocations"]
+    assert fresh["shared_allocation_approved_cents"] == shown["shared_allocation_approved_cents"]
+
+    # Replacing an interested row leaves the counts unchanged and still changes the reviewed source.
+    old_interest = tail[1]
+    ok(client.post(path + "/entries/" + old_interest["id"] + "/withdraw", headers=h(), json={
+        "request_id": "split-off-page-remove-interest", "reason": "No longer interested", "version": old_interest["version"],
+    }))
+    ok(client.post(path + "/entries", headers=h(), json={
+        "request_id": "split-off-page-new-interest", "intent": "interest", "rider_id": "r_curious",
+        "division_id": target["division_id"],
+    }))
+    unchanged = database_rows(db)
+    command["preview_version"] = fresh["preview_version"]
+    stale = client.post(target_path, headers=h(), json=command)
+    assert stale.status_code == 409 and code(stale) == "preview_changed"
+    assert database_rows(db) == unchanged
+    updated = impact(client, event, target)
+    assert updated["preview_version"] != fresh["preview_version"] and updated["waitlist"] == fresh["waitlist"]
+    command["preview_version"] = updated["preview_version"]
+    ok(client.post(target_path, headers=h(), json=command))
+    exited = entries.find_one({**scope, "id": target["id"]})
+    assert (exited["state"], exited["active"], exited["version"]) == (te.WITHDRAWN, False, target["version"] + 1)
+    view = reopen(client, event, receipt)
+    assert view["receipt"] == receipt
+    assert view["withdrawals"] == [{"rider_id": OZ, "entry_id": target["id"], "entry_version": exited["version"],
+                                   "withdrawn_at": exited["updated_at"], "approved_cents": 3333,
+                                   "status": "unresolved", "accepted_term": None}]
+    committed = database_rows(db)
+    ok(client.post(target_path, headers=h(), json=command))
+    assert ok(approve(client, event, approval)) == receipt
+    assert database_rows(db) == committed
+    assert collection_rows(db, DOWNSTREAM) == downstream
+    assert entries.count_documents({**scope, "active": True, "state": te.WAITLISTED}) == 1
+
+
+@pytest.mark.parametrize("history", ["still-entered", "recorded-exit"])
+def test_legacy_cancelled_event_reads_only_supported_withdrawal_evidence(client, db, winter_show, history):
+    event = winter_show
+    scope = {"barn_id": BARN, "event_id": event["id"]}
+    entries = db[te.ENTRIES]
+    target, = [row for row in active_entries(db, event) if row["rider_id"] == OZ]
+    body = preview_body()
+    receipt = ok(approve(client, event, approval_body(body, preview(client, event, body), "split-legacy-approval")))
+    if history == "recorded-exit":
+        shown = impact(client, event)
+        ok(client.post(f"{ROOT}/{event['id']}/cancel", headers=h(), json={
+            "request_id": "split-legacy-cancel", "preview_version": shown["preview_version"], "reason": "Show cancelled",
+        }))
+    else:
+        # Historical inconsistent fixture. Only the event has a recorded cancellation.
+        db[te.EVENTS].update_one({"barn_id": BARN, "id": event["id"]}, {"$set": {"status": te.CANCELLED}})
+    entries.update_many(scope, {"$unset": {"entered_at": "", "entered_revision": "", "withdrawn_revision": ""}})
+    stored = entries.find_one({**scope, "id": target["id"]})
+    assert db[te.EVENTS].find_one({"barn_id": BARN, "id": event["id"]})["status"] == te.CANCELLED
+    before = database_rows(db)
+    read = reopen(client, event, receipt)
+    assert read["receipt"] == receipt
+    approved, = [row for row in read["receipt"]["rows"] if row["rider_id"] == OZ]
+    assert approved["cents"] == 3333 and approved["entries"] == [{"id": target["id"], "version": target["version"]}]
+    oz_withdrawals = [row for row in read["withdrawals"] if row["rider_id"] == OZ]
+    if history == "still-entered":
+        assert stored["active"] and stored["state"] == te.ENTERED
+        assert oz_withdrawals == []
+        assert OZ in read.get("unavailable_entry_history", [])
+    else:
+        assert stored["state"] == te.WITHDRAWN and stored["withdrawn_from_state"] == te.ENTERED
+        assert oz_withdrawals == [{"rider_id": OZ, "entry_id": target["id"], "entry_version": stored["version"],
+                                  "withdrawn_at": stored["updated_at"], "approved_cents": 3333,
+                                  "status": "unresolved", "accepted_term": None}]
+        assert OZ not in read.get("unavailable_entry_history", [])
+    assert database_rows(db) == before
 
 
 @pytest.mark.parametrize("journey", ["continuous", "final-exit", "leave-and-return", "waitlist-only"])

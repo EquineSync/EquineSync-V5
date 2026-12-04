@@ -62,6 +62,30 @@ def staff_entries(client, event):
     return ok(client.get(f"{ROOT}/{event['id']}", headers=h()))["entries"]
 
 
+def pin_active_page(db, scope, monkeypatch, *, order="_id"):
+    """Use one valid indexed plan for the original unsorted active-roster query."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    entries = db[te.ENTRIES]
+    index = entries.create_index([("barn_id", 1), ("event_id", 1), ("active", 1), (order, 1)])
+    query = {**scope, "active": True}
+    original_find = AsyncIOMotorCollection.find
+
+    def find_with_roster_plan(collection, *args, **kwargs):
+        cursor = original_find(collection, *args, **kwargs)
+        actual = args[0] if args else kwargs.get("filter")
+        if collection.full_name == entries.full_name and actual == query:
+            return cursor.hint(index)
+        return cursor
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", find_with_roster_plan)
+
+    def read_old_page():
+        return [row["id"] for row in entries.find(query, {"id": 1}).hint(index).limit(5000)]
+
+    return read_old_page
+
+
 def populated(client, db):
     event = make_event(client)
     enter(client, event, "entry-wd-1", "r1", "h1")
@@ -102,6 +126,96 @@ def test_cancel_applies_exactly_the_previewed_set_once(client, db, on):
     assert replay["version"] == cancelled["version"] and replay["withdrawn"] == cancelled["withdrawn"]
     reused = client.post(f"{ROOT}/{event['id']}/cancel", headers=h(), json={**body, "reason": "Different"})
     assert reused.status_code == 409 and code(reused) == "request_id_reused"
+
+
+@pytest.fixture
+def cancel_limit(client, db, on, monkeypatch):
+    event = populated(client, db)
+    other = make_event(client, rid="wd-limit-other")
+    enter(client, other, "wd-limit-other-entry", "r1", "h1")
+    scope = {"barn_id": BARN, "event_id": event["id"]}
+    entries = db[te.ENTRIES]
+    foreign = entries.find_one({"event_id": other["id"]}, {"_id": 0})
+    entries.insert_one({**foreign, "id": "wd-limit-foreign", "barn_id": "wd-limit-other-barn", "event_id": event["id"],
+                        "create_request_id": "wd-limit-foreign"})
+    template = entries.find_one({**scope, "state": te.INTERESTED}, {"_id": 0})
+    entries.insert_many([
+        {**template, "id": f"wd-limit-{i:04d}", "rider_id": f"wd-rider-{i:04d}", "create_request_id": f"wd-limit-{i:04d}"}
+        for i in range(4997)
+    ])
+    old_page = pin_active_page(db, scope, monkeypatch)
+    return event, scope, old_page
+
+
+def test_event_cancellation_refuses_overflow_before_durable_changes(client, db, cancel_limit):
+    event, scope, old_page = cancel_limit
+    path = f"{ROOT}/{event['id']}"
+    entries = db[te.ENTRIES]
+    initial_page = old_page()
+    assert len(initial_page) == entries.count_documents({**scope, "active": True}) == 5000
+    shown = ok(client.get(path + "/withdrawal-preview", headers=h()))
+    assert {r["entry_id"] for r in shown["affected"]} == set(initial_page)
+    enter(client, event, "wd-limit-late-interest", "r1", "h3", intent="interest")
+    late = entries.find_one({**scope, "create_request_id": "wd-limit-late-interest"})
+    assert late["active"] and late["state"] == te.INTERESTED
+    assert entries.count_documents({**scope, "active": True}) == 5001
+    assert old_page() == initial_page and late["id"] not in initial_page
+
+    before_entries = list(entries.find().sort("_id", 1))
+    before_events = list(db[te.EVENTS].find().sort("_id", 1))
+    before_receipts = list(db.training_event_shared_allocations.find().sort("_id", 1))
+    fresh = client.get(path + "/withdrawal-preview", headers=h())
+    refused = client.post(path + "/cancel", headers=h(), json={
+        "request_id": "wd-limit-stale-cancel", "reason": "Organiser cancelled", "preview_version": shown["preview_version"],
+    })
+    # Record both outcomes before asserting, so a partial success cannot hide the other observation.
+    assert (fresh.status_code, refused.status_code) == (409, 409), {
+        "preview": fresh.json().get("detail", {"affected": len(fresh.json().get("affected", []))}),
+        "confirm": refused.json().get("detail", {"withdrawn": len(refused.json().get("withdrawn", []))}),
+    }
+    for reply in (fresh, refused):
+        detail = reply.json()["detail"]
+        message = detail["message"] if isinstance(detail, dict) else detail
+        assert "5,000" in message or "5000" in message
+        assert "active" in message.lower()
+        assert not isinstance(detail, dict) or not (detail.get("current") or {}).get("preview_version")
+    assert list(entries.find().sort("_id", 1)) == before_entries
+    assert list(db[te.EVENTS].find().sort("_id", 1)) == before_events
+    assert list(db.training_event_shared_allocations.find().sort("_id", 1)) == before_receipts
+
+
+def test_event_cancellation_with_5000_active_entries_withdraws_and_replays_every_entry(client, db, cancel_limit):
+    event, scope, old_page = cancel_limit
+    path = f"{ROOT}/{event['id']}"
+    entries = db[te.ENTRIES]
+    rows = list(entries.find({**scope, "active": True}))
+    assert len(rows) == len(old_page()) == 5000
+    unscoped = {"$nor": [scope]}
+    unrelated = list(entries.find(unscoped).sort("_id", 1))
+    other_events = list(db[te.EVENTS].find({"id": {"$ne": event["id"]}}).sort("_id", 1))
+    shown = ok(client.get(path + "/withdrawal-preview", headers=h()))
+    assert shown["counts"] == {te.ENTERED: 1, te.WAITLISTED: 1, te.INTERESTED: 4998}
+    assert {row["entry_id"] for row in shown["affected"]} == {row["id"] for row in rows}
+    body = {"request_id": "wd-limit-exact-cancel", "reason": "Organiser cancelled", "preview_version": shown["preview_version"]}
+    cancelled = ok(client.post(path + "/cancel", headers=h(), json=body))
+    expected = sorted(
+        ({"entry_id": row["id"], "from_state": row["state"], "version": row["version"] + 1} for row in rows),
+        key=lambda row: row["entry_id"],
+    )
+    assert cancelled["status"] == te.CANCELLED and cancelled["entries"] == []
+    assert cancelled["withdrawn"] == expected
+    committed = list(entries.find(scope).sort("_id", 1))
+    assert len(committed) == 5000 and all(not r["active"] and r["state"] == te.WITHDRAWN for r in committed)
+    assert {r["id"]: (r["withdrawn_from_state"], r["version"]) for r in committed} == {
+        r["entry_id"]: (r["from_state"], r["version"]) for r in expected
+    }
+    stored = db[te.EVENTS].find_one({"id": event["id"]})
+    replay = ok(client.post(path + "/cancel", headers=h(), json=body))
+    assert (replay["status"], replay["version"], replay["withdrawn"]) == (te.CANCELLED, cancelled["version"], expected)
+    assert db[te.EVENTS].find_one({"id": event["id"]}) == stored
+    assert list(entries.find(scope).sort("_id", 1)) == committed
+    assert list(entries.find(unscoped).sort("_id", 1)) == unrelated
+    assert list(db[te.EVENTS].find({"id": {"$ne": event["id"]}}).sort("_id", 1)) == other_events
 
 
 @pytest.mark.parametrize("change", ["new_entry", "entry_withdrawn", "event_edited"])
