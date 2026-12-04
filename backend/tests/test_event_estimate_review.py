@@ -84,7 +84,7 @@ def accept(client, db, designation, actor, rider_name):
     assert pending["status"] == "pending" and pending["barn_name"] == "TC Barn"
     path = f"{ASSIGNMENTS}/{pending['id']}"
     assert client.get(path + "/review", headers=h(actor)).status_code in {403, 404, 409}
-    body = {"request_id": "accept-show-party", "version": pending["version"], "accept": True}
+    body = {"request_id": f"accept-show-party-{pending['version']}", "version": pending["version"], "accept": True}
     accepted = post_with_retry(client, db, path + "/accept", actor, body)
     assert accepted["id"] == pending["id"] and accepted["status"] == "active"
     assert set(accepted) <= set(pending) | {"accepted_version"}
@@ -169,13 +169,19 @@ def test_guardian_review_survives_oz_withdrawing(client, show, db, monkeypatch):
     revised = estimate(client, show, "guardian_tc")
     assert revised["version"] == original["version"]
     assert revised["parties"]["r_teen"]["total_cents"] == 34500
+    stored = planning_records(db)
     view = read_review(client, path, "guardian_tc")
+    assert read_review(client, path, "guardian_tc") == view
+    assert planning_records(db) == stored
     assert view["history"] == [reviewed]
     second = view["current"]
     assert_shared(second, revised["parties"]["r_teen"])
+    assert datetime.fromisoformat(second["shared_at"]) >= datetime.fromisoformat(reviewed["responded_at"])
     assert second["estimate_version"] != first["estimate_version"]
     stale = response_body(version, first, "declined", "reply-to-old-estimate")
     assert client.post(path, headers=h("guardian_tc"), json=stale).status_code == 409
+    first_retry = response_body(version, first, "reviewed_for_planning", "review-first")
+    assert client.post(path, headers=h("guardian_tc"), json=first_retry).status_code == 409
     before_reply = ok(client.get(event_path, headers=h()))["entries"]
     declined = respond(client, db, path, "guardian_tc", version, second, "declined", "review-revision")
     final = read_review(client, path, "guardian_tc")
@@ -255,6 +261,30 @@ def test_finance_switch_defaults_off_with_events_on(client, show, monkeypatch):
     assert list(estimate(client, show, "ada_tc")["parties"]) == ["r_adult"]
     assert estimate(client, show, "teen_tc")["parties"] == {}
 
+
+def test_exact_selection_follows_the_named_adults_current_inbox_and_barn(client, show, db, monkeypatch):
+    add_adult(db, monkeypatch, "sam_tc", "horse_owner", "Sam")
+    path = nomination_path(show, "r_adult")
+    body = {"email": "sam_tc@example.test"}
+    def lookup():
+        return client.post(path + "/lookup", headers=h("ada_tc"), json=body)
+
+    selection = ok(lookup())
+    db.users.update_one({"id": "sam_tc"}, {"$set": {"email_verified": False}})
+    assert lookup().status_code == 404
+    assert client.post(path, headers=h("ada_tc"), json={
+        "choice_id": selection["choice_id"], "request_id": "confirm-sam"}).status_code in {404, 409}
+    db.users.update_one({"id": "sam_tc"}, {"$set": {"email_verified": True, "barn_id": "second_tc"}})
+    assert lookup().status_code == 404
+    db.account_memberships.insert_one({"id": "sam_member", "barn_id": BARN, "account_type": "facility",
+        "membership_status": "active", "user_id": "sam_tc", "role": "horse_owner", "source": "invite"})
+    fresh = ok(lookup())
+    row = post_with_retry(client, db, path, "ada_tc", {"choice_id": fresh["choice_id"], "request_id": "name-current-sam"})
+    assert row["status"] == "pending"
+    db.account_memberships.update_one({"id": "sam_member"}, {"$set": {"membership_status": "revoked"}})
+    assert ok(client.get(path + "/choices", headers=h("ada_tc")))["status"] == "unavailable"
+
+
 def test_guardian_conflict_requires_individual_recovery_and_new_acceptance(client, show, db, monkeypatch):
     two_guardians(client, show, db, monkeypatch)
     ok(client.post(STUDENT + "/guardian-consents", headers=h(), json={
@@ -264,6 +294,11 @@ def test_guardian_conflict_requires_individual_recovery_and_new_acceptance(clien
     path, old_version = accept(client, db, row, "guardian_tc", "Tia")
     first = read_review(client, path, "guardian_tc")["current"]
     base = nomination_path(show, "r_teen")
+    agree, = ok(client.get(base + "/choices", headers=h("guardian_tc"), params={"q": "Lee"}))["items"]
+    same = post_with_retry(client, db, base, "guardian_tc", {
+        "choice_id": agree["choice_id"], "request_id": "lee-also-names-lee"})
+    assert same["status"] == "active" and same["version"] == old_version
+    assert read_review(client, path, "guardian_tc")["current"] == first
     choice, = ok(client.get(base + "/choices", headers=h("guardian_tc"), params={"q": "Robin"}))["items"]
     competing = ok(client.post(base, headers=h("guardian_tc"), json={
         "choice_id": choice["choice_id"], "request_id": "lee-names-robin"}))
@@ -278,3 +313,11 @@ def test_guardian_conflict_requires_individual_recovery_and_new_acceptance(clien
     assert new_version != old_version
     assert read_review(client, path, "guardian_tc")["history"] == []
     assert client.post(path, headers=h("guardian_tc"), json=body).status_code == 409
+    ended = post_with_retry(client, db, path.removesuffix("/review") + "/end", "guardian_tc", {
+        "version": new_version, "request_id": "lee-ends-designation"})
+    assert ended["status"] == "ended"
+    assert ok(client.get(ASSIGNMENTS, headers=h("guardian_tc")))["items"] == []
+    subject, = ok(client.get(ASSIGNMENTS + "/subjects", headers=h("robin_tc")))["items"]
+    assert subject["event_id"] == show["id"] and subject["rider_id"] == "r_teen"
+    assert set(subject) == {"barn_name", "rider_name", "event_title", "event_id", "rider_id"}
+    assert not ok(client.get(base + "/choices", headers=h("robin_tc")))["own_nomination"]

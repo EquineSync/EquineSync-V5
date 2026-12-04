@@ -474,6 +474,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await identity_duplicates.ensure_indexes(db)
             # FF-30-R012 — immutable agreement text versions (core/agreement_texts.py).
             await agreement_texts.ensure_indexes(db)
+            from core import event_estimate_reviews
+            if event_estimate_reviews.enabled():
+                await event_estimate_reviews.indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(

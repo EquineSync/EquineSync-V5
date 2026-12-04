@@ -761,6 +761,13 @@ async def _fence(db, user, event_id: str, session) -> Dict[str, Any]:
     return event
 
 
+async def _estimate_entries_changed(db, event, session):
+    from core import finance_features
+    if finance_features.enabled(finance_features.ESTIMATE_REVIEW):
+        from core.event_estimate_reviews import source_changed
+        await source_changed(db, event, session)
+
+
 async def _new_entry_doc(user, event, division, rider_id, horse_id, request_id, body_hash, state, position, seq=None) -> Dict[str, Any]:
     now = _now()
     return {"id": _new("tee"), "barn_id": event["barn_id"], "event_id": event["id"], "division_id": division["id"],
@@ -804,6 +811,8 @@ async def create_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[st
         doc = await _new_entry_doc(user, event, division, rider_id, horse_id, request_id, body_hash,
                                    placed["state"], placed["waitlist_position"], placed["waitlist_seq"])
         await db[ENTRIES].insert_one(doc, session=session)
+        if doc["state"] == ENTERED:
+            await _estimate_entries_changed(db, event, session)
         return event
 
     try:
@@ -888,6 +897,9 @@ async def _entry_step(db, user, event_id: str, entry_id: str, body: Dict[str, An
              "$push": _push_log(_log_entry(request_id, op, user, body_hash))}, session=session)
         if result.modified_count != 1:
             raise _changed("entry_changed", "This entry changed. Review the current event.")
+
+        if (entry["state"] == ENTERED) != (changes.get("state", entry["state"]) == ENTERED):
+            await _estimate_entries_changed(db, event, session)
 
     await _transaction(db, apply)
     return await event_view(db, user, await _event(db, user, event_id))
@@ -1117,6 +1129,8 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
             session=session)
         if result.modified_count != 1:
             raise _changed("preview_changed", "The event changed while cancelling. Review the impact again.")
+
+        await _estimate_entries_changed(db, event, session)
 
     await _transaction(db, apply)
     return await result_for(await _event(db, user, event_id))
