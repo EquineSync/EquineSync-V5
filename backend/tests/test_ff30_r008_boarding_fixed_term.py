@@ -144,22 +144,26 @@ def document_bytes(body):
     return base64.b64decode(pdf["documentBase64"], validate=True)
 
 
-def provider_completion(provider, rid, envelope_id, body, *, both_signed=True):
+def provider_completion(provider, rid, envelope_id, body, *, both_signed=True, completed_at=COMPLETED_AT):
     provider.document = document_bytes(body) + b"\n% Fictional provider completion\n"
+    completed = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+    first, second = body["recipients"]["signers"]
     provider.envelope_json = envelope(
-        rid, envelopeId=envelope_id, completedDateTime=COMPLETED_AT, customFields=body["customFields"],
+        rid, envelopeId=envelope_id, completedDateTime=completed_at, customFields=body["customFields"],
         recipients={"signers": [
-            {"recipientId": "1", "routingOrder": "1", "status": "completed",
-             "signedDateTime": "2025-10-01T14:00:00Z"},
-            {"recipientId": "2", "routingOrder": "2",
-             **({"status": "completed", "signedDateTime": COMPLETED_AT} if both_signed else {"status": "delivered"})},
+            {"name": first["name"], "email": first["email"], "recipientId": first["recipientId"],
+             "routingOrder": first["routingOrder"], "status": "completed",
+             "signedDateTime": (completed - timedelta(hours=1)).isoformat()},
+            {"name": second["name"], "email": second["email"], "recipientId": second["recipientId"],
+             "routingOrder": second["routingOrder"],
+             **({"status": "completed", "signedDateTime": completed_at} if both_signed else {"status": "delivered"})},
         ]},
     )
     provider.status = 200
 
 
-async def completed_callback(api, envelope_id):
-    payload = event("completed", COMPLETED_AT, envelope=envelope_id, name="envelope-completed")
+async def completed_callback(api, envelope_id, completed_at=COMPLETED_AT):
+    payload = event("completed", completed_at, envelope=envelope_id, name="envelope-completed")
     payload["data"]["accountId"] = SANDBOX["DOCUSIGN_ACCOUNT_ID"]
     raw = json.dumps(payload, separators=(",", ":")).encode()
     signature = docusign_hmac_signature(raw, WEBHOOK_ENV["DOCUSIGN_WEBHOOK_SECRET"])
@@ -169,7 +173,7 @@ async def completed_callback(api, envelope_id):
 
 
 async def review_on(api, monkeypatch, day):
-    at = datetime.fromisoformat(day).replace(hour=18, tzinfo=timezone.utc)
+    at = datetime.fromisoformat(day if "T" in day else day + "T18:00:00+00:00")
 
     class ReviewClock(datetime):
         @classmethod
@@ -475,5 +479,209 @@ def test_only_complete_calendar_dates_can_be_offered_while_enabled(ordinary_boar
         assert (await api.post(REQUESTS, json={**body, "boarding_term": TERM})).status_code == 422
         assert response_json(await send(api, rid), 409)["detail"]["code"] == "boarding_offers_paused"
         assert len(ds.created) == 0 and await db.document_requests.count_documents({}) == 1
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_ordinary_send_uses_the_named_countersigner_and_projects_the_offer(ordinary_boarding, ds):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        [listed] = response_json(await api.get(REQUESTS))["requests"]
+
+        # This is exactly the request made by the manager's Send now button.
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
+        [body] = ds.created
+        signers = body["recipients"]["signers"]
+        assert [(s["name"], s["routingOrder"]) for s in signers] == [
+            ("Fictional Adult Owner", "1"), (COUNTERSIGNER["full_name"], "2"),
+        ]
+        assert {s["email"] for s in signers} == {SANDBOX["DOCUSIGN_SANDBOX_SIGNER_EMAIL"]}
+        text = " ".join(pdf_text(body).split())
+        assert TERM["effective_from"] in text and TERM["effective_through"] in text
+        assert all(s["tabs"]["signHereTabs"][0]["anchorString"] in text for s in signers)
+        assert listed["id"] == rid
+        assert listed["boarding_offer"] == {
+            **TERM, "subject_name": "Fictional Adult Owner", "countersigner_name": COUNTERSIGNER["full_name"],
+        }
+        assert {"accepted_boarding_term", "required_signer_user_ids", "provider_envelope_id",
+                "docusign_send", "signed_copy"}.isdisjoint(listed)
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("changed", ["owner-role", "owner-age", "countersigner-role"])
+def test_new_issue_checks_current_eligibility(ordinary_boarding, ds, changed):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        if changed == "owner-age":
+            await db.users.update_one({"id": OWNER}, {"$set": {"minor_status": "minor_13_to_17"}})
+        else:
+            person = OWNER if changed == "owner-role" else COUNTERSIGNER["id"]
+            await db.users.update_one({"id": person}, {"$set": {"role": "rider"}})
+            await db.account_memberships.update_many({"user_id": person}, {"$set": {"role": "rider"}})
+        # Isolate current owner checks from the empty-body countersigner default.
+        response = await send(api, rid) if changed.startswith("owner-") else await api.post(
+            f"{REQUESTS}/{rid}/docusign-send", json={})
+        assert response.status_code in {409, 422}, response.text
+        assert ds.created == []
+        assert (await stored(db, rid))["local_status"] == "draft"
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("evidence", [
+    "different-envelope", "older-response-without-envelope-id", "no-readable-term", "no-party-identity", "matching",
+])
+def test_copy_custody_and_accepted_term_have_distinct_evidence(ordinary_boarding, ds, monkeypatch, evidence):
+    async def scenario(db, api, template_id, version, provider, store):
+        undated = evidence == "older-response-without-envelope-id"
+        rid = await create_request(api, template_id, None if undated else TERM)
+        response_json(await send(api, rid))
+        sent = await stored(db, rid)
+        [body] = ds.created
+        envelope_id = sent["provider_envelope_id"]
+        provider_completion(provider, rid, envelope_id, body)
+        if evidence == "different-envelope":
+            # Inconsistent optional identifier returned by the synthetic reader.
+            provider.envelope_json["envelopeId"] = "fictional-other-envelope"
+        elif undated:
+            provider.envelope_json.pop("envelopeId")
+        elif evidence == "no-readable-term":
+            # A separately rendered readable PDF with the ordinary undated text.
+            signers = [{"name": recipient["name"], "role": s["role"], "routing_order": s["routing_order"]}
+                       for recipient, s in zip(body["recipients"]["signers"], sent["docusign_send"]["sent"]["signers"])]
+            provider.document = envelopes.render_pdf(title="Fictional boarding agreement", text=TEMPLATE_TEXT,
+                                                     reference=version, signers=signers)
+        elif evidence == "no-party-identity":
+            for recipient in provider.envelope_json["recipients"]["signers"]:
+                recipient.pop("name")
+                recipient.pop("email")
+
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},docusign_signed_copies")
+        await completed_callback(api, envelope_id)
+        await copies.drain()
+        completed = await stored(db, rid)
+        if evidence == "different-envelope":
+            assert completed["signed_copy"]["state"] == "mismatch"
+            assert completed["provider_completion_evidence"] == "callback_only"
+            assert not store.puts and "accepted_boarding_term" not in completed
+        else:
+            copy = completed["signed_copy"]
+            assert copy["state"] == "verified"
+            assert copy["document_sha256"] == sha256(provider.document).hexdigest()
+            assert len(store.puts) == 2
+            fact = completed.get("accepted_boarding_term")
+            if evidence == "matching":
+                assert provider.document != document_bytes(body)
+                assert fact is not None and fact["document_sha256"] == copy["document_sha256"]
+                assert {key: fact[key] for key in TERM} == TERM
+            else:
+                assert fact is None
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("callback_path", ["gated", "legacy"])
+def test_unverified_offer_shows_both_review_uncertainties(ordinary_boarding, monkeypatch, callback_path):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await send(api, rid))
+        if callback_path == "legacy":
+            monkeypatch.setenv("COMMS_FEATURES", "docusign_send,boarding_agreement_terms")
+        await completed_callback(api, (await stored(db, rid))["provider_envelope_id"])
+        row = await stored(db, rid)
+        assert row.get("accepted_boarding_term") is None and row.get("signed_copy") is None
+        item = await review_on(api, monkeypatch, "2026-12-04")
+        assert item.get("agreement_term") is None
+        assert {"completion_evidence_callback_only", "agreement_term_not_recorded"} <= set(item["uncertain"])
+        assert item["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("review_case", ["barn-midnight", "later-completions", "overlap"])
+def test_review_keeps_independent_agreements_and_uses_barn_midnight(ordinary_boarding, ds, monkeypatch, review_case):
+    async def scenario(db, api, template_id, _version, provider, _store):
+        await db.barns.insert_one({"id": BARN, "timezone": "America/Chicago"})
+
+        async def finish(term, at, *, verified):
+            rid = await create_request(api, template_id, term)
+            response_json(await send(api, rid))
+            envelope_id = (await stored(db, rid))["provider_envelope_id"]
+            flags = COMMS_WITH_TERMS
+            if verified:
+                flags += ",docusign_signed_copies"
+                provider_completion(provider, rid, envelope_id, ds.created[-1], completed_at=at)
+            monkeypatch.setenv("COMMS_FEATURES", flags)
+            checked_at = datetime.fromisoformat(at.replace("Z", "+00:00")) + timedelta(minutes=1)
+            monkeypatch.setattr(copies, "_now", lambda now=None: now or checked_at)
+            monkeypatch.setattr("routes.document_signatures._now_iso", checked_at.isoformat)
+            await completed_callback(api, envelope_id, at)
+            await copies.drain()
+            return rid
+
+        current = await finish({**TERM, "effective_from": "2025-10-02"}, COMPLETED_AT, verified=True)
+        def sources(item):
+            return {s["id"]: s for s in item["sources"] if s["kind"] == "document_request"}
+
+        if review_case == "barn-midnight":
+            before = await review_on(api, monkeypatch, "2025-10-02T04:59:59+00:00")
+            assert before["agreement_term"]["status"] == "scheduled" and before["finding"] == "gap"
+            start = await review_on(api, monkeypatch, "2025-10-02T05:00:00+00:00")
+            assert start["agreement_term"]["status"] == "in_force" and start["finding"] == "match"
+            end = await review_on(api, monkeypatch, "2027-01-01T05:59:59+00:00")
+            assert end["agreement_term"]["status"] == "in_force" and end["finding"] == "match"
+            next_day = await review_on(api, monkeypatch, "2027-01-01T06:00:00+00:00")
+            assert next_day["agreement_term"]["status"] == "ended" and next_day["finding"] == "gap"
+        elif review_case == "later-completions":
+            callback = await finish({**LATER_TERM, "effective_from": "2027-02-01"},
+                                    "2025-10-02T15:00:00Z", verified=False)
+            after_callback = await review_on(api, monkeypatch, "2026-12-04")
+            future = await finish(LATER_TERM, "2025-10-03T15:00:00Z", verified=True)
+            after_future = await review_on(api, monkeypatch, "2026-12-04")
+            for item in (after_callback, after_future):
+                assert item["finding"] == "match"
+                assert (item["agreement_term"]["request_id"], item["agreement_term"]["status"]) == (current, "in_force")
+            evidence = sources(after_future)
+            assert set(evidence) == {current, callback, future}
+            assert evidence[current]["agreement_term"]["status"] == "in_force"
+            assert evidence[future]["agreement_term"]["status"] == "scheduled"
+            assert evidence[callback]["provider_completion_evidence"] == "callback_only"
+            assert evidence[callback].get("agreement_term") is None
+            next_day = await review_on(api, monkeypatch, "2027-01-01T06:00:00+00:00")
+            assert sources(next_day)[current]["agreement_term"]["status"] == "ended"
+            assert (next_day["agreement_term"]["request_id"], next_day["agreement_term"]["status"]) == (future, "in_force")
+        else:
+            overlap = await finish({**TERM, "effective_from": "2026-01-01"}, "2025-10-04T15:00:00Z", verified=True)
+            disputed = await review_on(api, monkeypatch, "2026-12-04")
+            assert disputed["finding"] == "unsettled" and disputed.get("agreement_term") is None
+            evidence = sources(disputed)
+            assert {rid for rid, source in evidence.items()
+                    if (source.get("agreement_term") or {}).get("status") == "in_force"} == {current, overlap}
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_issued_attempt_can_be_reconciled_after_signers_change_roles(ordinary_boarding, ds):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        ds.create_result = RuntimeError("Fictional response lost after issuance")
+        response_json(await send(api, rid), 502)
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        await db.document_requests.update_one({"id": rid}, {"$set": {
+            "docusign_send.claimed_at": (SENT_AT - timedelta(minutes=11)).isoformat(),
+        }})
+        await db.users.update_one({"id": COUNTERSIGNER["id"]}, {"$set": {"role": "rider"}})
+        await db.users.update_one({"id": OWNER}, {"$set": {"account_status": "suspended"}})
+        ds.create_result = None
+        ds.existing = [{"envelope_id": "fictional-original-envelope", "attempt_id": original["attempt_id"],
+                        "status": "sent", "created": SENT_AT.isoformat()}]
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
+        adopted = await stored(db, rid)
+        assert ds.lookups == [rid] and len(ds.created) == 1
+        assert adopted["provider_envelope_id"] == "fictional-original-envelope"
+        assert adopted["docusign_send"]["sent"] == original["contents"]
+        assert adopted["docusign_send"]["sent"]["boarding_term"] == TERM
+        assert adopted["docusign_send"]["sent"]["signers"][1]["user_id"] == COUNTERSIGNER["id"]
 
     ordinary_boarding(scenario, terms=True)

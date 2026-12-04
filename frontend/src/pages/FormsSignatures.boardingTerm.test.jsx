@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { api } from "../lib/api";
 import FormsSignatures from "./FormsSignatures";
@@ -13,12 +13,19 @@ jest.mock("../components/AgreementTextCard", () => () => null);
 jest.mock("../context/AuthContext", () => ({
   useAuth: () => ({ user: { id: "fictional-manager", barn_id: "fictional-boarding-barn", role: "barn_manager" } }),
 }));
+let mockRestoreDraft;
+const mockCompleteDraft = jest.fn(async () => true);
 jest.mock("../hooks/useProtectedDraft", () => ({
   __esModule: true,
-  default: () => ({
-    status: "ready", ready: true, preserve: async () => true, update: async () => true,
-    complete: async () => true, guardLocalLeave: action => action(),
-  }),
+  default: options => {
+    if (options.enabled && options.adapter === "quick_add_document_request") {
+      mockRestoreDraft = options.onRestore;
+    }
+    return {
+      status: "ready", ready: true, preserve: async () => true, update: async () => true,
+      complete: mockCompleteDraft, guardLocalLeave: action => action(),
+    };
+  },
 }));
 // Keep the real Quick Add form and submit handler. A native select makes the
 // template choice deterministic in jsdom without Radix pointer/layout events.
@@ -36,21 +43,25 @@ jest.mock("../components/onboarding/FormPrimitives", () => ({
 
 beforeEach(() => jest.clearAllMocks());
 
-async function openBoardingRequest(termsEnabled) {
+function wireBoarding(termsEnabled, requests = []) {
   const type = "boarding_facility_services_agreement";
   const template = { id: "fictional-boarding-template", display_name: "Fictional Boarding Agreement",
     document_type: type, status: "active" };
   const reads = {
     "/document-signatures/document-types": { document_types: { [type]: { display_name: template.display_name } } },
     "/document-signatures/templates": { templates: [template] },
-    "/document-signatures/requests": { requests: [], boarding_agreement_terms_enabled: termsEnabled },
+    "/document-signatures/requests": { requests, boarding_agreement_terms_enabled: termsEnabled },
     "/document-signatures/providers": {},
     "/document-signatures/docusign-send/mode": { mode: "sandbox", document_types: [type] },
     "/feature-modules/forms-signatures": { records: [] },
   };
   api.get.mockImplementation(async path => ({ data: reads[path] }));
   api.post.mockResolvedValue({ data: { id: "fictional-boarding-request" } });
+  return template;
+}
 
+async function openBoardingRequest(termsEnabled) {
+  const template = wireBoarding(termsEnabled);
   render(<FormsSignatures />);
   const open = screen.getByRole("button", { name: "Request" });
   await waitFor(() => expect(open).toBeEnabled());
@@ -93,4 +104,51 @@ test("a manager can create an undated boarding request while new fixed terms are
   expect(path).toBe("/document-signatures/requests");
   expect(payload.subject_user_id).toBe("fictional-adult-owner");
   expect(payload).not.toHaveProperty("boarding_term");
+});
+
+test("ordinary Send confirms the exact dates and named signing pair", async () => {
+  const id = "fictional-boarding-request";
+  wireBoarding(true, [{
+    id, display_name: "Fictional Boarding Agreement", document_type: "boarding_facility_services_agreement",
+    status: "draft", minor_status: "adult", workflow_kind: "provider_signature",
+    signer_roles: ["subject", "facility_countersigner"],
+    boarding_offer: {
+      effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none",
+      subject_name: "Fictional Adult Owner", countersigner_name: "Fictional Countersigner",
+    },
+  }]);
+  render(<FormsSignatures />);
+  fireEvent.click(await screen.findByRole("button", { name: /Send for signature/ }));
+  const confirmation = screen.getByRole("group", { name: /Send for signature/ });
+  expect(confirmation).toHaveTextContent("Fictional Adult Owner");
+  expect(confirmation).toHaveTextContent("Fictional Countersigner");
+  expect(confirmation).toHaveTextContent(/2025-10-01|Oct(?:ober)?[. ]+1,? 2025/);
+  expect(confirmation).toHaveTextContent(/2026-12-31|Dec(?:ember)?[. ]+31,? 2026/);
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(within(confirmation).getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+    `/document-signatures/requests/${id}/docusign-send`, {},
+  ));
+});
+
+test("a recovered dated request stays intact while new fixed terms are paused", async () => {
+  const { form, template } = await openBoardingRequest(false);
+  act(() => mockRestoreDraft({
+    form: {
+      template_id: template.id, subject_user_id: "fictional-adult-owner",
+      facility_countersigner_user_id: "fictional-countersigner",
+      boarding_effective_from: "2025-10-01", boarding_effective_through: "2026-12-31",
+    },
+    submission: null,
+  }));
+
+  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  await waitFor(() => expect(screen.getByTestId("document-request-add-sheet")).toHaveTextContent(/paused/i));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(mockCompleteDraft).not.toHaveBeenCalled();
+
+  wireBoarding(true);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await form.findByLabelText(/effective date/i)).toHaveValue("2025-10-01");
+  expect(await form.findByLabelText(/end date/i)).toHaveValue("2026-12-31");
 });
