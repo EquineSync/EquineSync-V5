@@ -51,31 +51,46 @@ const split = (method, lineId) => ({
   ],
 });
 
+const allocationParties = [
+  { rider_id: "r_adult", rider_name: "Ada", entry_ids: adaEntries.map(entry => entry.id) },
+  { rider_id: "r_other", rider_name: "Oz", entry_ids: ozEntries.map(entry => entry.id) },
+];
+
 let saved;
+let savedRevision;
 let enabled;
+let currentEvent;
+let currentParties;
 beforeEach(() => {
   jest.resetAllMocks();
   resetTrainingEventsAvailable();
   mockUser = { id: "trainer_tc", barn_id: "barn_tc", role: "trainer", minor_status: "adult" };
   saved = null;
+  savedRevision = null;
   enabled = true;
+  currentEvent = event;
+  currentParties = allocationParties;
   api.get.mockImplementation(async url => {
     if (url === home + "/capabilities") return { data: { available: true } };
     if (url === home) return { data: { items: [event] } };
     if (url === "/training-event-templates") return { data: { items: [] } };
-    if (url === eventPath) return { data: event };
+    if (url === eventPath) return { data: currentEvent };
     if (url === eventPath + "/documents") return { data: { requirements: [], entries: [], can_review: true } };
     if (url === eventPath + "/estimate") return { data: {
       event_id: event.id, version: 1, estimate_version: "ordinary-estimate",
       label: "Estimate only: not an invoice, a charge or a promised price.",
       items: [{ id: "estimate-line", kind: "hauling", label: "Hauling estimate", basis: "shared", amount_cents: 10001 }],
       parties: {}, can_preview_shared_allocation: enabled,
-      ...(enabled && { shared_allocations: saved ? [{ id: saved.id, version: saved.version, label: saved.label }] : [] }),
+      ...(enabled && {
+        shared_allocation_parties: currentParties,
+        shared_allocations: [savedRevision, saved].filter(Boolean).map(({ id, version, label }) => ({ id, version, label })),
+      }),
     } };
+    if (savedRevision && url === allocations + "/" + savedRevision.id) return { data: { receipt: savedRevision, withdrawals: [] } };
     if (saved && url === allocations + "/" + saved.id) return { data: {
       receipt: saved, withdrawals: [{
         rider_id: "r_other", approved_cents: 3333, status: "unresolved",
-        entry_id: "en1", entry_version: 2, accepted_term: null,
+        entry_id: "en1", entry_version: 2, withdrawn_at: "2026-12-05T16:00:00+00:00", accepted_term: null,
       }],
     } };
     throw Error("Unexpected read " + url);
@@ -208,4 +223,93 @@ test("Winter Show keeps the ordinary cost screen when shared allocation is disab
   expect(screen.getByRole("button", { name: "Edit estimate" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Preview shared allocation" })).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test("Winter Show uses the cost response's entered roster for the allocation form", async () => {
+  // The event detail was loaded earlier and still includes Oz. The cost
+  // response carries the current allocation roster in its own projection.
+  currentParties = [allocationParties[0]];
+  await openCostScreen();
+  fireEvent.click(await screen.findByRole("button", { name: "Preview shared allocation" }));
+  const form = screen.getByRole("group", { name: "New shared allocation" });
+  expect(within(form).getByLabelText("Ada start date")).toBeVisible();
+  expect(within(form).getByLabelText("Ada end date")).toBeVisible();
+  expect(within(form).queryByLabelText("Oz start date")).toBeNull();
+  expect(within(form).queryByLabelText("Tia start date")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("Winter Show revises saved v1 for Ada after Oz withdraws and keeps both versions reopenable", async () => {
+  currentEvent = { ...event, version: 2, entered_total: 2,
+    entries: event.entries.filter(entry => entry.rider_id !== "r_other") };
+  currentParties = [allocationParties[0]];
+  saved = {
+    ...split("days", "winter-show-hauling"), id: "allocation-winter-v1", version: 1, event_version: 1,
+    event_id: event.id, barn_id: "barn_tc", start_date: start, end_date: end,
+    approved_by_user_id: "trainer_tc", approved_by_name: "TC Trainer",
+    approved_at: "2026-12-04T12:00:00+00:00", request_id: "winter-approve-v1",
+  };
+  const draft = {
+    line_id: saved.line_id, label: saved.label, currency: saved.currency, total_cents: 10001,
+    method: "fixed", inputs: { r_adult: { cents: 10001 } }, prior_allocation_id: saved.id,
+  };
+  const preview = {
+    ...draft, event_id: event.id, event_version: 2, start_date: start, end_date: end,
+    rows: [{ rider_id: "r_adult", rider_name: "Ada", entries: adaEntries, cents: 10001 }],
+    preview_version: "revision-two-displayed-fingerprint", rounding_rule: "exact_cents", remainder_recipients: [],
+  };
+  api.post.mockImplementation(async (url, body) => {
+    if (url === allocations + "/preview") return { data: preview };
+    if (url !== allocations + "/approve") throw Error("Unexpected write " + url);
+    savedRevision = {
+      ...preview, id: "allocation-winter-v2", version: 2, barn_id: saved.barn_id,
+      approved_by_user_id: saved.approved_by_user_id, approved_by_name: saved.approved_by_name,
+      approved_at: "2026-12-05T17:00:00+00:00", request_id: body.request_id,
+    };
+    return { data: savedRevision };
+  });
+
+  function assertOriginal(region) {
+    expect(within(region).getByRole("row", { name: /Ada.*\$66\.68/ })).toBeVisible();
+    const oz = within(region).getByRole("row", { name: /Oz.*\$33\.33/ });
+    expect(oz).toBeVisible();
+    expect(within(oz).getByText(/withdrawal treatment unresolved/i)).toBeVisible();
+    expect(within(region).getByText(/Total.*\$100\.01/)).toBeVisible();
+  }
+
+  const mounted = await openCostScreen();
+  fireEvent.click(await screen.findByRole("button", { name: "Open approved v1" }));
+  const original = await screen.findByRole("region", { name: "Approved v1" });
+  assertOriginal(original);
+  fireEvent.click(within(original).getByRole("button", { name: "Revise this split" }));
+  change("Split method", "fixed");
+  expect(screen.queryByLabelText("Oz fixed amount")).toBeNull();
+  change("Ada fixed amount", "100.01");
+  fireEvent.click(screen.getByRole("button", { name: "Calculate preview" }));
+  const shown = await screen.findByRole("region", { name: "Shared allocation preview" });
+  expect(within(shown).getByRole("row", { name: /Ada.*\$100\.01/ })).toBeVisible();
+  expect(within(shown).queryByRole("row", { name: /Oz|Tia/ })).toBeNull();
+  expect(within(shown).getByText("Planning only · Preview reference " + preview.preview_version.slice(0, 12))).toBeVisible();
+  fireEvent.click(within(shown).getByRole("button", { name: "Approve fixed split" }));
+  const revised = await screen.findByRole("region", { name: "Approved v2" });
+  expect(within(revised).getByRole("row", { name: /Ada.*\$100\.01/ })).toBeVisible();
+  expect(api.post.mock.calls.map(call => call.slice(0, 2))).toEqual([
+    [allocations + "/preview", draft],
+    [allocations + "/approve", { ...draft, preview_version: preview.preview_version, request_id: expect.any(String) }],
+  ]);
+  expect(savedRevision.request_id).toBeTruthy();
+  expect(savedRevision.request_id).not.toBe(saved.request_id);
+
+  mounted.unmount();
+  await openCostScreen();
+  fireEvent.click(await screen.findByRole("button", { name: "Open approved v2" }));
+  const reopenedRevision = await screen.findByRole("region", { name: "Approved v2" });
+  expect(within(reopenedRevision).getByRole("row", { name: /Ada.*\$100\.01/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Open approved v1" }));
+  assertOriginal(await screen.findByRole("region", { name: "Approved v1" }));
+  expect(screen.queryByRole("region", { name: "Approved v2" })).toBeNull();
+  expect(api.get.mock.calls.map(([url]) => url).filter(url => url.startsWith(allocations + "/"))).toEqual([
+    allocations + "/" + saved.id, allocations + "/" + savedRevision.id, allocations + "/" + saved.id,
+  ]);
+  expect(api.post).toHaveBeenCalledTimes(2);
 });

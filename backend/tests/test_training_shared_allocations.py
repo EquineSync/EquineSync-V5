@@ -286,6 +286,68 @@ def test_stale_shared_allocation_cannot_approve(client, db, winter_show, change)
     assert database_rows(db) == before
 
 
+def test_complete_5000_entry_preview_refuses_approval_after_5001st_entry(client, db, winter_show, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    scope = {"barn_id": BARN, "event_id": winter_show["id"]}
+    entries = db[te.ENTRIES]
+    entered = {**scope, "active": True, "state": te.ENTERED}
+    assert entries.count_documents(entered) == 3
+    template = entries.find_one({**entered, "rider_id": ADA}, {"_id": 0})
+
+    def row(index, rider_id):
+        key = f"split-cap-{index:04d}"
+        return {**template, "id": key, "create_request_id": key, "rider_id": rider_id,
+                "horse_id": key, "horse_key": key}
+
+    # Keep the real waitlisted Tia row ahead of the bulk inserts. The two
+    # estimate readers have no sort, so select a valid, reproducible DB order.
+    assert entries.count_documents({**scope, "active": True, "state": te.WAITLISTED, "rider_id": TIA}) == 1
+    entries.insert_many([row(i, ADA) for i in range(4997)])
+    original_find = AsyncIOMotorCollection.find
+
+    def find_in_fixture_order(collection, *args, **kwargs):
+        cursor = original_find(collection, *args, **kwargs)
+        query = args[0] if args else kwargs.get("filter")
+        if (collection.full_name == entries.full_name and query and query.get("active") is True
+                and all(query.get(key) == value for key, value in scope.items())):
+            return cursor.hint([("$natural", 1)])
+        return cursor
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", find_in_fixture_order)
+    body = preview_body()
+    roster = list(entries.find(entered))
+    assert len(roster) == 5000
+    before = database_rows(db)
+    shown = preview(client, winter_show, body)
+    assert_split(shown, body, CASES["days"][1], [ADA], roster)
+    ordinary = estimate(client, winter_show)
+    assert {rid: party["total_cents"] for rid, party in ordinary["parties"].items()} == {ADA: 5001, OZ: 5000}
+    assert {party["rider_id"]: party["entry_ids"] for party in ordinary["shared_allocation_parties"]} == {
+        party["rider_id"]: sorted(entry["id"] for entry in party["entries"]) for party in shown["rows"]
+    }
+    assert database_rows(db) == before
+
+    later = row(4997, "r_curious")
+    entries.insert_one(later)
+    assert entries.count_documents(entered) == 5001
+    assert entries.count_documents({**entered, "id": later["id"], "rider_id": "r_curious"}) == 1
+    before = database_rows(db)
+    command = approval_body(body, shown, "split-cap-stale-approval")
+    rejected = approve(client, winter_show, command)
+    assert rejected.status_code == 409 and code(rejected) == "roster_too_large"
+    # A fresh caller supplying the new rider still cannot preview a partial roster.
+    fresh = preview_body(inputs={**body["inputs"], "r_curious": {"start_date": END, "end_date": END}})
+    rejected = client.post(allocation_path(winter_show) + "/preview", headers=h(), json=fresh)
+    assert rejected.status_code == 409 and code(rejected) == "roster_too_large"
+    capped = estimate(client, winter_show)
+    assert capped["parties"] == ordinary["parties"]
+    assert capped["estimate_version"] == ordinary["estimate_version"]
+    assert capped["shared_allocation_parties"] is None and capped["shared_allocations"] == []
+    assert db[ALLOCATIONS].count_documents(scope) == 0
+    assert database_rows(db) == before
+
+
 def test_invalid_shared_allocation_inputs_and_forged_terms_never_approve(client, db, winter_show):
     valid = preview_body()
     shown = preview(client, winter_show, valid)
@@ -317,8 +379,6 @@ def test_shared_allocation_is_scoped_to_event_authority_and_both_switches(client
     path = allocation_path(winter_show)
     ordinary = estimate(client, winter_show, "adult_tc")
     assert set(ordinary["parties"]) == {ADA}
-    assert client.get(f"{event_path}/withdrawal-preview", headers=h("adult_tc")).status_code == 403
-    assert client.get("/api/feature-modules/expenses", headers=h()).status_code == 403
     assert estimate(client, winter_show).get("can_preview_shared_allocation") is True
     assert not ordinary.get("can_preview_shared_allocation")
 
@@ -343,16 +403,20 @@ def test_shared_allocation_is_scoped_to_event_authority_and_both_switches(client
     assert_denied(h("adult_tc"), {403, 404})
     assert_denied(outside, {404})
     assert client.get(f"{event_path}/withdrawal-preview", headers=outside).status_code == 404
-    assert client.get("/api/feature-modules/expenses", headers=h()).status_code == 403
     monkeypatch.setenv("FINANCE_FEATURES", "estimate_review")
     assert not estimate(client, winter_show).get("can_preview_shared_allocation")
     assert_denied(h(), {404})
     assert impact(client, winter_show)["downstream"]["shared_costs"] == "not_recorded_in_equinesync"
     monkeypatch.setenv("FINANCE_FEATURES", FLAG)
-    monkeypatch.delenv("TRAINING_FEATURES")
-    assert_denied(h(), {404})
-    assert client.get(event_path, headers=h()).status_code == 404
+    with monkeypatch.context() as disabled:
+        disabled.delenv("TRAINING_FEATURES")
+        assert_denied(h(), {404})
+        assert client.get(event_path, headers=h()).status_code == 404
     assert database_rows(db) == before
+
+    # Existing permission checks can emit a denial audit outside the R002 read/write comparison.
+    assert client.get(f"{event_path}/withdrawal-preview", headers=h("adult_tc")).status_code == 403
+    assert client.get("/api/feature-modules/expenses", headers=h()).status_code == 403
 
 
 def test_same_barn_manager_can_edit_training_but_only_trainer_can_use_shared_allocations(client, db, winter_show):
@@ -487,3 +551,9 @@ def test_synthetic_qualified_term_readback_keeps_original_split(synthetic_terms,
         key: supplied[key] for key in ("id", "term_version", "accepted_at")
     }
     assert receipt == original and term == supplied
+    for invalid in ({**term, "accepted_at": withdrawn_at}, {**term, "line_id": "other-expense"}):
+        unresolved = allocation_readback(receipt, [withdrawal], accepted_terms=(invalid,))
+        assert unresolved["receipt"] == original
+        assert unresolved["withdrawals"] == [
+            {**withdrawal, "status": "unresolved", "approved_cents": 3333, "accepted_term": None},
+        ]
