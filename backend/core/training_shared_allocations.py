@@ -437,7 +437,9 @@ async def read(db, user, event_id, allocation_id):
         for row in receipt["rows"]:
             rid = row["rider_id"]
             state = _participation(row, history[rid])
-            if state.unknown:
+            # A cancelled event can have surviving places in older data.
+            # Flag the conflict alongside any independently established exit.
+            if state.unknown or (event["status"] == te.CANCELLED and state.active):
                 unknown.append(rid)
             if state.exit_entry:
                 fact = _withdrawal_fact(state.exit_entry)

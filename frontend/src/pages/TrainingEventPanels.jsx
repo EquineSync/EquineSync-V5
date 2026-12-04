@@ -29,9 +29,10 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const review = async () => {
-    setError("");
+    setError(""); setBusy(true);
     try { setPreview((await api.get(`${HOME}/${event.id}/withdrawal-preview`, allocationScope)).data); }
-    catch (err) { setError(errorText(err, "The impact could not be loaded.")); }
+    catch (err) { setPreview(null); setError(errorText(err, "The impact could not be loaded.")); }
+    finally { setBusy(false); }
   };
   const confirm = async () => {
     setError(""); setBusy(true);
@@ -41,12 +42,16 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
     } catch (err) {
       const current = err?.response?.data?.detail?.current;
       setError(errorText(err, "The event was not cancelled."));
-      if ([401, 403, 404].includes(err?.response?.status)) setPreview(null);
+      if ([401, 403, 404].includes(err?.response?.status) ||
+          err?.response?.data?.detail?.code === "cancellation_too_large") setPreview(null);
       else if (current) setPreview(current);
     } finally { setBusy(false); }
   };
   if (event.status === "cancelled") return null;
-  if (!preview) return <button type="button" onClick={review}>Cancel event</button>;
+  if (!preview) return <>
+    <button type="button" disabled={busy} onClick={review}>Cancel event</button>
+    {error && <p role="alert">{error}</p>}
+  </>;
   const receiptLabels = allocationReceiptLabels(preview.shared_allocations || []);
   return (
     <section aria-label="Cancel event" className="border rounded p-3 space-y-2">
@@ -67,7 +72,7 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
       <label className="block">Reason<input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} /></label>
       {error && <p role="alert">{error}</p>}
       <button type="button" disabled={busy || !reason.trim()} onClick={confirm}>Cancel and withdraw these entries</button>
-      <button type="button" onClick={() => setPreview(null)}>Keep the event</button>
+      <button type="button" onClick={() => { setError(""); setPreview(null); }}>Keep the event</button>
     </section>
   );
 }
