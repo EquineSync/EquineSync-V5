@@ -6,8 +6,8 @@ import Billing from "./Billing";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({user:{id:"issuer",barn_id:"barn-a",role:"barn_manager",minor_status:"adult"}}) }));
-let mockRestore;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+let mockRestore, mockUser;
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: ({adapter,onRestore}) => {
   const React = require("react"); const restored=React.useRef(false);
   React.useEffect(()=>{if(adapter==="invoice_composer"&&mockRestore&&!restored.current){restored.current=true;onRestore(mockRestore);}},[adapter,onRestore]);
@@ -23,6 +23,7 @@ let invoice, resolveBasis, scroll;
 const originalScroll=HTMLElement.prototype.scrollIntoView;
 beforeEach(()=>{
   jest.clearAllMocks(); api.post.mockResolvedValue({data:{}}); mockRestore=null; resolveBasis=null;
+  mockUser = { id: "issuer", barn_id: "barn-a", role: "barn_manager", minor_status: "adult" };
   scroll=jest.fn(); HTMLElement.prototype.scrollIntoView=scroll;
   invoice={id:"source-review",invoice_number:"INV-REVIEW",owner_id:"owner",owner_name:"Owner",status:"draft",issue_date:"2099-10-16",due_date:null,total:695,
     items:[{description:"Board",quantity:1,unit_amount:600,catalog_item_id:"catalog-board"},{description:"Feed",quantity:2,unit_amount:25,catalog_item_id:"catalog-feed"},{description:"Manual care",quantity:1,unit_amount:45}]};
@@ -99,6 +100,11 @@ const taxDetails = {
 };
 const taxReviewVersion = "b".repeat(64);
 const taxReviewPath = "/invoices/source-review/tax-review";
+const reviewTerms = () => ({
+  owner_name: invoice.owner_name, horse_name: invoice.horse_name || null,
+  issue_date: invoice.issue_date, due_date: invoice.due_date,
+  items: invoice.items.map(line => ({ ...line, amount: line.quantity * line.unit_amount })),
+});
 
 function taxDraft() {
   Object.assign(invoice, { due_date: "2099-11-02", subtotal: 110, discount: 10, total: 100,
@@ -116,7 +122,7 @@ function mockTaxReview(readTaxReview) {
 
 test("Billing reviews fictional facility tax before sending the saved draft", async () => {
   taxDraft();
-  mockTaxReview(() => Promise.resolve({ data: { tax_details: taxDetails, tax_review_version: taxReviewVersion } }));
+  mockTaxReview(() => Promise.resolve({ data: { tax_details: taxDetails, tax_review_version: taxReviewVersion, reviewed_invoice: reviewTerms() } }));
   show();
   await openReview();
   const review = within(await screen.findByRole("dialog", { name: "Review invoice INV-REVIEW before sending" }));
@@ -164,6 +170,17 @@ test("Billing keeps the historical total and PDF available when tax details were
   expect(invoicePosts()).toHaveLength(0);
 });
 
+async function fillTaxSettings(settings) {
+  for (const [name, value] of [
+    ["Jurisdiction code", "TC-FICTION"], ["Jurisdiction name", "Fictional TC jurisdiction"],
+    ["Category code", "tc-board"], ["Category name", "Fictional boarding"],
+    ["Effective from", "2026-01-01"], ["Effective through", "2027-12-31"], ["Tax rate (%)", "6.25"],
+  ]) {
+    fireEvent.change(settings.getByLabelText(name), { target: { value } });
+  }
+  await userEvent.selectOptions(settings.getByLabelText("Tax treatment"), "taxable");
+}
+
 test("Billing publishes and updates the selected facility tax source with its reviewed version", async () => {
   const path = "/billing/facility-tax-source";
   const ordinaryGet = api.get.getMockImplementation();
@@ -178,14 +195,7 @@ test("Billing publishes and updates the selected facility tax source with its re
   show();
   await userEvent.click(await screen.findByRole("button", { name: "Facility tax settings" }));
   const settings = within(await screen.findByRole("region", { name: "Facility tax settings" }));
-  for (const [name, value] of [
-    ["Jurisdiction code", "TC-FICTION"], ["Jurisdiction name", "Fictional TC jurisdiction"],
-    ["Category code", "tc-board"], ["Category name", "Fictional boarding"],
-    ["Effective from", "2026-01-01"], ["Effective through", "2027-12-31"], ["Tax rate (%)", "6.25"],
-  ]) {
-    fireEvent.change(settings.getByLabelText(name), { target: { value } });
-  }
-  await userEvent.selectOptions(settings.getByLabelText("Tax treatment"), "taxable");
+  await fillTaxSettings(settings);
   expect(api.post).not.toHaveBeenCalled();
   await userEvent.click(settings.getByRole("button", { name: "Publish tax version" }));
   expect(await settings.findByText("Current version 1")).toBeVisible();
@@ -197,4 +207,102 @@ test("Billing publishes and updates the selected facility tax source with its re
     [path, expect.objectContaining({ expected_version: 1, rate_basis_points: 800, request_id: expect.any(String) })],
   ]);
   expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
+});
+
+test.each(["current", "unavailable"])(
+  "Billing recovers a publication receipt and reads current settings separately (%s)",
+  async refresh => {
+    mockUser = { ...mockUser, home_barn_id: "barn-home", home_role: "horse_owner" };
+    const path = "/billing/facility-tax-source";
+    const v1 = { ...taxDetails, barn_id: "barn-a", version: 1,
+      effective_from: "2026-01-01", effective_through: "2027-12-31" };
+    const v2 = { ...v1, version: 2, rate_basis_points: 800, category_label: "Later fictional boarding" };
+    const ordinaryGet = api.get.getMockImplementation();
+    let published = false;
+    let failRefresh = refresh === "unavailable";
+    api.get.mockImplementation((url, ...args) => {
+      if (url !== path) return ordinaryGet(url, ...args);
+      if (published && failRefresh) return Promise.reject({ response: { status: 503 } });
+      return Promise.resolve({ data: published ? v2 : null });
+    });
+    api.post.mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValueOnce({ data: v1 });
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Facility tax settings" }));
+    const settings = within(screen.getByRole("region", { name: "Facility tax settings" }));
+    await fillTaxSettings(settings);
+    await userEvent.click(settings.getByRole("button", { name: "Publish tax version" }));
+    expect(await settings.findByText(/Publication is unconfirmed/i)).toBeVisible();
+    const [firstPath, firstCommand] = api.post.mock.calls[0];
+    expect(firstPath).toBe(path);
+    expect(firstCommand).toMatchObject({ expected_barn_id: "barn-a", expected_version: null, rate_basis_points: 625 });
+    expect(firstCommand.request_id).toBeTruthy();
+    published = true;
+
+    await userEvent.click(settings.getByRole("button", { name: /publish tax version|retry publication/i }));
+    await waitFor(() => expect(api.post.mock.calls).toEqual([[path, firstCommand], [path, firstCommand]]));
+    if (refresh === "unavailable") {
+      expect(await screen.findByText(/current tax version unavailable/i)).toBeVisible();
+      expect(screen.queryByText("Current version 1")).not.toBeInTheDocument();
+      const publish = screen.queryByRole("button", { name: "Publish tax version" });
+      if (publish) expect(publish).toBeDisabled();
+      failRefresh = false;
+      await userEvent.click(screen.getByRole("button", { name: /retry current tax settings/i }));
+    }
+    expect(await screen.findByText("Current version 2")).toBeVisible();
+    expect(screen.getByText(/published version 1/i)).toBeVisible();
+    expect(screen.queryByText("Current version 1")).not.toBeInTheDocument();
+    const currentSettings = within(screen.getByRole("region", { name: "Facility tax settings" }));
+    expect(currentSettings.getByLabelText("Category name")).toHaveValue("Later fictional boarding");
+    expect(currentSettings.getByLabelText("Tax rate (%)")).toHaveValue(8);
+    expect(currentSettings.getByRole("button", { name: "Publish tax version" })).toBeEnabled();
+    expect(api.get.mock.calls.filter(([url]) => url === path).length).toBeGreaterThanOrEqual(refresh === "current" ? 2 : 3);
+    expect(api.post).toHaveBeenCalledTimes(2);
+  },
+);
+
+test("Billing with a trainer role in the selected facility offers no facility tax publication", async () => {
+  mockUser = { ...mockUser, role: "trainer", home_role: "barn_manager", home_barn_id: "barn-home" };
+  show();
+  expect(await screen.findByRole("heading", { name: "All Invoices" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Facility tax settings" })).not.toBeInTheDocument();
+  expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/facility-tax-source");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("Billing sends the version of the payer, horse, dates and lines visible in the current server review", async () => {
+  taxDraft();
+  invoice = { ...invoice, owner_name: "Earlier list payer", horse_name: "Earlier list horse" };
+  const reviewed = {
+    owner_name: "Current review payer", horse_name: "Current review horse",
+    issue_date: "2099-10-18", due_date: "2099-11-03",
+    items: [{ description: "Current reviewed boarding line", quantity: 2, unit_amount: 55, amount: 110 }],
+  };
+  const currentVersion = "d".repeat(64);
+  mockTaxReview(() => Promise.resolve({ data: {
+    tax_details: taxDetails, tax_review_version: currentVersion, reviewed_invoice: reviewed,
+  } }));
+  show();
+  await openReview();
+  const dialog = await screen.findByRole("dialog", { name: "Review invoice INV-REVIEW before sending" });
+  const review = within(dialog);
+  expect(await review.findByText("$106.25", { exact: true })).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith(taxReviewPath);
+  expect(review.getByText(/Current review payer/)).toBeVisible();
+  expect(review.getByText(/Current review horse/)).toBeVisible();
+  expect(dialog).toHaveTextContent(/2099-10-18|Oct(?:ober)? 18, 2099/i);
+  expect(dialog).toHaveTextContent(/2099-11-03|Nov(?:ember)? 3, 2099/i);
+  const line = within(review.getByRole("row", { name: /Current reviewed boarding line/ }));
+  for (const text of ["Current reviewed boarding line", "2", "$55.00", "$110.00"]) {
+    expect(line.getByText(text, { exact: true })).toBeVisible();
+  }
+  expect(dialog).not.toHaveTextContent(/Earlier list payer|Earlier list horse|2099-11-02/);
+  expect(invoicePosts()).toHaveLength(0);
+  await userEvent.click(review.getByRole("checkbox", { name: /reviewed the invoice due date and facility timezone/i }));
+  await userEvent.click(review.getByRole("checkbox", { name: /reviewed.*tax details/i }));
+  await userEvent.click(review.getByRole("button", { name: "Send invoice" }));
+  await waitFor(() => expect(invoicePosts()).toEqual([
+    ["/invoices/source-review/send", expect.objectContaining({
+      aging_basis_version: basis.basis_version, tax_review_version: currentVersion,
+    })],
+  ]));
 });
