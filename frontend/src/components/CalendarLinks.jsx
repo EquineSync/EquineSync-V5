@@ -82,7 +82,10 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
       // A successful refresh can also withdraw access to a single connection.
       const mayUse = id => available?.connections.some(link => link.id === id && link.can_use === true);
       setPreview(last => last && mayUse(last.id) ? last : null);
-      setOutcome(last => last && mayUse(last.id) ? last : null);
+      setOutcome(last => {
+        if (!available || !last) return null;
+        return last.acknowledged || mayUse(last.id) ? last : { acknowledged: true };
+      });
       if (!available) { setAction(null); setNotice(""); }
     }
   }, [capture, requestConfig]);
@@ -157,7 +160,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
     if (!retryList) return null;
     return <section aria-label="Private calendar links">
       {notice && <p role="status">{notice}</p>}
-      {outcome && !checkingList && <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>}
+      {outcome?.rows && !checkingList && <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>}
       <p className="text-sm mb-2">The connection list could not be refreshed.</p>
       <button type="button" disabled={busy || checkingList} className="btn-secondary" onClick={refresh}>Retry connection list</button>
     </section>;
@@ -193,12 +196,13 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
               <button type="button" className="btn-secondary mr-2" onClick={() => disconnect(id)}>Confirm disconnect</button>
               <button type="button" className="btn-secondary" onClick={() => setAction(null)}>Keep link</button>
             </div>}
-            {showDetails && connection.can_use === true && outcome?.id === id && <ImportResults outcome={outcome} />}
+            {showDetails && connection.can_use === true && outcome?.rows && outcome.id === id && <ImportResults outcome={outcome} />}
             {showDetails && connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data}
               busy={busy} sourceLabel={label} onConfirm={rows => confirm(id, rows)} />}
           </div>;
         })}
       </fieldset>
+      {showDetails && outcome?.acknowledged && <p className="mt-2 text-sm" role="status">Import request completed. Check Lessons and Training Log.</p>}
       {busy && <p className="mt-2 text-sm" role="status">Working…</p>}
       {notice && <p className="mt-2 text-sm" role="status">{notice}{saved && ` ${connectionLabel(saved)}`}</p>}
   </section>;
