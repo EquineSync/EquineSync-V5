@@ -67,7 +67,7 @@ def ordinary_boarding(mongo_url, _require_mongo, monkeypatch, ds):
     # Use synthetic boundaries even if copy checking starts sooner than expected.
     provider, store = wire(monkeypatch, CopyProvider(status=503))
 
-    def run(scenario, *, terms=False, actor=None, recover_drafts=False):
+    def run(scenario, *, terms=False, actor=None, recover_drafts=False, raise_app_exceptions=True):
         monkeypatch.setenv("COMMS_FEATURES", COMMS_WITH_TERMS if terms else COMMS)
 
         async def go():
@@ -97,7 +97,8 @@ def ordinary_boarding(mongo_url, _require_mongo, monkeypatch, ds):
                 if recover_drafts:
                     from routes import input_recovery
                     app.include_router(input_recovery.build_router(db=db, get_current_user=current_user), prefix="/api")
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+                transport = httpx.ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
                     template = response_json(await api.post(f"{DOCUMENTS}/templates", json={
                         "document_type": DOCUMENT_TYPE, "status": "active",
                     }, headers={"X-Editor-Request-ID": "fictional-boarding-template"}))
@@ -498,6 +499,49 @@ def test_only_complete_calendar_dates_can_be_offered_while_enabled(ordinary_boar
     ordinary_boarding(scenario, terms=True)
 
 
+def test_boarding_request_uses_recorded_adult_age_for_date_entry(ordinary_boarding):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        created = response_json(await api.post(REQUESTS, json={
+            "template_id": template_id, "subject_user_id": OWNER, "minor_status": "minor_13_to_17",
+            "boarding_term": TERM,
+        }, headers={"X-Editor-Request-ID": "fictional-recorded-adult"}))
+        assert created["minor_status"] == "adult"
+        assert created["signer_roles"] == ["subject", "facility_countersigner"]
+        assert (await stored(db, created["id"]))["boarding_term"] == TERM
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_registered_boarding_request_can_correct_a_refused_due_date(ordinary_boarding, monkeypatch):
+    from core.quick_add_commands import COLLECTION
+
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},owner_document_contexts")
+        body = {"template_id": template_id, "subject_user_id": OWNER, "boarding_term": TERM,
+                "purpose": "Review the fictional boarding agreement.", "expires_at": "2025-09-30",
+                "due_at": "2025-10-01"}
+        refused_id = "fictional-board-due-date-refused"
+        refusal = response_json(await api.post(REQUESTS, json=body,
+                                               headers={"X-Editor-Request-ID": refused_id}), 422)
+        assert refusal["detail"]["code"] == "due_after_expiry"
+        assert await db.document_requests.count_documents({}) == 0
+        assert refusal.get("code") == "quick_add_rejected"
+        assert await db[COLLECTION].find_one({"request_id": refused_id}) is None
+
+        corrected = {**body, "due_at": "2025-09-25"}
+        corrected_id = "fictional-board-due-date-corrected"
+        headers = {"X-Editor-Request-ID": corrected_id}
+        created = response_json(await api.post(REQUESTS, json=corrected, headers=headers))
+        row = await stored(db, created["id"])
+        assert {field: row[field] for field in ("boarding_term", "purpose", "due_at", "expires_at")} == {
+            field: corrected[field] for field in ("boarding_term", "purpose", "due_at", "expires_at")
+        }
+        assert response_json(await api.post(REQUESTS, json=corrected, headers=headers))["id"] == created["id"]
+        assert await db.document_requests.count_documents({}) == 1
+
+    ordinary_boarding(scenario, terms=True)
+
+
 def test_ordinary_send_uses_the_named_countersigner_and_projects_the_offer(ordinary_boarding, ds):
     async def scenario(db, api, template_id, _version, _provider, _store):
         rid = await create_request(api, template_id, TERM)
@@ -770,6 +814,19 @@ def test_zero_total_lookup_can_omit_the_envelope_list(monkeypatch):
     assert envelopes.find_envelopes({}, request_id="fictional-boarding-request", since=SENT_AT) == []
 
 
+def test_complete_filtered_lookup_has_no_adoptable_envelope_when_only_voided(monkeypatch):
+    request_id = "fictional-boarding-request"
+    row = {"envelopeId": "fictional-voided-envelope", "status": "voided"}
+    echo = {"customFields": {"textCustomFields": [{"name": envelopes.REQUEST_ID_FIELD, "value": request_id}]}}
+    reply = {"envelopes": [{**row, **echo}], "resultSetSize": "1", "totalSetSize": "1"}
+    lookup_http(monkeypatch, json.dumps(reply).encode(), request_id=request_id)
+    assert envelopes.find_envelopes({}, request_id=request_id, since=SENT_AT) == []
+    reply["envelopes"] = [row]
+    lookup_http(monkeypatch, json.dumps(reply).encode(), request_id=request_id)
+    # This exercises parsing only. An empty adoption result does not decide whether to send.
+    assert envelopes.find_envelopes({}, request_id=request_id, since=SENT_AT) == []
+
+
 @pytest.mark.parametrize("reply", [
     pytest.param(b'{"envelopes":[],"nextUri":"/envelopes?start_position=1"}', id="continued-page"),
     pytest.param(b'{"envelopes":[],"resultSetSize":"0","totalSetSize":"1"}', id="inconsistent-total"),
@@ -871,6 +928,20 @@ def test_boarding_delivery_observation_keeps_its_own_event(name):
     assert boarding_observation(notice) == (name, None)
 
 
+def test_boarding_completion_classification_requires_consistent_summary_if_present():
+    from core.signature_webhook_gate import boarding_observation
+
+    matching = event("completed", COMPLETED_AT, name="envelope-completed")
+    assert boarding_observation(matching) == ("completed", COMPLETED_AT)
+    summary_free = event("completed", COMPLETED_AT, name="envelope-completed")
+    del summary_free["data"]["envelopeSummary"]
+    assert boarding_observation(summary_free) == ("completed", None)
+    disagreement = event("sent", SENT_AT.isoformat(), name="envelope-completed")
+    status, changed_at = boarding_observation(disagreement)
+    assert status != "completed"
+    assert changed_at is None
+
+
 def test_untimed_boarding_view_keeps_previous_ordering_bound():
     from core import signature_webhook_gate as gate
 
@@ -958,6 +1029,41 @@ def test_recovery_confirmation_uses_the_unnamed_original_countersigner(ordinary_
         assert len(ds.created) == 1 and (await stored(db, rid))["docusign_send"]["sent"] == original["contents"]
 
     ordinary_boarding(scenario, terms=True, actor=actor)
+
+
+def test_boarding_recovery_confirmation_keeps_earlier_label_after_rename(ordinary_boarding, ds, monkeypatch):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        ds.create_result = RuntimeError("Fictional create response lost")
+        response_json(await api.post(path, json={}), 502)
+        [body] = ds.created
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        previous_name = COUNTERSIGNER["full_name"]
+        assert body["recipients"]["signers"][1]["name"] == previous_name
+
+        current_name = "Fictional Renamed Countersigner"
+        await db.users.update_one({"id": COUNTERSIGNER["id"]}, {"$set": {"full_name": current_name}})
+        [listed] = response_json(await api.get(REQUESTS))["requests"]
+        confirmation = listed["boarding_offer"]
+        assert confirmation["recovery"] is True
+        assert confirmation["countersigner_name"] == previous_name
+        assert confirmation["fresh_offer"]["countersigner_name"] == current_name
+        assert {field: confirmation[field] for field in TERM} == TERM
+        assert COUNTERSIGNER["email"] not in json.dumps(confirmation)
+
+        eid = "fictional-original-renamed-envelope"
+        lookup = {"envelopes": [{"envelopeId": eid, "status": "sent", "customFields": body["customFields"]}],
+                  "resultSetSize": "1", "totalSetSize": "1"}
+        lookup_http(monkeypatch, json.dumps(lookup).encode(), request_id=rid)
+        monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
+        response_json(await api.post(path, json={}))
+        adopted = await stored(db, rid)
+        assert len(ds.created) == 1 and adopted["provider_envelope_id"] == eid
+        assert adopted["docusign_send"]["adopted_earlier_envelope"] is True
+        assert adopted["docusign_send"]["sent"] == original["contents"]
+
+    ordinary_boarding(scenario, terms=True)
 
 
 @pytest.mark.parametrize("missing", ["same-recipient-label", "unreadable-offer"])
@@ -1201,12 +1307,54 @@ def test_completion_around_a_successful_first_attachment(ordinary_boarding, ds, 
     ordinary_boarding(scenario, terms=True)
 
 
+def test_committed_boarding_send_succeeds_when_completion_read_is_interrupted(ordinary_boarding, ds, monkeypatch):
+    from pymongo.errors import AutoReconnect
+
+    from core import signature_webhook_gate as gate
+
+    async def scenario(db, api, template_id, version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        original_read = gate.observed_completion
+        interrupted = []
+
+        async def read_completion(database, envelope_id, account, **kwargs):
+            row = await stored(db, rid)
+            if row.get("provider_envelope_id") == envelope_id and not interrupted:
+                interrupted.append(envelope_id)
+                raise AutoReconnect("Fictional completion read interrupted after attachment")
+            return await original_read(database, envelope_id, account, **kwargs)
+
+        monkeypatch.setattr(gate, "observed_completion", read_completion)
+        response = await api.post(path, json={})
+        [eid] = interrupted
+        row = await stored(db, rid)
+        assert row["provider_envelope_id"] == eid and row["local_status"] == "sent"
+        assert row.get("provider_completion_evidence") is None
+        sent = row[receipts.RECEIPTS_FIELD]["sent"]
+        assert (sent["version_id"], sent["sha256"]) == (version["id"], version["sha256"])
+        assert row["docusign_send"]["receipt_envelopes"]["sent"] == eid
+        assert response_json(response)["status"] == "sent"
+        [listed] = response_json(await api.get(REQUESTS))["requests"]
+        assert listed["id"] == rid and listed["status"] == "sent"
+
+        await completed_callback(api, eid)
+        settled = await stored(db, rid)
+        assert settled["provider_completion_evidence"] == "callback_only"
+        assert settled[receipts.RECEIPTS_FIELD]["sent"] == sent
+        assert settled[receipts.RECEIPTS_FIELD]["signed"]["version_id"] == version["id"]
+        assert settled.get("accepted_boarding_term") is None and len(ds.created) == 1
+
+    ordinary_boarding(scenario, terms=True, raise_app_exceptions=False)
+
+
 @pytest.mark.parametrize("verified,late_status", [
     pytest.param(False, "sent", id="callback-only-then-sent"),
     pytest.param(True, "delivered", id="accepted-then-delivered"),
     pytest.param(False, "created", id="callback-only-then-created"),
     pytest.param(True, "created", id="accepted-then-created"),
     pytest.param(True, "autoresponded", id="accepted-then-out-of-office"),
+    pytest.param(True, "attention", id="accepted-then-attention-notice"),
 ])
 def test_late_legacy_status_preserves_boarding_completion(ordinary_boarding, ds, monkeypatch, verified, late_status):
     async def scenario(db, api, template_id, _version, provider, _store):
@@ -1248,9 +1396,9 @@ def test_late_legacy_status_preserves_boarding_completion(ordinary_boarding, ds,
 
         await check_review()
         monkeypatch.setenv("COMMS_FEATURES", "docusign_send,boarding_agreement_terms")
-        # Connect can report just the event name. The three earlier provider
-        # statuses are created, sent and delivered (local draft, sent and viewed).
-        event_name = "recipient-autoresponded" if late_status == "autoresponded" else None
+        # Reuse the ordinary notice that the shared gate suite treats as attention.
+        event_name = {"autoresponded": "recipient-autoresponded",
+                      "attention": "recipient-authenticationfailed"}.get(late_status)
         late = await status_callback(api, envelope_id, late_status, COMPLETED_AT if event_name else SENT_AT.isoformat(),
                                      event_only=True, event_name=event_name)
         assert late["status"] == "completed"

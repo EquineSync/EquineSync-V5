@@ -107,6 +107,22 @@ test("a manager can create an undated boarding request while new fixed terms are
   expect(payload).not.toHaveProperty("boarding_term");
 });
 
+test("dated boarding entry leaves age eligibility to the server's adult record", async () => {
+  const { form } = await openBoardingRequest(true);
+  fireEvent.change(form.getByLabelText("Minor status"), { target: { value: "minor_13_to_17" } });
+  fireEvent.change(form.getByLabelText(/effective date/i), { target: { value: "2025-10-01" } });
+  fireEvent.change(form.getByLabelText(/end date/i), { target: { value: "2026-12-31" } });
+  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+    "/document-signatures/requests",
+    expect.objectContaining({
+      subject_user_id: "fictional-adult-owner",
+      boarding_term: { effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none" },
+    }),
+    expect.any(Object),
+  ));
+});
+
 test("ordinary Send confirms the exact dates and named signing pair", async () => {
   const id = "fictional-boarding-request";
   wireBoarding(true, [{
