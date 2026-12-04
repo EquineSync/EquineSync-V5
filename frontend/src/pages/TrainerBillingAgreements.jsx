@@ -12,7 +12,8 @@ import { isMinorAccount } from "../lib/billingAccess";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { resolveDashboardPath } from "../lib/roleLanding";
 
-const fresh = () => ({ request_id: globalThis.crypto?.randomUUID?.() || `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}`, program_id: "", program_name: "", agreement_id: "", payer_user_id: "", subject: "", source_reference: "", source_version: "", reviewed_terms: "", price_amount: "", price_input_version: "currency-v1", currency: "USD", cadence: "monthly", allowance_count: "0", allowance_unit: "lessons", allowance_period: "not_included", effective_from: new Date().toISOString().slice(0, 10), effective_through: "" });
+const newRequestId = () => globalThis.crypto?.randomUUID?.() || `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const fresh = () => ({ request_id: newRequestId(), program_id: "", program_name: "", agreement_id: "", payer_user_id: "", subject: "", source_reference: "", source_version: "", reviewed_terms: "", price_amount: "", price_input_version: "currency-v1", currency: "USD", cadence: "monthly", allowance_count: "0", allowance_unit: "lessons", allowance_period: "not_included", effective_from: new Date().toISOString().slice(0, 10), effective_through: "" });
 export function restoreAgreementPrice(saved) {
   if (saved.price_input_version === "currency-v1") return { ...saved };
   const {price_cents, ...rest} = saved;
@@ -33,6 +34,7 @@ function Workspace({ user, barnId }) {
   const [confirmed, setConfirmed] = useState(false);
   const [checks, setChecks] = useState({});
   const [pendingCreate, setPending] = useState(null);
+  const [withdrawal, setWithdrawal] = useState(null);
   const [data, setData] = useState(null);
   const [legacy, setLegacy] = useState(null);
   const [error, setError] = useState("");
@@ -47,7 +49,7 @@ function Workspace({ user, barnId }) {
   useEffect(() => { live.current = true; return () => { live.current = false; generation.current += 1; }; }, []);
   const current = useCallback((g) => live.current && generation.current === g, []);
   const canReview = user?.role === "trainer";
-  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setError(""); setBusy(false); return true; };
+  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setWithdrawal(null); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setError(""); setBusy(false); return true; };
   useEffect(() => registerRecoveryLifecycle({ seal: async () => lock() }), []); // payer views need the same private-display lock
 
   const value = useMemo(() => ({ form, pendingCreate }), [form, pendingCreate]);
@@ -64,9 +66,20 @@ function Workspace({ user, barnId }) {
     const g = generation.current;
     let active = true;
     setData(null); setLegacy(null); setChecks({});
+    setWithdrawal((choice) => choice?.phase === "review" ? null : choice);
     api.get("/billing/trainer-bindings", requestContext).then(({ data: result }) => {
       if (!Array.isArray(result?.agreements) || !Array.isArray(result?.programs)) throw new Error("Invalid agreement response");
-      if (active && current(g)) { setData(result); if (new URLSearchParams(location.search).get("legacyProgram") && canReview) loadLegacy(); }
+      if (active && current(g)) {
+        setData(result);
+        setWithdrawal((choice) => {
+          if (choice?.phase !== "refresh") return choice;
+          const row = result.agreements.find((item) => item.id === choice.agreementId);
+          const stillPending = row?.can_withdraw_proposal && row.revision === choice.revision
+            && row.versions.some((v) => v.version === choice.version && v.status === "pending");
+          return stillPending ? { ...choice, phase: "review" } : null;
+        });
+        if (new URLSearchParams(location.search).get("legacyProgram") && canReview) loadLegacy();
+      }
     }).catch((e) => { if (active && current(g)) setError(detail(e, "Agreements could not be loaded.")); });
     return () => { active = false; };
   }, [reload, requestContext, location.search, canReview, loadLegacy, current]); // current context and legacy deep-link reload
@@ -88,7 +101,7 @@ function Workspace({ user, barnId }) {
     let sent = false;
     try {
       if (pendingCreate) {
-        const { data: receipt } = await api.get(`/billing/trainer-bindings/receipts/${encodeURIComponent(pendingCreate.request_id)}`, requestContext);
+        const { data: receipt } = await api.get(`/billing/trainer-bindings/receipts/${encodeURIComponent(pendingCreate.request_id)}`, { ...requestContext, params: { operation: "create_binding" } });
         if (!current(g)) return false;
         if (receipt.state === "complete") return finish(g);
         if (receipt.state === "rejected") { setPending(null); setConfirmed(false); setForm((f) => ({ ...f, request_id: fresh().request_id })); setError(receipt.reason || "This request had no effect. Review the current agreement before trying again."); return false; }
@@ -126,6 +139,46 @@ function Workspace({ user, barnId }) {
     finally { if (current(g)) { busyRef.current = false; setBusy(false); } }
   }
 
+  async function finishWithdrawal() {
+    if (!withdrawal || locked || busyRef.current) return;
+    const g = generation.current;
+    const { agreementId, revision, version, requestId, phase } = withdrawal;
+    const checkReceipt = phase === "receipt";
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const { data: receipt } = checkReceipt
+        ? await api.get(`/billing/trainer-bindings/receipts/${encodeURIComponent(requestId)}`, { ...requestContext, params: { operation: "withdraw_proposal" } })
+        : await api.post(`/billing/trainer-bindings/agreements/${encodeURIComponent(agreementId)}/withdraw`,
+          { revision, version, request_id: requestId, confirmed: true }, requestContext);
+      if (!current(g)) return;
+      if (receipt?.state !== "complete" || receipt.agreement_id !== agreementId || receipt.version !== version
+          || (checkReceipt && receipt.request_id !== requestId)) {
+        throw new Error("Unconfirmed withdrawal receipt");
+      }
+      setWithdrawal(null);
+      setReload((n) => n + 1);
+    } catch (e) {
+      if (!current(g)) return;
+      const status = e?.response?.status;
+      if (checkReceipt && status === 404) {
+        setWithdrawal({ ...withdrawal, phase: "refresh" });
+        setReload((n) => n + 1);
+        setError("No saved withdrawal was found. Review the reloaded agreement before choosing again.");
+      } else if (!checkReceipt && [403, 404, 409, 422].includes(status)) {
+        setWithdrawal(null);
+        setReload((n) => n + 1);
+        setError(detail(e, "Review the current proposal before choosing again."));
+      } else {
+        setWithdrawal({ ...withdrawal, phase: "receipt" });
+        setError("Withdrawal is unconfirmed. Check the saved withdrawal and reload the agreement to see its current status.");
+      }
+    } finally {
+      if (current(g)) { busyRef.current = false; setBusy(false); }
+    }
+  }
+
   if (locked) return <p>Protected agreement details are locked. Reopen this page after signing in again.</p>;
   const input = "block w-full border rounded px-3 py-2 mt-1";
   return <main className="max-w-4xl mx-auto p-5">
@@ -135,6 +188,7 @@ function Workspace({ user, barnId }) {
     <p className="my-3" role="note">Recording or accepting terms does not issue an invoice, collect payment, activate scheduled billing or grant access to earlier invoices. Program financial actions below require their own review and confirmation.</p>
     {error && <p role="alert" className="my-3">{error}</p>}
     <button className="btn-secondary my-2" disabled={busy} onClick={() => { setError(""); setReload((n) => n + 1); }}>Reload agreements</button>
+    {withdrawal?.phase === "receipt" && <button className="btn-secondary" disabled={busy} onClick={finishWithdrawal}>Check saved withdrawal</button>}
     {!data && !error && <p role="status">Loading agreements…</p>}
     {canReview && data && <>
       <RecoveryStatus recovery={recovery} />
@@ -160,6 +214,49 @@ function Workspace({ user, barnId }) {
       {legacy && <div className="my-3"><p>{legacy.items.length} invoices on this page need source review. No automatic mapping or invoice changes were made.</p>{legacy.items.map((i) => <p key={i.invoice_id}>{i.invoice_id}: {i.reason}</p>)}<TrainerLegacyBinding workspace={data} items={legacy.items} onBound={()=>loadLegacy()}/>{legacy.next_after && <button className="btn-secondary" onClick={() => loadLegacy(legacy.next_after)}>Load more unresolved records</button>}</div>}
     </>}
     {data?.can_operate && <TrainerFinancialOperations workspace={data} />}
-    {data && <section><h2 className="font-display text-2xl mt-5">Recorded agreements</h2>{!data.agreements.length && <p>No agreements are available in this context.</p>}{data.agreements.map((row) => <article key={row.id} className="border rounded-xl p-4 my-3"><h3>{row.program_name} · {row.status}</h3>{row.versions.map((v) => { const key = `${row.id}:${v.version}`; return <div key={v.version} className="border-t mt-3 pt-3"><p>Version {v.version}: {v.status} · {v.beneficiary_name}</p><p>Agreement {v.source_reference} ({v.source_version})</p><p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p><p>{v.pricing_disclosure?.quote ? `Regular payment price including the platform service fee: ${centsToMoney(v.pricing_disclosure.quote.buyer_price_cents)} per ${v.cadence.replaceAll("_", " ")}. A bank-transfer discount may be offered when available; final payment requires current readiness.` : "This version needs explicit service amount and fee-inclusive pricing review before it can authorize an invoice."}</p><p>{v.effective_from}{v.effective_through ? ` through ${v.effective_through}` : " onward"}</p><p className="whitespace-pre-wrap my-2">{v.reviewed_terms}</p>{v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <><label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label><div className="flex gap-2 mt-2"><button disabled={busy || !checks[key] || !v.pricing_disclosure?.hash} onClick={() => respond(row, v, true)} className="btn-primary">Accept responsibility</button><button disabled={busy || !checks[key]} onClick={() => respond(row, v, false)} className="btn-secondary">Decline</button></div></>}</div>; })}</article>)}</section>}
+    {data && <section>
+      <h2 className="font-display text-2xl mt-5">Recorded agreements</h2>
+      {!data.agreements.length && <p>No agreements are available in this context.</p>}
+      {data.agreements.map((row) => <article key={row.id} className="border rounded-xl p-4 my-3">
+        <h3>{row.program_name} · {row.status}</h3>
+        {row.versions.map((v) => {
+          const key = `${row.id}:${v.version}`;
+          const canWithdraw = canReview && row.can_withdraw_proposal === true
+            && v.status === "pending" && v.reviewed_by === user.id;
+          const reviewing = withdrawal?.agreementId === row.id && withdrawal.version === v.version && withdrawal.phase === "review";
+          return <div key={v.version} className="border-t mt-3 pt-3">
+            <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
+            {row.current_version === v.version && <p>Terms in effect today</p>}
+            <AgreementTerms v={v} />
+            {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
+              <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
+              <div className="flex gap-2 mt-2">
+                <button disabled={busy || !checks[key] || !v.pricing_disclosure?.hash} onClick={() => respond(row, v, true)} className="btn-primary">Accept responsibility</button>
+                <button disabled={busy || !checks[key]} onClick={() => respond(row, v, false)} className="btn-secondary">Decline</button>
+              </div>
+            </>}
+            {canWithdraw && (reviewing ? <div className="mt-3">
+              <p>Withdraw proposed version {v.version} of {row.program_name}? The accepted terms shown above keep their recorded dates, price and allowance.</p>
+              {row.current_version === null && <p>No accepted version is in effect today.</p>}
+              <button className="btn-primary" disabled={busy} onClick={finishWithdrawal}>Confirm withdrawal</button>
+              <button className="btn-secondary" disabled={busy} onClick={() => setWithdrawal(null)}>Keep proposal</button>
+            </div> : <button className="btn-secondary" disabled={busy || Boolean(withdrawal)} onClick={() => {
+              setError("");
+              setWithdrawal({ phase: "review", agreementId: row.id, revision: row.revision, version: v.version, requestId: newRequestId() });
+            }}>Withdraw proposal</button>)}
+          </div>;
+        })}
+      </article>)}
+    </section>}
   </main>;
+}
+
+function AgreementTerms({ v }) {
+  return <>
+    <p>Agreement {v.source_reference} ({v.source_version})</p>
+    <p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
+    <p>{v.pricing_disclosure?.quote ? `Regular payment price including the platform service fee: ${centsToMoney(v.pricing_disclosure.quote.buyer_price_cents)} per ${v.cadence.replaceAll("_", " ")}. A bank-transfer discount may be offered when available; final payment requires current readiness.` : "This version needs explicit service amount and fee-inclusive pricing review before it can authorize an invoice."}</p>
+    <p>{v.effective_from}{v.effective_through ? ` through ${v.effective_through}` : " onward"}</p>
+    <p className="whitespace-pre-wrap my-2">{v.reviewed_terms}</p>
+  </>;
 }

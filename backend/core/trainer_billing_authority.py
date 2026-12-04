@@ -164,12 +164,21 @@ def request_key(user, request_id):
     return hashlib.sha256(f"{resolve_barn_id(user)}:{user['id']}:{request_id}".encode()).hexdigest()
 
 
-async def receipt(db, user, request_id):
+async def receipt(db, user, request_id, *, operation=None):
     await require_trainer(db, user)
     row = await db[RECEIPTS].find_one({'_id': request_key(user, request_id), 'barn_id': resolve_barn_id(user),
         'actor_id': user['id']}, {'_id': 0, 'payload_hash': 0})
     if not row:
         raise HTTPException(404, 'Agreement request receipt not found')
+    if operation and operation != row.get('operation', 'create_binding'):
+        raise HTTPException(409, 'This request was used for another agreement action')
+    if row.get('operation') == 'withdraw_proposal':
+        from core.trainer_agreement_changes import recorded_withdrawal, reviewed_target
+        agreement, version = await reviewed_target(db, user, row['agreement_id'], row['version'])
+        if (agreement['program_id'] != row['program_id'] or not recorded_withdrawal(agreement, version)
+                or version.get('withdrawal_request_key') != request_key(user, request_id)):
+            raise HTTPException(409, 'The withdrawal receipt needs review')
+        return {**row, 'effect_ready': False}
     # The agreement is the authoritative effect, not a possibly lost final
     # receipt update. This lookup performs zero writes.
     if row['state'] == 'processing':
@@ -315,7 +324,8 @@ async def workspace(db, user):
             if not any(p['id'] == resolved['id'] for p in accessible): accessible.append(resolved)
         except HTTPException: continue
     rows = await db[AGREEMENTS].find(barn_filter(user, {'$or': [{'program_id': {'$in': [p['id'] for p in accessible]}},
-        {'versions.payer_user_id': user['id']}]}), {'_id': 0}).to_list(length=None)
+        {'versions.payer_user_id': user['id']}]}), {'_id': 0, 'versions.withdrawal_request_key': 0}).to_list(length=None)
+    from core import trainer_agreement_changes
     visible = []
     owned_ids = {p['id'] for p in accessible}
     for row in rows:
@@ -337,8 +347,15 @@ async def workspace(db, user):
         # Revoked rows expose only status to their already known party; no
         # historical financial-disclosure entitlement is inferred.
         if versions or (row.get('status') == 'revoked' and row['program_id'] in owned_ids):
-            visible.append({'id': row['id'], 'program_id': row['program_id'], 'program_name': prog['name'],
-                'status': row['status'], 'revision': row['revision'], 'versions': versions})
+            item = {'id': row['id'], 'program_id': row['program_id'], 'program_name': prog['name'],
+                    'status': row['status'], 'revision': row['revision'], 'versions': versions}
+            if (trainer_agreement_changes.available() and user.get('role') == 'trainer'
+                    and row.get('trainer_user_id') == prog['trainer_user_id'] == user['id']
+                    and trainer_agreement_changes.may_offer(versions, user['id'])):
+                item['can_withdraw_proposal'] = True
+                current = version_at(item, date.today().isoformat())
+                item['current_version'] = current['version'] if current else None
+            visible.append(item)
     rows = visible
     candidates = await br.adult_members(db, user) if user.get('role') == 'trainer' else []
     beneficiaries = []

@@ -19,6 +19,7 @@ LESSONS = "lessons"  # FF-15 lesson scheduling additions
 GROUP_LESSONS = "group_lessons"
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
+AGREEMENT_CHANGES = "agreement_changes"  # FF-14-R008-a: withdraw an unanswered trainer amendment
 PACKAGES = "packages"  # FF-14 lesson packages; expiring credits also need ``credit_expiry``
 # FF-14-R006 (lead, 16 Nov 2026): lesson credits expire only while this is on (core/package_terms.in_force), and then
 # for every purchase whose terms say they expire (founder, 16 Nov: "All expiring purchases"); needs ``packages`` too.
