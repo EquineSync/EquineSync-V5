@@ -578,6 +578,31 @@ test.each(["file", "link"])("a failed %s confirmation refreshes possible partial
 
 const partialGuidance = /may have (?:been )?(?:saved|imported)/i;
 
+test("a completed private confirmation with only a skipped row gives neutral feedback after the link disappears", async () => {
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } })
+    .mockImplementationOnce(async () => {
+      listing = { can_supply: true, connections: [] };
+      return { data: { results: [{ key: row.key, status: "skipped" }] } };
+    });
+  openPage(); await panel();
+  fireEvent.click(button("Preview"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: `Import ${row.title}` }));
+  fireEvent.click(button("Confirm import"));
+  await waitFor(() => expect(button("File")).toBeEnabled());
+  expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
+
+  const region = screen.getByRole("region", { name: "Calendar import" });
+  const acknowledgment = await within(region).findByText(/(?:request|confirmation|import) (?:has |is )?(?:completed|finished|complete)/i);
+  expect(acknowledgment).toHaveAttribute("role", "status");
+  expect(acknowledgment).toHaveTextContent("Lessons");
+  expect(acknowledgment).toHaveTextContent("Training Log");
+  expect(acknowledgment).not.toHaveTextContent(/\b(?:created|imported|saved)\b/i);
+  expect(region).not.toHaveTextContent(/Lesson with Avery|2026-11-23|Tess Manager|connection-1|\b\d+ (?:not )?(?:imported|skipped|created|saved|rows?|events?)/i);
+  expect(region).not.toHaveTextContent(partialGuidance);
+  expect(region).not.toHaveTextContent(/could not be confirmed/i);
+  expect(within(region).queryByRole("list", { name: "Import results" })).toBeNull();
+});
+
 test.each([
   ["another barn", { id: "trainer", role: "trainer", barn_id: "new" }],
   ["another account", { id: "another-trainer", role: "trainer", barn_id: "barn" }],
