@@ -231,7 +231,10 @@ test.each(["file", "link"])("%s preview shows and confirms participants outside 
 });
 
 test("a manager can choose either same-name trainer using the calendar options in both modes", async () => {
-  const trainers = [{ id: "at-home", full_name: "Robin Vale" }, { id: "visiting", full_name: "Robin Vale" }];
+  const trainers = [
+    { id: "at-home", full_name: "Robin Vale" }, { id: "visiting", full_name: "Robin Vale" },
+    { id: "legacy-trainer", full_name: " \t " }, { id: "literal-name", full_name: "legacy-trainer" },
+  ];
   api.get.mockImplementation(path => Promise.resolve({ data: {
     "/calendar-import/availability": { file_import: true, private_links: true, can_supply: true, can_select_trainer: true },
     [optionsPath]: { trainers },
@@ -245,6 +248,8 @@ test("a manager can choose either same-name trainer using the calendar options i
   expect(optionA).toHaveLength(2);
   const fileOptions = optionsFor(fileLabel);
   expect(fileOptions["at-home"]).not.toBe(fileOptions.visiting);
+  expect(fileOptions["legacy-trainer"]).toContain("legacy-trainer");
+  expect(new Set(Object.values(fileOptions).map(label => label.normalize("NFC"))).size).toBe(trainers.length);
   fireEvent.change(screen.getByLabelText(fileLabel), { target: { value: "visiting" } });
   const file = new File(["BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"], "ordinary.ics", { type: "text/calendar" });
   fireEvent.change(screen.getByLabelText("Calendar file (.ics)"), { target: { files: [file] } });

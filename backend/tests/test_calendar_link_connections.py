@@ -427,6 +427,54 @@ def test_key_rotation_cannot_overwrite_a_replaced_or_disconnected_credential(run
     run(scenario)
 
 
+def test_rotation_prunes_only_the_observed_version_of_a_manager_link_for_a_former_trainer(run, monkeypatch):
+    async def scenario(db, links):
+        retired = (await links.create_connection(db, MANAGER, TRAINER["id"], LINK))["id"]
+        racing = (await links.create_connection(db, MANAGER, TRAINER["id"], LINK))["id"]
+        current = (await links.create_connection(db, MANAGER, OTHER["id"], LINK))["id"]
+        store = db.calendar_link_connections
+        observed = {row["id"]: row for row in await store.find({}).to_list(None)}
+        target = {"id": TRAINER["id"]}
+        await db.users.update_one(target, {"$set": {"role": "barn_manager"}})
+        monkeypatch.setenv("CALENDAR_LINK_ACTIVE_KEY_ID", "two")
+        opened, deletions = [], []
+        open_envelope = links._open
+        delete_one = type(store).delete_one
+
+        def record_open(row, keys):
+            opened.append(row["id"])
+            return open_envelope(row, keys)
+
+        async def replace_before_delete(coll, query, *args, **kwargs):
+            if coll.name == store.name:
+                deletions.append(query)
+                if query.get("_id") == observed[racing]["_id"]:
+                    await db.users.update_one(target, {"$set": {"role": "trainer"}})
+                    await links.replace_connection(db, MANAGER, racing, NEW_LINK)
+                    await db.users.update_one(target, {"$set": {"role": "barn_manager"}})
+            return await delete_one(coll, query, *args, **kwargs)
+
+        monkeypatch.setattr(links, "_open", record_open)
+        monkeypatch.setattr(type(store), "delete_one", replace_before_delete)
+        result = await links.rotate_envelopes(db)
+
+        assert opened == [current]
+        assert sorted(deletions, key=lambda query: query["id"]) == [
+            {field: observed[cid][field] for field in ("_id", "id", "revision")} for cid in sorted([retired, racing])
+        ]
+        assert result["rotated"] == 1 and result["unreadable"] == 0
+        assert await store.find_one({"id": retired}) is None
+        replacement = await store.find_one({"id": racing})
+        rotated = await store.find_one({"id": current})
+        assert replacement["_id"] == observed[racing]["_id"] and replacement["revision"] != observed[racing]["revision"]
+        assert rotated["revision"] == observed[current]["revision"]
+        _, keys = links._keys()
+        assert replacement["envelope"]["key_id"] == rotated["envelope"]["key_id"] == "two"
+        assert open_envelope(replacement, keys) == NEW_LINK
+        assert open_envelope(rotated, keys) == LINK
+    run(scenario)
+
+
 def test_eligible_supplier_can_commit_a_guarded_row(run):
     async def scenario(db, links):
         cid = (await links.create_connection(db, MANAGER, "trainer", LINK))["id"]

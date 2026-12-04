@@ -119,6 +119,79 @@ test("a manager can retry a failed trainer roster while existing links remain us
   expect(api.get.mock.calls.filter(([url]) => url === "/calendar-import/trainer-options")).toHaveLength(2);
 });
 
+test.each(["file", "link"])("a stale manager target refreshes only the authorized %s trainer choices", async source => {
+  setUser("barn_manager");
+  const file = source === "file";
+  const options = "/calendar-import/trainer-options";
+  const get = api.get.getMockImplementation();
+  const replacement = { id: "visiting", full_name: "Robin Vale" };
+  let finishRoster;
+  const refreshedRoster = new Promise(resolve => { finishRoster = resolve; });
+  let stale = false;
+  api.get.mockImplementation((url, ...args) => url === options && stale ? refreshedRoster : get(url, ...args));
+  const invalidInput = file
+    ? { code: "not_a_calendar", message: "That isn't a calendar file. Choose an .ics file from your calendar." }
+    : { code: "calendar_link_invalid", message: "Enter a valid private HTTPS calendar link." };
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: invalidInput } } })
+    .mockImplementationOnce(async () => {
+      stale = true;
+      throw { response: { status: 422, data: { detail: file ?
+        "Choose a current trainer at this barn." : { code: "calendar_link_invalid_target", message: "Choose a current trainer in this barn." } } } };
+    })
+    .mockResolvedValueOnce({ data: file ? { rows: [], participant_options: participantOptions } : own });
+  openPage();
+  if (!file) await panel();
+  const label = file ? "Trainer for this file" : "Trainer for this calendar";
+  const submit = () => button(file ? "Preview file" : "Save link");
+  const enterLink = (value = secret) => fireEvent.change(screen.getByLabelText("Private calendar link"), { target: { value } });
+  const chooseFile = text => fireEvent.change(screen.getByLabelText("Calendar file (.ics)"), {
+    target: { files: [new File([text], "ordinary.ics")] },
+  });
+  const choose = async (name, id) => {
+    const picker = await screen.findByLabelText(label);
+    await within(picker).findByRole("option", { name });
+    fireEvent.change(picker, { target: { value: id } });
+  };
+  await choose("Taylor Trainer", "trainer");
+  if (file) chooseFile("ordinary text");
+  else enterLink("http://calendar.example.test/demo");
+  const gets = url => api.get.mock.calls.filter(([request]) => request === url).length;
+  const directoryLoads = gets("/staff-portal/staff-directory");
+  fireEvent.click(submit());
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const input = file ? "Calendar file (.ics)" : "Private calendar link";
+  await waitFor(() => expect(screen.getByLabelText(input)).toBeEnabled());
+  expect(screen.getByLabelText(label)).toHaveValue("trainer");
+  if (file) chooseFile("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n");
+  else enterLink();
+  await waitFor(() => expect(submit()).toBeEnabled());
+  expect(screen.getByLabelText(label)).toHaveValue("trainer");
+  expect(gets(options)).toBe(1);
+
+  fireEvent.click(submit());
+  await waitFor(() => expect(gets(options)).toBe(2));
+  if (!file) {
+    await waitFor(() => expect(button("Preview")).toBeEnabled());
+    expect(button("Replace link")).toBeEnabled();
+    expect(button("Disconnect")).toBeEnabled();
+  }
+  await act(async () => finishRoster({ data: { trainers: [replacement] } }));
+  await within(screen.getByLabelText(label)).findByRole("option", { name: replacement.full_name });
+  expect(screen.getByLabelText(label)).toHaveValue("");
+  if (!file) {
+    await waitFor(() => expect(button("Preview")).toBeEnabled());
+    expect(button("Replace link")).toBeEnabled();
+    enterLink();
+  }
+  expect(submit()).toBeDisabled();
+  await choose(replacement.full_name, replacement.id);
+  fireEvent.click(submit());
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith(file ? "/calendar-import/preview" : path,
+    expect.objectContaining({ trainer_user_id: replacement.id }), expect.any(Object)));
+  expect(gets(options)).toBe(2);
+  expect(gets("/staff-portal/staff-directory")).toBe(directoryLoads);
+});
+
 test.each(["save", "replace", "disconnect"])("confirmed %s is reflected across a source switch while work is pending", async action => {
   const existing = { ...own, status: "ready" };
   const isSave = action === "save";
@@ -260,17 +333,32 @@ test("a preview returned after switching barns cannot appear in the next workspa
   expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
 });
 
-test("a partial import identifies each selected row without showing raw refusal details", async () => {
-  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "reviewed", rows: [row, { ...row, key: "ev02", title: "Second lesson" }] } })
-    .mockResolvedValueOnce({ data: { results: [{ key: "ev02", status: "refused", detail: secret }, { key: "ev01", status: "created" }] } });
+test("a partial import pairs same-title results with the reviewed date, time and offset by event key", async () => {
+  const first = { ...row, start: "2026-11-01T01:30:00-05:00" };
+  const second = { ...row, key: "ev02", start: "2026-11-01T01:30:00-06:00" };
+  let authorize;
+  const reauthorization = new Promise(resolve => { authorize = resolve; });
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "reviewed", rows: [first, second] } })
+    .mockImplementationOnce(async () => {
+      listing = reauthorization;
+      return { data: { results: [{ key: second.key, status: "refused", detail: secret }, { key: first.key, status: "created" }] } };
+    });
   openPage(); await panel();
   fireEvent.click(button("Preview"));
-  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "Import Second lesson" }));
+  for (const pick of await screen.findAllByRole("checkbox", { name: "Import Lesson with Avery" })) fireEvent.click(pick);
   fireEvent.click(button("Confirm import"));
-  const summary = within(await screen.findByRole("list", { name: "Import results" }));
-  expect(summary.getByText(/Lesson with Avery.*Imported/)).toBeInTheDocument();
-  expect(summary.getByText(/Second lesson.*Refused/)).toBeInTheDocument();
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === path)).toHaveLength(3));
+  expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
+  expect(screen.queryByText(/Lesson with Avery|2026-11-01|\d+ imported/)).toBeNull();
+  await act(async () => authorize({ can_supply: true, connections: [own] }));
+  const items = within(await screen.findByRole("list", { name: "Import results" })).getAllByRole("listitem");
+  expect(items).toHaveLength(2);
+  for (const [status, offset] of [["Imported", /[-−]05:00/], ["Refused", /[-−]06:00/]]) {
+    const item = items.find(result => result.textContent.includes(status));
+    expect(item).toHaveTextContent("Lesson with Avery");
+    expect(item).toHaveTextContent(/2026-11-01.*01:30/);
+    expect(item).toHaveTextContent(offset);
+  }
   expect(document.body).not.toHaveTextContent("fictional-marker");
 });
 
@@ -353,16 +441,22 @@ test("management must choose the file's trainer; switching to Private link disca
   expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
 });
 
-test("a file preview that finishes after switching sources cannot restore its private event details", async () => {
+test.each(["file", "link"])("a %s preview allows switching sources and cannot restore its event details", async source => {
   let finish;
   api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-  openPage(); const input = await screen.findByLabelText("Calendar file (.ics)");
-  fireEvent.change(input, { target: { files: [new File(["calendar"], "lesson.ics")] } });
-  fireEvent.click(button("Preview file"));
+  const file = source === "file";
+  openPage();
+  if (file) {
+    fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["calendar"], "lesson.ics")] } });
+    fireEvent.click(button("Preview file"));
+  } else {
+    await panel();
+    fireEvent.click(button("Preview"));
+  }
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
-  fireEvent.click(button("Private link"));
-  await screen.findByLabelText("Private calendar link");
-  await act(async () => finish({ data: { participant_options: participantOptions, rows: [row] } }));
+  fireEvent.click(button(file ? "Private link" : "File"));
+  await screen.findByLabelText(file ? "Private calendar link" : "Calendar file (.ics)");
+  await act(async () => finish({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } }));
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
 });
 
@@ -399,22 +493,40 @@ test("a calendar file over 5 MB is refused before opening the file or sending it
   }
 });
 
-test("a file import confirmed after switching to Private link refreshes Lessons in the same barn", async () => {
+test.each(["file", "link"])("a pending %s confirmation keeps a completion signal across a source switch", async source => {
   let confirm;
-  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, rows: [row] } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } })
     .mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
-  openPage(); const input = await screen.findByLabelText("Calendar file (.ics)");
-  fireEvent.change(input, { target: { files: [new File(["calendar"], "session.ics")] } });
-  fireEvent.click(button("Preview file"));
+  const file = source === "file";
+  openPage();
+  if (file) {
+    fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), { target: { files: [new File(["calendar"], "session.ics")] } });
+    fireEvent.click(button("Preview file"));
+  } else {
+    await panel();
+    fireEvent.click(button("Preview"));
+  }
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
   fireEvent.click(button("Confirm import"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   const loads = api.get.mock.calls.filter(([url]) => url === "/lessons").length;
-  fireEvent.click(button("Private link"));
-  await screen.findByLabelText("Private calendar link");
+  const otherSource = file ? "Private link" : "File";
+  const otherField = file ? "Private calendar link" : "Calendar file (.ics)";
+  const stays = button(otherSource).disabled;
+  if (!stays) {
+    fireEvent.click(button(otherSource));
+    await screen.findByLabelText(otherField);
+  }
   await act(async () => confirm({ data: { results: [{ key: row.key, status: "created" }] } }));
-  expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads + 1);
-  expect(screen.queryByText("Lesson with Avery")).toBeNull();
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads + 1));
+  expect(await screen.findByText(/1 imported|import (?:complete|finished|confirmed)/i)).toBeInTheDocument();
+  if (stays) {
+    await waitFor(() => expect(button(otherSource)).toBeEnabled());
+    fireEvent.click(button(otherSource));
+    await screen.findByLabelText(otherField);
+  }
+  expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
+  expect(screen.queryByText(/Lesson with Avery/)).toBeNull();
 });
 
 test.each(["lesson", "past_training"])("a cleared required %s match can be chosen again without another preview", async kind => {
@@ -464,6 +576,42 @@ test.each(["file", "link"])("a failed %s confirmation refreshes possible partial
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads + 1));
 });
 
+const partialGuidance = /may have (?:been )?(?:saved|imported)/i;
+
+test.each([
+  ["another barn", { id: "trainer", role: "trainer", barn_id: "new" }],
+  ["another account", { id: "another-trainer", role: "trainer", barn_id: "barn" }],
+  ["sign-out", null],
+])("uncertain private confirmation survives a missing link and clears on %s", async (_change, user) => {
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } })
+    .mockImplementationOnce(async () => {
+      listing = Object.assign(new Error(), { response: { status: 404 } });
+      throw { response: { status: 404, data: { detail: { code: "calendar_link_not_found" } } } };
+    });
+  const { rerender } = openPage();
+  await panel();
+  fireEvent.click(button("Preview"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
+  fireEvent.click(button("Confirm import"));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === path)).toHaveLength(3));
+  const guidance = await screen.findByText(partialGuidance);
+  expect(guidance).toHaveTextContent("Lessons");
+  expect(guidance).toHaveTextContent("Training Log");
+  expect(screen.queryByText(/Lesson with Avery|\d+ imported/)).toBeNull();
+  expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
+  await waitFor(() => expect(button("File")).toBeEnabled());
+  fireEvent.click(button("File"));
+  expect(await screen.findByLabelText("Calendar file (.ics)")).toBeInTheDocument();
+  expect(screen.getByText(partialGuidance)).toBeInTheDocument();
+  fireEvent.click(button("Private link"));
+  expect(screen.getByText(partialGuidance)).toBeInTheDocument();
+
+  useAuth.mockReturnValue({ user });
+  if (!user) availability = null;
+  rerender(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(screen.queryByText(partialGuidance)).toBeNull();
+});
+
 test.each(["file", "link"])("a failed %s confirmation from the old barn cannot refresh or report in the new barn", async source => {
   let fail;
   api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } })
@@ -482,6 +630,7 @@ test.each(["file", "link"])("a failed %s confirmation from the old barn cannot r
   await act(async () => fail({ response: { status: 500 } }));
   expect(api.get.mock.calls.filter(([url]) => url === "/lessons")).toHaveLength(loads);
   expect(screen.queryByText(/import could not be confirmed/i)).toBeNull();
+  expect(screen.queryByText(partialGuidance)).toBeNull();
 });
 
 test("a temporary list failure keeps a safe action status and a metadata-only retry; a subsequent refusal clears them", async () => {
@@ -552,7 +701,7 @@ test("a temporary list failure after commit shows only counts until authority fo
   fireEvent.click(button("Retry connection list"));
   await screen.findByRole("button", { name: "Disconnect" });
   expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
-  expect(screen.queryByText(/1 imported/)).toBeNull();
+  expect(screen.queryByText(/Lesson with Avery|2026-11-23|\d+ imported/)).toBeNull();
 });
 
 test("switching to File clears an authorized private import result", async () => {
