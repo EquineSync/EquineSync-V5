@@ -41,7 +41,7 @@ test("the ordinary boarding request form submits the scheduled fixed term", asyn
   const reads = {
     "/document-signatures/document-types": { document_types: { [type]: { display_name: template.display_name } } },
     "/document-signatures/templates": { templates: [template] },
-    "/document-signatures/requests": { requests: [] },
+    "/document-signatures/requests": { requests: [], boarding_agreement_terms_enabled: true },
     "/document-signatures/providers": {},
     "/document-signatures/docusign-send/mode": { mode: "sandbox", document_types: [type] },
     "/feature-modules/forms-signatures": { records: [] },
