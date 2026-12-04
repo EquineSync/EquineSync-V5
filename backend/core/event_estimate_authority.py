@@ -145,6 +145,8 @@ class Authority:
         if sid:
             profile_links.append({"id": sid})
         profiles = [p for p in await limited(self.db.student_profiles.find({"$or": profile_links})) if is_live_record(p)]
+        if any(not p.get("id") for p in profiles):
+            unavailable()
         if sid and len([p for p in profiles if p["id"] == sid]) != 1:
             unavailable()
         rider_links = [{field: uid} for field in _RIDER_USER_FIELDS]
@@ -164,6 +166,14 @@ class Authority:
                         unavailable()
                     linked[key] = profile
                     by_id[profile["_id"]] = profile
+        if by_id:
+            # users.student_profile_id is a global account-side self link. Across
+            # all contributing profiles the only permitted claimant is the
+            # candidate's exact user row, already remembered for the write fence.
+            profile_ids = [p["id"] for p in by_id.values()]
+            owners = await limited(self.db.users.find({"student_profile_id": {"$in": profile_ids}}, {"_id": 1}), 1)
+            if owners and owners[0]["_id"] != person["_id"]:
+                unavailable()
         evidence = False
         birthdates = set()
         for collection, row in [("users", person), *(("student_profiles", p) for p in by_id.values()),
@@ -282,10 +292,6 @@ class Authority:
                     or not (person.get("student_profile_id") == self.student["id"]
                             or self.student.get("linked_user_id") == uid)):
                 unavailable()
-            if nominator:
-                owners = await limited(self.db.users.find({"student_profile_id": self.student["id"]}, {"id": 1}), 1)
-                if owners and owners[0]["id"] != uid:
-                    unavailable()
         else:
             binding.append(await self.guardian(uid, ms.WORKFLOW_EVENT_SIGNUP if nominator else ms.WORKFLOW_PAYMENT))
         return te._digest(binding)
