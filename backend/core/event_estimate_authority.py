@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 from datetime import date, datetime
+from unicodedata import category, normalize
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
@@ -48,9 +49,18 @@ async def one(db, collection, query, projection=None):
     return rows[0]
 
 
+def label_key(value):
+    text = normalize("NFKC", value)
+    return " ".join("".join(ch for ch in text if category(ch) != "Cf").split()).casefold()
+
+
+def public_label(value, fallback, identity):
+    key = label_key(value) if isinstance(value, str) else ""
+    return value if key and "@" not in key and key != label_key(identity) else fallback
+
+
 def display_name(person):
-    name = person.get("full_name")
-    return name if isinstance(name, str) and name.strip() and "@" not in name else "Named adult"
+    return public_label(person.get("full_name"), "Named adult", person["id"])
 
 
 def recorded_date(value):
@@ -135,18 +145,34 @@ class Authority:
         if sid:
             profile_links.append({"id": sid})
         profiles = [p for p in await limited(self.db.student_profiles.find({"$or": profile_links})) if is_live_record(p)]
-        if (sid and len([p for p in profiles if p["id"] == sid]) != 1) or any(
-                p.get(field) not in (None, "", uid) for p in profiles for field in _STUDENT_USER_FIELDS):
+        if sid and len([p for p in profiles if p["id"] == sid]) != 1:
             unavailable()
         rider_links = [{field: uid} for field in _RIDER_USER_FIELDS]
         rider_links.extend({"barn_id": p["barn_id"], "student_profile_id": p["id"]}
                            for p in profiles if p.get("barn_id"))
         riders = [r for r in await limited(self.db.riders.find({"$or": rider_links})) if is_live_record(r)]
+        # A rider may be the only link to the corroborating student. Resolve
+        # that exact barn/profile and check it alongside directly linked rows.
+        linked = {}
+        by_id = {p["_id"]: p for p in profiles}
+        for rider in riders:
+            if rider.get("student_profile_id"):
+                key = (rider.get("barn_id"), rider["student_profile_id"])
+                if key not in linked:
+                    profile = await one(self.db, "student_profiles", {"barn_id": key[0], "id": key[1]})
+                    if not is_live_record(profile):
+                        unavailable()
+                    linked[key] = profile
+                    by_id[profile["_id"]] = profile
         evidence = False
         birthdates = set()
-        for collection, row in [("users", person), *(("student_profiles", p) for p in profiles),
+        for collection, row in [("users", person), *(("student_profiles", p) for p in by_id.values()),
                                 *(("riders", r) for r in riders)]:
             self.remember(collection, row)
+            # A rider's own entity id may differ from their account id.
+            if collection != "users" and any(row.get(field) not in (None, "", uid)
+                    for field in _STUDENT_USER_FIELDS):
+                unavailable()
             if birthdate_conflicts_with_adult(row.get("birthdate")):
                 unavailable()
             if row.get("birthdate"):
@@ -159,10 +185,7 @@ class Authority:
             if collection == "riders":
                 recorded = dict(row)
                 if row.get("student_profile_id"):
-                    profile = self.remember("student_profiles", await one(self.db, "student_profiles", {
-                        "barn_id": row.get("barn_id"), "id": row["student_profile_id"]}))
-                    if not is_live_record(profile) or birthdate_conflicts_with_adult(profile.get("birthdate")):
-                        unavailable()
+                    profile = linked[row.get("barn_id"), row["student_profile_id"]]
                     if not row.get("birthdate") and row.get("age") is None and row.get("minor_status") in (None, "", "unknown"):
                         recorded["minor_status"] = guardians.band(profile)
                 if not await adult_on_every_record(self.db, recorded):

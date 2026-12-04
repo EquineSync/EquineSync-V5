@@ -237,7 +237,7 @@ async def _step(db, user, event_id, body, op, change):
             raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
         changes = await change(current, record)
         if options:
-            await te._fence(db, user, event["id"], session)
+            current = await te._fence(db, user, event["id"], session)
         else:
             await ensure_index()
         first = record["version"] == 0
@@ -248,20 +248,29 @@ async def _step(db, user, event_id, body, op, change):
         try:
             result = await db[COSTS].update_one(
                 {"event_id": event["id"], "barn_id": event["barn_id"],
+                 # A first share can start tracking after this legacy writer
+                 # reads the event. Retry through the fenced path in that case.
+                 **({"estimate_review_tracked": {"$ne": True}} if op == "items" and not options else {}),
                  **({"version": {"$exists": False}} if first else {"version": record["version"]})},
                 update, upsert=first, **options)
         except DuplicateKeyError:
             raise te._changed("estimate_changed", "The event's estimate changed. Review it again.") from None
         if not (result.modified_count == 1 or result.upserted_id):
             raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
-        if session is not None:
+        # Replacing identical items assigns new storage IDs, but the estimate
+        # displays only their kind, label, basis and amount, in item order.
+        if session is not None and _displayed_items(record["items"]) != _displayed_items(changes["items"]):
             from core.event_estimate_reviews import source_changed
-            await source_changed(db, event, session)
+            await source_changed(db, current, session)
 
     from core import finance_features
-    if op == "items" and finance_features.enabled(finance_features.ESTIMATE_REVIEW):
+    if op == "items" and (event.get("estimate_review_revision") or finance_features.enabled(finance_features.ESTIMATE_REVIEW)):
         await ensure_index()
         await te._transaction(db, write)
     else:
         await write(None)
     return await estimate_view(db, user, event["id"])
+
+
+def _displayed_items(items):
+    return [(item["kind"], item["label"], item["basis"], item["amount_cents"]) for item in items]

@@ -1,4 +1,5 @@
 """FF-36-R001. An accepted event-party designation covers planning only."""
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
@@ -9,7 +10,9 @@ from pymongo.write_concern import WriteConcern
 from core import audit, finance_features, training_features
 from core import training_event_costs as costs, training_events as te
 from core.config import inbox_proven, rate_limit_enabled
-from core.event_estimate_authority import Authority, changed, choice, display_name, limited, one, open_choice, unavailable
+from core.event_estimate_authority import (
+    Authority, changed, choice, display_name, label_key, limited, one, open_choice, public_label, unavailable,
+)
 from core.student_contact_authority import Store
 from core.tenancy import resolve_barn_id
 
@@ -78,6 +81,27 @@ async def limit_lookup(db, uid):
         raise HTTPException(429, "Too many lookups. Try again later.") from None
 
 
+async def known_choices(auth, actor):
+    ids = {actor}
+    if not auth.adult_party:
+        links = await limited(auth.db.guardian_links.find({"student_profile_id": auth.student["id"],
+            "barn_id": {"$in": [auth.barn, None]}, "status": "active"}))
+        ids = {link["guardian_user_id"] for link in links if link.get("guardian_user_id")}
+    eligible = []
+    for uid in sorted(ids):
+        try:
+            proof = await auth.proof(uid, nominator=False)
+            person, _ = await auth.adult(uid)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            continue
+        eligible.append((person, proof))
+    counts = Counter(label_key(display_name(person)) for person, _ in eligible)
+    distinct = [(p, proof) for p, proof in eligible if counts[label_key(display_name(p))] == 1]
+    return distinct, len(distinct) != len(eligible)
+
+
 async def choices(db, user, event, rider, query="", email=None):
     counted = False
 
@@ -101,28 +125,15 @@ async def choices(db, user, event, rider, query="", email=None):
             proof = await auth.proof(target["id"], nominator=False)
             # Bind the addressed inbox to this one confirmation as well as its account.
             return choice(scope, target, [proof, te._digest(address)])
-        ids = {user["id"]}
-        if not auth.adult_party:
-            links = await limited(store.guardian_links.find({"student_profile_id": auth.student["id"],
-                "barn_id": {"$in": [auth.barn, None]}, "status": "active"}))
-            ids = {link["guardian_user_id"] for link in links if link.get("guardian_user_id")}
-        items = []
-        for uid in sorted(ids):
-            try:
-                proof = await auth.proof(uid, nominator=False)
-                person, _ = await auth.adult(uid)
-            except HTTPException as exc:
-                if exc.status_code != 404:
-                    raise
-                continue
-            if query.casefold() in display_name(person).casefold():
-                items.append(choice(scope, person, [proof, None]))
+        known, ambiguous = await known_choices(auth, uid)
+        items = [choice(scope, person, [proof, None]) for person, proof in known
+                 if query.casefold() in display_name(person).casefold()]
         own = next((v for v in row["votes"] if v["by"] == user["id"]), None)
         own_name = None
         if own and await valid_vote(auth, own):
             person, _ = await auth.adult(own["to"])
             own_name = display_name(person)
-        return {"items": items, "can_address": auth.adult_party, "version": row["version"],
+        return {"items": items, "ambiguous_choices": ambiguous, "can_address": auth.adult_party, "version": row["version"],
                 "status": await visible_status(auth, row),
                 "own_nomination": bool(own), "own_nominee_name": own_name}
     return await transaction(db, read)
@@ -157,6 +168,15 @@ async def require_payer(auth, row, uid, statuses):
         unavailable()
 
 
+def party_label(auth):
+    label = {"event_title": public_label(auth.event["title"], "Training event", auth.event["id"]),
+             "barn_name": public_label(auth.barn_name, "Current barn", auth.barn),
+             "rider_name": public_label(auth.rider.get("full_name"), "Rider", auth.rider["id"])}
+    if auth.event.get("start_date"):
+        label["start_date"] = auth.event["start_date"]
+    return label
+
+
 async def listings(db, user, capability=False):
     async def read(store):
         barn = resolve_barn_id(user)
@@ -172,8 +192,7 @@ async def listings(db, user, capability=False):
                 continue
             if capability:
                 return {"available": True}
-            items.append({**summary(row), "event_title": auth.event["title"], "barn_name": auth.barn_name,
-                          "rider_name": auth.rider.get("full_name") or "Rider"})
+            items.append({**summary(row), **party_label(auth)})
         if capability:
             async for _ in subjects_for(store, user):
                 return {"available": True}
@@ -203,29 +222,42 @@ def public_snapshot(doc):
     return {k: doc[k] for k in PUBLIC}
 
 
-async def share(store, row, basis, party):
-    fingerprint = te._digest(party)
+def material_fingerprint(party):
+    return te._digest(party) if party["lines"] else None
+
+
+def continuous(row, event, party):
+    # Earlier shares have no continuous material-change witness.
+    return ("shared_material_version" in row
+            and row["shared_material_version"] == row.get("material_version")
+            and row.get("source_epoch") == event.get("estimate_source_epoch")
+            and row.get("fingerprint") == material_fingerprint(party))
+
+
+async def share(store, row, event, basis, party):
+    material = row.get("material_version", 0)
+    fields = {"material_version": material, "shared_material_version": material,
+              "source_epoch": event.get("estimate_source_epoch"), "fingerprint": material_fingerprint(party)}
     if not party["lines"]:
-        if row.get("current"):
-            await store[PARTIES].update_one({"_id": row["_id"]}, {"$set": {"fingerprint": None, "current": None}})
+        await store[PARTIES].update_one({"_id": row["_id"]}, {"$set": {**fields, "current": None}})
         return
-    if row.get("fingerprint") == fingerprint:
-        return
+    await store[costs.COSTS].update_one({"barn_id": row["barn_id"], "event_id": row["event_id"],
+        "estimate_review_tracked": {"$ne": True}}, {"$set": {"estimate_review_tracked": True}})
     stamp = te._now()
     revision = te._new("share")
     sequence = row.get("share_sequence", 0) + 1
     snapshot = {"_id": revision, "estimate_version": revision, "sequence": sequence, "designation": row["_id"], "version": row["version"],
                 "barn_id": row["barn_id"], "event_id": row["event_id"], "rider_id": row["rider_id"], "payer": row["payer"],
-                "source_estimate_version": basis, "lines": party["lines"], "total_cents": party["total_cents"], "state": "shared",
+                "source_estimate_version": basis, "material_version": material,
+                "lines": party["lines"], "total_cents": party["total_cents"], "state": "shared",
                 "shared_at": stamp, "responded_at": None}
     await store[SHARES].insert_one(snapshot)
-    await store[PARTIES].update_one({"_id": row["_id"]}, {"$set": {
-        "current": revision, "fingerprint": fingerprint, "share_sequence": sequence}})
+    fields.update(current=revision, share_sequence=sequence)
+    await store[PARTIES].update_one({"_id": row["_id"]}, {"$set": fields})
+    return snapshot
 
 
 async def source_changed(db, event, session):
-    if not enabled():
-        return
     store = Store(db, session)
     query = {"barn_id": event["barn_id"], "event_id": event["id"],
              "status": {"$in": ["active", "pending", "disputed", "unavailable"]}}
@@ -236,8 +268,10 @@ async def source_changed(db, event, session):
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
-        # Training caps its estimate inputs. A partial roster cannot prove
-        # a new share or a withdrawal, and must not block a Training change.
+        # A partial roster cannot prove continuity. Fence the event once in
+        # this Training write without walking or updating individual shares.
+        await store[te.EVENTS].update_one({"barn_id": event["barn_id"], "id": event["id"]},
+                                          {"$inc": {"estimate_source_epoch": 1}})
         return
     async for row in store[PARTIES].find(query):
         party = parties.get(row["rider_id"])
@@ -249,8 +283,13 @@ async def source_changed(db, event, session):
         else:
             if current_ids != row.get("entry_ids"):
                 await store[PARTIES].update_one({"_id": row["_id"]}, {"$set": {"entry_ids": current_ids}})
-            fingerprint = te._digest(party) if party["lines"] else None
+            fingerprint = material_fingerprint(party)
             if row["status"] == "active" and row.get("fingerprint") != fingerprint:
+                row["material_version"] = row.get("material_version", 0) + 1
+                await store[PARTIES].update_one({"_id": row["_id"]}, {"$set": {
+                    "material_version": row["material_version"], "fingerprint": fingerprint}})
+                if not enabled():
+                    continue
                 auth = Authority(store, row["barn_id"])
                 try:
                     await auth.party(row["event_id"], row["rider_id"])
@@ -260,18 +299,24 @@ async def source_changed(db, event, session):
                         raise
                     continue
                 await auth.lock()
-                await share(store, row, basis, party)
+                await share(store, row, event, basis, party)
 
 
-async def current_snapshot(store, auth, row):
-    _, parties, _ = await source(store, auth.event)
-    party = parties.get(row["rider_id"])
-    if party is not None and not party["lines"] and not row.get("current"):
+async def live_party(store, auth, row):
+    basis, parties, _ = await source(store, auth.event)
+    if row["rider_id"] not in parties:
+        unavailable()
+    return basis, parties[row["rider_id"]]
+
+
+def share_scope(row):
+    return {"designation": row["_id"], "version": row["version"], "payer": row["payer"], "barn_id": row["barn_id"]}
+
+
+async def current_snapshot(store, row, party):
+    if not party["lines"]:
         return None
-    if not party or te._digest(party) != row.get("fingerprint"):
-        changed()
-    return await one(store, SHARES, {"_id": row["current"], "designation": row["_id"], "version": row["version"],
-                                     "payer": row["payer"], "barn_id": auth.barn})
+    return await one(store, SHARES, {**share_scope(row), "_id": row["current"]})
 
 
 async def assigned(store, user, identity):
@@ -282,14 +327,23 @@ async def assigned(store, user, identity):
     return auth, row
 
 
+async def review_view(store, row, current, recoverable=False):
+    cursor = store[SHARES].find(share_scope(row)).sort("sequence", 1)
+    history = [public_snapshot(s) async for s in cursor if not current or s["_id"] != current["_id"] or s["responded_at"]]
+    result = {"current": public_snapshot(current) if current else None, "history": history}
+    if recoverable:
+        result["can_recover_current"] = True
+    return result
+
+
 async def review(db, user, identity):
     async def read(store):
         auth, row = await assigned(store, user, identity)
         await require_payer(auth, row, user["id"], {"active"})
-        current = await current_snapshot(store, auth, row)
-        cursor = store[SHARES].find({"designation": identity, "version": row["version"], "payer": user["id"]}).sort("sequence", 1)
-        history = [public_snapshot(s) async for s in cursor if not current or s["_id"] != current["_id"] or s["responded_at"]]
-        return {"current": public_snapshot(current) if current else None, "history": history}
+        _, party = await live_party(store, auth, row)
+        if not continuous(row, auth.event, party):
+            return await review_view(store, row, None, recoverable=bool(party["lines"]))
+        return await review_view(store, row, await current_snapshot(store, row, party))
     return await transaction(db, read)
 
 
@@ -322,13 +376,19 @@ async def command(db, user, op, body, *, identity=None, event=None, rider=None):
             if op == "nominate" and (await visible_status(auth, row) == "unavailable"
                     or not any(v["by"] == uid for v in row["votes"])):
                 unavailable()
-            if op == "respond":
-                saved = await current_snapshot(store, auth, row)
-                if not saved or saved["estimate_version"] != receipt["estimate_version"]:
+            if op in {"respond", "recover"}:
+                _, party = await live_party(store, auth, row)
+                if (row["status"] != "active" or not continuous(row, auth.event, party)
+                        or row.get("current") != receipt["estimate_version"]):
                     changed()
+                saved = await current_snapshot(store, row, party)
+                if op == "recover":
+                    if saved["responded_at"]:
+                        changed()
+                    return await review_view(store, row, saved)
                 return public_snapshot(saved)
             return receipt["result"]
-        # All five writers and the Training source transitions serialize on this event.
+        # Planning commands and Training source transitions serialize on this event.
         await store[te.EVENTS].update_one({"_id": auth.event["_id"]}, {"$inc": {"estimate_review_revision": 1}})
         if op in {"nominate", "withdraw", "end"}:
             result = await designate(store, auth, row, uid, op, body)
@@ -339,23 +399,35 @@ async def command(db, user, op, body, *, identity=None, event=None, rider=None):
                 raise HTTPException(422, "Explicitly accept the assignment.")
             row["status"] = "active"
             await store[PARTIES].update_one({"_id": identity}, {"$set": {"status": "active", "accepted_at": te._now()}})
-            basis, parties, _ = await source(store, auth.event)
-            await share(store, row, basis, parties[row["rider_id"]])
+            basis, party = await live_party(store, auth, row)
+            await share(store, row, auth.event, basis, party)
             result = summary(row)
         else:
             if row["status"] != "active" or row["version"] != te._version({"version": body.get("designation_version")}):
                 changed()
-            snap = await current_snapshot(store, auth, row)
-            if not snap or snap["estimate_version"] != body.get("estimate_version") or snap["responded_at"]:
-                changed()
-            decision = body.get("decision")
-            if decision not in ("reviewed_for_planning", "declined"):
-                raise HTTPException(422, "Choose a planning response.")
-            response = {"state": decision, "responded_at": te._now()}
-            await store[SHARES].update_one({"_id": snap["_id"]}, {"$set": response})
-            result = public_snapshot({**snap, **response})
+            basis, party = await live_party(store, auth, row)
+            if op == "recover":
+                previous = await store[SHARES].find_one(share_scope(row), {"_id": 1}, sort=[("sequence", -1)])
+                if (not party["lines"] or continuous(row, auth.event, party)
+                        or "previous_estimate_version" not in body
+                        or body["previous_estimate_version"] != (previous["_id"] if previous else None)):
+                    changed()
+                snap = await share(store, row, auth.event, basis, party)
+                result = await review_view(store, row, snap)
+            else:
+                if not continuous(row, auth.event, party):
+                    changed()
+                snap = await current_snapshot(store, row, party)
+                if not snap or snap["estimate_version"] != body.get("estimate_version") or snap["responded_at"]:
+                    changed()
+                decision = body.get("decision")
+                if decision not in ("reviewed_for_planning", "declined"):
+                    raise HTTPException(422, "Choose a planning response.")
+                response = {"state": decision, "responded_at": te._now()}
+                await store[SHARES].update_one({"_id": snap["_id"]}, {"$set": response})
+                result = public_snapshot({**snap, **response})
         await auth.lock()
-        receipt_data = {"estimate_version": result["estimate_version"]} if op == "respond" else {"result": result}
+        receipt_data = {"estimate_version": snap["estimate_version"]} if op in {"respond", "recover"} else {"result": result}
         if op == "nominate":
             receipt_data["named"] = next(v["to"] for v in row["votes"] if v["by"] == uid)
         await store[COMMANDS].insert_one({**request, **receipt_data, "payload": payload,
@@ -385,6 +457,10 @@ async def designate(store, auth, row, uid, op, body):
             person = await one(store, "users", {"id": target}, {"email": 1, "email_verified": 1})
             if not inbox_proven(person) or te._digest(person.get("email")) != inbox:
                 changed()
+        elif not auth.adult_party:
+            known, _ = await known_choices(auth, uid)
+            if not any(person["id"] == target for person, _ in known):
+                changed()
         new = {"by": uid, "to": target, "by_proof": by_proof, "to_proof": proof}
         votes = [v for v in votes if v["by"] != uid and await valid_vote(auth, v)] + [new]
     else:
@@ -407,15 +483,6 @@ async def designate(store, auth, row, uid, op, body):
         # vote cannot bring it back. Their original command remains recorded.
         payer, status, votes = None, "ended", []
     keep_acceptance = payer and payer == row["payer"] and prior_status == "active"
-    if keep_acceptance:
-        try:
-            await current_snapshot(store, auth, row)
-        except HTTPException as exc:
-            if exc.status_code != 409:
-                raise
-            # A source change while the switch was off was never shared.
-            # A new nomination/acceptance can establish an honest first share.
-            keep_acceptance = False
     row.update(votes=votes, entry_ids=sorted(auth.entries), vote_revision=row.get("vote_revision", 0) + 1)
     if not keep_acceptance:
         row.update(payer=payer, version=row["version"] + 1, status=status,
@@ -451,8 +518,7 @@ async def subjects_for(store, user, event_id=None, rider_ids=None):
                 if exc.status_code == 404:
                     continue
                 raise
-            yield {"event_id": event, "rider_id": rider["id"], "event_title": auth.event["title"],
-                   "barn_name": auth.barn_name, "rider_name": auth.rider.get("full_name") or "Rider"}
+            yield {"event_id": event, "rider_id": rider["id"], **party_label(auth)}
 
 
 async def subjects(db, user):

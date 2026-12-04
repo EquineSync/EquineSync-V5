@@ -62,4 +62,8 @@ def build_router(*, db, get_current_user):
     async def respond(identity: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         return await reviews.command(db, user, "respond", body, identity=identity)
 
+    @router.post(personal + "/{identity}/review/recover-current")
+    async def recover(identity: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await reviews.command(db, user, "recover", body, identity=identity)
+
     return router

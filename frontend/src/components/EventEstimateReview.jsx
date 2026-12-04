@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { eventMoney } from "../lib/eventMoney";
@@ -20,6 +20,18 @@ const assignmentsList = rowsWith(row => names(row) && isText(row.id) && Number.i
 const subjectsList = rowsWith(row => names(row) && isText(row.event_id) && isText(row.rider_id));
 const selections = rowsWith(row => isText(row.display_name) && isText(row.choice_id));
 const choices = data => selections(data) && Number.isInteger(data.version) ? data : null;
+const labelKey = value => value.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().replace(/\s+/g, " ").toUpperCase().toLowerCase();
+const partyLabel = row => [row.barn_name, row.event_title, row.rider_name, row.start_date].filter(Boolean).join(" · ");
+function repeatedLabels(rows, label) {
+  const seen = new Set();
+  const repeated = new Set();
+  for (const row of rows) {
+    const key = labelKey(label(row));
+    if (seen.has(key)) repeated.add(key);
+    seen.add(key);
+  }
+  return repeated;
+}
 const dated = value => isText(value) && Number.isFinite(Date.parse(value));
 const snapshot = row => row && isText(row.estimate_version) && Object.hasOwn(decisions, row.state) &&
   dated(row.shared_at) && (row.state === "shared" ? row.responded_at === null : dated(row.responded_at)) &&
@@ -104,6 +116,9 @@ export function Nomination({ eventId, riderId, scope, onChange }) {
   }
   if (scope.locked || read.status !== "answered") return <ReadStatus state={read.status} retry={refresh} />;
   const data = read.rows;
+  const collisions = repeatedLabels(data.items, person => person.display_name);
+  const offered = data.items.filter(person => !collisions.has(labelKey(person.display_name)));
+  const sameAsSelf = data.can_address && found && offered.some(person => labelKey(person.display_name) === labelKey(found.display_name));
   return <fieldset disabled={command.busy} className="space-y-2 mt-3"><legend>Planning reviewer</legend>
     <p>{statuses[data.status]}</p>
     {data.own_nominee_name && <p>Your nomination · {data.own_nominee_name}</p>}
@@ -113,8 +128,13 @@ export function Nomination({ eventId, riderId, scope, onChange }) {
       <button className="btn-secondary" disabled={looking || !email.trim()}>Find adult</button>
     </form>}
     {lookupMessage && <p role="status">{lookupMessage}</p>}
-    {[...data.items, ...(found ? [found] : [])].map(person => <button className="btn-secondary" key={person.choice_id}
-      onClick={() => command.send(path, { choice_id: person.choice_id }, "Nomination recorded.")}>Nominate {person.display_name}</button>)}
+    {(data.ambiguous_choices || collisions.size > 0) && <p role="status">Some eligible guardians have the same display name.
+      Ask the barn to clarify their names before choosing one of them.</p>}
+    {offered.map(person => <button className="btn-secondary" key={person.choice_id}
+      onClick={() => command.send(path, { choice_id: person.choice_id }, "Nomination recorded.")}>
+      {sameAsSelf ? "Nominate myself · " : "Nominate "}{person.display_name}</button>)}
+    {found && <button className="btn-secondary" onClick={() => command.send(path, { choice_id: found.choice_id }, "Nomination recorded.")}>
+      Nominate {found.display_name}{sameAsSelf ? " · Adult found by email" : ""}</button>}
     {data.own_nomination && <button className="btn-secondary" onClick={() => command.send(path + "/withdraw",
       { version: data.version }, "Your nomination was withdrawn.")}>Withdraw my nomination</button>}
     {command.message && <p role="status">{command.message}</p>}
@@ -152,7 +172,12 @@ function Review({ path, assignment, scope, refreshList }) {
   const difference = current && prior && current.total_cents - prior.total_cents;
   return <fieldset className="space-y-3" disabled={command.busy}>
     <p>Estimate only: not an invoice, a charge or a promised price.</p>
-    {current ? <Snapshot value={current} /> : <p>There are no shared estimate lines yet.</p>}
+    {current ? <Snapshot value={current} /> : read.rows.can_recover_current === true ? <>
+      <p>The estimate needs to be shared again before you can respond.</p>
+      <button className="btn-secondary" onClick={() => command.send(path + "/recover-current", {
+        designation_version: assignment.version, previous_estimate_version: prior?.estimate_version ?? null,
+      }, "Current estimate shared.")}>Share current estimate</button>
+    </> : <p>There are no current shared estimate lines.</p>}
     {current && prior && <p>Previous estimate {eventMoney(prior.total_cents)} · {difference === 0 ? "Same total, revised lines"
       : (difference > 0 ? "Increase " : "Decrease ") + eventMoney(Math.abs(difference))}</p>}
     {current?.state === "shared" && ["reviewed_for_planning", "declined"].map(decision =>
@@ -166,6 +191,17 @@ function Review({ path, assignment, scope, refreshList }) {
   </fieldset>;
 }
 
+function PartyCard({ row, collisions, children }) {
+  const heading = useId();
+  const label = partyLabel(row);
+  return <section className="space-y-2 rounded-xl border p-4">
+    <h2 id={heading}>{label}</h2>
+    {collisions.has(labelKey(label))
+      ? <p>More than one event has these same details. Ask the barn to clarify the event title or date.</p>
+      : children(heading)}
+  </section>;
+}
+
 function MyAssignments() {
   const scope = useOperationalContext();
   const [read, refresh] = useWidgetRead(assignments, assignmentsList, scope.requestConfig);
@@ -174,32 +210,33 @@ function MyAssignments() {
   const [open, setOpen] = useState(null);
   const command = useCommand(scope, () => { setOpen(null); refresh(); window.dispatchEvent(new Event("estimate-review-changed")); });
   if (scope.locked) return <p role="status">Sign in again to see your assignments.</p>;
+  const assignmentCollisions = repeatedLabels(read.rows || [], partyLabel);
+  const subjectCollisions = repeatedLabels(subjects.rows || [], partyLabel);
   return <main className="max-w-3xl space-y-4"><h1 className="font-display text-2xl">Estimate reviews</h1>
     {read.status !== "answered" ? <ReadStatus state={read.status} retry={refresh} /> : <>
       {read.rows.length === 0 && <p>No current estimate review assignments.</p>}
       {read.rows.map(row => {
         const path = assignments + "/" + encodeURIComponent(row.id);
-        return <section className="space-y-2 rounded-xl border p-4" key={row.id + row.version}>
-          <h2>{row.barn_name} · {row.event_title} · {row.rider_name}</h2><p>{statuses[row.status]}</p>
-          {row.status === "pending" && <button className="btn-primary" disabled={command.busy}
+        return <PartyCard row={row} collisions={assignmentCollisions} key={row.id + row.version}>{heading => <>
+          <p>{statuses[row.status]}</p>
+          {row.status === "pending" && <button className="btn-primary" aria-describedby={heading} disabled={command.busy}
             onClick={() => command.send(path + "/accept", { version: row.version, accept: true }, "Assignment accepted.")}>
             Accept planning review</button>}
-          {row.status === "active" && <button className="btn-secondary" onClick={() => setOpen(row.id)}>View estimate</button>}
-          <button className="btn-secondary" disabled={command.busy} onClick={() => command.send(path + "/end",
+          {row.status === "active" && <button className="btn-secondary" aria-describedby={heading} onClick={() => setOpen(row.id)}>View estimate</button>}
+          <button className="btn-secondary" aria-describedby={heading} disabled={command.busy} onClick={() => command.send(path + "/end",
             { version: row.version }, "Assignment ended.")}>{row.status === "active" ? "End my designation" : "Decline designation"}</button>
           {open === row.id && row.status === "active" && <Review path={path + "/review"} assignment={row} scope={scope} refreshList={refresh} />}
-        </section>;
+        </>}</PartyCard>;
       })}
     </>}
     {command.message && <p role="status">{command.message}</p>}
     {subjects.status === "answered" ? subjects.rows.map(subject => {
       const key = JSON.stringify([subject.event_id, subject.rider_id]);
-      return <section className="space-y-2 rounded-xl border p-4" key={key}>
-        <h2>{subject.barn_name} · {subject.event_title} · {subject.rider_name}</h2>
-        <button className="btn-secondary" aria-expanded={editing === key}
+      return <PartyCard row={subject} collisions={subjectCollisions} key={key}>{heading => <>
+        <button className="btn-secondary" aria-describedby={heading} aria-expanded={editing === key}
           onClick={() => setEditing(editing === key ? null : key)}>Manage nomination</button>
         {editing === key && <Nomination eventId={subject.event_id} riderId={subject.rider_id} scope={scope} onChange={refresh} />}
-      </section>;
+      </>}</PartyCard>;
     }) : subjects.status === "failed" && <ReadStatus state={subjects.status} retry={refreshSubjects} />}
   </main>;
 }

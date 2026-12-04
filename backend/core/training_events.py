@@ -762,8 +762,8 @@ async def _fence(db, user, event_id: str, session) -> Dict[str, Any]:
 
 
 async def _estimate_entries_changed(db, event, session):
-    from core import finance_features
-    if finance_features.enabled(finance_features.ESTIMATE_REVIEW):
+    # The first designation marks this event under the same entry fence.
+    if event.get("estimate_review_revision"):
         from core.event_estimate_reviews import source_changed
         await source_changed(db, event, session)
 
