@@ -199,6 +199,64 @@ def test_guardian_review_survives_oz_withdrawing(client, show, db, monkeypatch):
     assert client.post(path, headers=h("guardian_tc"), json=replay).status_code in {403, 404, 409}
 
 
+def test_accepted_assignment_retry_after_index_provisioning_failure(client, show, db, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import PyMongoError
+
+    from core import event_estimate_reviews as reviews
+    from core.student_contact_authority import SERIAL
+
+    actor, rider = "ada_tc", "r_adult"
+    pending = nominate(client, db, show, rider, actor, "Ada")
+    displayed = estimate(client, show, actor)["parties"][rider]
+    path = f"{ASSIGNMENTS}/{pending['id']}/accept"
+    headers = h(actor)
+    body = {"version": pending["version"], "accept": True, "request_id": "accept-for-planning"}
+
+    def submit():
+        return client.post(path, headers=headers, json=body)
+
+    def committed_records():
+        records = planning_records(db)
+        for name in ("barns", "users", "account_memberships", "riders", "student_profiles"):
+            records[name] = list(db[name].find({SERIAL: {"$exists": True}}).sort("_id", 1))
+        records["accept_audit"] = list(db.audit_log.find({
+            "resource_id": pending["id"], "action": "event_estimate.accept"}).sort("_id", 1))
+        return records
+
+    accepted = ok(submit())
+    assert accepted == {**pending, "status": "active"}
+    receipt, = db[reviews.COMMANDS].find({"designation": pending["id"], "operation": "accept"})
+    assert (receipt["actor"], receipt["request"], receipt["version"], receipt["result"]) == (
+        actor, body["request_id"], pending["version"], accepted)
+    snapshot, = db[reviews.SHARES].find({"designation": pending["id"]})
+    assert (snapshot["payer"], snapshot["version"]) == (actor, receipt["version"])
+    assert_shared(snapshot, displayed)
+    assert db[reviews.PARTIES].find_one({"_id": pending["id"]})["current"] == snapshot["estimate_version"]
+    committed = committed_records()
+
+    target = db[reviews.COMMANDS].full_name
+    create_index = AsyncIOMotorCollection.create_index
+    interrupted = []
+
+    async def interrupt_once(collection, *args, **kwargs):
+        if collection.full_name == target and not interrupted:
+            interrupted.append(collection.full_name)
+            raise PyMongoError("Synthetic command index provisioning interruption")
+        return await create_index(collection, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncIOMotorCollection, "create_index", interrupt_once)
+        patch.setattr(client._transport, "raise_server_exceptions", False)
+        failure = submit()
+    assert interrupted == [target]
+    assert committed_records() == committed
+    assert ok(submit()) == receipt["result"]
+    assert committed_records() == committed
+    assert failure.status_code == 503
+    assert failure.json()["detail"] == "Check the current assignment before retrying the same action."
+
+
 def test_self_nomination_and_common_cost_edit(client, show, db):
     row = nominate(client, db, show, "r_adult", "ada_tc", "Ada")
     path, version = accept(client, db, row, "ada_tc", "Ada")
@@ -664,6 +722,6 @@ def test_same_title_parties_project_their_own_event_date(client, show, db, monke
         assert (r["barn_name"], r["event_title"], r["rider_name"]) == ("TC Barn", "Show", "Ada")
         assert not ({"notes", "location", "parties", "lines", "total_cents", "budgets", "email", "entries"} & r.keys())
         assert "Staff setup note" not in str(r)
-        assert expected[r[key]] in str(r), "Two actual same-title parties need their own permitted event date"
+        assert r["start_date"] == expected[r[key]]
         other_date = next_date if expected[r[key]] == first_date else first_date
         assert other_date not in str(r)
