@@ -2,6 +2,7 @@ import { invoiceAgingState, invoiceAgingText, validAgingBasis } from "../lib/inv
 import { localInvoiceDate } from "../lib/invoiceLocalDate";
 import { invoiceServicePeriod, invoiceServicePeriodText } from "../lib/invoiceServicePeriods";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
+import { FacilityTaxSettings, InvoiceTaxDetails } from "../components/FacilityInvoiceTax";
 import BarnZoneMissing from "../components/BarnZoneMissing";
 import { Link } from "react-router-dom";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -192,6 +193,7 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
           {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines.map((line, index) => ({ ...line, sourceLabel: inv.items[index]?.catalog_item_id ? "Catalogue item" : "No catalogue link" }))} showSources />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
+          {inv.status !== "draft" && inv.created_by_role !== "trainer" && <InvoiceTaxDetails details={inv.tax_details} />}
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
           <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
           {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
@@ -230,13 +232,39 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
     }).catch(() => { if (current) setBasisFailed(true); });
     return () => { current = false; };
   }, [needsBasis, inv.id, basisAttempt, user?.id, user?.barn_id]);
+  const [issueToday, setIssueToday] = useState(false);
+  const [taxResult, setTaxResult] = useState(null);
+  const [approvedTax, setApprovedTax] = useState(null);
+  const taxRequired = Boolean(basis?.tax_review_required && inv.created_by_role !== "trainer");
+  const selectedIssue = issueToday ? todayIso() : null;
+  const query = new URLSearchParams();
+  if (selectedIssue) query.set("issue_date", selectedIssue);
+  if (isInvoiceDate(dueDate)) query.set("due_date", dueDate);
+  const reviewPath = taxRequired ? `/invoices/${inv.id}/tax-review${query.toString() ? `?${query}` : ""}` : null;
+  useEffect(() => {
+    let active = true;
+    setApprovedTax(null); setTaxResult(null);
+    if (reviewPath) api.get(reviewPath).then(({ data }) => {
+      if (active && data?.tax_details && /^[0-9a-f]{64}$/.test(data.tax_review_version)) {
+        setTaxResult({ path: reviewPath, ...data });
+      } else if (active) setTaxResult({ path: reviewPath, error: "Tax details are unavailable" });
+    }).catch(() => { if (active) setTaxResult({ path: reviewPath, error: "Tax details are unavailable" }); });
+    return () => { active = false; };
+  }, [reviewPath, basisAttempt]);
+  const tax = taxResult?.path === reviewPath ? taxResult : null;
+  const taxReady = !taxRequired || Boolean(tax?.tax_review_version && approvedTax === tax.tax_review_version);
   const recovery = useProtectedDraft({ adapter: "invoice_send_date", subjectId: inv.id, recordId: inv.id,
     sourceVersion: inv.updated_at || inv.sent_at || null, value: { due_date: dueDate },
     onRestore: (value) => setDueDate(value.due_date || ""), onLock: () => { setDueDate(""); setReviewed(false); setBasis(null); }, label: "Invoice sending details",
     onSubmit: async () => false, onDiscard: () => setDueDate("") });
-  const choose = async (issue, due) => { if (needsBasis && (!basis || !reviewed)) return; const result = await onChoose(issue, due, needsBasis ? basis.basis_version : null); if (result === true) await recovery.complete(); };
   const needsDueDate = !isInvoiceDate(inv.due_date);
   const oldDraft = inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso();
+  const sendDisabled = !taxReady || (needsDueDate && !isInvoiceDate(dueDate)) || (needsBasis && (!basis || !reviewed));
+  const choose = async (issue, due) => {
+    if (sendDisabled) return;
+    const result = await onChoose(issue, due, needsBasis ? basis.basis_version : null, taxRequired ? approvedTax : null);
+    if (result === true) await recovery.complete();
+  };
   return (
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" ref={promptRef} tabIndex={-1} aria-labelledby={`send-date-title-${inv.id}`} data-testid={`send-date-prompt-${inv.id}`}>
       <h2 id={`send-date-title-${inv.id}`} className="w-full text-[14px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
@@ -252,8 +280,17 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
           <label><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} aria-label="I reviewed the invoice due date and facility timezone" /> I reviewed the invoice due date and facility timezone.</label></>}
       </div>}
       {needsDueDate && <label>Due date<input type="date" aria-label="Required invoice due date" value={dueDate} onChange={(e) => { setDueDate(e.target.value); setReviewed(false); }} /></label>}
-      {oldDraft && <button disabled={(needsDueDate && !isInvoiceDate(dueDate)) || (needsBasis && (!basis || !reviewed))} type="button" className="btn-primary text-[12.5px]" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
-      <button disabled={(needsDueDate && !isInvoiceDate(dueDate)) || (needsBasis && (!basis || !reviewed))} type="button" className="btn-secondary text-[12.5px]" onClick={() => choose(null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
+      {taxRequired && <div className="basis-full">
+        {oldDraft && <label>Invoice date<select value={issueToday ? "today" : "original"}
+          onChange={e => setIssueToday(e.target.value === "today")}><option value="original">Keep {inv.issue_date}</option>
+          <option value="today">Date it today ({todayIso()})</option></select></label>}
+        {tax?.tax_details ? <><InvoiceTaxDetails details={tax.tax_details} />
+          <label><input type="checkbox" checked={taxReady} onChange={e => setApprovedTax(e.target.checked ? tax.tax_review_version : null)} /> I reviewed the tax details.</label></>
+          : tax?.error ? <><p role="alert">{tax.error}</p><button type="button" onClick={() => setBasisAttempt(n => n + 1)}>Retry tax review</button></>
+          : <p role="status">Loading tax details…</p>}
+      </div>}
+      {oldDraft && !taxRequired && <button disabled={sendDisabled} type="button" className="btn-primary text-[12.5px]" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
+      <button disabled={sendDisabled} type="button" className="btn-secondary text-[12.5px]" onClick={() => choose(taxRequired ? selectedIssue : null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft && !taxRequired ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
       <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => recovery.guardLeave(onCancel)}>Cancel</button>
     </div>
   );
@@ -674,10 +711,10 @@ export default function Billing() {
       <p className="mt-2 text-sm">Contact a facility manager if you need help with billing access.</p>
     </div>;
   }
-  return <BillingWorkspace />;
+  return <BillingWorkspace key={JSON.stringify([user?.id, user?.barn_id, user?.role])} user={user} />;
 }
 
-function BillingWorkspace() {
+function BillingWorkspace({ user }) {
   const [invoices, setInvoices] = useState([]);
   const [invoiceLoadStatus, setInvoiceLoadStatus] = useState("loading");
   const [draftFocus, setDraftFocus] = useState(null);
@@ -714,7 +751,7 @@ function BillingWorkspace() {
   };
 
 
-  const doSend = async (inv, issueDate, dueDate, attachmentReviewHash, agingBasisVersion) => {
+  const doSend = async (inv, issueDate, dueDate, attachmentReviewHash, agingBasisVersion, taxReviewVersion) => {
     if (activeSends.current.has(inv.id)) return false;
     activeSends.current.add(inv.id);
     setSending((prev) => ({ ...prev, [inv.id]: true }));
@@ -724,6 +761,7 @@ function BillingWorkspace() {
     let submitted = false;
     const body = previousAttempt || { request_id: sendRequestId(), ...(issueDate ? { issue_date: issueDate } : {}), ...(dueDate ? { due_date: dueDate } : {}),
       ...(attachmentReviewHash ? { attachment_review_hash: attachmentReviewHash } : {}),
+      ...(taxReviewVersion ? { tax_review_version: taxReviewVersion } : {}),
       ...(agingBasisVersion ? { aging_basis_version: agingBasisVersion } : {}) };
     sendAttempts.current[inv.id] = body;
     setSendDraft({ ...sendAttempts.current });
@@ -737,9 +775,11 @@ function BillingWorkspace() {
     } catch (err) {
       const detail = err?.response?.data?.detail;
       const agingChanged = err?.response?.status === 409 && detail?.code === "invoice_aging_basis_changed";
+      const taxChanged = err?.response?.status === 409 && detail?.code === "invoice_tax_review_required";
       const rejected = err?.response?.status === 409 && detail?.code === "invoice_send_rejected";
-      if ((!submitted && !previousAttempt) || [400, 403, 404, 422].includes(err?.response?.status) || rejected || agingChanged) delete sendAttempts.current[inv.id];
+      if ((!submitted && !previousAttempt) || [400, 403, 404, 422].includes(err?.response?.status) || rejected || agingChanged || taxChanged) delete sendAttempts.current[inv.id];
       toast.error(!submitted ? (err.message || "Private recovery is unavailable. No send was attempted.") :
+        taxChanged ? "Review the facility tax settings, then reopen Send to review the current tax details." :
         agingChanged ? "The facility timezone changed before issuing. Open Send and review the current due date and timezone before sending again." :
         rejected ? "The invoice changed before sending. Review its current details and attachments before starting a new send." :
         detail?.code === "invoice_attachment_review_required" ? "Review the current attachments and payer before sending this invoice." :
@@ -793,6 +833,7 @@ function BillingWorkspace() {
       <AiInvoiceDraftPanel onCreated={load} onOpenDraft={openPreparedDraft} />
       <FinancialImportObservations />
 
+      {["barn_owner", "barn_manager", "admin"].includes(user?.role) && <FacilityTaxSettings barnId={user.barn_id} newRequestId={sendRequestId} />}
       <BarnCatalogCard onChange={() => setCatalogVersion((v) => v + 1)} />
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
 
@@ -834,7 +875,7 @@ function BillingWorkspace() {
             setAttachmentReview(null);
             return send({ ...attachmentReview, attachments: review.attachments, owner_name: review.payer.display_name }, review.attachment_review_hash);
           }} />}
-        {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due, basis) => doSend(pendingSend, d, due, pendingSend.attachment_review_hash, basis)} onCancel={() => setPendingSend(null)} />}
+        {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due, basis, tax) => doSend(pendingSend, d, due, pendingSend.attachment_review_hash, basis, tax)} onCancel={() => setPendingSend(null)} />}
         {invoices.length === 0 && (
           <div className="py-8 text-center text-equine-inkMuted text-[13px]">No invoices yet.</div>
         )}

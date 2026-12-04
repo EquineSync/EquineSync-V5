@@ -85,6 +85,12 @@ def public_invoice(invoice):
     row = deepcopy(invoice)
     for key in ('creation_evidence', 'view_evidence', 'payment_evidence'):
         row.pop(key, None)
+    if row.get('tax_details'):
+        # Reviewed tax amounts can travel with the invoice. Command and
+        # safeguarding evidence are private to the issuing operation.
+        for key in ('tax_provenance', 'create_request_hash', '_editor_command_proofs',
+                    'guardian_guard_scope_reference', 'guardian_guard_state_token', 'guardian_guard_policy_version'):
+            row.pop(key, None)
     ledger = row.get('financial_ledger')
     if isinstance(ledger, dict):
         for entry in ledger.get('entries') or []:

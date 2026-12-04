@@ -376,7 +376,10 @@ def validate_payload(adapter, payload, context=None):
         if not isinstance(payload["attempts"], dict):
             fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
         for attempt in payload["attempts"].values():
-            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash", "aging_basis_version"})
+            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash", "aging_basis_version", "tax_review_version"})
+            if "tax_review_version" in attempt and (not isinstance(attempt["tax_review_version"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", attempt["tax_review_version"])):
+                fail(422, "recovery_schema_invalid", "Invalid invoice tax review reference.")
             if "aging_basis_version" in attempt and (not isinstance(attempt["aging_basis_version"], str) or not re.fullmatch(r"[0-9a-f]{64}", attempt["aging_basis_version"])):
                 fail(422, "recovery_schema_invalid", "Invalid invoice timezone review reference.")
     if adapter == "invoice_composer":
