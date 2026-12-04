@@ -1,6 +1,7 @@
 import { newOperationId } from "../lib/providerVisits";
 import React, { useState } from "react";
 import { Card } from "./Primitives";
+import { Nomination } from "./EventEstimateReview";
 import EventFamilyLimit from "./EventFamilyLimit";
 import { dollarHelp, eventCents, eventDollars, eventMoney as money } from "../lib/eventMoney";
 import { words } from "./EventSectionPage";
@@ -19,8 +20,9 @@ export function validEstimate(data, event) {
         Object.values(data.my_budgets).every(budget => isCents(budget?.max_cents) && typeof budget.share_with_trainer === "boolean"));
 }
 
-export function estimateFields({ event_id, version, label, parties, items, my_budgets }, event) {
+export function estimateFields({ event_id, version, label, parties, items, my_budgets, nomination_parties }, event) {
   const estimate = { event_id, version, label, parties };
+  if (Array.isArray(nomination_parties)) estimate.nomination_parties = nomination_parties.filter(id => typeof id === "string");
   if (event.can_manage) return { ...estimate, items };
   const limits = Object.entries(my_budgets).map(([id, { max_cents, share_with_trainer }]) => [id, { max_cents, share_with_trainer }]);
   return { ...estimate, my_budgets: Object.fromEntries(limits) };
@@ -54,7 +56,7 @@ function EstimateForm({ data, write, close }) {
   </form>;
 }
 
-export default function EventEstimates({ data, event, write }) {
+export default function EventEstimates({ data, event, write, scope }) {
   const [editing, edit] = useState(false);
   const [editingLimit, setEditingLimit] = useState(null);
   const parties = new Map(Object.entries(data.parties));
@@ -84,6 +86,7 @@ export default function EventEstimates({ data, event, write }) {
             {line.inputs.horse_id && name(line.inputs.horse_id, "horse") && " · " + name(line.inputs.horse_id, "horse")}</p>
         </li>)}</ul>)}
         {party && <p className="font-semibold">Estimated total · {money(party.total_cents)}</p>}
+        {data.nomination_parties?.includes(id) && <Nomination eventId={event.id} riderId={id} scope={scope} />}
         {!event.can_manage && <EventFamilyLimit riderId={id} name={riderName || "this rider"} budget={budgets.get(id)}
           version={data.version} editing={editingLimit} setEditing={setEditingLimit} write={write} />}
       </Card>;

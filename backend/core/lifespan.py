@@ -633,6 +633,19 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
+        try:
+            from core import event_estimate_reviews
+            if event_estimate_reviews.enabled():
+                await event_estimate_reviews.indexes(db)
+                runtime_state.mark_index_block("estimate_review", True)
+            else:
+                runtime_state.mark_index_block_skipped("estimate_review")
+        except Exception:
+            logger.exception("Estimate review index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("estimate_review", False)
+            if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                raise
+
         async def _materialize_loop():
             await asyncio.sleep(60)
             engine_loop = TaskEngine(db, _track)

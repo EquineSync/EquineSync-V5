@@ -117,14 +117,21 @@ def party_estimates(items: List[Dict[str, Any]], entries: List[Dict[str, Any]]) 
     return out
 
 
-async def _record(db, event) -> Dict[str, Any]:
-    found = await db[COSTS].find_one({"event_id": event["id"], "barn_id": event["barn_id"]}, {"_id": 0})
+def estimate_version(record, entries):
+    te = _te()
+    return te._digest([record["version"], record["items"], sorted(
+        (e["rider_id"], e.get("horse_id") or "", e["state"]) for e in entries if e["state"] == te.ENTERED)])
+
+
+async def _record(db, event, **options) -> Dict[str, Any]:
+    found = await db[COSTS].find_one({"event_id": event["id"], "barn_id": event["barn_id"]}, {"_id": 0}, **options)
     return found or {"event_id": event["id"], "barn_id": event["barn_id"], "version": 0, "items": [], "budgets": {}}
 
 
 async def _entries(db, event):
     te = _te()
-    return await db[te.ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0}).to_list(5000)
+    query = {"event_id": event["id"], "barn_id": event["barn_id"], "active": True, "state": te.ENTERED}
+    return await db[te.ENTRIES].find(query, {"_id": 0}).to_list(5000)
 
 
 async def adult_payer_riders(db, user, event_id: str) -> List[str]:
@@ -155,9 +162,12 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     estimates = party_estimates(record["items"], entries)
     # The figures depend on the inputs and on who is entered, so the estimate's
     # own version covers both; ``version`` is the stored record's write version.
-    basis = te._digest([record["version"], record["items"],
-                        sorted((e["rider_id"], e.get("horse_id") or "", e["state"]) for e in entries if e["state"] == te.ENTERED)])
+    basis = estimate_version(record, entries)
     base = {"event_id": event["id"], "version": record["version"], "estimate_version": basis, "label": LABEL}
+    from core import finance_features
+    if finance_features.enabled(finance_features.ESTIMATE_REVIEW):
+        from core.event_estimate_reviews import nomination_parties
+        base["nomination_parties"] = await nomination_parties(db, user, event["id"], estimates.keys())
     if staff:
         return {**base, "items": record["items"], "parties": estimates,
                 "shared_budgets": {rid: b["max_cents"] for rid, b in (record.get("budgets") or {}).items() if b.get("share_with_trainer")}}
@@ -213,27 +223,55 @@ async def _step(db, user, event_id, body, op, change):
     event = await te._event(db, user, te._id(event_id, "event_id"))
     if event["status"] == te.DRAFT and not te.is_staff(user):
         raise HTTPException(404, "Event not found")
-    record = await _record(db, event)
-    body_hash = te._digest([op, body])
-    if te._logged(record, request_id, body_hash):
-        return await estimate_view(db, user, event["id"])
-    if version != record["version"]:
-        raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
-    changes = await change(event, record)
-    first = record["version"] == 0
-    update = {"$set": {**changes, "updated_at": te._now(), "updated_by_user_id": user.get("id")}, "$inc": {"version": 1},
-              "$push": te._push_log(te._log_entry(request_id, op, user, body_hash))}
-    if first:
-        update["$setOnInsert"] = {k: v for k, v in (("items", []), ("budgets", {})) if k not in changes}
     from pymongo.errors import DuplicateKeyError
-    await db[COSTS].create_index([("event_id", 1)], unique=True, name="training_event_costs_one_per_event")
-    try:
-        result = await db[COSTS].update_one(
-            {"event_id": event["id"], "barn_id": event["barn_id"],
-             **({"version": {"$exists": False}} if first else {"version": record["version"]})},
-            update, upsert=first)
-    except DuplicateKeyError:
-        raise te._changed("estimate_changed", "The event's estimate changed. Review it again.") from None
-    if not (result.modified_count == 1 or result.upserted_id):
-        raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
+    async def ensure_index():
+        await db[COSTS].create_index([("event_id", 1)], unique=True, name="training_event_costs_one_per_event")
+
+    async def write(session=None):
+        options = {"session": session} if session is not None else {}
+        current = await te._event(db, user, event_id, session=session) if options else event
+        record = await _record(db, current, **options)
+        body_hash = te._digest([op, body])
+        if te._logged(record, request_id, body_hash):
+            return
+        if version != record["version"]:
+            raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
+        changes = await change(current, record)
+        if options:
+            current = await te._fence(db, user, event["id"], session)
+        else:
+            await ensure_index()
+        first = record["version"] == 0
+        update = {"$set": {**changes, "updated_at": te._now(), "updated_by_user_id": user.get("id")}, "$inc": {"version": 1},
+                  "$push": te._push_log(te._log_entry(request_id, op, user, body_hash))}
+        if first:
+            update["$setOnInsert"] = {k: v for k, v in (("items", []), ("budgets", {})) if k not in changes}
+        try:
+            result = await db[COSTS].update_one(
+                {"event_id": event["id"], "barn_id": event["barn_id"],
+                 # A first share can start tracking after this legacy writer
+                 # reads the event. Retry through the fenced path in that case.
+                 **({"estimate_review_tracked": {"$ne": True}} if op == "items" and not options else {}),
+                 **({"version": {"$exists": False}} if first else {"version": record["version"]})},
+                update, upsert=first, **options)
+        except DuplicateKeyError:
+            raise te._changed("estimate_changed", "The event's estimate changed. Review it again.") from None
+        if not (result.modified_count == 1 or result.upserted_id):
+            raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
+        # Replacing identical items assigns new storage IDs, but the estimate
+        # displays only their kind, label, basis and amount, in item order.
+        if session is not None and _displayed_items(record["items"]) != _displayed_items(changes["items"]):
+            from core.event_estimate_reviews import source_changed
+            await source_changed(db, current, session)
+
+    from core import finance_features
+    if op == "items" and (event.get("estimate_review_revision") or finance_features.enabled(finance_features.ESTIMATE_REVIEW)):
+        await ensure_index()
+        await te._transaction(db, write)
+    else:
+        await write(None)
     return await estimate_view(db, user, event["id"])
+
+
+def _displayed_items(items):
+    return [(item["kind"], item["label"], item["basis"], item["amount_cents"]) for item in items]
