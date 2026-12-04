@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from core import billing_responsibility as br, billing_access
 from core.tenancy import barn_filter, resolve_barn_id
-from core.minor_safety import load_verified_guardian_linked_students, minor_status_for_student
+from core.minor_safety import WORKFLOW_PAYMENT, load_verified_guardian_linked_students, minor_status_for_student
 from core.rider_access import adult_on_every_record
 from core.lesson_coverage_safety import agreement_write
 
@@ -33,14 +33,19 @@ def hold_program_invoice(row):
         raise HTTPException(409, 'Trainer program invoices require their separate payee adapter; this facility action is unavailable')
 
 
-async def current_actor(db, user):
+async def current_actor(db, user, *, fence_authority=False):
     billing_access.require_not_minor(user)
     actor = await br.require_adult(db, user, user.get('id'))
     if actor.get('role') != user.get('role'):
         raise HTTPException(409, 'Your operating role changed; refresh this context')
-    barn = await db.barns.find_one({'id': resolve_barn_id(user)}, {'_id': 0, 'status': 1})
+    barn = await db.barns.find_one({'id': resolve_barn_id(user)}, None if fence_authority else {'_id': 0, 'status': 1})
     if barn and barn.get('status') == 'disabled':
         raise HTTPException(403, 'Facility unavailable')
+    if fence_authority:
+        from core.student_contact_authority import fence
+        await fence_withdrawal_party(db, actor)
+        if barn:
+            await fence(db, 'barns', barn)
     return actor
 
 
@@ -51,8 +56,8 @@ async def require_trainer(db, user):
     return actor
 
 
-async def program(db, user, program_id):
-    await current_actor(db, user)
+async def program(db, user, program_id, *, fence_authority=False):
+    await current_actor(db, user, fence_authority=fence_authority)
     row = await db[PROGRAMS].find_one(barn_filter(user, {'id': program_id, 'status': 'active'}), {'_id': 0})
     if not row:
         raise HTTPException(404, 'Program unavailable')
@@ -62,8 +67,8 @@ async def program(db, user, program_id):
     return row
 
 
-async def require_program_owner(db, user, program_id):
-    row = await program(db, user, program_id)
+async def require_program_owner(db, user, program_id, *, fence_authority=False):
+    row = await program(db, user, program_id, fence_authority=fence_authority)
     if row['trainer_user_id'] != user['id'] or user.get('role') != 'trainer':
         raise HTTPException(404, 'Program unavailable')
     return row
@@ -91,30 +96,54 @@ async def require_action(db, user, program_id, action):
     return row
 
 
-async def subject(db, user, payer_id, kind, subject_id, *, current_guardian=False, fence_guardian=False):
-    await br.require_adult(db, user, payer_id)
+async def fence_withdrawal_party(store, party):
+    """Bind the positive adult and facility membership used in this transaction."""
+    from core import billing_age
+    from core.student_contact_authority import fence, unique
+    await fence(store, 'users', await unique(store, 'users', {'id': party['id']}))
+    if party['home_barn_id'] != party['barn_id']:
+        membership_id = party.get('active_membership_id')
+        if not membership_id:
+            raise HTTPException(409, 'The current facility membership needs review')
+        membership = await unique(store, 'account_memberships', {'id': membership_id, 'user_id': party['id'],
+                                  'membership_status': 'active', 'account_type': 'facility'})
+        await fence(store, 'account_memberships', membership)
+    if party.get('minor_status') != 'adult':
+        key = billing_age.evidence_key(party['id'], party['barn_id'])
+        await fence(store, billing_age.COLLECTION, await unique(store, billing_age.COLLECTION, {'_id': key}))
+
+
+async def subject(db, user, payer_id, kind, subject_id, *, current_guardian=False, fence_authority=False):
+    payer = await br.require_adult(db, user, payer_id)
     collection = {'horse': 'horses', 'rider': 'riders', 'student': 'student_profiles'}[kind]
-    row = await db[collection].find_one(barn_filter(user, {'id': subject_id}), {'_id': 0})
+    projection = None if fence_authority else {'_id': 0}
+    row = await db[collection].find_one(barn_filter(user, {'id': subject_id}), projection)
     if not row or row.get('deleted_at') or row.get('status') in {'deleted', 'inactive', 'archived'}:
         raise HTTPException(409, 'The service beneficiary is unavailable')
     student = row if kind == 'student' else None
     if kind == 'rider':
         if row.get('student_profile_id'):
-            student = await db.student_profiles.find_one(barn_filter(user, {'id': row['student_profile_id']}), {'_id': 0})
+            student = await db.student_profiles.find_one(barn_filter(user, {'id': row['student_profile_id']}), projection)
             if not student:
                 raise HTTPException(409, 'Review the rider identity before recording responsibility')
         elif not await adult_on_every_record(db, row):
             raise HTTPException(409, 'A minor or unknown-age rider needs a verified student and guardian link')
+    guardian = None
     if student and minor_status_for_student(student) != 'adult':
         links = await load_verified_guardian_linked_students(db, barn_id=resolve_barn_id(user),
             guardian_user_id=payer_id, authority_as_of=datetime.now(timezone.utc) if current_guardian else None,
-            include_link_mongo_id=fence_guardian)
-        match = next((link for link in links if link['student']['id'] == student['id']), None)
-        if not match:
+            include_link_mongo_id=fence_authority, unrestricted_workflow=WORKFLOW_PAYMENT if current_guardian else None)
+        guardian = next((link['guardian_link'] for link in links if link['student']['id'] == student['id']), None)
+        if not guardian:
             raise HTTPException(409, 'The minor beneficiary requires a current verified guardian payer')
-        if fence_guardian:
-            from core.student_contact_authority import fence
-            await fence(db, 'guardian_links', match['guardian_link'])
+    if fence_authority:
+        from core.student_contact_authority import fence
+        await fence_withdrawal_party(db, payer)
+        await fence(db, collection, row)
+        if kind == 'rider' and student:
+            await fence(db, 'student_profiles', student)
+        if guardian:
+            await fence(db, 'guardian_links', guardian)
     return row
 
 
@@ -122,14 +151,6 @@ def version_at(agreement, on):
     accepted = [v for v in agreement.get('versions', []) if v.get('status') == 'accepted' and v['effective_from'] <= on]
     selected = max(accepted, key=lambda v: (v['effective_from'], v['version'])) if accepted else None
     return selected if selected and (not selected.get('effective_through') or on <= selected['effective_through']) else None
-
-
-def current_terms(agreement):
-    """Select the governing terms before any version is removed for disclosure."""
-    try:
-        return version_at(agreement, date.today().isoformat())
-    except (KeyError, TypeError):
-        raise HTTPException(409, 'The current agreement terms need review') from None
 
 
 async def resolve_binding(db, user, record, *, action, service_from, service_through=None):
@@ -185,9 +206,16 @@ async def receipt(db, user, request_id, *, operation='create_binding'):
     if not row or row.get('operation', 'create_binding') != operation:
         raise HTTPException(404, 'Agreement request receipt not found')
     if row.get('operation') == 'withdraw_proposal':
-        from core.trainer_agreement_changes import recorded_withdrawal, reviewed_target
+        from core.trainer_agreement_changes import check_comparison_subject, recorded_withdrawal, reviewed_target
         try:
             agreement, version = await reviewed_target(db, user, row['agreement_id'], row['version'])
+            compared = row.get('comparison_version')
+            if compared is not None:
+                original = next((v for v in agreement['versions'] if v['version'] == compared
+                                 and v['status'] == 'accepted' and compared < version['version']), None)
+                if not original:
+                    raise HTTPException(409, 'Agreement receipt unavailable')
+                await check_comparison_subject(db, user, version, original)
         except HTTPException as error:
             if error.status_code not in (403, 404, 409):
                 raise
@@ -370,16 +398,8 @@ async def workspace(db, user):
             item = {'id': row['id'], 'program_id': row['program_id'], 'program_name': prog['name'],
                     'status': row['status'], 'revision': row['revision'], 'versions': versions}
             if (trainer_agreement_changes.available() and user.get('role') == 'trainer'
-                    and row.get('trainer_user_id') == prog['trainer_user_id'] == user['id']
-                    and trainer_agreement_changes.may_offer(versions, user['id'])):
-                try:
-                    current = current_terms(row)
-                except HTTPException:
-                    pass  # The authorized history is still readable without a reliable comparison.
-                else:
-                    if current is None or current in versions:
-                        item['can_withdraw_proposal'] = True
-                        item['current_version'] = current['version'] if current else None
+                    and row.get('trainer_user_id') == prog['trainer_user_id'] == user['id']):
+                item.update(await trainer_agreement_changes.offer(db, user, row, versions, date.today().isoformat()))
             visible.append(item)
     rows = visible
     candidates = await br.adult_members(db, user) if user.get('role') == 'trainer' else []

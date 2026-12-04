@@ -64,6 +64,7 @@ class WithdrawIn(Strict):
     request_id: str = Field(min_length=12, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
     revision: int = Field(gt=0, strict=True)
     version: int = Field(gt=0, strict=True)
+    comparison_version: Optional[int] = Field(gt=0, strict=True)
     confirmed: bool = Field(strict=True)
 
 

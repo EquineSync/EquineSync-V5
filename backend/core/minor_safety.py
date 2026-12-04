@@ -780,6 +780,11 @@ def _link_state_failure_reason(link: Dict[str, Any], as_of: datetime) -> Optiona
     return None
 
 
+def _link_restricts(link: Dict[str, Any], workflow: str, scope: str) -> bool:
+    return (scope in _clean_scope_set(link.get("restricted_scopes"))
+            or workflow in {w.lower() for w in _clean_id_list(link.get("restricted_workflows"))})
+
+
 def _link_failure_reason(
     link: Dict[str, Any],
     *,
@@ -794,9 +799,7 @@ def _link_failure_reason(
     state_failure = _link_state_failure_reason(link, as_of)
     if state_failure:
         return state_failure
-    restricted_scopes = _clean_scope_set(link.get("restricted_scopes"))
-    restricted_workflows = {item.lower() for item in _clean_id_list(link.get("restricted_workflows"))}
-    if required_scope in restricted_scopes or workflow in restricted_workflows:
+    if _link_restricts(link, workflow, required_scope):
         return INTERNAL_GUARDIAN_AUTHORITY_RESTRICTED
     scopes = _clean_scope_set(link.get("authority_scopes"))
     if required_scope and required_scope not in scopes:
@@ -1124,6 +1127,7 @@ async def load_verified_guardian_linked_students(
     status: str = GUARDIAN_LINK_ACTIVE,
     authority_as_of: Optional[datetime] = None,
     include_link_mongo_id: bool = False,
+    unrestricted_workflow: Optional[str] = None,
 ) -> list[Dict[str, Any]]:
     """Resolve students linked to a Guardian without treating all legacy links as local.
 
@@ -1133,6 +1137,7 @@ async def load_verified_guardian_linked_students(
     With authority_as_of, read until 100 distinct students qualify or the
     cursor ends. An invalid or duplicate link does not use a student's place.
     A transactional writer may request the exact matched link's Mongo ID for a write fence.
+    An unrestricted workflow excludes its standing restrictions without requesting consent.
     """
     active_barn = str(barn_id or "").strip()
     guardian_id = str(guardian_user_id or "").strip()
@@ -1156,6 +1161,10 @@ async def load_verified_guardian_linked_students(
     async for link in candidates:
         if authority_as_of is not None and (
             _unreadable_expiry(link) or _link_state_failure_reason(link, authority_as_of)
+        ):
+            continue
+        if unrestricted_workflow and _link_restricts(
+            link, unrestricted_workflow, WORKFLOW_AUTHORITY_SCOPES[unrestricted_workflow]
         ):
             continue
         student_id = str(link.get("student_profile_id") or "").strip()

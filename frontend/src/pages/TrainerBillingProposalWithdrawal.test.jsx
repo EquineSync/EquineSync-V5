@@ -46,7 +46,7 @@ function proposalWorkspace(status, canWithdraw) {
 test('trainer reviews the two exact versions, confirms withdrawal and reloads the recorded decision', async () => {
   api.get.mockResolvedValueOnce({data: proposalWorkspace('pending', true)})
     .mockResolvedValue({data: proposalWorkspace('withdrawn', false)});
-  api.post.mockResolvedValue({data: {state: 'complete', agreement_id: 'agreement', version: 2}});
+  api.post.mockResolvedValue({data: {state: 'complete', agreement_id: 'agreement', version: 2, comparison_version: 1}});
   render(page());
   await screen.findByText('Agreement Winter coaching (2)');
   const withdrawButton = screen.queryByRole('button', {name: /^withdraw proposal$/i});
@@ -121,7 +121,7 @@ test('a lost withdrawal response is reconciled with its original receipt and a f
   api.get.mockImplementation(async (url) => {
     if (command && url === `/billing/trainer-bindings/receipts/${command.request_id}`) {
       receiptRead = true;
-      return {data: {state: 'complete', agreement_id: 'agreement', request_id: command.request_id, version: 2}};
+      return {data: {state: 'complete', agreement_id: 'agreement', request_id: command.request_id, version: 2, comparison_version: 1}};
     }
     return {data: proposalWorkspace(receiptRead ? 'withdrawn' : 'pending', !receiptRead)};
   });

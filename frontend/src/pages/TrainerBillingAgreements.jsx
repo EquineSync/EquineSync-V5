@@ -129,14 +129,23 @@ function Workspace({ user, barnId }) {
     try {
       await api.post(`/billing/trainer-bindings/agreements/${row.id}/respond`, { version: version.version, accept, confirmed: Boolean(checks[`${row.id}:${version.version}`]) }, requestContext);
       if (current(g)) setReload((n) => n + 1);
-    } catch (e) { if (current(g)) { setChecks({}); setError(detail(e, "The response could not be confirmed. Reload and review its current status.")); } }
+    } catch (e) {
+      if (current(g)) {
+        setChecks({});
+        setError(detail(e, "The response could not be confirmed. Reload and review its current status."));
+        if (e?.response?.status === 409) {
+          setData(null);
+          setReload((n) => n + 1);
+        }
+      }
+    }
     finally { if (current(g)) { busyRef.current = false; setBusy(false); } }
   }
 
   async function finishWithdrawal(command, checkReceipt = false) {
     if (!command || locked || busyRef.current) return;
     const g = generation.current;
-    const { agreementId, revision, version, requestId } = command;
+    const { agreementId, revision, version, comparisonVersion, requestId } = command;
     const key = `${agreementId}:${version}`;
     busyRef.current = true;
     setBusy(true);
@@ -145,9 +154,10 @@ function Workspace({ user, barnId }) {
       const { data: receipt } = checkReceipt
         ? await api.get(`/billing/trainer-bindings/receipts/${encodeURIComponent(requestId)}`, { ...requestContext, params: { operation: "withdraw_proposal" } })
         : await api.post(`/billing/trainer-bindings/agreements/${encodeURIComponent(agreementId)}/withdraw`,
-          { revision, version, request_id: requestId, confirmed: true }, requestContext);
+          { revision, version, comparison_version: comparisonVersion, request_id: requestId, confirmed: true }, requestContext);
       if (!current(g)) return;
       if (receipt?.state !== "complete" || receipt.agreement_id !== agreementId || receipt.version !== version
+          || receipt.comparison_version !== comparisonVersion
           || (checkReceipt && receipt.request_id !== requestId)) {
         throw new Error("Unconfirmed withdrawal receipt");
       }
@@ -219,12 +229,15 @@ function Workspace({ user, barnId }) {
           const key = `${row.id}:${v.version}`;
           const attempt = unconfirmed[key];
           const canWithdraw = canReview && row.can_withdraw_proposal === true
-            && v.status === "pending" && v.reviewed_by === user.id;
-          const canReviewAgain = attempt?.reviewAfterReload && attempt.revision === row.revision;
+            && v.status === "pending" && v.reviewed_by === user.id
+            && (row.current_version === null || row.versions.some((p) => p.status === "accepted"
+              && p.version === row.current_version && p.version < v.version));
+          const canReviewAgain = attempt?.reviewAfterReload && attempt.revision === row.revision
+            && attempt.comparisonVersion === row.current_version;
           const reviewing = withdrawal?.agreementId === row.id && withdrawal.version === v.version;
           return <div key={v.version} className="border-t mt-3 pt-3">
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
-            {row.current_version === v.version && <p>Terms in effect today</p>}
+            {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
             <AgreementTerms v={v} />
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
               <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
@@ -237,12 +250,12 @@ function Workspace({ user, barnId }) {
               onClick={() => finishWithdrawal(attempt, true)}>Check saved withdrawal</button>}
             {canWithdraw && (!attempt || canReviewAgain) && (reviewing ? <div className="mt-3">
               <p>Withdraw proposed version {v.version} of {row.program_name}? The accepted terms shown above keep their recorded dates, price and allowance.</p>
-              {row.current_version === null && <p>No accepted version is in effect today.</p>}
+              {row.current_version === null && <p>There is no earlier accepted version to compare.</p>}
               <button className="btn-primary" disabled={busy} onClick={() => finishWithdrawal(withdrawal)}>Confirm withdrawal</button>
               <button className="btn-secondary" disabled={busy} onClick={() => setWithdrawal(null)}>Keep proposal</button>
             </div> : <button className="btn-secondary" disabled={busy || Boolean(withdrawal)} onClick={() => {
               setError("");
-              setWithdrawal({ agreementId: row.id, revision: row.revision, version: v.version,
+              setWithdrawal({ agreementId: row.id, revision: row.revision, version: v.version, comparisonVersion: row.current_version,
                 requestId: attempt?.requestId ?? newRequestId() });
             }}>Withdraw proposal</button>)}
           </div>;
