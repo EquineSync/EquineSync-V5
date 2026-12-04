@@ -1,9 +1,10 @@
 import React from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, getNodeText, render, screen, within } from "@testing-library/react";
 import { computeAccessibleDescription, computeAccessibleName } from "dom-accessibility-api";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { TrainingEventDetail, TrainingEventsList } from "./TrainingEvents";
 import TrainingEventTravel from "./TrainingEventTravel";
+import EventEstimates from "../components/EventEstimates";
 import { api } from "../lib/api";
 import { resetTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 
@@ -143,8 +144,15 @@ async function showPreview(method) {
   expect(within(shown).getByText("Shared hauling")).toBeVisible();
   expect(within(shown).getByText(methods[method].label)).toBeVisible();
   expect(within(shown).getByText(/Total.*\$100\.01/)).toBeVisible();
-  expect(within(shown).getByRole("row", { name: new RegExp("Ada.*" + methods[method].amounts[0].replace("$", "\\$")) })).toBeVisible();
-  expect(within(shown).getByRole("row", { name: new RegExp("Oz.*" + methods[method].amounts[1].replace("$", "\\$")) })).toBeVisible();
+  const table = within(within(shown).getByRole("table"));
+  const shareColumn = table.getByRole("columnheader", { name: "Share (USD)", exact: true }).cellIndex;
+  const [adaAmount, ozAmount] = methods[method].amounts;
+  for (const [name, amount] of [["Ada (r_adult)", adaAmount], ["Oz (r_other)", ozAmount]]) {
+    const rowHeader = table.getByRole("rowheader", { name, exact: true });
+    const shareCell = rowHeader.closest("tr").cells[shareColumn];
+    expect(shareCell).toBeVisible();
+    expect(getNodeText(shareCell)).toBe(amount);
+  }
   expect(within(shown).queryByRole("row", { name: /Tia/ })).toBeNull();
   if (method === "days") {
     expect(within(shown).getByRole("row", { name: /Ada.*2 days/ })).toBeVisible();
@@ -435,6 +443,34 @@ async function assertReceiptContents(receipt) {
   const amount = receipt.method === "days" ? /Ada.*\$66\.68/ : /Ada.*\$55\.00/;
   expect(within(approved).getByRole("row", { name: amount })).toBeVisible();
 }
+
+test("Winter Show ignores a pending allocation 401 when the event version replaces the panel", async () => {
+  const [oldReceipt, currentReceipt] = sameVersionReceipts("Old hauling", "Current hauling");
+  const get = api.get.getMockImplementation();
+  let rejectOldRead;
+  api.get.mockImplementation((url, config) => url === allocations + "/" + oldReceipt.id
+    ? new Promise((_, reject) => { rejectOldRead = reject; })
+    : get(url, config));
+  // Keep the workspace live so only the replaced panel can invalidate its read.
+  const scope = { user: mockUser, capture: () => () => true, lock: jest.fn(),
+    requestConfig: { _expectedUser: mockUser.id, _expectedBarn: mockUser.barn_id } };
+  const panel = (version, { id, label }) => <MemoryRouter>
+    <EventEstimates event={{ ...event, version }} scope={scope} data={{
+      label: "Event estimate", items: [], parties: {}, can_preview_shared_allocation: true,
+      shared_allocation_parties: allocationParties, shared_allocations: [{ id, label, version: 1 }],
+    }} />
+  </MemoryRouter>;
+  const mounted = render(panel(1, oldReceipt));
+  fireEvent.click(screen.getByRole("button", { name: "Open approved v1" }));
+  expect(api.get).toHaveBeenCalledWith(allocations + "/" + oldReceipt.id, scope.requestConfig);
+
+  mounted.rerender(panel(2, currentReceipt));
+  fireEvent.click(screen.getByRole("button", { name: "Open approved v1" }));
+  await assertReceiptContents(currentReceipt);
+  await act(async () => { rejectOldRead({ response: { status: 401 } }); });
+  expect(scope.lock).not.toHaveBeenCalled();
+  await assertReceiptContents(currentReceipt);
+});
 
 test.each(receiptLabelPairs)("Winter Show opens each saved v1 when line labels collide by %s", async (_, first, second) => {
   const receipts = sameVersionReceipts(first, second);

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 import { eventCents, eventDollars, eventMoney } from "../lib/eventMoney";
@@ -131,6 +131,7 @@ export default function SharedAllocation({ event, data, scope }) {
   const [refused, setRefused] = useState(false);
   const request = useRef(0);
   const working = useRef(false);
+  const invalidateRequest = useCallback(() => { request.current++; }, []);
 
   const saved = [...added, ...data.shared_allocations.filter(row => !added.some(extra => extra.id === row.id))];
   const receiptLabels = allocationReceiptLabels(saved);
@@ -141,7 +142,7 @@ export default function SharedAllocation({ event, data, scope }) {
     : data.shared_allocation_parties;
 
   function reset() {
-    request.current++;
+    invalidateRequest();
     working.current = false;
     setBusy(false); setMessage(""); setShown(null); setRetry(null); setView(null); setForm(null);
   }
@@ -187,10 +188,10 @@ export default function SharedAllocation({ event, data, scope }) {
   useLayoutEffect(() => {
     reset();
     if (linked && data.shared_allocations.some(item => item.id === linked)) open(linked);
-    return () => { request.current++; };
+    return invalidateRequest;
     // A navigation or authority change remounts this panel. Open a deep link once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linked]);
+  }, [linked, invalidateRequest]);
 
   function edit(next) {
     setForm(next); setShown(null); setMessage(""); setRetry(null);
