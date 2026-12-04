@@ -20,6 +20,11 @@ from core.minor_safety import MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN, normaliz
 NOT_DECIDED = ("acceptance", "eligibility", "signature", "amendment", "waiver", "legal_interpretation")
 PENDING = {"draft", "sent", "viewed"}
 ENDED = {"declined", "voided", "expired"}
+ROLE_REQUIRED_AGREEMENTS = {
+    "lesson_program_agreement",
+    "boarding_facility_services_agreement",
+    "trainer_service_provider_agreement",
+}
 
 
 def _parse(value: Any) -> Optional[datetime]:
@@ -85,18 +90,22 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
         if row.get("provider_completion_evidence") == "callback_only":
             # FF-30-R006: DocuSign said completed; no certificate or hash was checked.
             item["uncertain"].append("completion_evidence_callback_only")
-        days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
-        done_at = _parse(row.get("provider_status_changed_at") or row.get("updated_at"))
         expires = _parse(row.get("expires_at"))
         if expires and expires <= now:
             # A request's own expires_at is set by its creator with no stated
             # meaning (signing deadline or validity), so it cannot decide.
             item["uncertain"].append("request_expiry_date_passed_meaning_unsettled")
-        if days:
-            if done_at is None:
-                item["uncertain"].append("completion_time_unknown_expiry_unsettled")
-            elif done_at + timedelta(days=days) <= now:
-                return {**item, "finding": "gap", "reason": "completed_request_older_than_template_term"}
+        if item["document_type"] in ROLE_REQUIRED_AGREEMENTS:
+            item["uncertain"].append("agreement_term_not_recorded")
+            item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+        else:
+            days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
+            if days:
+                done_at = _parse(row.get("provider_status_changed_at") or row.get("updated_at"))
+                if done_at is None:
+                    item["uncertain"].append("completion_time_unknown_expiry_unsettled")
+                elif done_at + timedelta(days=days) <= now:
+                    return {**item, "finding": "gap", "reason": "completed_request_older_than_template_term"}
         return {**item, "finding": "match", "reason": "completed_on_current_version"}
     if completed:
         known = [versions.get(r.get("template_id")) for r in completed]
