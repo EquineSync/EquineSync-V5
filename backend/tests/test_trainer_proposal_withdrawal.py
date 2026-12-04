@@ -123,7 +123,7 @@ def test_lost_reply_recovers_original_withdrawal_even_after_another_proposal(cli
     sent = withdraw(client, pending)
     assert sent.status_code == 200, sent.text  # Simulate losing this HTTP result at the client boundary.
     key = "withdraw-amendment-002"
-    path = f"{ROOT}/receipts/{key}"
+    path = f"{ROOT}/receipts/{key}?operation=withdraw_proposal"
     receipt = ok(client.get(path, headers=h(TRAINER)))
     assert (receipt["state"], receipt["request_id"], receipt["agreement_id"], receipt["version"]) == (
         "complete", key, pending["id"], 2)
