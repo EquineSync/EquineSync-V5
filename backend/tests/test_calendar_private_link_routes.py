@@ -30,8 +30,8 @@ def create(client, who="trainer_cal", trainer="trainer_cal"):
     return response.json()["id"]
 
 
-def use(client, cid, verb="preview", **params):
-    return client.post(f"{PATH}/{cid}/{verb}", headers=h(), json=params)
+def use(client, cid, verb="preview", *, who="trainer_cal", **params):
+    return client.post(f"{PATH}/{cid}/{verb}", headers=h(who), json=params)
 
 
 def feeds(monkeypatch, *items):
@@ -314,3 +314,214 @@ def test_disconnect_after_completed_import_preserves_response_and_audit(client, 
     assert linked.calendar_link_connections.find_one({"id": cid}) is None
     audit = linked.audit_log.find_one({"action": "calendar_import.committed"})
     assert audit["status_code"] == 200 and audit["outcome"] == "success"
+
+
+@pytest.mark.parametrize("source", ["file", "link"])
+@pytest.mark.parametrize("kind", ["lesson", "past_training"])
+def test_only_an_unstamped_occupied_event_can_offer_another_participant(client, linked, monkeypatch, source, kind):
+    from tests.test_calendar_import_commit import commit
+
+    if kind == "lesson":
+        event = ev("occupied", "Lesson Ada Lovelace", "20990105T160000")
+        existing = client.post("/api/lessons", headers=h(), json={
+            "rider_id": "r_ada", "start_time": "2099-01-05T22:00:00Z",
+        })
+        collection, field, alternative, other = linked.lessons, "rider_id", "r_bea", "r_ada2"
+    else:
+        stamp = past_stamp(3)
+        event = ev("occupied", "Schooling Apple", stamp)
+        linked.horses.insert_one({"id": "h_clover", "barn_id": file_import.BARN, "name": "Clover"})
+        existing = client.post("/api/training", headers=h(), json={
+            "horse_id": "h_apple", "date": f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}",
+        })
+        collection, field, alternative, other = linked.training, "horse_id", "h_berry", "h_clover"
+    assert existing.is_success, existing.text
+    text = cal(event)
+
+    if source == "link":
+        cid = create(client)
+        feeds(monkeypatch, text, text, text, text)
+
+    def preview():
+        response = use(client, cid) if source == "link" else file_import.preview(client, text)
+        assert response.is_success, response.text
+        return response.json()
+
+    def confirm(review, participant):
+        pick = {"key": review["rows"][0]["key"], field: participant}
+        response = (use(client, cid, "commit", receipt=review["receipt"], rows=[pick]) if source == "link"
+                    else commit(client, text, [pick]))
+        assert response.is_success, response.text
+        result, = response.json()["results"]
+        return result["status"]
+
+    before = preview()
+    row, = before["rows"]
+    assert row["status"] == "already_here" and row["can_choose_another_participant"] is True
+    assert confirm(before, alternative) == "created"
+
+    after = preview()
+    row, = after["rows"]
+    assert row["status"] == "already_here" and row.get("can_choose_another_participant", False) is False
+    assert confirm(after, other) == "already_here"
+    saved, = collection.find({"calendar_event_key": row["key"]})
+    assert saved[field] == alternative
+
+
+@pytest.mark.parametrize(("kind", "change"), [
+    ("lesson", None), ("past_training", None), ("lesson", "rider"), ("past_training", "horse"), ("lesson", "start"),
+])
+def test_link_review_when_an_unselected_event_was_independently_imported(client, linked, monkeypatch, kind, change):
+    from tests.test_calendar_import_commit import ok_commit
+
+    first_event = (ev("unselected", "Schooling Apple", past_stamp(3)) if kind == "past_training" else
+                   ev("unselected", "Lesson Ada Lovelace", "20990105T160000"))
+    remaining_event = ev("selected", "Lesson Ada King", "20990106T160000")
+    original = cal(first_event, remaining_event)
+    updated = original.replace("20990105T160000", "20990105T163000") if change == "start" else original
+    cid = create(client)
+    feeds(monkeypatch, original, updated)
+    response = use(client, cid)
+    assert response.is_success, response.text
+    review = response.json()
+    unselected, selected = review["rows"]
+
+    # Independently import just the other event through the file path, with an explicit override.
+    override = {"horse_id": "h_berry"} if kind == "past_training" else {"rider_id": "r_bea"}
+    key = unselected["key"]
+    assert ok_commit(client, cal(first_event), [{"key": key, **override}])[key]["status"] == "created"
+    if change == "rider":
+        linked.riders.update_one({"id": "r_ada"}, {"$set": {"full_name": "Former Rider"}})
+        linked.riders.update_one({"id": "r_bea"}, {"$set": {"full_name": "Ada Lovelace"}})
+    if change == "horse":
+        linked.horses.update_one({"id": "h_apple"}, {"$set": {"name": "Former Horse"}})
+        linked.horses.update_one({"id": "h_berry"}, {"$set": {"name": "Apple"}})
+
+    result = use(client, cid, "commit", receipt=review["receipt"], rows=[{"key": selected["key"]}])
+    if change is None:
+        assert result.is_success, result.text
+        assert result.json()["counts"] == {"created": 1}
+        assert linked.lessons.count_documents({"calendar_event_key": selected["key"], "calendar_connection_id": cid}) == 1
+    else:
+        assert result.status_code == 409
+        assert linked.lessons.count_documents({"calendar_event_key": selected["key"]}) == 0
+
+
+def test_same_label_connections_keep_their_public_ids_through_replace_confirm_and_disconnect(client, linked, monkeypatch):
+    from core import calendar_link_fetch
+
+    second_url, replacement_url = LINK + "-second", LINK + "-replacement"
+    first = create(client)
+    saved = client.post(PATH, headers=h(), json={"trainer_user_id": "trainer_cal", "url": second_url})
+    assert saved.is_success, saved.text
+    second = saved.json()["id"]
+    assert first != second
+    stored = linked.calendar_link_connections.find_one({"id": first})
+    # Keep exactly the original persisted fields on one row, including its authenticated envelope.
+    legacy_fields = {"_id", "id", "revision", "barn_id", "trainer_user_id", "supplier_user_id", "status",
+                     "last_fetched_at", "fetches", "created_at", "expires_at", "envelope"}
+    linked.calendar_link_connections.replace_one({"id": first}, {k: stored[k] for k in legacy_fields})
+
+    listing = client.get(PATH, headers=h())
+    assert listing.is_success, listing.text
+    before = {row["id"]: row for row in listing.json()["connections"]}
+    assert set(before) == {first, second}
+    assert before[second] == saved.json()
+    for row in before.values():
+        assert row["supplier_user_id"] == row["trainer_user_id"] == "trainer_cal"
+
+    event = cal(ev("legacy-feed", "Lesson Ada Lovelace", "20990105T160000"))
+    fetched = []
+
+    async def fetch(url):
+        fetched.append(url)
+        assert url in (LINK, replacement_url)
+        return event
+
+    monkeypatch.setattr(calendar_link_fetch, "fetch_calendar", fetch)
+    preview = use(client, first)
+    assert preview.is_success, preview.text
+    review = preview.json()
+    payload = {"receipt": review["receipt"], "rows": [{"key": review["rows"][0]["key"]}]}
+    assert use(client, second, "commit", **payload).status_code == 409
+
+    replacement = client.put(f"{PATH}/{first}", headers=h(), json={"url": replacement_url})
+    assert replacement.is_success and replacement.json()["id"] == first
+    assert use(client, first, "commit", **payload).status_code == 409
+
+    preview = use(client, first)
+    assert preview.is_success, preview.text
+    confirmed = use(client, first, "commit", **{**payload, "receipt": preview.json()["receipt"]})
+    assert confirmed.is_success and confirmed.json()["counts"] == {"created": 1}
+    assert fetched == [LINK, replacement_url, replacement_url]
+    assert linked.lessons.count_documents({"calendar_connection_id": first}) == 1
+    assert linked.lessons.count_documents({"calendar_connection_id": second}) == 0
+
+    assert client.delete(f"{PATH}/{second}", headers=h()).is_success
+    remaining = client.get(PATH, headers=h())
+    assert remaining.is_success
+    assert [row["id"] for row in remaining.json()["connections"]] == [first]
+    for response in (saved, listing, replacement, preview, confirmed, remaining):
+        assert "synthetic-cal-token" not in response.text
+
+
+TRAINER_OPTIONS = "/api/calendar-import/trainer-options"
+
+
+def test_manager_calendar_trainer_options_follow_writer_eligibility_past_500(client, linked, monkeypatch):
+    from tests.test_calendar_import_commit import ok_commit
+
+    barn = file_import.BARN
+
+    def account(uid, name, home, role, **extra):
+        return {"id": uid, "email": f"{uid}@example.test", "full_name": name, "barn_id": home,
+                "role": role, "account_status": "active", "role_status": "active", **extra}
+
+    home = [account(f"trainer_{i:03d}", f"Trainer {i:03d}", barn, "trainer") for i in range(501)]
+    linked.barns.insert_one({"id": "away", "name": "Away Barn", "status": "active"})
+    linked.users.insert_many([*home, account("visitor", "Visiting Trainer", "away", "groom"),
+                              account("suspended", "Suspended Trainer", "away", "trainer", role_status="suspended"),
+                              account("first_role_groom", "First Role Groom", "away", "trainer"),
+                              account("other_barn", "Other Barn Trainer", "away", "trainer")])
+
+    def membership(uid, role):
+        return {"id": f"{uid}_{role}", "user_id": uid, "barn_id": barn, "account_id": barn,
+                "account_type": "facility", "membership_status": "active", "source": "invite", "role": role}
+
+    linked.account_memberships.insert_many([
+        membership("visitor", "trainer"), membership("suspended", "trainer"),
+        membership("first_role_groom", "groom"), membership("first_role_groom", "trainer"),
+    ])
+    manager = h("manager_cal")
+    response = client.get(TRAINER_OPTIONS, headers=manager)
+    assert response.is_success, response.text
+    options = response.json()["trainers"]
+    assert all(set(option) == {"id", "full_name"} for option in options)
+    assert len(options) == 504
+    assert {option["id"] for option in options} == {
+        "trainer_cal", "trainer_two", "visitor", *(row["id"] for row in home),
+    }
+    assert {"id": "visitor", "full_name": "Visiting Trainer"} in options
+    for who in ("trainer_cal", "groom_cal"):
+        assert client.get(TRAINER_OPTIONS, headers=h(who)).status_code == 403
+
+    file_text = cal(ev("visitor-file", "Lesson Ada Lovelace", "20990105T160000"))
+    row, = file_import.rows(client, file_text, user="manager_cal", trainer_user_id="visitor")
+    result = ok_commit(client, file_text, [{"key": row["key"]}], user="manager_cal", trainer_user_id="visitor")
+    assert result[row["key"]]["status"] == "created"
+
+    cid = create(client, who="manager_cal", trainer="visitor")
+    link_text = cal(ev("visitor-link", "Lesson Ada King", "20990106T160000"))
+    feeds(monkeypatch, link_text, link_text)
+    preview = use(client, cid, who="manager_cal")
+    assert preview.is_success, preview.text
+    review = preview.json()
+    row, = review["rows"]
+    result = use(client, cid, "commit", who="manager_cal", receipt=review["receipt"], rows=[{"key": row["key"]}])
+    assert result.is_success and result.json()["counts"] == {"created": 1}
+    assert linked.lessons.count_documents({"trainer_id": "visitor"}) == 2
+
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import")
+    assert client.get(TRAINER_OPTIONS, headers=manager).is_success
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_private_links")
+    assert client.get(TRAINER_OPTIONS, headers=manager).status_code == 404
