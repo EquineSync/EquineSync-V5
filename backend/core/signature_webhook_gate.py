@@ -95,6 +95,15 @@ def status_changed_at(payload: Dict[str, Any]) -> Optional[str]:
     return str(value).strip() if value else None
 
 
+def envelope_status_time(summary, status):
+    """The provider's time for this envelope state. A notification generation time can be later."""
+    for key in (f"{status}DateTime", "statusChangedDateTime"):
+        value = summary.get(key)
+        if isinstance(value, str) and _instant(value):
+            return value.strip()
+    return None
+
+
 def event_time(payload: Dict[str, Any]) -> Optional[str]:
     """When this Connect event was generated, if it is a valid timezone-aware time."""
     value = (payload or {}).get("generatedDateTime")
@@ -151,19 +160,26 @@ async def quarantine(db, *, envelope_id: str, provider_status: str, changed_at: 
     )
 
 
-async def observed_completion(db, envelope_id, account):
+async def observed_completion(db, envelope_id, account, *, lookup_completed_at=None):
     """Only a completion observed by Connect in this envelope's account."""
     if not account:
         return None
-    row = await db[QUARANTINE_COLLECTION].find_one(
-        {"envelope_id": envelope_id, "provider_status": "completed", "completion_account": account},
-        {"_id": 0, "provider_status_changed_at": 1, "first_received_at": 1}, sort=[("first_received_at", 1)])
+    match = {"envelope_id": envelope_id, "provider_status": "completed", "completion_account": account}
+    projection = {"_id": 0, "provider_status_changed_at": 1, "first_received_at": 1}
+    events = db[QUARANTINE_COLLECTION]
+    row = await events.find_one(match, projection, sort=[("first_received_at", 1)])
     if not row:
         return None
-    changed, received = row.get("provider_status_changed_at"), row["first_received_at"]
-    fields = {"status": "completed", "local_status": "completed", "provider_status": "completed",
-              "provider_completion_evidence": "callback_only", "provider_event_at": changed or received,
-              "webhook_last_applied": {"status": "completed", "changed_at": changed, "at": received}}
-    if changed:
-        fields.update(provider_status_changed_at=changed, provider_status_changed_basis=CHANGED_AT_BASIS)
-    return fields
+    received = row["first_received_at"]
+    changed = row.get("provider_status_changed_at")
+    if not _instant(changed):
+        timed = await events.find_one({**match, "provider_status_changed_at": {"$type": "string", "$ne": ""}},
+                                      projection, sort=[("first_received_at", 1)])
+        changed = (timed or {}).get("provider_status_changed_at")
+        if not _instant(changed):
+            changed = None
+    completed_at = changed or lookup_completed_at
+    return {"status": "completed", "local_status": "completed", "provider_status": "completed",
+            "provider_completion_evidence": "callback_only", "provider_event_at": changed or received,
+            "provider_status_changed_at": completed_at, "provider_status_changed_basis": CHANGED_AT_BASIS if completed_at else None,
+            "webhook_last_applied": {"status": "completed", "changed_at": changed, "at": received}}

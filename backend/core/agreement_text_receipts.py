@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 ENVELOPE_FIELD = "agreement_text_envelope"
 RECEIPTS_FIELD = "agreement_text_receipts"
 PENDING_SIGNED = "docusign_send.pending_signed_receipt"
+RECEIPT_ENVELOPES = "docusign_send.receipt_envelopes"  # private provider references
 # Local request status -> receipt event.
 EVENTS = {"sent": "sent", "viewed": "viewed", "completed": "signed"}
 
@@ -86,6 +87,10 @@ def _receipt(doc: Dict[str, Any], now: str) -> Dict[str, Any]:
             "recorded_at": now}
 
 
+def boarding_receipt(doc, now, changed_at):
+    return {**_receipt(doc, now), "provider_status_changed_at": changed_at}
+
+
 async def record_receipt(db, collection: str, doc: Dict[str, Any], *, local_status: str,
                          now: str) -> Optional[Dict[str, Any]]:
     """Write the receipt for this status once. Returns the stored receipt.
@@ -111,15 +116,21 @@ async def _record(db, collection: str, doc: Dict[str, Any], event: str, now: str
     scope = {"id": doc["id"], "barn_id": doc.get("barn_id"), key: {"$exists": False}}
     update = {}
     pending = (doc.get("docusign_send") or {}).get("pending_signed_receipt")
-    if event == "signed" and (pending or doc.get("boarding_term")) and doc.get("provider_envelope_id"):
+    dated_event = (pending or doc.get("boarding_term")) and doc.get("provider_envelope_id")
+    if dated_event:
         scope.update({"provider_envelope_id": doc["provider_envelope_id"], ENVELOPE_FIELD: doc.get(ENVELOPE_FIELD)})
+    changed_at = doc.get("provider_status_changed_at")
+    if dated_event and event == "signed":
         update["$unset"] = {PENDING_SIGNED: ""}
         if pending:
             if pending["envelope_id"] != doc["provider_envelope_id"]:
                 return None
             now = pending["at"]
-    receipt = _receipt(doc, now)
+            changed_at = pending.get("provider_status_changed_at", changed_at)
+    receipt = boarding_receipt(doc, now, changed_at) if dated_event else _receipt(doc, now)
     update["$set"] = {key: receipt}
+    if dated_event and event in ("sent", "signed"):
+        update["$set"][f"{RECEIPT_ENVELOPES}.{event}"] = doc["provider_envelope_id"]
     result = await db[collection].update_one(scope, update)
     if result.modified_count:
         return receipt
@@ -135,7 +146,7 @@ async def retry_recovered_signed(db, collection, *, now, limit):
     due = f"{PENDING_SIGNED}.next_at"
     requests = db[collection]
     scope = {due: {"$lte": now.isoformat()}, "local_status": "completed"}
-    projection = {"_id": 0, "id": 1, "barn_id": 1, "provider_envelope_id": 1,
+    projection = {"_id": 0, "id": 1, "barn_id": 1, "provider_envelope_id": 1, "provider_status_changed_at": 1,
                   ENVELOPE_FIELD: 1, RECEIPTS_FIELD: 1, PENDING_SIGNED: 1}
     rows = await requests.find(scope, projection).sort(due, 1).to_list(limit)
     for row in rows:

@@ -413,7 +413,8 @@ def _session(env: Mapping[str, str]) -> Dict[str, str]:
     return {"base": f"{base}/v2.1/accounts/{env['DOCUSIGN_ACCOUNT_ID'].strip()}", "auth": f"Bearer {token}"}
 
 
-def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, timeout: int = 15) -> List[Dict[str, str]]:
+def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, timeout: int = 15,
+                   undated_attempt_ids=()) -> List[Dict[str, str]]:
     """Every envelope (not voided) an earlier attempt created for this request,
     oldest first, each with the attempt that created it. Raises RuntimeError
     when DocuSign cannot be asked."""
@@ -428,10 +429,11 @@ def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, 
         payload = response.json()
     except ValueError:
         raise RuntimeError("docusign_envelope_lookup_failed") from None
-    return _lookup_page(payload, request_id)
+    return _lookup_page(payload, request_id, undated_attempt_ids)
 
 
-def _lookup_page(payload, request_id):
+def _lookup_page(payload, request_id, undated_attempt_ids=()):
+    from core.signature_webhook_gate import envelope_status_time
     # An incomplete search cannot authorize a new send or choose the oldest
     # of several envelopes. Keep the journal for the next complete lookup.
     incomplete = RuntimeError("docusign_envelope_lookup_incomplete")
@@ -470,11 +472,17 @@ def _lookup_page(payload, request_id):
                 if name in fields or not isinstance(field.get("value"), str) or not field["value"].strip():
                     raise incomplete
                 fields[name] = field["value"]
-        if fields.get(REQUEST_ID_FIELD) != request_id:
+        # The authenticated search was request-filtered. An undated sender may
+        # recover one envelope by its exact journaled attempt if the echo is omitted.
+        no_echo_match = (REQUEST_ID_FIELD not in fields and len(rows) == 1
+                         and status.lower() not in {"voided", "deleted"}
+                         and fields.get(ATTEMPT_ID_FIELD) in undated_attempt_ids)
+        if fields.get(REQUEST_ID_FIELD) != request_id and not no_echo_match:
             raise incomplete
         if status.lower() in {"voided", "deleted"}:
             continue
         found.append({"envelope_id": eid, "status": status.lower(), "attempt_id": fields.get(ATTEMPT_ID_FIELD),
+                      "status_changed_at": envelope_status_time(row, status.lower()),
                       "created": row.get("createdDateTime") or ""})
     if len(found) > 1:
         from core.signature_webhook_gate import _instant
@@ -529,7 +537,10 @@ def create_envelope(env: Mapping[str, str], body: Dict[str, Any], timeout: int =
         raise EnvelopeRejected(str(payload.get("errorCode") or "docusign_envelope_rejected"))
     if response.status_code not in (200, 201) or not payload.get("envelopeId"):
         raise RuntimeError("docusign_envelope_outcome_unknown")
-    return {"envelope_id": str(payload["envelopeId"]), "status": str(payload.get("status") or "sent").lower()}
+    from core.signature_webhook_gate import envelope_status_time
+    status = str(payload.get("status") or "").lower()
+    return {"envelope_id": str(payload["envelopeId"]), "status": status,
+            "status_changed_at": envelope_status_time(payload, status) if status else None}
 
 
 def envelope_body(*, title: str, pdf: bytes, signers: List[Dict[str, Any]], request_id: str, attempt_id: str,
@@ -652,8 +663,13 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
             raise SendRefused(409, "boarding_attempt_account_changed",
                               "The earlier boarding envelope must be checked in its original account.")
         since = min(datetime.fromisoformat(u["claimed_at"]) for u in uncertain) - timedelta(days=1)
+        account = (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+        undated_attempt_ids = {u["attempt_id"] for u in uncertain if u.get("attempt_id") and account
+                               and prepare_boarding_issue is None and (u.get("contents") or {}).get("account_id") == account
+                               and u["contents"].get("mode") == send_mode and not u["contents"].get("boarding_term")}
         try:
-            envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since)
+            envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since,
+                                                      undated_attempt_ids=undated_attempt_ids)
         except DocuSignSignInFailed as failure:
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
             raise _sign_in_refusal(failure)
@@ -728,7 +744,16 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     observed = None
     if recover_completion:
         from core import signature_webhook_gate as gate
-        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"])
+        changed = found.get("status_changed_at")
+        update.update(provider_status_changed_at=changed, provider_status_changed_basis=gate.CHANGED_AT_BASIS if changed else None)
+        if found["status"] == "sent" and receipts.enabled():
+            # Keep the confirmed send with its attachment, even when Connect
+            # has already observed completion on that very envelope.
+            update[f"{receipts.RECEIPTS_FIELD}.sent"] = receipts.boarding_receipt(update, stamp, changed)
+            update[f"{receipts.RECEIPT_ENVELOPES}.sent"] = found["envelope_id"]
+        completed_at = changed if local_status == "completed" else None
+        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
+                                                  lookup_completed_at=completed_at)
         if observed:
             update.update(observed)
         elif local_status == "completed" and update[f"{SEND_FIELD}.adopted_earlier_envelope"]:
@@ -757,7 +782,8 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     if recover_completion and not observed:
         # Cover an event quarantined between the first read and attachment.
         # The webhook also rechecks attachment after its quarantine write.
-        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"])
+        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
+                                                  lookup_completed_at=completed_at)
         if observed:
             from core.docusign_signed_copies import recovered_completion_update
             await db[collection].update_one(
@@ -765,7 +791,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                  "local_status": {"$in": ["draft", "sent", "viewed", "completed"]},
                  "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}},
                 recovered_completion_update(observed, found["envelope_id"], stamp, env=env))
-    recorded = await db[collection].find_one(here, {"_id": 0})
+    recorded = await db[collection].find_one({**here, "provider_envelope_id": found["envelope_id"]}, {"_id": 0})
     receipt_status = recorded["local_status"] if dated_boarding else local_status
-    await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
+    # A dated sent receipt was stored with the affirmative provider answer.
+    if not dated_boarding or receipt_status != "sent":
+        await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
     return update

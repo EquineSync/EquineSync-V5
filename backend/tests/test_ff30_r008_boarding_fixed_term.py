@@ -1257,10 +1257,16 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
                 assert response_json(saved)["revision"] == revision
 
         if draft_case == "corrected-owner":
+            saved = await api.put(draft_url, json=encrypted(
+                opened, {"form": {"template_id": template_id}, "submission": None}, write_id="fictional-template-edit"))
+            revision = response_json(saved)["revision"]
+            assert revision == 1
             partial = {"form": {**form, "subject_user_id": OWNER[:-3]}, "submission": None}
-            refused = await api.put(draft_url, json=encrypted(opened, partial, write_id="fictional-partial-owner"))
-            assert refused.status_code in (404, 422)
-            assert response_json(await api.post(f"{path}/open", json=context))["revision"] == revision
+            refused = await api.put(draft_url, json=encrypted(opened, partial, revision=revision, write_id="fictional-partial-owner"))
+            assert response_json(refused, 422)["detail"] == {
+                "code": "boarding_draft_input_invalid", "message": "Check the boarding request input and try again."}
+            unchanged = response_json(await api.post(f"{path}/open", json=context))
+            assert (unchanged["revision"], unchanged["snapshot_write_id"]) == (revision, "fictional-template-edit")
 
         form.update(boarding_effective_from=TERM["effective_from"], boarding_effective_through=TERM["effective_through"])
         payload = {"form": form, "submission": None}
@@ -1609,6 +1615,8 @@ def test_scheduled_signed_receipt_recovers_with_copy_custody_off(ordinary_boardi
         assert signed is not None
         assert (signed["version_id"], signed["sha256"], settled["provider_envelope_id"]) == (
             version["id"], version["sha256"], eid)
+        assert signed["provider_status_changed_at"] == COMPLETED_AT
+        assert settled["docusign_send"]["receipt_envelopes"]["signed"] == eid
         assert datetime.fromisoformat(settled["provider_status_changed_at"].replace("Z", "+00:00")) == at
         await copies.retry_due(db, now=due + timedelta(hours=1))
         repeated = await stored(db, rid)
@@ -1627,6 +1635,7 @@ def test_confirmed_send_keeps_sent_receipt_when_completion_precedes_attachment(o
         def create_then_complete(env, body):
             issued = ds.create(env, body)
             assert issued["status"] == "sent"
+            issued["status_changed_at"] = SENT_AT.isoformat()
             observed = asyncio.run_coroutine_threadsafe(completed_callback(api, issued["envelope_id"]), loop)
             assert observed.result(timeout=15)["quarantined"] is True
             return issued
@@ -1637,6 +1646,9 @@ def test_confirmed_send_keeps_sent_receipt_when_completion_precedes_attachment(o
         assert row["local_status"] == "completed" and row["provider_completion_evidence"] == "callback_only"
         recorded = row[receipts.RECEIPTS_FIELD]
         assert set(recorded) == {"sent", "signed"}
+        assert row["docusign_send"]["receipt_envelopes"] == dict.fromkeys(("sent", "signed"), row["provider_envelope_id"])
+        assert recorded["sent"]["provider_status_changed_at"] == SENT_AT.isoformat()
+        assert recorded["signed"]["provider_status_changed_at"] == COMPLETED_AT
         for entry in recorded.values():
             assert (entry["version_id"], entry["sha256"]) == (version["id"], version["sha256"])
         assert row["provider_status_changed_at"] == COMPLETED_AT
@@ -1675,6 +1687,30 @@ def test_lookup_and_callback_keep_completion_time_distinct_from_view(ordinary_bo
     ordinary_boarding(scenario, terms=True)
 
 
+@pytest.mark.parametrize("webhook_mode", ["gated", "legacy"])
+def test_dated_completion_with_only_notification_time_can_later_be_timed(ordinary_boarding, monkeypatch, webhook_mode):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
+        eid = (await stored(db, rid))["provider_envelope_id"]
+        if webhook_mode == "legacy":
+            monkeypatch.setenv("COMMS_FEATURES", "docusign_send,boarding_agreement_terms")
+        await status_callback(api, eid, "delivered", "2025-10-01T13:00:00Z")
+        await status_callback(api, eid, "completed", "2025-10-01T15:02:00Z", event_only=True)
+        first = await stored(db, rid)
+        assert first["local_status"] == "completed" and first["provider_completion_evidence"] == "callback_only"
+        assert first.get("provider_status_changed_at") is None
+        signed = first[receipts.RECEIPTS_FIELD]["signed"]
+        assert signed["provider_status_changed_at"] is None
+        await completed_callback(api, eid)
+        await status_callback(api, eid, "completed", "2025-10-01T15:10:00Z", event_only=True)
+        repeated = await stored(db, rid)
+        assert repeated["provider_status_changed_at"] == COMPLETED_AT
+        assert repeated[receipts.RECEIPTS_FIELD]["signed"] == signed
+
+    ordinary_boarding(scenario, terms=True)
+
+
 def test_boarding_review_tracks_current_issuing_role_after_owner_role_ends(ordinary_boarding, monkeypatch):
     from core.account_memberships import invite_membership_from_user
 
@@ -1703,6 +1739,7 @@ def test_boarding_review_tracks_current_issuing_role_after_owner_role_ends(ordin
 
 @pytest.mark.parametrize("case", [
     "legacy-exact-attempt", "legacy-conflicting-request", "legacy-inconclusive", "dated-missing-request",
+    "legacy-different-attempt", "legacy-two-envelopes",
 ])
 def test_filtered_lookup_requires_the_applicable_envelope_identity(ordinary_boarding, ds, monkeypatch, case):
     async def scenario(db, api, template_id, _version, _provider, _store):
@@ -1717,12 +1754,18 @@ def test_filtered_lookup_requires_the_applicable_envelope_identity(ordinary_boar
         assert [field["value"] for field in fields] == [attempt["attempt_id"]]
         if case == "legacy-inconclusive":
             fields = []
+        if case == "legacy-different-attempt":
+            fields = [{"name": envelopes.ATTEMPT_ID_FIELD, "value": "fictional-other-attempt"}]
         if case == "legacy-conflicting-request":
             fields.append({"name": envelopes.REQUEST_ID_FIELD, "value": "fictional-unrelated-request"})
         eid = "fictional-earlier-filtered-envelope"
-        lookup_http(monkeypatch, json.dumps({"envelopes": [{
-            "envelopeId": eid, "status": "sent", "customFields": {"textCustomFields": fields},
-        }]}).encode(), request_id=rid)
+        result = {"envelopeId": eid, "status": "sent", "createdDateTime": SENT_AT.isoformat(),
+                  "customFields": {"textCustomFields": fields}}
+        rows = [result]
+        if case == "legacy-two-envelopes":
+            rows.append({**result, "envelopeId": "fictional-second-envelope",
+                         "createdDateTime": (SENT_AT + timedelta(minutes=1)).isoformat()})
+        lookup_http(monkeypatch, json.dumps({"envelopes": rows}).encode(), request_id=rid)
         monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
         ds.create_result = None
         expected = case == "legacy-exact-attempt"

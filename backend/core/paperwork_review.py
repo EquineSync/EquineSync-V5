@@ -225,16 +225,14 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     if not principal_is_current(subject):
         return None
     roles = sorted({m.get("role") for m in memberships if m.get("role")})
-    # A facility invite may place a guest at the issuing barn by account_id.
-    # Credit that membership for boarding only. Other requirements keep their original role set.
+    # The owner role for boarding is the same current facility role used by Send.
+    # A direct membership can still describe a previous role.
     boarding_type = boarding_agreement_terms.DOCUMENT_TYPE
-    boarding_roles = roles
-    if "horse_owner" not in roles and resolve_barn_id(subject) != barn_id:
-        from core import barn_members
-        if await barn_members.members(db, barn_id, ["horse_owner"], only=[subject_user_id]):
-            boarding_roles = sorted([*roles, "horse_owner"])
-    if not memberships and not boarding_roles:
+    from core import barn_members
+    owner_here = await barn_members.members(db, barn_id, ["horse_owner"], only=[subject_user_id])
+    if not memberships and (not owner_here or resolve_barn_id(subject) == barn_id):
         return None
+    boarding_roles = sorted((set(roles) - {"horse_owner"}) | set(owner_here.values()))
     minor_status = normalize_minor_status((subject or {}).get("minor_status") or MINOR_STATUS_UNKNOWN)
     review_scope = {"barn_id": barn_id}
     if not memberships:

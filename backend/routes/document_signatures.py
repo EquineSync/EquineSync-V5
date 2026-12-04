@@ -924,22 +924,49 @@ def build_webhook_router(*, db=None) -> APIRouter:
         return (local_status == "completed" and doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
                 and bool(doc.get("boarding_term")))
 
-    def callback_update(doc, fields, *, gated=False):
-        if not dated_completion(doc, fields.get("local_status")):
-            return {"$set": fields}
+    def dated_completion_update(doc, fields):
         # A repeated callback may race a verified copy. Read its evidence in
         # the same atomic write that publishes the provider status.
         values = {key: {"$literal": value} for key, value in fields.items()}
-        if gated:
-            values.update(docusign_signed_copies.completion_work_fields(doc["provider_envelope_id"], fields["updated_at"]))
+        changed = fields.get("provider_status_changed_at")
+        values.update(docusign_signed_copies.completion_work_fields(
+            doc["provider_envelope_id"], fields["updated_at"], changed_at=changed))
+        if not changed:
+            # A repeat without a time retains a known completion time. On a
+            # transition, the previous status time belongs to a different event.
+            for key in ("provider_status_changed_at", "provider_status_changed_basis"):
+                values[key] = {"$cond": [{"$eq": ["$local_status", "completed"]}, f"${key}", None]}
+            if "provider_event_at" in values:
+                event_at = values["provider_event_at"]
+                values["provider_event_at"] = {"$cond": [{"$eq": ["$local_status", "completed"]},
+                                                         {"$ifNull": ["$provider_event_at", event_at]}, event_at]}
         return [{"$set": {**values, "provider_completion_evidence": {"$cond": [
             {"$eq": ["$provider_completion_evidence", "signed_copy_verified"]}, "signed_copy_verified", "callback_only",
         ]}}}]
+
+    async def apply_callback(doc, scope, fields):
+        requests = database[DOCUMENT_REQUESTS_COLLECTION]
+        if dated_completion(doc, fields.get("local_status")):
+            from pymongo import ReturnDocument
+            # Use the receipt work and evidence from the same atomic transition.
+            saved = await requests.find_one_and_update(scope, dated_completion_update(doc, fields),
+                                                       projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+            if saved:
+                doc.update(saved)
+            return saved is not None
+        result = await requests.update_one(scope, {"$set": fields})
+        # Only a conditional status transition needs a compare-and-set result.
+        if "local_status" in scope and not getattr(result, "matched_count", 0):
+            return False
+        doc.update(fields)
+        return True
 
     async def _gated_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
                                     payload: Dict[str, Any], provider_status: str, local_status: str):
         """FF-30-R010/R007 (COMMS_FEATURES=signature_webhook_gate): see core/signature_webhook_gate.py."""
         changed_at = webhook_gate.status_changed_at(payload)
+        if dated_completion(doc, local_status):
+            changed_at = webhook_gate.envelope_status_time(payload["data"].get("envelopeSummary") or {}, "completed")
         outcome = webhook_gate.decide(doc, local_status=local_status, changed_at=changed_at,
                                       event=str(payload.get("event") or ""))
         now = _now_iso()
@@ -970,12 +997,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
                       "updated_at": now}
         if update:
             # Compare-and-set on the status and delivery state this decision was made from.
-            result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
-                {"id": doc["id"], **match_filter, "local_status": doc.get("local_status"),
-                 "delivery_state": doc.get("delivery_state")}, callback_update(doc, update, gated=True))
-            if getattr(result, "matched_count", 0) == 1:
-                doc.update(update)
-            else:
+            scope = {"id": doc["id"], **match_filter, "local_status": doc.get("local_status"),
+                     "delivery_state": doc.get("delivery_state")}
+            if not await apply_callback(doc, scope, update):
                 # Lookup can publish completion after Connect reads the attached request.
                 # Keep this actual observation on the same completed envelope.
                 current = None
@@ -986,13 +1010,23 @@ def build_webhook_router(*, db=None) -> APIRouter:
                     raise HTTPException(status_code=409, detail="Document request changed; retry the event")
                 doc.update(current)
                 outcome = webhook_gate.DUPLICATE
-        if (outcome == webhook_gate.DUPLICATE and dated_completion(doc, local_status)
-                and doc.get("provider_completion_evidence") in (None, "provider_lookup_only")):
-            # An adopted envelope may already have completed at lookup.
-            await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
-                {"id": doc["id"], **match_filter, "local_status": "completed",
-                 "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}},
-                {"$set": {"provider_completion_evidence": "callback_only"}})
+        if outcome == webhook_gate.DUPLICATE and dated_completion(doc, local_status):
+            # A real callback can supply the completion time missing at lookup,
+            # including after the copy was verified. Keep its stronger evidence.
+            missing = [{"provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}}]
+            observation = {"local_status": "completed", "updated_at": now}
+            if changed_at:
+                missing.append({"provider_status_changed_at": None})
+                missing.append({"webhook_last_applied.status": {"$ne": "completed"},
+                                "provider_status_changed_at": {"$ne": changed_at}})
+                observation.update(provider_status_changed_at=changed_at, provider_event_at=changed_at,
+                                   provider_status_changed_basis=webhook_gate.CHANGED_AT_BASIS,
+                                   webhook_last_applied={"status": "completed", "changed_at": changed_at, "at": now})
+            if agreement_text_receipts.enabled():
+                missing.append({f"{agreement_text_receipts.RECEIPTS_FIELD}.signed": {"$exists": False},
+                                agreement_text_receipts.PENDING_SIGNED: None})
+            await apply_callback(doc, {"id": doc["id"], **match_filter, "local_status": "completed", "$or": missing},
+                                 observation)
         if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
             # Write-once: a retry after a lost receipt write records it then.
             await agreement_text_receipts.record_receipt(
@@ -1065,8 +1099,11 @@ def build_webhook_router(*, db=None) -> APIRouter:
             account = str(payload["data"]["accountId"]).strip()
             completed = (status == "completed"
                          and str(payload.get("event") or "").lower() not in webhook_gate.AUTORESPONDED_EVENTS)
+            changed = webhook_gate.status_changed_at(payload)
+            if completed:
+                changed = webhook_gate.envelope_status_time(payload["data"].get("envelopeSummary") or {}, "completed")
             await webhook_gate.quarantine(database, envelope_id=envelope_id, provider_status=status,
-                                          changed_at=webhook_gate.status_changed_at(payload), now=_now_iso(),
+                                          changed_at=changed, now=_now_iso(),
                                           completion_account=account if completed else None)
             if completed:
                 # The sender may have attached the offer while this event was being
@@ -1114,6 +1151,8 @@ def build_webhook_router(*, db=None) -> APIRouter:
                     "outcome": webhook_gate.NO_STATUS_CHANGE}
         now = _now_iso()
         changed_at = docusign_webhook_status_changed_at(payload)
+        if dated_completion(doc, local_status):
+            changed_at = webhook_gate.envelope_status_time(payload["data"].get("envelopeSummary") or {}, "completed")
         update = {
             "provider_status": provider_status,
             "status": local_status,
@@ -1123,18 +1162,23 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "updated_at": now,
         }
         scope = {"id": doc["id"], **match_filter}
-        guarded = (local_status in {"draft", "sent", "viewed"} and doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+        if dated_completion(doc, local_status) and changed_at:
+            update["provider_status_changed_basis"] = webhook_gate.CHANGED_AT_BASIS
+        auto_reply = (local_status == webhook_gate.ATTENTION
+                      and str(payload.get("event") or "").strip().lower() in webhook_gate.AUTORESPONDED_EVENTS)
+        guarded = ((local_status in {"draft", "sent", "viewed"} or auto_reply) and doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
                    and doc.get("boarding_term"))
         # Decide at the write: the completion may have arrived since we read the request.
         write_scope = {**scope, "local_status": {"$nin": sorted(webhook_gate.TERMINAL)}} if guarded else scope
-        result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(write_scope, callback_update(doc, update))
-        if guarded and not result.matched_count:
+        applied = await apply_callback(doc, write_scope, update)
+        if guarded and not applied:
             current = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(scope, {"_id": 0, "local_status": 1})
             if current and current.get("local_status") in webhook_gate.TERMINAL:
                 return {"accepted": True, "matched": True, "status": current["local_status"],
                         "outcome": webhook_gate.TERMINAL_CONFLICT}
             raise HTTPException(status_code=409, detail="Document request changed; retry the event")
-        doc.update(update)
+        if dated_completion(doc, local_status) and not applied:
+            raise HTTPException(status_code=409, detail="Document request changed; retry the event")
         # FF-30-R012: a receipt of the envelope's text version for sent, viewed or signed.
         await agreement_text_receipts.record_receipt(
             database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,

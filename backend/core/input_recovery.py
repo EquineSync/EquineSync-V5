@@ -578,7 +578,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             await _check_experience(db, user, subject, kind)
 
 
-async def validate_subject_fields(db, user, row, payload):
+async def validate_subject_fields(db, user, row, payload, *, previous_form=None):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
     form = payload.get("form") or {}
@@ -653,9 +653,16 @@ async def validate_subject_fields(db, user, row, payload):
         for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
                                 ("facility_countersigner_user_id", "users")):
             if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
-                if key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
-                        db, barn, form, template):
-                    continue
+                if key == "subject_user_id" and (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE:
+                    if await boarding_agreement_terms.eligible_guest_draft_owner(db, barn, form, template):
+                        continue
+                    # A refused edit on the selected boarding form is correctable.
+                    # Reads, submitted actions and a complete newly supplied context keep their scope check.
+                    if previous_form is not None and not payload.get("submission"):
+                        same_template = previous_form.get("template_id") == form["template_id"]
+                        complete_period = form.get("boarding_effective_from") and form.get("boarding_effective_through")
+                        if same_template or not complete_period:
+                            fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
         if isinstance(guardians, str):
@@ -896,7 +903,8 @@ class RecoveryStore:
         require_current_policy(row)
         # Exact retries remain scoped even when a referenced record's access
         # changed after the prior acknowledgement was lost.
-        await validate_subject_fields(self.db, user, row, self._decrypt_snapshot(row, _unwrap(row, keys)))
+        previous = self._decrypt_snapshot(row, _unwrap(row, keys))
+        await validate_subject_fields(self.db, user, row, previous)
         request_hash = hashlib.sha256(canonical(body)).hexdigest()
         if (row.get("last_write") or {}).get("write_id") == body["write_id"]:
             if row["last_write"]["hash"] != request_hash:
@@ -913,7 +921,7 @@ class RecoveryStore:
         # domain endpoint. Incomplete values are deliberately permitted.
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
-        await validate_subject_fields(self.db, user, row, payload)
+        await validate_subject_fields(self.db, user, row, payload, previous_form=previous.get("form") or {})
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.

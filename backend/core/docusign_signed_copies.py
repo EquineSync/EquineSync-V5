@@ -715,7 +715,7 @@ async def drain() -> None:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
 
 
-def completion_work_fields(envelope_id, stamp, *, env=None):
+def completion_work_fields(envelope_id, stamp, *, changed_at=None, observed_at=None, env=None):
     """Publish the recovered status and its outstanding work in one request update."""
     from core import agreement_text_receipts as receipts
 
@@ -725,7 +725,7 @@ def completion_work_fields(envelope_id, stamp, *, env=None):
         values[FIELD] = {"$cond": [{"$eq": [{"$type": f"${FIELD}.state"}, "missing"]},
                                    {"$mergeObjects": [f"${FIELD}", {"$literal": pending}]}, f"${FIELD}"]}
     if receipts.enabled():
-        work = {"envelope_id": envelope_id, "at": stamp, "next_at": stamp}
+        work = {"envelope_id": envelope_id, "at": observed_at or stamp, "next_at": stamp, "provider_status_changed_at": changed_at}
         values[receipts.PENDING_SIGNED] = {"$cond": [
             {"$eq": [{"$type": f"${receipts.RECEIPTS_FIELD}.signed"}, "missing"]},
             {"$ifNull": [f"${receipts.PENDING_SIGNED}", {"$literal": work}]}, "$$REMOVE"]}
@@ -734,7 +734,8 @@ def completion_work_fields(envelope_id, stamp, *, env=None):
 
 def recovered_completion_update(fields, envelope_id, stamp, *, env=None):
     values = {key: {"$literal": value} for key, value in fields.items()}
-    values.update(completion_work_fields(envelope_id, stamp, env=env))
+    values.update(completion_work_fields(envelope_id, stamp, observed_at=(fields.get("webhook_last_applied") or {}).get("at"),
+                                         changed_at=fields.get("provider_status_changed_at"), env=env))
     return [{"$set": values}]
 
 
@@ -802,6 +803,9 @@ async def _reconcile_attached_boarding(db, *, env, now, limit):
                 continue
             fields = {"status": "completed", "local_status": "completed", "provider_status": "completed",
                       "provider_completion_evidence": "provider_lookup_only"}
+            changed = gate.envelope_status_time(envelope, "completed")
+            fields.update(provider_status_changed_at=changed, provider_status_changed_basis=gate.CHANGED_AT_BASIS if changed else None,
+                          provider_event_at=changed or at.isoformat())
 
         update = recovered_completion_update({**fields, "updated_at": at.isoformat()}, eid, at.isoformat(), env=env)
         completed = await requests.find_one_and_update(
@@ -818,14 +822,16 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
     come, oldest first; final copies whose follow-up has not run, past any backoff (F1b); then completed envelopes EquineSync sent that
     were never marked (a mark that failed with no event resent, and those completed before the switch went on), oldest
     first. Spare capacity can reconcile attached dated boarding offers for the next copy sweep.
-    Reads nothing with the switch off. Says how many were selected, how many checks ran, how many results could
+    Receipt-only recovery needs no copy checks or provider session. Says how many copies were selected, how many checks ran, how many results could
     not be recorded, how many waited for the next pass, and the states reached (CodeRabbit on #1668: a copy another
     check holds is selected, not checked)."""
     counts = {"selected": 0, "ran": 0, "unrecorded": 0, "deferred": 0, "followed_up": 0, "follow_up_failed": 0,
               VERIFIED: 0, PENDING: 0, FAILED: 0, MISMATCH: 0}
-    if not enabled(env):
-        return counts
+    from core import agreement_text_receipts as receipts
     at = _now(now)
+    if not enabled(env):
+        await receipts.retry_recovered_signed(db, DOCUMENT_REQUESTS_COLLECTION, now=at, limit=limit)
+        return counts
     requests_ = db[DOCUMENT_REQUESTS_COLLECTION]
     pending = requests_.find({f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}})
     rows = await pending.sort(f"{FIELD}.next_at", 1).to_list(limit)
@@ -872,7 +878,6 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
         except Exception:
             logger.warning("boarding proof result could not be recorded for request %s", row["id"])
             counts["unrecorded"] += 1
-    from core import agreement_text_receipts as receipts
     await receipts.retry_recovered_signed(db, DOCUMENT_REQUESTS_COLLECTION, now=at, limit=limit)
     if spare > 0:
         await _reconcile_attached_boarding(db, env=env, now=now, limit=spare)

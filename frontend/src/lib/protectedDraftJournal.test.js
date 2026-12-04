@@ -577,7 +577,9 @@ test("correcting a refused boarding owner edit restores the finished draft from 
     // The companion API case checks no account revision was committed.
     if (payload.form.subject_user_id === partialOwner) {
       refused.push(body.write_id);
-      throw { response: { status: 404, data: { detail: { code: "recovery_denied" } } } };
+      throw { response: { status: 422, data: { detail: {
+        code: "boarding_draft_input_invalid", message: "Check the boarding request input and try again.",
+      } } } };
     }
     return realPut(url, body);
   });

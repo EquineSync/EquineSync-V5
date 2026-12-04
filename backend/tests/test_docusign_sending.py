@@ -72,7 +72,7 @@ class FakeDocuSign:
             raise self.create_result
         return {"envelope_id": f"env-{len(self.created)}", "status": "sent"}
 
-    def find(self, env, *, request_id, since, timeout=15):
+    def find(self, env, *, request_id, since, timeout=15, undated_attempt_ids=()):
         self.lookups.append(request_id)
         if self.lookup_error:
             raise self.lookup_error
