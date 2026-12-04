@@ -63,7 +63,7 @@ async def reviewed_target(db, user, agreement_id, number, *, fence_guardian=Fals
         raise HTTPException(409, "Reload the proposal you reviewed.")
     beneficiary = version["beneficiary"]
     await tba.subject(db, user, version["payer_user_id"], beneficiary["kind"], beneficiary["id"],
-                      fence_guardian=fence_guardian)
+                      current_guardian=True, fence_guardian=fence_guardian)
     return agreement, version
 
 
@@ -101,7 +101,7 @@ async def withdraw(db, user, agreement_id, *, version, revision, request_id, con
             beneficiary = current["beneficiary"]
             try:
                 await tba.subject(store, user, current["payer_user_id"], beneficiary["kind"], beneficiary["id"],
-                                  fence_guardian=True)
+                                  current_guardian=True, fence_guardian=True)
             except HTTPException as error:
                 if error.status_code not in (403, 404, 409):
                     raise

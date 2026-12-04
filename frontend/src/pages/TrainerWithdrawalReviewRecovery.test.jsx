@@ -101,7 +101,7 @@ test("a restricted receipt refreshes the authorized terms without leaking the ea
   await submitOnce();
   await checkOriginal(scenario);
   await waitFor(() => expect(screen.queryByText("Affected agreement proposed private terms.")).toBeNull());
-  expect(screen.getByText("Affected agreement original private terms.")).toBeInTheDocument();
+  expect(await screen.findByText("Affected agreement original private terms.")).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 

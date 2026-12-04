@@ -91,7 +91,7 @@ async def require_action(db, user, program_id, action):
     return row
 
 
-async def subject(db, user, payer_id, kind, subject_id, *, fence_guardian=False):
+async def subject(db, user, payer_id, kind, subject_id, *, current_guardian=False, fence_guardian=False):
     await br.require_adult(db, user, payer_id)
     collection = {'horse': 'horses', 'rider': 'riders', 'student': 'student_profiles'}[kind]
     row = await db[collection].find_one(barn_filter(user, {'id': subject_id}), {'_id': 0})
@@ -107,7 +107,8 @@ async def subject(db, user, payer_id, kind, subject_id, *, fence_guardian=False)
             raise HTTPException(409, 'A minor or unknown-age rider needs a verified student and guardian link')
     if student and minor_status_for_student(student) != 'adult':
         links = await load_verified_guardian_linked_students(db, barn_id=resolve_barn_id(user),
-            guardian_user_id=payer_id, include_link_mongo_id=fence_guardian)
+            guardian_user_id=payer_id, authority_as_of=datetime.now(timezone.utc) if current_guardian else None,
+            include_link_mongo_id=fence_guardian)
         match = next((link for link in links if link['student']['id'] == student['id']), None)
         if not match:
             raise HTTPException(409, 'The minor beneficiary requires a current verified guardian payer')
@@ -185,7 +186,12 @@ async def receipt(db, user, request_id, *, operation='create_binding'):
         raise HTTPException(404, 'Agreement request receipt not found')
     if row.get('operation') == 'withdraw_proposal':
         from core.trainer_agreement_changes import recorded_withdrawal, reviewed_target
-        agreement, version = await reviewed_target(db, user, row['agreement_id'], row['version'])
+        try:
+            agreement, version = await reviewed_target(db, user, row['agreement_id'], row['version'])
+        except HTTPException as error:
+            if error.status_code not in (403, 404, 409):
+                raise
+            raise HTTPException(error.status_code, 'Agreement receipt unavailable') from None
         if (agreement['program_id'] != row['program_id'] or not recorded_withdrawal(agreement, version)
                 or version.get('withdrawal_request_key') != request_key(user, request_id)):
             raise HTTPException(409, 'The withdrawal receipt needs review')
@@ -339,26 +345,28 @@ async def workspace(db, user):
         {'versions.payer_user_id': user['id']}]}), {'_id': 0, 'versions.withdrawal_request_key': 0}).to_list(length=None)
     from core import trainer_agreement_changes
     visible = []
-    owned_ids = {p['id'] for p in accessible}
+    accessible_ids = {p['id'] for p in accessible}
     for row in rows:
         try:
             prog = await program(db, user, row['program_id'])
         except HTTPException:
             continue
+        payer_read = row['program_id'] not in accessible_ids
         versions = []
         if row.get('status') == 'active':
             for version in row['versions']:
-                if row['program_id'] not in owned_ids and version['payer_user_id'] != user['id']:
+                if payer_read and version['payer_user_id'] != user['id']:
                     continue
                 try:
                     beneficiary = version['beneficiary']
-                    await subject(db, user, version['payer_user_id'], beneficiary['kind'], beneficiary['id'])
+                    await subject(db, user, version['payer_user_id'], beneficiary['kind'], beneficiary['id'],
+                                  current_guardian=payer_read and version.get('status') == 'withdrawn')
                 except HTTPException:
                     continue
                 versions.append(version)
         # Revoked rows expose only status to their already known party; no
         # historical financial-disclosure entitlement is inferred.
-        if versions or (row.get('status') == 'revoked' and row['program_id'] in owned_ids):
+        if versions or (row.get('status') == 'revoked' and not payer_read):
             item = {'id': row['id'], 'program_id': row['program_id'], 'program_name': prog['name'],
                     'status': row['status'], 'revision': row['revision'], 'versions': versions}
             if (trainer_agreement_changes.available() and user.get('role') == 'trainer'
@@ -423,7 +431,8 @@ async def can_discover_workspace(db, user):
                     continue
             try:
                 beneficiary = version['beneficiary']
-                await subject(db, user, user['id'], beneficiary['kind'], beneficiary['id'])
+                await subject(db, user, user['id'], beneficiary['kind'], beneficiary['id'],
+                              current_guardian=version['status'] == 'withdrawn')
             except HTTPException:
                 continue
             return True
