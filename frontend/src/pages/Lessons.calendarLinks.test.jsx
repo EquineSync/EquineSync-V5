@@ -324,8 +324,10 @@ test.each([
   if (outcome === "recovered") removable = [retained];
 
   openPage();
-  const retryLabel = /retry.*(?:calendar|connection)|try again/i;
-  const retry = await screen.findByRole("button", { name: retryLabel });
+  const chooserName = "Saved calendar connections";
+  const retryName = "Retry connection list";
+  const chooser = await screen.findByRole("region", { name: chooserName });
+  const retry = within(chooser).getByRole("button", { name: retryName });
   expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
   expect(screen.queryByText(retained.id, { exact: false })).toBeNull();
   if (fileEnabled) {
@@ -344,17 +346,23 @@ test.each([
     expect(screen.queryByLabelText("Calendar file (.ics)")).toBeNull();
     expect(api.post).not.toHaveBeenCalled();
   }
+  const inventoryCalls = () => api.get.mock.calls.filter(([url]) => url === removablePath);
+  const scope = expect.objectContaining({ _expectedUser: "trainer", _expectedBarn: "barn" });
+  expect(inventoryCalls()).toEqual([[removablePath, scope]]);
   unavailable = false;
   await act(async () => fireEvent.click(retry));
+  expect(inventoryCalls()).toEqual([[removablePath, scope], [removablePath, scope]]);
 
   if (outcome === "recovered") {
-    const choice = await screen.findByRole("group", { name: /Private calendar.*connection-1/ });
+    const currentChooser = screen.getByRole("region", { name: chooserName });
+    const choice = within(currentChooser).getByRole("group", { name: /Private calendar.*connection-1/ });
     expect(within(choice).getByRole("button", { name: "Disconnect" })).toBeEnabled();
+    expect(within(currentChooser).queryByRole("button", { name: retryName })).toBeNull();
   } else {
+    expect(screen.queryByRole("region", { name: chooserName })).toBeNull();
     expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
     expect(screen.queryByText(retained.id, { exact: false })).toBeNull();
   }
-  expect(screen.queryByRole("button", { name: retryLabel })).toBeNull();
   expect(screen.queryByLabelText("Private calendar link")).toBeNull();
   expect(screen.queryByText(/fictional-marker|Tess Manager|Last fetch succeeded/)).toBeNull();
   if (!fileEnabled) expect(screen.queryByText("Lesson with Avery")).toBeNull();
