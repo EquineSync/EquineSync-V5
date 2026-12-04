@@ -29,9 +29,27 @@ def pending(request_id, sent_at):
             'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'requested_at': sent_at}
 
 
+async def current_attempt(db, invoice):
+    """Resolve only the saved current Send with this invoice's recipient binding."""
+    request_id = (invoice.get('last_delivery') or {}).get('request_id')
+    if not isinstance(request_id, str) or not request_id:
+        return None
+    barn = invoice.get('barn_id') or 'primary'
+    scope = {'_id': key(barn, invoice['id'], request_id), 'barn_id': barn, 'invoice_id': invoice['id'],
+             'request_id': request_id, 'protocol': PROTOCOL}
+    attempt = await db.invoice_notice_attempts.find_one({**scope, 'binding.owner_id': invoice.get('owner_id')})
+    if not attempt or any(attempt.get(k) != v for k, v in scope.items()):
+        return None
+    if attempt.get('binding') != {k: invoice.get(k) for k in BINDING}:
+        return None
+    if 'sent_at' in attempt and attempt['sent_at'] != invoice.get('sent_at'):
+        return None
+    return attempt
+
+
 async def recover_inbox(db, attempt, delivery):
     """Observe the addressed payer's bell after an interrupted channel acknowledgement."""
-    if delivery['in_app']['status'] not in {'pending', 'unknown', 'failed'}:
+    if (delivery.get('in_app') or {}).get('status') not in {'pending', 'unknown', 'failed'}:
         return delivery
     document = attempt.get('notification')
     recipient = attempt['binding'].get('owner_id')
@@ -45,7 +63,7 @@ async def recover_inbox(db, attempt, delivery):
     if any(document.get(k) != v for k, v in expected.items()):
         return delivery
     fields = dict.fromkeys((*expected, 'guardian_copy_for'), 1)
-    stored = await db.notifications.find_one({'_id': identifier}, fields)
+    stored = await db.notifications.find_one({**expected, 'guardian_copy_for': None}, fields)
     if not stored or stored.get('guardian_copy_for') is not None:
         return delivery
     if any(stored.get(k) != v for k, v in expected.items()):

@@ -1074,10 +1074,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             r = dict(r)
             r["owner_name"] = owners.get(r.get("owner_id")) or (None if payer else r.get("owner_name"))
             r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
+            attempt = await invoice_notices.current_attempt(db, r)
+            if attempt:
+                r["last_delivery"] = await invoice_notices.recover_inbox(db, attempt, r["last_delivery"])
+                evidence = await invoice_email_delivery.project_attempt(db, attempt)
+                if evidence:
+                    r["email_delivery"] = evidence
             r["delivery_state"] = invoice_delivery_state(r)
-            evidence = await invoice_email_delivery.project_current(db, r)
-            if evidence:
-                r['email_delivery'] = evidence
             out.append(r)
         enriched = await enrich_invoices(db, out)
         if payer:

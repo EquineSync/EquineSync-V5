@@ -1562,6 +1562,30 @@ def test_round5_owner_portal_retains_eligible_issued_invoice_beyond_first_candid
         for i in range(105)
     ])
     if case == "post-fix-only-cap-and-linked-owner":
+        historical = ok(client.post(RESPONSIBILITIES, headers=issuer, json={
+            "request_id": "tc-overflow-historical-responsibility", "payer_user_id": "payer",
+            "horse_id": assignment["horse_id"], "source_reference": "tc-overflow-historical-boarding",
+            "source_version": "v1", "reviewed_terms": "Fictional historical TC Barn boarding terms.",
+            "effective_from": "2020-01-01", "issuer_review_confirmed": True,
+        }))
+        historical = ok(client.post(f"{RESPONSIBILITIES}/{historical['id']}/accept", headers=headers["payer"],
+                                    json={"version": historical["version"], "accept_responsibility": True}))
+        assert historical["id"] != assignment["id"]
+        assert (historical["status"], historical["accepted_version"]) == ("active", historical["version"])
+        # Bulk seed historical issued rows from the accepted version before ending it.
+        # All sort ahead of the eligible rows even when the database filters out drafts.
+        db.invoices.insert_many([
+            {"id": f"tc-overflow-revoked-issued-{i}", "barn_id": BARN, "owner_id": "payer", "status": "open",
+             "payer_assignment_id": historical["id"], "payer_assignment_version": historical["version"],
+             "billing_agreement_id": historical["source_reference"], "horse_id": historical["horse_id"],
+             "issue_date": ISSUE, "due_date": (due + timedelta(days=100 + i)).isoformat(), "total": 100}
+            for i in range(101)
+        ])
+        revoke_responsibility(client, issuer, historical)
+        ended = db.billing_responsibilities.find_one({"id": historical["id"], "barn_id": BARN})
+        assert (ended["status"], ended["version"], ended["accepted_version"]) == (
+            "revoked", historical["version"] + 1, historical["version"],
+        )
         db.owners.insert_one({"id": "tc-overflow-linked-owner", "user_id": "payer", "barn_id": BARN})
         legacy = {"barn_id": BARN, "status": "open", "issue_date": ISSUE, "total": 30}
         db.invoices.insert_many([

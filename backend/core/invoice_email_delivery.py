@@ -124,16 +124,13 @@ async def project_current(db, invoice):
     a race against a later event or the original send completion. The caller
     has already filtered the invoice through its existing read authority.
     """
-    from core.invoice_notices import BINDING, key
-    request_id = (invoice.get('last_delivery') or {}).get('request_id')
-    if not request_id:
-        return None
-    identifier = key(invoice.get('barn_id') or 'primary', invoice['id'], request_id)
-    attempt = await db.invoice_notice_attempts.find_one({'_id': identifier})
-    scope = {'barn_id': invoice.get('barn_id') or 'primary', 'invoice_id': invoice['id'], 'request_id': request_id}
-    if not attempt or not attempt.get('email_dispatch_ids') or any(
-            attempt.get(k) != value for k, value in scope.items()) or any(
-            attempt.get('binding', {}).get(k) != invoice.get(k) for k in BINDING):
+    from core.invoice_notices import current_attempt
+    attempt = await current_attempt(db, invoice)
+    return await project_attempt(db, attempt) if attempt else None
+
+
+async def project_attempt(db, attempt):
+    if not attempt.get('email_dispatch_ids'):
         return None
     rows = await bound_dispatches(db, attempt)
     return delivery_projection(attempt, rows) if rows is not None else None
