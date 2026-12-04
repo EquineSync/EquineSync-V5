@@ -26,6 +26,7 @@ const fields = [
 
 export function FacilityTaxSettings({ barnId, newRequestId }) {
   const [current, setCurrent] = useState(undefined);
+  const [published, setPublished] = useState(null);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({});
   const [message, setMessage] = useState("");
@@ -37,12 +38,23 @@ export function FacilityTaxSettings({ barnId, newRequestId }) {
     async function read() {
       try {
         const { data } = await api.get(path);
-        if (active && (data === null || (data?.barn_id === barnId && Number.isInteger(data?.version)))) {
-          setCurrent(data);
-          setForm(data ? { ...data, rate: String(data.rate_basis_points / 100) } : {});
+        if (!active) return;
+        if (data !== null && (data?.barn_id !== barnId || !Number.isInteger(data.version))) {
+          setCurrent(undefined);
+          setMessage("Current tax version unavailable.");
+          return;
         }
+        setCurrent(data);
+        setMessage("");
+        setForm(data ? { ...data, rate: String(data.rate_basis_points / 100) } : {});
       } catch (error) {
-        if (active && ![403, 404].includes(error.response?.status)) setMessage("Facility tax settings could not be loaded.");
+        if (!active) return;
+        setCurrent(undefined);
+        if ([403, 404].includes(error.response?.status)) {
+          setPublished(null); setOpen(false); setForm({}); setMessage("");
+        } else {
+          setMessage("Current tax version unavailable.");
+        }
       }
     }
     read();
@@ -54,7 +66,7 @@ export function FacilityTaxSettings({ barnId, newRequestId }) {
   };
   const publish = async event => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || current === undefined) return;
     const command = attempt.current || {
       ...Object.fromEntries(fields.map(([key]) => [key, form[key]])),
       expected_barn_id: barnId, expected_version: current?.version ?? null, request_id: newRequestId(),
@@ -66,11 +78,13 @@ export function FacilityTaxSettings({ barnId, newRequestId }) {
     setBusy(true);
     try {
       const { data } = await api.post(path, command);
-      setCurrent(data); setMessage(""); attempt.current = null;
-      setForm({ ...data, rate: String(data.rate_basis_points / 100) });
+      if (data?.barn_id !== barnId || !Number.isInteger(data.version)) throw Error("Publication unconfirmed");
+      attempt.current = null;
+      setPublished(data.version);
+      setCurrent(undefined); setForm({}); setMessage(""); setRefresh(n => n + 1);
     } catch (error) {
       if ([403, 404].includes(error.response?.status)) {
-        setCurrent(undefined); setOpen(false); setForm({}); setMessage(""); attempt.current = null;
+        setCurrent(undefined); setPublished(null); setOpen(false); setForm({}); setMessage(""); attempt.current = null;
       } else if ([409, 422].includes(error.response?.status)) {
         setMessage("The version or its settings need review. Reload the current version before publishing.");
         attempt.current = null;
@@ -79,33 +93,38 @@ export function FacilityTaxSettings({ barnId, newRequestId }) {
       }
     } finally { setBusy(false); }
   };
-  if (current === undefined && !message) return null;
+  if (current === undefined && !message && !published) return null;
   const reload = () => { setCurrent(undefined); setMessage(""); setRefresh(n => n + 1); };
-  if (current === undefined) return <div role="status">{message} <button onClick={reload}>Retry</button></div>;
   return <div className="my-4">
-    <button type="button" className="btn-secondary" aria-expanded={open} onClick={() => setOpen(!open)}>Facility tax settings</button>
-    {open && <section aria-label="Facility tax settings">
-      <p>{current ? `Current version ${current.version}` : "No tax version published"}</p>
-      <form onSubmit={publish}>
-        <fieldset disabled={busy || Boolean(attempt.current)} className="grid gap-2 md:grid-cols-2">
-          {fields.map(([key, label, type]) => <label key={key}>{label}
-            <input className="input" type={type || "text"} required value={form[key] || ""}
-              onChange={e => change(key, e.target.value)} /></label>)}
-          <label>Tax treatment<select required value={form.treatment || ""} onChange={e => change("treatment", e.target.value)}>
-            <option value="">Select treatment</option><option value="taxable">Taxable</option>
-            <option value="zero">Configured zero</option><option value="exempt">Documented exemption</option>
-          </select></label>
-          <label>Tax rate (%)<input type="number" min="0.01" step="0.01" required={form.treatment === "taxable"}
-            disabled={["zero", "exempt"].includes(form.treatment)} value={["zero", "exempt"].includes(form.treatment) ? "0" : form.rate || ""}
-            onChange={e => change("rate", e.target.value)} /></label>
-          {form.treatment === "exempt" && <>
-            <label>Restricted evidence reference<input required value={form.exemption_reference || ""} onChange={e => change("exemption_reference", e.target.value)} /></label>
-            <label>Invoice exemption label<input required value={form.exemption_label || ""} onChange={e => change("exemption_label", e.target.value)} /></label>
-          </>}
-        </fieldset>
-        {message && <p role="status">{message} {!attempt.current && <button type="button" onClick={reload}>Reload version</button>}</p>}
-        <button className="btn-primary" type="submit" disabled={busy}>Publish tax version</button>
-      </form>
+    {current !== undefined && <button type="button" className="btn-secondary" aria-expanded={open} onClick={() => setOpen(!open)}>Facility tax settings</button>}
+    {(open || current === undefined) && <section aria-label="Facility tax settings">
+      {published && <p role="status">Published version {published}</p>}
+      {current === undefined ? <>
+        <p role="status">{message || "Checking current tax settings…"}</p>
+        {message && <button type="button" onClick={reload}>Retry current tax settings</button>}
+      </> : <>
+        <p>{current ? `Current version ${current.version}` : "No current tax version"}</p>
+        <form onSubmit={publish}>
+          <fieldset disabled={busy || Boolean(attempt.current)} className="grid gap-2 md:grid-cols-2">
+            {fields.map(([key, label, type]) => <label key={key}>{label}
+              <input className="input" type={type || "text"} required value={form[key] || ""}
+                onChange={e => change(key, e.target.value)} /></label>)}
+            <label>Tax treatment<select required value={form.treatment || ""} onChange={e => change("treatment", e.target.value)}>
+              <option value="">Select treatment</option><option value="taxable">Taxable</option>
+              <option value="zero">Configured zero</option><option value="exempt">Documented exemption</option>
+            </select></label>
+            <label>Tax rate (%)<input type="number" min="0.01" step="0.01" required={form.treatment === "taxable"}
+              disabled={["zero", "exempt"].includes(form.treatment)} value={["zero", "exempt"].includes(form.treatment) ? "0" : form.rate || ""}
+              onChange={e => change("rate", e.target.value)} /></label>
+            {form.treatment === "exempt" && <>
+              <label>Restricted evidence reference<input required value={form.exemption_reference || ""} onChange={e => change("exemption_reference", e.target.value)} /></label>
+              <label>Invoice exemption label<input required value={form.exemption_label || ""} onChange={e => change("exemption_label", e.target.value)} /></label>
+            </>}
+          </fieldset>
+          {message && <p role="status">{message} {!attempt.current && <button type="button" onClick={reload}>Reload version</button>}</p>}
+          <button className="btn-primary" type="submit" disabled={busy}>Publish tax version</button>
+        </form>
+      </>}
     </section>}
   </div>;
 }

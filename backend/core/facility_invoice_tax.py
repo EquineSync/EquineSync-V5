@@ -3,6 +3,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 import re
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,7 +11,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from core import billing_draft_preparation, billing_responsibility, finance_features, invoice_documents
+from core import billing_draft_preparation, billing_responsibility, finance_features, invoice_aging, invoice_documents
 from core.active_barn import strict_membership_reads
 from core.tenancy import resolve_barn_id
 
@@ -54,6 +55,21 @@ def require_enabled():
         raise HTTPException(404, "Facility tax settings unavailable")
 
 
+async def selected_membership(db, person):
+    """Identify the same oldest applicable row as apply_active_barn, including legacy rows without an id."""
+    if person["home_barn_id"] == person["barn_id"]:
+        return None
+    query = {"user_id": person["id"], "membership_status": "active", "account_type": "facility"}
+    rows = await db.account_memberships.find(query).sort("_id", 1).to_list(100)
+    row = next((r for r in rows if (r.get("barn_id") or r.get("account_id")) == person["barn_id"]
+                and r.get("source") != "users_mirror"
+                and str(r.get("role_status") or "active").strip().lower() == "active"), None)
+    if (not row or str(row.get("role") or "").strip() != person["role"]
+            or row.get("id") != person.get("active_membership_id")):
+        hold()
+    return row
+
+
 async def issuer(db, user):
     with strict_membership_reads():
         actor = await billing_draft_preparation.current_adult(db, user)
@@ -61,34 +77,55 @@ async def issuer(db, user):
     if (actor.get("minor_status") != "adult" or actor["role"] != user.get("role")
             or str(actor.get("role_status") or "active").lower() != "active"):
         raise HTTPException(403, "Current adult facility issuer authority required")
+    # Fingerprint the effective authority source, independent of invoice commands
+    # and of our own serialization writes. The Mongo identity distinguishes
+    # replacement of a legacy membership that has no application id.
+    account = await db.users.find_one({"id": actor["id"]}, {"session_version": 1})
+    if account is None:
+        hold()
+    membership = await selected_membership(db, actor)
+    basis = "active_facility_membership" if membership else "home_facility"
+    actor["_tax_account_key"] = account["_id"]
+    actor["authority_basis"] = basis
+    actor["authority_version"] = invoice_documents.digest([
+        basis, str(account["_id"]), account.get("session_version"), actor["id"], actor["barn_id"],
+        actor["role"], actor.get("minor_status"), actor.get("role_status"),
+        [str(membership["_id"]), membership.get("id"), membership.get("invite_id"),
+         str(membership.get("updated_at") or ""), membership.get("version")] if membership else None,
+    ])
+    if membership:
+        actor["_tax_membership_key"] = membership["_id"]
     return actor
 
 
+async def fence(db, collection, query):
+    result = await db[collection].update_one(query, {"$inc": {"facility_tax_revision": 1}})
+    if result.matched_count != 1:
+        hold()
+
+
 async def fence_issuer(db, actor):
-    # Publication and issue serialize at this facility. Writes to the exact
-    # positive account/membership rows also conflict with concurrent revocations.
     barn = {"id": resolve_barn_id(actor)}
     facility_collection = "barns" if await db.barns.find_one(barn, {"_id": 1}) else "barn"
-    targets = [(facility_collection, barn), ("users", {"id": actor["id"]})]
-    if actor.get("home_barn_id") != actor["barn_id"]:
-        membership = {"user_id": actor["id"], "account_type": "facility", "membership_status": "active"}
-        if actor.get("active_membership_id"):
-            membership["id"] = actor["active_membership_id"]
-        else:
-            # apply_active_barn also supports legacy membership rows without an id.
-            # Locate the same oldest active row for this facility before fencing it.
-            rows = await db.account_memberships.find(membership).sort("_id", 1).to_list(100)
-            row = next((r for r in rows if (r.get("barn_id") or r.get("account_id")) == actor["barn_id"]
-                        and r.get("source") != "users_mirror"
-                        and str(r.get("role_status") or "active").strip().lower() == "active"), None)
-            if not row or str(row.get("role") or "").strip() != actor["role"]:
-                hold()
-            membership["_id"] = row["_id"]
-        targets.append(("account_memberships", membership))
-    for collection, query in targets:
-        result = await db[collection].update_one(query, {"$inc": {"facility_tax_revision": 1}})
-        if result.matched_count != 1:
-            hold()
+    await fence(db, facility_collection, barn)
+    await fence(db, "users", {"_id": actor["_tax_account_key"], "id": actor["id"]})
+    if "_tax_membership_key" in actor:
+        await fence(db, "account_memberships", {"_id": actor["_tax_membership_key"],
+                    "user_id": actor["id"], "membership_status": "active", "account_type": "facility"})
+
+
+async def fence_responsibility(db, actor, binding):
+    await fence(db, billing_responsibility.COLLECTION, binding)
+    # Revoke changes the assignment itself. The accepted payer or service
+    # subject can also leave independently while that assignment still exists.
+    payer = await billing_responsibility.member_in_context(db, actor, binding["payer_user_id"])
+    await fence(db, "users", {"id": payer["id"]})
+    membership = await selected_membership(db, payer)
+    if membership:
+        await fence(db, "account_memberships", {"_id": membership["_id"], "membership_status": "active"})
+    for key, collection in (("horse_id", "horses"), ("rider_id", "riders"), ("student_profile_id", "student_profiles")):
+        if binding.get(key):
+            await fence(db, collection, {"id": binding[key], "barn_id": actor["barn_id"]})
 
 
 async def atomic(db, operation):
@@ -153,17 +190,22 @@ def valid_terms(row):
 
 def scoped_evidence(row, evidence):
     return (isinstance(evidence, dict) and isinstance(evidence.get("reference"), str)
-            and evidence.get("issuer_kind", "facility") == "facility" and evidence.get("status", "active") == "active"
+            and evidence.get("issuer_kind") == "facility" and evidence.get("status") == "active"
             and bool(evidence["reference"].strip()) and re.fullmatch("[a-f0-9]{64}", str(evidence.get("digest", "")))
             and all(evidence.get(k) == row[k] for k in ("issuer_id", "barn_id", "jurisdiction_code", "category_code"))
             and bool(evidence.get("payer_user_id")))
 
 
-async def evidence_by_reference(db, row, reference):
+async def evidence_by_reference(db, row, reference, *, bind=False):
+    if not isinstance(reference, str) or not reference.strip():
+        hold()
     rows = await db[EVIDENCE].find({**{k: row[k] for k in ("barn_id", "issuer_id", "jurisdiction_code", "category_code")},
                                     "issuer_kind": "facility", "reference": reference, "status": "active"}).to_list(2)
     if len(rows) != 1 or not scoped_evidence(row, rows[0]):
         hold()
+    if bind:
+        await fence(db, EVIDENCE, {"_id": rows[0]["_id"], "barn_id": row["barn_id"],
+                                   "reference": reference, "digest": rows[0]["digest"], "status": "active"})
     return {k: rows[0].get(k) for k in ("reference", "digest", "issuer_id", "barn_id", "payer_user_id",
             *SUBJECT, "jurisdiction_code", "category_code", "effective_from", "effective_through")}
 
@@ -194,7 +236,7 @@ async def publish(db, user, command):
         if command.treatment == "exempt":
             if not command.exemption_reference or not command.exemption_label:
                 hold()
-            evidence = await evidence_by_reference(store, row, command.exemption_reference)
+            evidence = await evidence_by_reference(store, row, command.exemption_reference, bind=True)
             if not all(valid_period(evidence, row[k]) for k in ("effective_from", "effective_through")):
                 hold()
             row["exemption_evidence"] = evidence
@@ -202,6 +244,13 @@ async def publish(db, user, command):
         elif command.exemption_reference or command.exemption_label:
             hold()
         if prior:
+            # Publication replaces the current version immediately. Do not
+            # retire earlier coverage for a successor whose start is still ahead.
+            if valid_period(prior, prior.get("effective_from")) and row["effective_from"] > prior["effective_from"]:
+                basis = await invoice_aging.current_basis(store, identity["barn_id"])
+                zone = basis.get("issuer_timezone")
+                if not zone or command.effective_from > datetime.now(ZoneInfo(zone)).date():
+                    raise HTTPException(409, "Scheduled tax replacements are unavailable. Check the facility timezone and publish on or after the effective date.")
             await store[VERSIONS].update_one({"_id": prior["_id"], "status": "active"}, {"$set": {"status": "superseded"}})
         row.update(_id=key, id=key, version=(command.expected_version or 0) + 1,
                    status="active", approved_by_user_id=actor["id"], approved_by_role=actor["role"],
@@ -223,12 +272,13 @@ def cents(value):
     return int(Decimal(str(value)) * 100)
 
 
-async def review(db, actor, invoice, compute_money):
+async def review(db, actor, invoice, compute_money, *, for_issue=False):
     row = await active(db, actor)
     day = invoice.get("issue_date")
     if (not row or not valid_terms(row) or not valid_period(row, day) or not row.get("id")
             or type(row.get("version")) is not int or row["version"] < 1 or not row.get("approved_by_user_id")
             or row.get("approved_by_role") not in billing_responsibility.ISSUER_ROLES or not row.get("approved_at")
+            or invoice.get("issuer_kind", "facility") != "facility" or invoice.get("issuer_id", actor["barn_id"]) != actor["barn_id"]
             or invoice.get("currency", "USD") != row["currency"]):
         hold()
     items = invoice.get("items")
@@ -237,10 +287,11 @@ async def review(db, actor, invoice, compute_money):
     details = {k: row[k] for k in TERMS}
     evidence = None
     if row["treatment"] == "exempt":
-        evidence = row.get("exemption_evidence")
-        if row.get("exemption_reference") and await evidence_by_reference(db, row, row["exemption_reference"]) != evidence:
+        evidence = await evidence_by_reference(db, row, row.get("exemption_reference"), bind=for_issue)
+        if evidence != row.get("exemption_evidence") or not all(
+                valid_period(evidence, row[k]) for k in ("effective_from", "effective_through")):
             hold()
-        if (not scoped_evidence(row, evidence) or not valid_period(evidence, day)
+        if (not valid_period(evidence, day)
                 or evidence["payer_user_id"] != invoice.get("owner_id")
                 or any(evidence.get(k) != invoice.get(k) for k in SUBJECT)
                 or not isinstance(row.get("exemption_label"), str) or not row["exemption_label"].strip()):
@@ -251,8 +302,9 @@ async def review(db, actor, invoice, compute_money):
                    tax_cents=cents(tax), total_cents=cents(total))
     fields = ("id", "owner_id", *SUBJECT, "payer_assignment_id", "payer_assignment_version", "billing_agreement_id",
               "issue_date", "due_date", "notes", "items", "service_from", "service_through", "status",
-              "draft_source_version", "guardian_guard_scope_reference", "guardian_state_token", "billing_policy_version")
+              "draft_source_version", "responsibility_version", "guardian_guard_scope_reference", "guardian_state_token", "billing_policy_version")
     provenance = {**scope(actor), "actor_role": actor["role"], "actor_id": actor["id"],
+                  "authority_basis": actor["authority_basis"], "authority_version": actor["authority_version"],
                   "authority_membership_id": actor.get("active_membership_id"), "source_id": row["id"],
                   "source_version": row["version"], "source_approved_at": row["approved_at"],
                   "source_approved_by": row["approved_by_user_id"], "source_approved_role": row["approved_by_role"],

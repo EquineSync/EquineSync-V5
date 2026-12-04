@@ -30,6 +30,7 @@ import InvoiceDocumentActions from "../components/InvoiceDocumentActions";
 import FinancialImportObservations from "../components/FinancialImportObservations";
 
 const todayIso = localInvoiceDate;
+const reviewMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const isInvoiceDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 const sendRequestId = () => globalThis.crypto?.randomUUID?.() || `send-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -245,7 +246,8 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
     let active = true;
     setApprovedTax(null); setTaxResult(null);
     if (reviewPath) api.get(reviewPath).then(({ data }) => {
-      if (active && data?.tax_details && /^[0-9a-f]{64}$/.test(data.tax_review_version)) {
+      if (active && data?.tax_details && Array.isArray(data.reviewed_invoice?.items) && data.reviewed_invoice.items.length && /^[0-9a-f]{64}$/.test(data.tax_review_version)) {
+        setReviewed(false);
         setTaxResult({ path: reviewPath, ...data });
       } else if (active) setTaxResult({ path: reviewPath, error: "Tax details are unavailable" });
     }).catch(() => { if (active) setTaxResult({ path: reviewPath, error: "Tax details are unavailable" }); });
@@ -257,8 +259,11 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
     sourceVersion: inv.updated_at || inv.sent_at || null, value: { due_date: dueDate },
     onRestore: (value) => setDueDate(value.due_date || ""), onLock: () => { setDueDate(""); setReviewed(false); setBasis(null); }, label: "Invoice sending details",
     onSubmit: async () => false, onDiscard: () => setDueDate("") });
-  const needsDueDate = !isInvoiceDate(inv.due_date);
-  const oldDraft = inv.status === "draft" && inv.issue_date && inv.issue_date < todayIso();
+  const terms = tax?.reviewed_invoice;
+  const originalIssue = taxRequired ? tax?.saved_issue_date ?? terms?.issue_date : inv.issue_date;
+  const savedDue = taxRequired ? terms?.due_date : inv.due_date;
+  const needsDueDate = taxRequired ? Boolean(dueDate || (terms && !isInvoiceDate(savedDue))) : !isInvoiceDate(inv.due_date);
+  const oldDraft = inv.status === "draft" && originalIssue && originalIssue < todayIso();
   const sendDisabled = !taxReady || (needsDueDate && !isInvoiceDate(dueDate)) || (needsBasis && (!basis || !reviewed));
   const choose = async (issue, due) => {
     if (sendDisabled) return;
@@ -269,22 +274,30 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" ref={promptRef} tabIndex={-1} aria-labelledby={`send-date-title-${inv.id}`} data-testid={`send-date-prompt-${inv.id}`}>
       <h2 id={`send-date-title-${inv.id}`} className="w-full text-[14px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
       <div className="text-[13px] text-equine-ink flex-1 min-w-[200px]">
-        {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(inv.issue_date)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
+        {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(originalIssue)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
       </div>
       <RecoveryStatus recovery={recovery} />
       {needsBasis && <div className="basis-full text-sm" data-testid="invoice-aging-review">
         {!basis && !basisFailed && <p role="status">Loading facility timezone…</p>}
         {basisFailed && <p role="alert">Could not verify the facility timezone. <button type="button" className="underline" onClick={() => setBasisAttempt(n => n + 1)}>Retry timezone review</button></p>}
         {basis?.zone_missing && <BarnZoneMissing />}
-        {basis && <><p>Due {isInvoiceDate(inv.due_date) ? inv.due_date : dueDate || "date required"} · {basis.status === "ready" ? `Facility timezone: ${basis.issuer_timezone}. This timezone will be saved when the invoice is issued.` : "Facility timezone unavailable. The invoice may be issued, but its overdue status will be unavailable."}</p>
+        {basis && <><p>Due {isInvoiceDate(savedDue) ? savedDue : dueDate || (taxRequired && !terms ? "awaiting review" : "date required")} · {basis.status === "ready" ? `Facility timezone: ${basis.issuer_timezone}. This timezone will be saved when the invoice is issued.` : "Facility timezone unavailable. The invoice may be issued, but its overdue status will be unavailable."}</p>
           <label><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} aria-label="I reviewed the invoice due date and facility timezone" /> I reviewed the invoice due date and facility timezone.</label></>}
       </div>}
       {needsDueDate && <label>Due date<input type="date" aria-label="Required invoice due date" value={dueDate} onChange={(e) => { setDueDate(e.target.value); setReviewed(false); }} /></label>}
       {taxRequired && <div className="basis-full">
-        {oldDraft && <label>Invoice date<select value={issueToday ? "today" : "original"}
-          onChange={e => setIssueToday(e.target.value === "today")}><option value="original">Keep {inv.issue_date}</option>
+        {(oldDraft || issueToday || (tax?.error && inv.issue_date < todayIso())) && <label>Invoice date<select value={issueToday ? "today" : "original"}
+          onChange={e => setIssueToday(e.target.value === "today")}><option value="original">{originalIssue ? `Keep ${originalIssue}` : "Keep saved issue date"}</option>
           <option value="today">Date it today ({todayIso()})</option></select></label>}
-        {tax?.tax_details ? <><InvoiceTaxDetails details={tax.tax_details} />
+        {terms ? <>
+          <p>Payer: {terms.owner_name || "Name unavailable"}</p>
+          {terms.horse_name && <p>Horse: {terms.horse_name}</p>}
+          {terms.rider_name && <p>Rider: {terms.rider_name}</p>}
+          {terms.student_name && <p>Student: {terms.student_name}</p>}
+          <p>Issue date: {terms.issue_date || "Date unavailable"}</p>
+          <InvoiceLineItems invoiceId={inv.id} lines={normalizeInvoiceForDisplay(terms).lines} formatMoney={reviewMoney.format} />
+          {terms.discount > 0 && <p>Invoice discount: {reviewMoney.format(terms.discount)}</p>}
+          <InvoiceTaxDetails details={tax.tax_details} />
           <label><input type="checkbox" checked={taxReady} onChange={e => setApprovedTax(e.target.checked ? tax.tax_review_version : null)} /> I reviewed the tax details.</label></>
           : tax?.error ? <><p role="alert">{tax.error}</p><button type="button" onClick={() => setBasisAttempt(n => n + 1)}>Retry tax review</button></>
           : <p role="status">Loading tax details…</p>}
@@ -770,7 +783,7 @@ function BillingWorkspace({ user }) {
       submitted = true;
       const { data } = await api.post(`/invoices/${inv.id}/send`, body);
       delete sendAttempts.current[inv.id];
-      showInvoiceSendOutcome(data, inv.owner_name);
+      showInvoiceSendOutcome(data, body.tax_review_version ? data.owner_name : inv.owner_name);
       return true;
     } catch (err) {
       const detail = err?.response?.data?.detail;

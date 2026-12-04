@@ -80,6 +80,35 @@ def project_envelope(value):
     return out
 
 
+# Enrichment and authorization use the full invoice. Only the current payer's
+# terms, readable document references and computed payment/status views leave
+# the two personal list routes; management command history stays in storage.
+PAYER_INVOICE_FIELDS = (
+    'id', 'invoice_number', 'barn_id', 'owner_id', 'owner_name', 'horse_id', 'horse_name',
+    'rider_id', 'rider_name', 'student_profile_id', 'payer_assignment_id', 'payer_assignment_version',
+    'issue_date', 'due_date', 'service_from', 'service_through', 'items', 'subtotal', 'discount',
+    'tax_rate', 'tax_amount', 'tax_details', 'total', 'currency', 'notes', 'status', 'created_by_role',
+    'issued_document', 'attachments', 'sent_at', 'viewed_at', 'delivery_state', 'financial_projection',
+    'aging_projection', 'payment_rail', 'settlement_status', 'paid_at', 'paid_via', 'refunded_amount',
+    'amount_charged_cents', 'buyer_price_cents', 'platform_service_fee_cents', 'discount_cents',
+    'returned_payment_fee_due_cents',
+)
+
+
+def payer_invoice(invoice):
+    from core import invoice_attachments, invoice_documents
+    row = select(invoice, PAYER_INVOICE_FIELDS)
+    for key, fields in (('items', invoice_documents.LINE_FIELDS), ('attachments', invoice_attachments.PUBLIC_FIELDS)):
+        if isinstance(row.get(key), list):
+            row[key] = [select(item, fields) for item in row[key] if isinstance(item, dict)]
+    if isinstance(row.get('issued_document'), dict):
+        row['issued_document'] = select(row['issued_document'], ('id', 'sha256', 'version'))
+    if isinstance(row.get('tax_details'), dict):
+        from core.facility_invoice_tax import TERMS
+        row['tax_details'] = select(row['tax_details'], (*TERMS, 'exemption_label', 'taxable_base_cents', 'tax_cents', 'total_cents'))
+    return row
+
+
 def public_invoice(invoice):
     """Keep new issuer-audit envelopes off ordinary payer/list responses."""
     row = deepcopy(invoice)
