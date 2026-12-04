@@ -879,6 +879,17 @@ def test_untimed_boarding_view_keeps_previous_ordering_bound():
                        event="envelope-sent", ordering_time=SENT_AT.isoformat()) == gate.STALE
 
 
+def test_historical_boarding_receipt_needs_the_original_status_and_arrival():
+    sent = {"status": "sent", "at": SENT_AT.isoformat(), "changed_at": SENT_AT.isoformat()}
+    viewed = {"local_status": "viewed", "webhook_last_applied": sent,
+              "docusign_send": {"status_order_at": SENT_AT.isoformat()}}
+    assert receipts.first_progress_observation(viewed, "viewed") is None
+    viewed["webhook_last_applied"] = {"status": "viewed", "changed_at": None}
+    assert receipts.first_progress_observation(viewed, "viewed") is None
+    viewed["webhook_last_applied"]["at"] = "2025-10-01T12:11:00Z"
+    assert receipts.first_progress_observation(viewed, "viewed") == {"at": "2025-10-01T12:11:00Z", "changed_at": None}
+
+
 @pytest.mark.parametrize("observed_callback", [True, False], ids=["callback-before-attachment", "lookup-only"])
 def test_adopted_completion_keeps_the_actual_evidence_source(ordinary_boarding, ds, monkeypatch, observed_callback):
     async def scenario(db, api, template_id, _version, provider, _store):
@@ -1411,7 +1422,17 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         write = encrypted(opened, payload, revision=revision, write_id=f"fictional-draft-edit-{revision}")
         save = await api.put(draft_url, json=write)
         if not member:
-            response_json(save, 404)
+            assert response_json(save, 422)["detail"] == {
+                "code": "boarding_draft_input_invalid", "message": "Check the boarding request input and try again."}
+            command = {"state": "unknown", "request_id": "fictional-boarding-command", "started_at": SENT_AT.isoformat()}
+            submitted = await api.put(draft_url, json=encrypted(
+                opened, {**payload, "submission": command}, write_id="fictional-submitted-form"))
+            assert response_json(submitted, 404)["detail"]["code"] == "recovery_denied"
+            unchanged = response_json(await api.post(f"{path}/open", json=context))
+            assert (unchanged["revision"], unchanged["snapshot_write_id"], unchanged["snapshot"]) == (0, None, None)
+            refused = await api.post(REQUESTS, json={"template_id": template_id, **subject, "boarding_term": TERM},
+                                     headers={"X-Editor-Request-ID": command["request_id"]})
+            assert response_json(refused, 422)["detail"] == "Choose a current horse owner at this barn for a fixed-term boarding agreement."
             assert await db.document_requests.count_documents({}) == 0
             return
         revision += 1
@@ -1442,6 +1463,12 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
             assert row["required_signer_user_ids"] == [OWNER, COUNTERSIGNER["id"]]
         assert row["boarding_term"] == TERM
         assert (row["purpose"], row["due_at"]) == (form["purpose"], form["due_at"])
+        if draft_case == "active-issuing-membership":
+            # The stored snapshot still depends on the owner's current membership.
+            await db.account_memberships.update_one({"user_id": OWNER, "barn_id": BARN, "role": "horse_owner"},
+                                                     {"$set": {"role_status": "suspended"}})
+            assert response_json(await api.get(draft_url), 404)["detail"]["code"] == "recovery_denied"
+            assert response_json(await api.put(draft_url, json=write), 404)["detail"]["code"] == "recovery_denied"
 
     ordinary_boarding(scenario, terms=True, recover_drafts=True)
 
@@ -1944,6 +1971,7 @@ def test_dated_boarding_uses_time_from_the_observed_event(ordinary_boarding, ds,
 
 @pytest.mark.parametrize("webhook_mode,provider_event,timed", [
     pytest.param("gated", "sent", True, id="gated-affirmative-sent"),
+    pytest.param("legacy", "sent", False, id="legacy-untimed-affirmative-sent"),
     pytest.param("legacy", "delivered", True, id="legacy-timed-view"),
     pytest.param("gated", "delivered", False, id="gated-unknown-view"),
 ])

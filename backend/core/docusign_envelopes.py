@@ -754,11 +754,15 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         from core import signature_webhook_gate as gate
         changed = found.get("status_changed_at")
         update.update(provider_status_changed_at=changed, provider_status_changed_basis=gate.CHANGED_AT_BASIS if changed else None)
-        if found["status"] == "sent" and receipts.enabled():
-            # Keep the confirmed send with its attachment, even when Connect
-            # has already observed completion on that very envelope.
-            update[f"{receipts.RECEIPTS_FIELD}.sent"] = receipts.boarding_receipt(update, stamp, changed)
-            update[f"{receipts.RECEIPT_ENVELOPES}.sent"] = found["envelope_id"]
+        # An ID-only acknowledgement has no positive progress observation.
+        # Keep an affirmative answer with its original attachment, even if
+        # Connect has already observed completion on the same envelope.
+        update[receipts.FIRST_PROGRESS] = {}
+        if found["status"] and local_status in receipts.PROGRESS_STATUSES:
+            update[receipts.FIRST_PROGRESS][local_status] = {"at": stamp, "changed_at": changed}
+            if receipts.enabled():
+                update[f"{receipts.RECEIPTS_FIELD}.{local_status}"] = receipts.boarding_receipt(update, stamp, changed)
+                update[f"{receipts.RECEIPT_ENVELOPES}.{local_status}"] = found["envelope_id"]
         completed_at = changed if local_status == "completed" else None
         observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
                                                   lookup_completed_at=completed_at)
@@ -801,7 +805,5 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 recovered_completion_update(observed, found["envelope_id"], stamp, env=env))
     recorded = await db[collection].find_one({**here, "provider_envelope_id": found["envelope_id"]}, {"_id": 0})
     receipt_status = recorded["local_status"] if dated_boarding else local_status
-    # A dated sent receipt was stored with the affirmative provider answer.
-    if not dated_boarding or receipt_status != "sent":
-        await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
+    await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
     return update

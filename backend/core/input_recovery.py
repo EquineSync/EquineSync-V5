@@ -578,7 +578,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             await _check_experience(db, user, subject, kind)
 
 
-async def validate_subject_fields(db, user, row, payload, *, previous_form=None):
+async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
     form = payload.get("form") or {}
@@ -650,7 +650,6 @@ async def validate_subject_fields(db, user, row, payload, *, previous_form=None)
             template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
             if not template:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
-        editing = previous_form is not None and not payload.get("submission")
         boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
         for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
                                 ("facility_countersigner_user_id", "users")):
@@ -658,12 +657,8 @@ async def validate_subject_fields(db, user, row, payload, *, previous_form=None)
                 if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
                         db, barn, form, template):
                     continue
-                if editing:
-                    before_selection = not template and not previous_form.get("template_id") and key == "subject_user_id"
-                    same_template = previous_form.get("template_id") == form.get("template_id")
-                    complete_period = form.get("boarding_effective_from") and form.get("boarding_effective_through")
-                    if before_selection or (boarding and (same_template or not complete_period)):
-                        fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
+                if proposed_edit and (boarding or (template is None and key == "subject_user_id")):
+                    fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
         if isinstance(guardians, str):
@@ -922,7 +917,7 @@ class RecoveryStore:
         # domain endpoint. Incomplete values are deliberately permitted.
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
-        await validate_subject_fields(self.db, user, row, payload, previous_form=previous.get("form") or {})
+        await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.

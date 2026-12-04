@@ -944,12 +944,15 @@ def build_webhook_router(*, db=None) -> APIRouter:
             {"$eq": ["$provider_completion_evidence", "signed_copy_verified"]}, "signed_copy_verified", "callback_only",
         ]}}}]
 
-    async def apply_callback(doc, scope, fields):
+    async def apply_callback(doc, scope, fields, *, progress=False):
         requests = database[DOCUMENT_REQUESTS_COLLECTION]
-        if dated_completion(doc, fields.get("local_status")):
+        completing = dated_completion(doc, fields.get("local_status"))
+        if completing or progress:
             from pymongo import ReturnDocument
-            # Use the receipt work and evidence from the same atomic transition.
-            saved = await requests.find_one_and_update(scope, dated_completion_update(doc, fields),
+            # Read receipt evidence from the winning transition, including
+            # nested observation fields and any receipt already committed.
+            write = dated_completion_update(doc, fields) if completing else {"$set": fields}
+            saved = await requests.find_one_and_update(scope, write,
                                                        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
             if saved:
                 doc.update(saved)
@@ -971,11 +974,15 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 ordering_time = doc.get("provider_status_changed_at") or ordering_time
         outcome = webhook_gate.decide(doc, local_status=local_status, changed_at=changed_at,
                                       event=str(payload.get("event") or ""), ordering_time=ordering_time)
-        if (dated and outcome == webhook_gate.DUPLICATE and local_status in {"sent", "viewed"}
-                and changed_at and not webhook_gate.current_observation_time(doc)):
-            # A create acknowledgement can precede the first affirmative sent event.
+        progress = dated and local_status in agreement_text_receipts.PROGRESS_STATUSES
+        origins = (doc.get("docusign_send") or {}).get("first_progress")
+        first_after_ack = local_status == "sent" and origins == {}
+        if (progress and outcome == webhook_gate.DUPLICATE
+                and (first_after_ack or (changed_at and not webhook_gate.current_observation_time(doc)))):
+            # Even an untimed affirmative send can follow an ID-only acknowledgement.
             bound = webhook_gate._instant(ordering_time)
-            outcome = webhook_gate.STALE if bound and webhook_gate._instant(changed_at) < bound else webhook_gate.APPLY
+            incoming = webhook_gate._instant(changed_at)
+            outcome = webhook_gate.STALE if incoming and bound and incoming < bound else webhook_gate.APPLY
         now = _now_iso()
         update: Dict[str, Any] = {}
         if outcome == webhook_gate.APPLY:
@@ -990,6 +997,14 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 update.update(provider_status_changed_at=None, provider_status_changed_basis=None)
             if dated:
                 update["docusign_send.status_order_at"] = changed_at or ordering_time
+            if progress and local_status not in (origins or {}):
+                if local_status != webhook_gate.current_status(doc) or first_after_ack:
+                    original = {"at": now, "changed_at": changed_at}
+                else:
+                    # A timed repeat can enrich the current status while the
+                    # original arrival on an older row remains unknown.
+                    original = agreement_text_receipts.first_progress_observation(doc, local_status)
+                update[f"{agreement_text_receipts.FIRST_PROGRESS}.{local_status}"] = original
             # When this applied status happened, for ordering guardian copies (never staleness):
             # the status time, else DocuSign's event time (no envelope summary), else receipt.
             update["provider_event_at"] = changed_at or webhook_gate.event_time(payload) or now
@@ -1012,7 +1027,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
                      "delivery_state": doc.get("delivery_state")}
             if dated:
                 scope["provider_status_changed_at"] = doc.get("provider_status_changed_at")
-            if not await apply_callback(doc, scope, update):
+            if progress:
+                # Two untimed sends can both see the inferred local sent status.
+                scope["webhook_last_applied"] = doc.get("webhook_last_applied")
+            if not await apply_callback(doc, scope, update, progress=progress):
                 # Lookup can publish completion after Connect reads the attached request.
                 # Keep this actual observation on the same completed envelope.
                 current = None
@@ -1042,11 +1060,8 @@ def build_webhook_router(*, db=None) -> APIRouter:
                                  observation)
         if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
             # Write-once: a retry after a lost receipt write records it then.
-            receipt_doc = doc
-            if dated and local_status in {"sent", "viewed"}:
-                receipt_doc = {**doc, "provider_status_changed_at": changed_at}
             await agreement_text_receipts.record_receipt(
-                database, DOCUMENT_REQUESTS_COLLECTION, receipt_doc, local_status=local_status, now=now,
+                database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
             )
         action = {webhook_gate.APPLY: "document_request.provider_status_updated",
                   webhook_gate.UNKNOWN_STATUS: "document_request.provider_event_recorded",
