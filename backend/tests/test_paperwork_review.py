@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import uuid
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -56,6 +57,29 @@ async def run_review(db, subject="rider-1"):
 
 def by_type(result):
     return {item["document_type"]: item for item in result["items"]}
+
+
+@pytest.fixture
+def manager_review(monkeypatch):
+    from routes.paperwork_review import build_router
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(pr, "datetime", FixedClock)
+
+    async def get(db):
+        manager = {"id": "manager", "role": "barn_manager", "barn_id": "barn"}
+        app = FastAPI()
+        app.include_router(build_router(db=db, get_current_user=lambda: manager), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/paperwork-review/rider-1")
+        assert response.status_code == 200, response.text
+        return by_type(response.json())
+
+    return get
 
 
 def test_each_requirement_is_matched_or_a_cited_gap(on_mongo):
@@ -123,42 +147,75 @@ def test_expiry_by_template_term_is_a_gap_and_unclear_dates_are_uncertain(on_mon
     on_mongo(scenario)
 
 
-def test_completed_agreement_without_a_recorded_term_reports_missing_term(on_mongo):
+@pytest.mark.parametrize("document_type,member_role,evidence,completed_on", [
+    pytest.param("lesson_program_agreement", "rider", "signed_copy_verified", "2025-10-01", id="verified-lesson"),
+    pytest.param("boarding_facility_services_agreement", "horse_owner", "signed_copy_verified", "2025-10-01",
+                 id="verified-boarding"),
+    pytest.param("boarding_facility_services_agreement", "horse_owner", "callback_only", "2025-10-01",
+                 id="callback-only-boarding"),
+    pytest.param("trainer_service_provider_agreement", "trainer", "signed_copy_verified", "2026-10-01",
+                 id="recent-verified-trainer"),
+])
+def test_completed_agreement_without_a_recorded_term_reports_missing_term(
+    on_mongo, manager_review, document_type, member_role, evidence, completed_on,
+):
     async def scenario(db):
-        document_type = "lesson_program_agreement"
+        await db.users.update_one({"id": "rider-1"}, {"$set": {"role": member_role}})
+        await db.account_memberships.update_one({"user_id": "rider-1", "barn_id": "barn"},
+                                                {"$set": {"role": member_role}})
         await db.document_templates.insert_one(build_template_contract(
-            document_type, template_id="t-lesson", barn_id="barn", status="active",
+            document_type, template_id="t-agreement", barn_id="barn", status="active",
         ))
-        completed_at = "2025-10-01T00:00:00+00:00"
+        completed = datetime.fromisoformat(completed_on).replace(tzinfo=timezone.utc)
+        completed_at = completed.isoformat()
+        expires_at = (completed + timedelta(days=2)).date().isoformat()
         await db.document_requests.insert_one(request(
-            "r-lesson", "t-lesson", document_type, "completed",
+            "r-agreement", "t-agreement", document_type, "completed",
             updated_at=completed_at,
             provider_status_changed_at=completed_at,
-            provider_completion_evidence="signed_copy_verified",
-            due_at="2025-10-02",
-            expires_at="2025-10-03",
+            provider_completion_evidence=evidence,
+            due_at=(completed + timedelta(days=1)).date().isoformat(),
+            expires_at=expires_at,
         ))
 
-        agreement = by_type(await run_review(db))[document_type]
+        agreement = (await manager_review(db))[document_type]
 
-        assert "agreement_term_not_recorded" in agreement["uncertain"]
-        assert agreement["finding"] != "gap"
-        assert {source["id"] for source in agreement["sources"]} == {"t-lesson", "r-lesson"}
-        assert "completion_evidence_callback_only" not in agreement["uncertain"]
+        assert (agreement["finding"], agreement["reason"]) == ("match", "completed_on_current_version")
+        expected_uncertainty = {"agreement_term_not_recorded", "request_expiry_date_passed_meaning_unsettled"}
+        if evidence == "callback_only":
+            expected_uncertainty.add("completion_evidence_callback_only")
+        assert set(agreement["uncertain"]) == expected_uncertainty
+        assert agreement["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
+        assert agreement["sources"] == [
+            {"kind": "document_template", "id": "t-agreement", "version": 1},
+            {"kind": "document_request", "id": "r-agreement", "template_id": "t-agreement", "status": "completed",
+             "updated_at": completed_at, "status_changed_at": completed_at, "expires_at": expires_at},
+        ]
 
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("days_since_completion,expected_finding", [
-    pytest.param(364, "match", id="before-yearly-renewal"),
-    pytest.param(366, "gap", id="after-yearly-renewal"),
+@pytest.mark.parametrize("days_since_completion,stored_days,expected_finding", [
+    pytest.param(364, None, "match", id="before-yearly-renewal"),
+    pytest.param(366, None, "gap", id="after-yearly-renewal"),
+    pytest.param(366, 730, "match", id="within-stored-730-days"),
+    pytest.param(731, 730, "gap", id="after-stored-730-days"),
 ])
-def test_waiver_uses_yearly_default_in_ordinary_review(on_mongo, days_since_completion, expected_finding):
+def test_waiver_uses_yearly_default_in_ordinary_review(on_mongo, manager_review, days_since_completion,
+                                                     stored_days, expected_finding):
     async def scenario(db):
         document_type = "general_liability_waiver"
-        await db.document_templates.insert_one(build_template_contract(
+        waiver_template = build_template_contract(
             document_type, template_id="t-waiver", barn_id="barn", status="active",
-        ))
+        )
+        if stored_days is not None:
+            # Exercise the existing reader with a stored duration.
+            waiver_template["expires_after_days"] = stored_days
+        other_template = build_template_contract(
+            document_type, template_id="t-other-barn", barn_id="other", status="active", version=2,
+        )
+        other_template["expires_after_days"] = 730
+        await db.document_templates.insert_many([waiver_template, other_template])
         completed_at = (NOW - timedelta(days=days_since_completion)).isoformat()
         await db.document_requests.insert_one(request(
             "r-waiver", "t-waiver", document_type, "completed",
@@ -167,9 +224,11 @@ def test_waiver_uses_yearly_default_in_ordinary_review(on_mongo, days_since_comp
             provider_completion_evidence="signed_copy_verified",
         ))
 
-        waiver = by_type(await run_review(db))[document_type]
+        waiver = (await manager_review(db))[document_type]
 
         assert waiver["finding"] == expected_finding
+        assert waiver["template"] == {"id": "t-waiver", "version": 1}
+        assert waiver["uncertain"] == []
 
     on_mongo(scenario)
 
