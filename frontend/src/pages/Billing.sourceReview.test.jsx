@@ -411,7 +411,7 @@ test.each(["colliding", "distinct"])("round4 New Invoice shows actionable payer 
     { id: "payer-two", full_name: " Alex   PAYER ", email: scenario === "colliding" ? " ALEX@EXAMPLE.INVALID " : "second@example.invalid", role: "parent" },
   ];
   const assignments = ["Boarding", "Lessons"].map(terms => ({
-    ...both[0], payer_assignment_id: `assignment-${terms}`, reviewed_terms: terms,
+    ...both[0], payer_assignment_id: `assignment-${terms}`, payer_assignment_version: 1, reviewed_terms: terms,
   }));
   const rows = scenario === "colliding" ? both : [...both, ...assignments];
   const ordinaryGet = api.get.getMockImplementation();

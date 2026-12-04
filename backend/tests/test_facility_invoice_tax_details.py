@@ -1345,7 +1345,7 @@ def test_round4_interrupted_send_recovers_only_exact_payer_bell(billing, monkeyp
     client, db, headers, notify = billing
     issuer = headers["active"]
     source(db)
-    url, command = round4_send(client, issuer, request_id="tc-bell-ack")
+    url, command = round4_send(client, issuer, request_id="tc-bell-ack-draft")
     notify.side_effect = notify.original_notifier
     recipients = AsyncMock(return_value={"held": [], "deliveries": []})
     monkeypatch.setattr(routes, "resolve_delivery_recipients", recipients)
@@ -1404,7 +1404,7 @@ def test_round4_later_deliberate_send_stays_current(billing, monkeypatch):
     client, db, headers, notify = billing
     issuer = headers["active"]
     source(db)
-    url, original = round4_send(client, issuer, request_id="tc-earlier")
+    url, original = round4_send(client, issuer, request_id="tc-earlier-draft")
     later = {"request_id": "tc-later-deliberate"}
     earlier_waiting, release_earlier = Event(), Event()
     real_notify = notify.original_notifier
