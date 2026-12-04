@@ -110,7 +110,30 @@ def event_time(payload: Dict[str, Any]) -> Optional[str]:
     return str(value).strip() if isinstance(value, str) and _instant(value) else None
 
 
-def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str], event: str = "") -> str:
+def boarding_observation(payload):
+    """The envelope transition and its own provider time on a dated offer."""
+    from core.document_signing import DOCUSIGN_ENVELOPE_EVENT_STATUS, docusign_webhook_status
+    event = str(payload.get("event") or "").strip().lower()
+    if event in AUTORESPONDED_EVENTS or event in NO_STATUS_EVENTS:
+        return event, None
+    summary = (payload.get("data") or {}).get("envelopeSummary") or {}
+    status = DOCUSIGN_ENVELOPE_EVENT_STATUS.get(event) or docusign_webhook_status(payload)
+    if summary.get("status") and str(summary["status"]).strip().lower() != status:
+        return status, None
+    return status, envelope_status_time(summary, status)
+
+
+def current_observation_time(doc):
+    applied = doc.get("webhook_last_applied") or {}
+    if doc.get("local_status") in {"sent", "viewed"} and applied.get("status") == doc["local_status"]:
+        # Earlier gated rows kept the previous ordering bound in the top-level
+        # field when the applied event arrived without a provider timestamp.
+        return applied.get("changed_at")
+    return doc.get("provider_status_changed_at")
+
+
+def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str], event: str = "",
+           ordering_time: Optional[str] = None) -> str:
     """The outcome for one verified event on one local request.
 
     ``changed_at`` must be the envelope status-change time (status_changed_at)."""
@@ -124,7 +147,7 @@ def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str],
             return NO_STATUS_CHANGE
         return TERMINAL_CONFLICT if current in TERMINAL else UNKNOWN_STATUS
     recorded = doc.get("provider_status_changed_at") if doc.get("provider_status_changed_basis") == CHANGED_AT_BASIS else None
-    incoming_at, recorded_at = _instant(changed_at), _instant(recorded)
+    incoming_at, recorded_at = _instant(changed_at), _instant(ordering_time or recorded)
     if current == local_status:
         return DUPLICATE
     if incoming_at and recorded_at and incoming_at < recorded_at:

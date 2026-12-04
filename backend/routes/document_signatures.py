@@ -961,14 +961,21 @@ def build_webhook_router(*, db=None) -> APIRouter:
         doc.update(fields)
         return True
 
-    async def _gated_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
-                                    payload: Dict[str, Any], provider_status: str, local_status: str):
-        """FF-30-R010/R007 (COMMS_FEATURES=signature_webhook_gate): see core/signature_webhook_gate.py."""
-        changed_at = webhook_gate.status_changed_at(payload)
-        if dated_completion(doc, local_status):
-            changed_at = webhook_gate.envelope_status_time(payload["data"].get("envelopeSummary") or {}, "completed")
+    async def _ordered_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
+                                      payload: Dict[str, Any], provider_status: str, local_status: str,
+                                      *, changed_at, dated, gated):
+        ordering_time = None
+        if dated:
+            ordering_time = (doc.get("docusign_send") or {}).get("status_order_at")
+            if doc.get("provider_status_changed_basis") == webhook_gate.CHANGED_AT_BASIS:
+                ordering_time = doc.get("provider_status_changed_at") or ordering_time
         outcome = webhook_gate.decide(doc, local_status=local_status, changed_at=changed_at,
-                                      event=str(payload.get("event") or ""))
+                                      event=str(payload.get("event") or ""), ordering_time=ordering_time)
+        if (dated and outcome == webhook_gate.DUPLICATE and local_status in {"sent", "viewed"}
+                and changed_at and not webhook_gate.current_observation_time(doc)):
+            # A create acknowledgement can precede the first affirmative sent event.
+            bound = webhook_gate._instant(ordering_time)
+            outcome = webhook_gate.STALE if bound and webhook_gate._instant(changed_at) < bound else webhook_gate.APPLY
         now = _now_iso()
         update: Dict[str, Any] = {}
         if outcome == webhook_gate.APPLY:
@@ -979,6 +986,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if changed_at:  # with no status time the last recorded one stays the staleness bound
                 update.update({"provider_status_changed_at": changed_at,
                                "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS})
+            elif dated and local_status != "completed":
+                update.update(provider_status_changed_at=None, provider_status_changed_basis=None)
+            if dated:
+                update["docusign_send.status_order_at"] = changed_at or ordering_time
             # When this applied status happened, for ordering guardian copies (never staleness):
             # the status time, else DocuSign's event time (no envelope summary), else receipt.
             update["provider_event_at"] = changed_at or webhook_gate.event_time(payload) or now
@@ -999,6 +1010,8 @@ def build_webhook_router(*, db=None) -> APIRouter:
             # Compare-and-set on the status and delivery state this decision was made from.
             scope = {"id": doc["id"], **match_filter, "local_status": doc.get("local_status"),
                      "delivery_state": doc.get("delivery_state")}
+            if dated:
+                scope["provider_status_changed_at"] = doc.get("provider_status_changed_at")
             if not await apply_callback(doc, scope, update):
                 # Lookup can publish completion after Connect reads the attached request.
                 # Keep this actual observation on the same completed envelope.
@@ -1029,13 +1042,19 @@ def build_webhook_router(*, db=None) -> APIRouter:
                                  observation)
         if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
             # Write-once: a retry after a lost receipt write records it then.
+            receipt_doc = doc
+            if dated and local_status in {"sent", "viewed"}:
+                receipt_doc = {**doc, "provider_status_changed_at": changed_at}
             await agreement_text_receipts.record_receipt(
-                database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
+                database, DOCUMENT_REQUESTS_COLLECTION, receipt_doc, local_status=local_status, now=now,
             )
         action = {webhook_gate.APPLY: "document_request.provider_status_updated",
                   webhook_gate.UNKNOWN_STATUS: "document_request.provider_event_recorded",
                   webhook_gate.DELIVERY_AUTORESPONDED: "document_request.provider_event_recorded"}.get(
                       outcome, "document_request.provider_status_ignored")
+        metadata = audit_safe_document_metadata(doc)
+        if gated:
+            metadata.update(webhook_outcome=outcome, incoming_local_status=local_status)
         await audit.record(
             action=action,
             actor_email="docusign-connect@system",
@@ -1044,8 +1063,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
             request=request,
             resource_type="document_request",
             resource_id=doc["id"],
-            metadata={**audit_safe_document_metadata(doc), "webhook_outcome": outcome,
-                      "incoming_local_status": local_status},
+            metadata=metadata,
             _db=database,
         )
         return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc), "outcome": outcome}
@@ -1097,11 +1115,11 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 return {"accepted": True, "matched": False}
             status = docusign_webhook_status(payload)
             account = str(payload["data"]["accountId"]).strip()
-            completed = (status == "completed"
-                         and str(payload.get("event") or "").lower() not in webhook_gate.AUTORESPONDED_EVENTS)
+            observed_status, observed_at = webhook_gate.boarding_observation(payload)
+            completed = status == observed_status == "completed"
             changed = webhook_gate.status_changed_at(payload)
             if completed:
-                changed = webhook_gate.envelope_status_time(payload["data"].get("envelopeSummary") or {}, "completed")
+                changed = observed_at
             await webhook_gate.quarantine(database, envelope_id=envelope_id, provider_status=status,
                                           changed_at=changed, now=_now_iso(),
                                           completion_account=account if completed else None)
@@ -1114,16 +1132,26 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if not doc:
                 return {"accepted": True, "matched": False, "quarantined": True}
 
-        if doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and doc.get("boarding_term"):
+        dated = doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and bool(doc.get("boarding_term"))
+        if dated:
             account = str(payload["data"]["accountId"]).strip()
             if ((doc.get("docusign_send") or {}).get("sent") or {}).get("account_id") != account:
                 return {"accepted": True, "matched": False}
             match_filter.update({"barn_id": doc["barn_id"], "docusign_send.sent.account_id": account})
 
-        provider_status = docusign_webhook_status(payload)
+        if dated:
+            provider_status, changed_at = webhook_gate.boarding_observation(payload)
+        else:
+            provider_status = docusign_webhook_status(payload)
+            changed_at = webhook_gate.status_changed_at(payload)
         local_status = provider_status_to_local_status(provider_status)
-        if gated:
-            result = await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
+        # Both webhook modes record the same observations for an attached dated
+        # offer. Provider copy work remains behind its existing two switches.
+        boarding_progress = dated and (local_status in {"draft", "sent", "viewed", "completed"}
+                                       or provider_status in webhook_gate.AUTORESPONDED_EVENTS)
+        if gated or boarding_progress:
+            result = await _ordered_webhook_update(request, doc, match_filter, payload, provider_status, local_status,
+                                                   changed_at=changed_at, dated=dated, gated=gated)
             # FF-30-R006 F1: a completed envelope's signed copy and certificate are checked against DocuSign and kept
             # (behind docusign_signed_copies). Marked pending first, so the hourly retry finds it whatever follows; a
             # mark that fails still lets the steps below run, then fails the webhook so DocuSign sends it again.
@@ -1150,9 +1178,8 @@ def build_webhook_router(*, db=None) -> APIRouter:
             return {"accepted": True, "matched": True, "status": doc.get("local_status") or doc.get("status"),
                     "outcome": webhook_gate.NO_STATUS_CHANGE}
         now = _now_iso()
-        changed_at = docusign_webhook_status_changed_at(payload)
-        if dated_completion(doc, local_status):
-            changed_at = webhook_gate.envelope_status_time(payload["data"].get("envelopeSummary") or {}, "completed")
+        if not dated:
+            changed_at = docusign_webhook_status_changed_at(payload)
         update = {
             "provider_status": provider_status,
             "status": local_status,
@@ -1162,23 +1189,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "updated_at": now,
         }
         scope = {"id": doc["id"], **match_filter}
-        if dated_completion(doc, local_status) and changed_at:
+        if dated and changed_at:
             update["provider_status_changed_basis"] = webhook_gate.CHANGED_AT_BASIS
-        auto_reply = (local_status == webhook_gate.ATTENTION
-                      and str(payload.get("event") or "").strip().lower() in webhook_gate.AUTORESPONDED_EVENTS)
-        guarded = ((local_status in {"draft", "sent", "viewed"} or auto_reply) and doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
-                   and doc.get("boarding_term"))
-        # Decide at the write: the completion may have arrived since we read the request.
-        write_scope = {**scope, "local_status": {"$nin": sorted(webhook_gate.TERMINAL)}} if guarded else scope
-        applied = await apply_callback(doc, write_scope, update)
-        if guarded and not applied:
-            current = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(scope, {"_id": 0, "local_status": 1})
-            if current and current.get("local_status") in webhook_gate.TERMINAL:
-                return {"accepted": True, "matched": True, "status": current["local_status"],
-                        "outcome": webhook_gate.TERMINAL_CONFLICT}
-            raise HTTPException(status_code=409, detail="Document request changed; retry the event")
-        if dated_completion(doc, local_status) and not applied:
-            raise HTTPException(status_code=409, detail="Document request changed; retry the event")
+        await apply_callback(doc, scope, update)
         # FF-30-R012: a receipt of the envelope's text version for sent, viewed or signed.
         await agreement_text_receipts.record_receipt(
             database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,

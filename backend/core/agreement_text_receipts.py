@@ -129,7 +129,7 @@ async def _record(db, collection: str, doc: Dict[str, Any], event: str, now: str
             changed_at = pending.get("provider_status_changed_at", changed_at)
     receipt = boarding_receipt(doc, now, changed_at) if dated_event else _receipt(doc, now)
     update["$set"] = {key: receipt}
-    if dated_event and event in ("sent", "signed"):
+    if dated_event:
         update["$set"][f"{RECEIPT_ENVELOPES}.{event}"] = doc["provider_envelope_id"]
     result = await db[collection].update_one(scope, update)
     if result.modified_count:

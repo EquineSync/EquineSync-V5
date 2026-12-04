@@ -433,11 +433,12 @@ def test_retry_without_original_attempt_evidence_never_adopts_current_terms(ordi
         }})
         ds.existing = [{"envelope_id": "fictional-unidentified-attempt", "attempt_id": None,
                         "status": "sent", "created": SENT_AT.isoformat()}]
-        response_json(await send(api, rid))
+        journal = (await stored(db, rid))["docusign_send"]["uncertain"]
+        response_json(await send(api, rid), 502)
         row = await stored(db, rid)
-        assert len(ds.created) == 1 and row["provider_envelope_id"] == "fictional-unidentified-attempt"
-        assert "boarding_term" not in row["docusign_send"]["sent"]
-        assert "offer_sha256" not in row["docusign_send"]["sent"]
+        assert len(ds.created) == 1 and row["provider_envelope_id"] is None
+        assert row["docusign_send"]["uncertain"] == journal
+        assert not row["docusign_send"].get("sent")
         assert "accepted_boarding_term" not in row
 
     ordinary_boarding(scenario, terms=True)
@@ -860,6 +861,22 @@ def test_legacy_automatic_reply_does_not_become_a_completion_observation(ordinar
         assert after[receipts.RECEIPTS_FIELD]["signed"] == signed
 
     ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("name", ["recipient-autoresponded", "recipient-delivered"])
+def test_boarding_delivery_observation_keeps_its_own_event(name):
+    from core.signature_webhook_gate import boarding_observation
+
+    notice = event("completed", COMPLETED_AT, name=name)
+    assert boarding_observation(notice) == (name, None)
+
+
+def test_untimed_boarding_view_keeps_previous_ordering_bound():
+    from core import signature_webhook_gate as gate
+
+    viewed = {"local_status": "viewed", "provider_status_changed_at": None}
+    assert gate.decide(viewed, local_status="sent", changed_at="2025-10-01T11:59:00Z",
+                       event="envelope-sent", ordering_time=SENT_AT.isoformat()) == gate.STALE
 
 
 @pytest.mark.parametrize("observed_callback", [True, False], ids=["callback-before-attachment", "lookup-only"])

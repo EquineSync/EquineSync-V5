@@ -650,19 +650,20 @@ async def validate_subject_fields(db, user, row, payload, *, previous_form=None)
             template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
             if not template:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
+        editing = previous_form is not None and not payload.get("submission")
+        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
         for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
                                 ("facility_countersigner_user_id", "users")):
             if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
-                if key == "subject_user_id" and (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE:
-                    if await boarding_agreement_terms.eligible_guest_draft_owner(db, barn, form, template):
-                        continue
-                    # A refused edit on the selected boarding form is correctable.
-                    # Reads, submitted actions and a complete newly supplied context keep their scope check.
-                    if previous_form is not None and not payload.get("submission"):
-                        same_template = previous_form.get("template_id") == form["template_id"]
-                        complete_period = form.get("boarding_effective_from") and form.get("boarding_effective_through")
-                        if same_template or not complete_period:
-                            fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
+                if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
+                        db, barn, form, template):
+                    continue
+                if editing:
+                    before_selection = not template and not previous_form.get("template_id") and key == "subject_user_id"
+                    same_template = previous_form.get("template_id") == form.get("template_id")
+                    complete_period = form.get("boarding_effective_from") and form.get("boarding_effective_through")
+                    if before_selection or (boarding and (same_template or not complete_period)):
+                        fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
         if isinstance(guardians, str):

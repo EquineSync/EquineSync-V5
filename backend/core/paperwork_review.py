@@ -45,9 +45,13 @@ def _parse(value: Any) -> Optional[datetime]:
 
 
 def _request_source(row: Dict[str, Any]) -> Dict[str, Any]:
+    changed = row.get("provider_status_changed_at")
+    if row.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and row.get("boarding_term"):
+        from core.signature_webhook_gate import current_observation_time
+        changed = current_observation_time(row)
     return {"kind": "document_request", "id": row.get("id"), "template_id": row.get("template_id"),
             "status": row.get("local_status") or row.get("status"), "updated_at": row.get("updated_at"),
-            "status_changed_at": row.get("provider_status_changed_at"), "expires_at": row.get("expires_at")}
+            "status_changed_at": changed, "expires_at": row.get("expires_at")}
 
 
 def _current_versions(templates: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -87,6 +91,12 @@ def _boarding_periods(item, completed, current_ids, now):
         if evidence in {"callback_only", "provider_lookup_only", "signed_copy_verified"}:
             source["provider_completion_evidence"] = evidence
         term = boarding_agreement_terms.review_term(row, now.date().isoformat())
+        if evidence == "signed_copy_verified" and not source["status_changed_at"] and row.get("boarding_term"):
+            copy = row.get("signed_copy") or {}
+            # Earlier copies can also be bound through the validated accepted fact.
+            same_envelope = row.get("provider_envelope_id") and copy.get("envelope_id") == row["provider_envelope_id"]
+            if copy.get("state") == "verified" and (same_envelope or ("envelope_id" not in copy and term)):
+                source["status_changed_at"] = copy.get("envelope_completed_at")
         qualifications = []
         if term:
             source["agreement_term"] = term
@@ -281,7 +291,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
         uncertain.append("no_active_templates_in_barn")
     return {
         "subject_user_id": subject_user_id, "barn_id": barn_id, "as_of": now.isoformat(),
-        "subject_roles": boarding_roles, "subject_age_known": minor_status != MINOR_STATUS_UNKNOWN,
+        "subject_roles": roles, "subject_age_known": minor_status != MINOR_STATUS_UNKNOWN,
         "subject_is_adult": minor_status == MINOR_STATUS_ADULT,
         "review_aid": True, "binding": False, "effects": [], "not_decided": list(NOT_DECIDED),
         "uncertain": uncertain,

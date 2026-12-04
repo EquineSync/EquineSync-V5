@@ -435,6 +435,8 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
             "document_bytes": len(document), "certificate_bytes": len(certificate),
             "document_key": document_key, "certificate_key": certificate_key,
             "mode": sent.get("mode") or _mode(env)}
+    if sent.get("boarding_term") and envelope.get("envelopeId") == envelope_id:
+        kept["envelope_id"] = envelope_id
     if sent.get("execution_proof"):
         from core import boarding_agreement_terms as boarding
         if boarding.recipients_match(row, envelope):
@@ -499,10 +501,11 @@ async def _write(db, row: Dict[str, Any], fields: Dict[str, Any], at: datetime, 
     if state == VERIFIED:
         update["provider_completion_evidence"] = EVIDENCE
     match: Dict[str, Any] = {"id": row["id"], "barn_id": row["barn_id"], f"{FIELD}.state": {"$nin": list(FINAL)}}
-    if pending:
-        update[TERM_PENDING] = pending
+    if pending or copy.get("envelope_id"):
         match.update({"local_status": "completed", "provider_envelope_id": row["provider_envelope_id"],
                       "docusign_send.sent": row["docusign_send"]["sent"]})
+    if pending:
+        update[TERM_PENDING] = pending
     if claim:
         match[f"{FIELD}.claimed_until"] = claim
     result = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(match, {"$set": update})

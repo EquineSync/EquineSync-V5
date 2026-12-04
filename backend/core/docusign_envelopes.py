@@ -667,9 +667,18 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         undated_attempt_ids = {u["attempt_id"] for u in uncertain if u.get("attempt_id") and account
                                and prepare_boarding_issue is None and (u.get("contents") or {}).get("account_id") == account
                                and u["contents"].get("mode") == send_mode and not u["contents"].get("boarding_term")}
+        by_attempt = {u["attempt_id"]: u.get("contents") for u in uncertain if u.get("attempt_id")}
         try:
             envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since,
                                                       undated_attempt_ids=undated_attempt_ids)
+            if prepare_boarding_issue:
+                for envelope in envelopes_found:
+                    original_id = envelope.get("attempt_id")
+                    original = by_attempt.get(original_id)
+                    if (not original or original.get("attempt_id") != original_id
+                            or not boarding.valid_term(original.get("boarding_term"))
+                            or original.get("offer_sha256") != boarding.offer_digest(doc, original)):
+                        raise RuntimeError("docusign_envelope_lookup_incomplete")
         except DocuSignSignInFailed as failure:
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
             raise _sign_in_refusal(failure)
@@ -680,7 +689,6 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                               "DocuSign could not be checked for an earlier attempt. Nothing was sent; try again later.")
         if envelopes_found:
             found, extra = envelopes_found[0], [r["envelope_id"] for r in envelopes_found[1:]]
-            by_attempt = {u.get("attempt_id"): u.get("contents") for u in uncertain}
             sent_contents = by_attempt.get(found.get("attempt_id")) or {
                 "text": None, "pdf_sha256": None, "signers": None, "mode": None,
                 # Found in this account, so it is in this account.
