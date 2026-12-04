@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { api, activeBarn } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
@@ -14,6 +14,58 @@ const when = (value) => value ? new Date(value).toLocaleString() : "Date not rec
 function Source({ source }) {
   return <div className="border rounded p-2 my-2"><strong>{source.label}</strong><p>{when(source.as_of)}</p>
     <pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(source.values, null, 2)}</pre></div>;
+}
+
+// FF-08-R007 (#1700, the lead's ruling (c)): with the switch on the model only points. The screen says the app's own
+// sentence for each kind the server checked, beside the barn's own words; it shows nothing the model wrote.
+const SAYS = new Map([["conflict", "These two instructions may conflict."], ["unclear", "This instruction may be unclear:"],
+  ["missing_detail", "A detail may be missing here:"]]);
+
+// The app's own label for each recorded field a span can name (lead, #1700, 28 Nov 17:40Z): a field is labelled from
+// this table, keyed by the value the server checked, never from the string itself; one it doesn't list has no label.
+const FIELD_LABELS = new Map([
+  ["text", "Instruction"],
+  ["amount_unit", "Amount unit"], ["grain_feed_type", "Grain or feed type"], ["horse_preferences", "Horse preferences"],
+  ["prep_instructions", "Preparation instructions"], ["schedule", "Schedule"], ["sensitivities", "Sensitivities"],
+  ["staff_only_warnings", "Staff-only warnings"],
+  ["access_type", "Access type"], ["allergy_restriction_notes", "Allergy and restriction notes"],
+  ["exception_notes", "Exception notes"], ["hay_type", "Hay type"], ["quantity_per_feeding", "Quantity per feeding"],
+  ["quantity_unit", "Quantity unit"], ["source_location", "Source location"],
+  ["avoid", "Avoid"], ["buddies", "Buddies"], ["catching_notes", "Catching notes"], ["grass_restrictions", "Grass restrictions"],
+  ["injury_risk_notes", "Injury risk notes"], ["pasture_paddock_assignment", "Pasture or paddock"],
+  ["required_apparel", "Required apparel"], ["turnout_group", "Turnout group"], ["weather_rules", "Weather rules"],
+  ["clipping_notes", "Clipping notes"], ["farrier_behavior", "Farrier behavior"],
+  ["grooming_sensitivities", "Grooming sensitivities"], ["injection_behavior", "Injection behavior"],
+  ["known_risks", "Known risks"], ["required_staff_experience_level", "Required staff experience"],
+  ["tacking_preferences", "Tacking preferences"], ["trailer_loading_notes", "Trailer loading notes"],
+  ["vet_behavior", "Vet behavior"],
+]);
+
+function Marked({ source, span }) {
+  const values = source?.values;
+  const text = values && Object.prototype.hasOwnProperty.call(values, span.field) ? values[span.field] : null;
+  if (typeof text !== "string") return null;
+  const chars = Array.from(text);   // offsets count characters (code points), as the server's do
+  if (!Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 || span.start >= span.end || span.end > chars.length) return null;
+  const part = chars.slice(span.start, span.end).join("");
+  const label = FIELD_LABELS.get(span.field);
+  return <p>{label && `${label}: `}{chars.slice(0, span.start).join("")}<mark>{part}</mark>{chars.slice(span.end).join("")} <span>(The part marked: “{part}”.)</span></p>;
+}
+
+function Finding({ finding }) {
+  if (!SAYS.has(finding?.kind) || !Array.isArray(finding.sources)) return null;
+  return <div className="border rounded p-2"><p>{SAYS.get(finding.kind)}</p>
+    {finding.sources.map(source => <div key={source.id}>{finding.span?.source_id === source.id && <Marked source={source} span={finding.span} />}<Source source={source} /></div>)}</div>;
+}
+
+function Pointed({ proposal }) {
+  const items = Array.isArray(proposal?.items) ? proposal.items : [];
+  const findings = Array.isArray(proposal?.findings) ? proposal.findings : [];
+  return <>
+    {items.map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{(item.sources || []).map(source => <Source key={source.id} source={source} />)}</div>)}
+    {findings.map((finding, i) => <Finding key={i} finding={finding} />)}
+    {proposal?.findings_not_shown === true && <p>Some AI findings could not be checked and are not shown.</p>}
+  </>;
 }
 
 export default function CareChecklistPanel({ horseId }) {
@@ -126,6 +178,7 @@ function Workspace({ horseId }) {
 }
 
 function ReviewProposal({ root, horseId, jobId, onLock }) {
+  const notSourcesId = useId();   // one per proposal, so two on a page never share a heading id
   const [view, setView] = useState(null);
   const [raw, setRaw] = useState({ clarifications: {}, pendingConfirmation: null });
   const value = useRef(raw); value.current = raw;
@@ -173,19 +226,27 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
     const { data } = await api.get(`${root}/jobs/${encodeURIComponent(jobId)}/reviews/${encodeURIComponent(body.request_id)}`, scope.requestConfig);
     if (current()) await applyReceipt(data, body, current);
   });
+  const points = view?.model_text_shown === false;   // FF-08-R007 (c): the server says the model only pointed
   const eligible = !busy && recovery.ready && !raw.pendingConfirmation && view?.source_current && ready(view.job) && view.proposal?.source_references_valid && view.proposal.items?.length > 0 && !view.review_receipt && (view.required_clarifications || []).every(item => (raw.clarifications[item.id] || "").trim().length >= 10);
   return <section className="mt-4 border-t pt-3" aria-label="Private checklist review"><h4>Review the private checklist</h4><RecoveryStatus recovery={recovery} />
     <p role="status">{message}</p><button type="button" className="btn-secondary" disabled={busy} onClick={reload}>Reload this private proposal</button>
     {raw.pendingConfirmation && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check original private review receipt</button>}
     {view && <>
       <h5>Original selected instructions</h5>{view.original.sources.map(source => <Source key={source.id} source={source} />)}
-      {view.original.photo && <div><h5>Photo observations — uncertain, not horse identification</h5><pre className="whitespace-pre-wrap">{JSON.stringify(view.original.photo.observations, null, 2)}</pre></div>}
+      {view.original.photo && (points
+        ? <div><h5>Photo extraction — not horse identification</h5><p>{view.original.photo.label}, {when(view.original.photo.as_of)}. {view.original.photo.note}</p></div>
+        : <div><h5>Photo observations — uncertain, not horse identification</h5><pre className="whitespace-pre-wrap">{JSON.stringify(view.original.photo.observations, null, 2)}</pre></div>)}
       {view.original.supplied_details && <p>Reviewer-supplied details, unverified: {view.original.supplied_details}</p>}
       <h5>AI-curated preparation proposal — not applied care</h5>
-      {(view.proposal?.items || []).map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{item.sources.map(source => <Source key={source.id} source={source} />)}{item.questions?.map((q, n) => <p key={n}>Unverified AI question: {q}</p>)}</div>)}
-      {['conflicts', 'ambiguities', 'missing_information'].map(key => <div key={key}>{(view.proposal?.[key] || []).map((text, i) => <p key={i}>Unverified AI concern: {text}</p>)}</div>)}
+      {points ? <Pointed proposal={view.proposal} /> : <>
+        {(view.proposal?.items || []).map((item, i) => <div key={i} className="border rounded p-2"><p>Preparation item {i + 1}: review these instructions before preparation; administration and completion are separate.</p>{item.sources.map(source => <Source key={source.id} source={source} />)}{item.questions?.map((q, n) => <p key={n}>Unverified AI question: {q}</p>)}</div>)}
+        {['conflicts', 'ambiguities', 'missing_information'].map(key => <div key={key}>{(view.proposal?.[key] || []).map((text, i) => <p key={i}>Unverified AI concern: {text}</p>)}</div>)}
+      </>}
+      {view.not_sources?.length > 0 && <div><h5 id={notSourcesId}>This checklist doesn't read these</h5><ul aria-labelledby={notSourcesId}>{view.not_sources.map(row => <li key={row.id}>{row.label}. {row.note}</li>)}</ul></div>}
       {!view.source_current && <p role="alert">The original sources changed. This proposal cannot be confirmed; retain it as history and prepare from current sources.</p>}
-      {!view.proposal?.source_references_valid && <p role="alert">The proposal cites unavailable sources and cannot be confirmed.</p>}
+      {points && !view.proposal?.answer_checked && <p role="alert">The AI answer could not be checked, so none of it is shown. The clarifications below are the app's own.</p>}
+      {points && view.proposal?.answer_checked && !view.proposal?.source_references_valid && <p role="alert">An AI checklist item could not be checked, so this proposal cannot be confirmed.</p>}
+      {!points && !view.proposal?.source_references_valid && <p role="alert">The proposal cites unavailable sources and cannot be confirmed.</p>}
       {view.reviewed_clarifications && <div><h5>Recorded private review clarifications</h5>{Object.entries(view.reviewed_clarifications).map(([key, text]) => <p key={key}>{text}</p>)}<p>Historical review only; current instructions still govern care.</p></div>}
       {(view.required_clarifications || []).map(item => <label className="block" key={item.id}>{item.message}<textarea aria-label={item.id} maxLength={2000} disabled={busy || Boolean(raw.pendingConfirmation)} value={raw.clarifications[item.id] || ""} onChange={e => { setConfirmed(false); setRaw({ ...raw, clarifications: { ...raw.clarifications, [item.id]: e.target.value } }); }} /></label>)}
       <label><input type="checkbox" checked={confirmed} disabled={!eligible} onChange={e => setConfirmed(e.target.checked)} /> I verified the source questions with the authorized care owner. Record a private reviewed checklist only.</label>

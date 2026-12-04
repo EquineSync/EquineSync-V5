@@ -16,6 +16,7 @@ import FacilityReadinessPanel from "../components/FacilityReadinessPanel";
 import ActionTile from "../components/dashboard/ActionTile";
 import AlertsCard from "../components/dashboard/AlertsCard";
 import { OperationsCard, UpcomingCareCard } from "../components/dashboard/SmallCards";
+import TodayForYou from "../components/dashboard/TodayForYou";
 import OperationalProofPanel from "../components/OperationalProofPanel";
 import FounderWalkthrough, { walkthroughSeen } from "../components/FounderWalkthrough";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
@@ -94,15 +95,18 @@ function DashboardWorkspace({ actorId, barnId }) {
     )) && (activeBarn?.get?.() || sessionIdentity?.get()?.barnId || barnId) === barnId;
     setCare((previous) => ({
       ...previous,
-      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], checkedAt: null } : {}),
+      ...(previous.sessionVersion !== sessionVersion || !authorityCurrent() ? { items: [], matching: null, checkedAt: null } : {}),
       loading: true,
     }));
     try {
-      const today = new Date();
-      const in7 = new Date(today.getTime() + 7 * 24 * 3600 * 1000);
+      // FF-01-R003 (AC003): every open care visit up to a week ahead, however old. A missed visit is still open work,
+      // overdue by its own rule (the task engine's derived status). The server filters the categories and open work
+      // before its limit, so a barn's routine tasks can't crowd the visits out.
+      const in7 = new Date(Date.now() + 7 * 24 * 3600 * 1000);
       const response = await api.get("/tasks", {
         ...requestConfig,
-        params: { start: today.toISOString(), end: in7.toISOString(), limit: 200 },
+        // R003-2a: the server ranks open work by urgency before its limit, and counts every open visit of this read.
+        params: { categories: "vet,farrier,rehab", open_only: true, order: "urgency", end: in7.toISOString(), limit: 200 },
       });
       if (!current()) return;
       if (!authorityCurrent()) throw new Error("Care request authority changed");
@@ -111,11 +115,15 @@ function DashboardWorkspace({ actorId, barnId }) {
         (task) => !task || typeof task.category !== "string" || !task.category
           || typeof task.status !== "string" || !task.status,
       )) throw new Error("Care collection unavailable");
+      // Action needed first (overdue, then due now or in hand), then upcoming, each in time order.
+      const rank = (task) => (task.status === "overdue" ? 0 : task.status === "scheduled" ? 2 : 1);
       const items = response.data.items.filter(
         (task) => ["vet", "farrier", "rehab"].includes(task.category)
           && !["completed", "skipped", "cancelled"].includes(task.status),
-      );
-      setCare({ items: items.slice(0, 8), checkedAt: new Date(), sessionVersion, loading: false, failed: false });
+      ).sort((a, b) => rank(a) - rank(b) || String(a.scheduled_at || "").localeCompare(String(b.scheduled_at || "")));
+      // The server's count of every open visit of this read; none given means none is claimed.
+      const matching = Number.isInteger(response.data?.matching) && response.data.matching >= 0 ? response.data.matching : null;
+      setCare({ items: items.slice(0, 8), matching, checkedAt: new Date(), sessionVersion, loading: false, failed: false });
     } catch (error) {
       if (!current()) return;
       // api.js also rejects context barriers as plain Errors, and a failed
@@ -125,7 +133,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       setCare((previous) => ({
         ...previous,
         ...(denied || !authorityCurrent() || previous.sessionVersion !== sessionVersion
-          ? { items: [], checkedAt: null, sessionVersion: null } : {}),
+          ? { items: [], matching: null, checkedAt: null, sessionVersion: null } : {}),
         loading: false,
         failed: true,
       }));
@@ -220,7 +228,7 @@ function DashboardWorkspace({ actorId, barnId }) {
             </button>
           </div>
         ) : <BrandLoader label="Loading your barn…" />}
-        {showCare && <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+        {showCare && <UpcomingCareCard upcoming={care.items} matching={care.matching} loading={care.loading} failed={care.failed}
           checkedAt={care.checkedAt} onRetry={loadCare} />}
       </div>
     );
@@ -240,6 +248,8 @@ function DashboardWorkspace({ actorId, barnId }) {
               refreshing={refreshing}
               verb="Overview · Updated"
               tone="secondary"
+              // FF-01-R006 (R006-1c-3): the zone the summary was counted on, from the same answer as the badge's time.
+              timezone={summary?.timezone}
             />
             <button
               data-testid="walkthrough-launch"
@@ -269,42 +279,21 @@ function DashboardWorkspace({ actorId, barnId }) {
 
       <SubscriptionUsageSnapshot />
 
-      <SetupConciergeCard progress={progress} steps={steps} />
-
-      <OperationalProofPanel
-        proofKey="facility"
-        title="About your dashboard"
-        testid="facility-proof-snapshot"
-      />
-
-      <FacilityReadinessPanel progress={progress} steps={steps} />
-      {progress?.owner_needed?.length > 0 && (
-        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
-        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
-          <div className="label-eyebrow mb-1">Owner needed</div>
-          <p className="text-equine-inkMuted mb-1">
-            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
-          </p>
-          <ul className="space-y-0.5">
-            {progress.owner_needed.slice(0, 6).map((item) => (
-              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* SECTION 1 · Right now */}
+      {/* FF-01-R003: Today first. The day's work (sections 1 to 3) comes before setup and readiness. */}
+      {/* SECTION 1 · Today: four counts, each named in the heading (FF-01-R003: the heading says what the tiles count) */}
+      {/* The lead (28 Nov 2026): "Let the heading wrap". The shared eyebrow holds its text on one line (whitespace-nowrap), */}
+      {/* so this heading's own words carry whitespace-normal; the link keeps its width (shrink-0), so the words wrap, not it. */}
       <SectionEyebrow
         action={
           <Link
             to="/today"
-            className="text-[11px] uppercase tracking-[0.22em] text-equine-lilac/80 hover:text-equine-lavender inline-flex items-center gap-1.5"
+            className="shrink-0 text-[11px] uppercase tracking-[0.22em] text-equine-lilac/80 hover:text-equine-lavender inline-flex items-center gap-1.5"
           >
             Open Today <ArrowRight className="w-3 h-3" />
           </Link>
         }
       >
-        Right Now · Immediate Tasks
+        <span className="whitespace-normal">Today · Feed, Medications, Lessons, Stall Rest</span>
       </SectionEyebrow>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 mb-12 animate-fade-in">
@@ -346,17 +335,47 @@ function DashboardWorkspace({ actorId, barnId }) {
         />
       </div>
 
+      {/* FF-01-R003 (R003-3): the viewer's own day, each read from its own source with its due state. */}
+      <TodayForYou />
+
       {/* SECTION 2 · Daily care workflows */}
       <SectionEyebrow>Daily Care · Workflows</SectionEyebrow>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12 animate-fade-in-delay-1">
         <OperationsCard summary={summary} />
-        <UpcomingCareCard upcoming={care.items} loading={care.loading} failed={care.failed}
+        <UpcomingCareCard upcoming={care.items} matching={care.matching} loading={care.loading} failed={care.failed}
           checkedAt={care.checkedAt} onRetry={loadCare} />
       </div>
 
       {/* SECTION 3 · Attention */}
       <SectionEyebrow>Attention · Alerts</SectionEyebrow>
       <AlertsCard summary={summary} summaryFailed={summaryFailed} />
+      {progress?.owner_needed?.length > 0 && (
+        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
+        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
+          <div className="label-eyebrow mb-1">Owner needed</div>
+          <p className="text-equine-inkMuted mb-1">
+            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
+          </p>
+          <ul className="space-y-0.5">
+            {progress.owner_needed.slice(0, 6).map((item) => (
+              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Setup and readiness, after the day's work. */}
+      <div className="mt-12">
+        <SetupConciergeCard progress={progress} steps={steps} />
+
+        <OperationalProofPanel
+          proofKey="facility"
+          title="About your dashboard"
+          testid="facility-proof-snapshot"
+        />
+
+        <FacilityReadinessPanel progress={progress} steps={steps} />
+      </div>
 
       {/* SECTION 4 · Operational analytics (secondary) */}
       <SectionEyebrow>Operations · Analytics</SectionEyebrow>

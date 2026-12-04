@@ -135,6 +135,11 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     # readings remain. A grant still in force, or whose data is still stored, has no retention_from, so the $lte
     # window never selects it. The ledger outlives the account.
     "rider_health_consent_events": "retention_from",
+    # A deleted provider's licence checks (board #1708; the lead's ruling, 24 Nov 2026): a record of a check, in the
+    # register's legal class (FD-2026-09-20-01 AT-10), kept seven years from when the account was deleted.
+    # core/provider_credentials.close_for_deleted_account stamps retention_from at deletion. A living account's rows
+    # have no retention_from, so the $lte window never selects them.
+    "provider_credentials": "retention_from",
 }
 
 # Clinical records inside a soft-delete collection: collection -> (timestamp

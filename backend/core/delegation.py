@@ -6,12 +6,31 @@ recorded, audited, revocable, and merged into the delegate's session on
 every request, so the permission core sees it without any role change.
 Only capabilities on the delegable list can be delegated, only by someone
 who holds them, never platform roles or billing.
+
+FF-04-R004 (IDENTITY_FEATURES=delegation_acceptance): with the switch on, a
+new delegation is an offer. It is stored ``pending`` and grants nothing until
+the person it names accepts it (``respond``), which makes it ``active``, the
+only status that grants anything; declining makes it ``declined``. Only that
+person answers, and only once. An offer nobody answered lapses at its
+``ends_at``. The delegator or a manager can withdraw one before it is answered,
+and a withdrawal ends whatever is still open.
+With the switch off, a delegation is ``active`` at once, as before; an offer
+left from a time the switch was on can still be withdrawn. Rows that are
+``active`` when the switch comes on stay ``active``.
+
+#1761: whatever the switch says, a new delegation's window is stored in UTC,
+because every reader that grants compares the stored ``starts_at`` and
+``ends_at`` text with the time now in UTC, and ISO strings in different offsets
+don't sort as the instants they name. Rows stored before #1761 keep the offset
+they were sent in: nothing converts them (no backfill without the lead's OK),
+and each ends within 90 days.
 """
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from core.access_editor_commands import update_one as access_update, final_insert, acknowledge_noop
 
@@ -29,6 +48,27 @@ DELEGABLE_CAPABILITIES = (
 )
 DELEGATOR_ROLES = {"admin", "barn_manager", "trainer"}
 MAX_DAYS = 90
+ENV_VAR = "IDENTITY_FEATURES"
+FEATURE = "delegation_acceptance"
+# The statuses an ended account or departed staff member ends: ``active`` (live, not yet started or past its end),
+# and an offer not yet answered.
+OPEN_STATUSES = ("active", "pending")
+
+
+def acceptance_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def _lapsed(row: Dict[str, Any], now: datetime) -> bool:
+    """An offer has lapsed once its end has passed, decided on the moment, not on the stored text, so a row with
+    another offset (not written by grant, which has always stored offers in UTC) still lapses at its real end. One with no readable end has
+    lapsed."""
+    try:
+        end = _parse(row.get("ends_at"))
+    except HTTPException:
+        return True
+    return end is None or now >= end
 
 
 def _now() -> datetime:
@@ -108,15 +148,54 @@ async def grant(db, user: Dict[str, Any], *, to_user_id: str, capabilities: List
     if (end - start).days > MAX_DAYS:
         raise HTTPException(422, f"A delegation runs at most {MAX_DAYS} days; renew it if it must go on")
     now = _now().isoformat()
+    offered = acceptance_enabled()  # FF-04-R004: an offer, until the person it names accepts it
+    # #1761: stored in UTC, so every reader's text comparison agrees with the moments the window names.
+    try:
+        start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    except OverflowError:  # a moment whose UTC time falls outside the dates Python can hold
+        raise HTTPException(422, "Dates must fall between 0001-01-01 and 9999-12-31 in UTC") from None
     row = {
-        "id": f"dlg_{uuid.uuid4().hex[:24]}", "barn_id": user.get("barn_id"), "status": "active",
+        "id": f"dlg_{uuid.uuid4().hex[:24]}", "barn_id": user.get("barn_id"), "status": "pending" if offered else "active",
         "from_user_id": user.get("id"), "from_name": user.get("full_name"), "from_role": user.get("role"),
         "to_user_id": to_user_id, "to_name": target.get("full_name"), "to_role": target.get("role"),
         "capabilities": caps, "reason": reason.strip()[:1000],
         "starts_at": start.isoformat(), "ends_at": end.isoformat(), "created_at": now,
+        **({"offered_at": now} if offered else {}),
     }
     await final_insert(db, COLLECTION, row)
     return row
+
+
+async def respond(db, user: Dict[str, Any], delegation_id: str, *, decision: str,
+                  reason: Optional[str] = None) -> Dict[str, Any]:
+    """FF-04-R004: the person an offer names accepts it (it becomes ``active``) or declines it. With the switch off
+    it answers 404 to a signed-in caller."""
+    if not acceptance_enabled():
+        raise HTTPException(404, "Not found")
+    row = await db[COLLECTION].find_one({"id": delegation_id, "barn_id": user.get("barn_id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Delegation not found")
+    if row.get("to_user_id") != user.get("id"):
+        raise HTTPException(403, "Only the person this delegation is offered to can answer it")
+    if row.get("status") != "pending":
+        raise HTTPException(409, "This delegation is not awaiting an answer")
+    moment = _now()
+    if _lapsed(row, moment):
+        raise HTTPException(409, "This offer has lapsed")
+    now = moment.isoformat()
+    if decision == "accept":
+        changes: Dict[str, Any] = {"status": "active", "accepted_at": now}
+    elif decision == "decline":
+        changes = {"status": "declined", "declined_at": now,
+                   "decline_reason": (reason or "").strip()[:1000] or None}
+    else:
+        raise HTTPException(422, "Answer accept or decline")
+    # Written only while the row is still pending: an answer or withdrawal saved since it was read wins.
+    result = await access_update(db, COLLECTION, {"id": delegation_id, "status": "pending"}, {"$set": changes},
+                                 final_result={"id": delegation_id, "status": changes["status"]})
+    if result.matched_count != 1:
+        raise HTTPException(409, "This delegation is not awaiting an answer")
+    return await db[COLLECTION].find_one({"id": delegation_id}, {"_id": 0})
 
 
 async def revoke(db, user: Dict[str, Any], delegation_id: str, *, reason: str) -> Dict[str, Any]:
@@ -126,21 +205,30 @@ async def revoke(db, user: Dict[str, Any], delegation_id: str, *, reason: str) -
     role = (user.get("role") or "").strip().lower()
     if row.get("from_user_id") != user.get("id") and role not in {"admin", "barn_manager"}:
         raise HTTPException(403, "Only the delegator or a manager revokes a delegation")
-    if row.get("status") != "active":
+    # FF-04-R004: an offer not yet answered can be withdrawn too, with the switch on or off (one can be left from a
+    # time it was on). With it on, a revoke through this route is written only while the row is still open: an
+    # acceptance saved since the read is ended with it, and a decline saved since then wins. Through the editor-command
+    # layer the row is pinned as it was reviewed, so any change since (an acceptance too) holds the revoke unchanged.
+    offers = acceptance_enabled()
+    if row.get("status") not in OPEN_STATUSES:
         raise HTTPException(409, "Delegation is not active")
     if not (reason or "").strip():
         raise HTTPException(422, "A reason is required")
     now = _now().isoformat()
-    await access_update(db, COLLECTION, {"id": delegation_id}, {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": user.get("id"),
+    match = {"id": delegation_id, "status": {"$in": list(OPEN_STATUSES)}} if offers else {"id": delegation_id}
+    result = await access_update(db, COLLECTION, match, {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": user.get("id"),
                                                                      "revoked_by_name": user.get("full_name"), "revoke_reason": reason.strip()[:1000]}}, final_result={"id":delegation_id,"status":"revoked"})
+    if offers and result.matched_count != 1:
+        raise HTTPException(409, "This delegation changed before it could be revoked; nothing was changed")
     return await db[COLLECTION].find_one({"id": delegation_id}, {"_id": 0})
 
 
 async def end_for_account(db, user_id: str, *, now: str) -> int:
     """FF-04-R009: an ended account's delegations, given or received, are
-    revoked at deletion so the records match. Reads already ignore them."""
+    revoked at deletion so the records match. Reads already ignore them.
+    FF-04-R004: offers not yet answered end too, so none can be accepted later."""
     result = await db[COLLECTION].update_many(
-        {"status": "active", "$or": [{"from_user_id": user_id}, {"to_user_id": user_id}]},
+        {"status": {"$in": list(OPEN_STATUSES)}, "$or": [{"from_user_id": user_id}, {"to_user_id": user_id}]},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": None,
                   "revoked_by_name": "EquineSync", "revoke_reason": "Account ended"}},
     )
@@ -155,7 +243,11 @@ async def list_for(db, user: Dict[str, Any]) -> Dict[str, Any]:
         q["$or"] = [{"from_user_id": user.get("id")}, {"to_user_id": user.get("id")}]
     rows = await db[COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
     now = _now().isoformat()
+    offers = acceptance_enabled()
+    moment = _now()
     for r in rows:
         r["live"] = r.get("status") == "active" and r.get("starts_at", "") <= now < r.get("ends_at", "")
+        if offers:  # FF-04-R004: an offer nobody answered by its ends_at has lapsed
+            r["lapsed"] = r.get("status") == "pending" and _lapsed(r, moment)
     return {"delegations": rows, "delegable_capabilities": list(DELEGABLE_CAPABILITIES),
             "can_delegate": role in DELEGATOR_ROLES, "active_for_me": await active_delegated_capabilities(db, user)}

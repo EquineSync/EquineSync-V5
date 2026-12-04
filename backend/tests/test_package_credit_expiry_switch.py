@@ -24,8 +24,8 @@ import pytest
 from core import package_terms
 from test_package_credit_expiry import TERMS, create, expiring, remaining
 from test_pc05_coverage_safety import api, ctx  # noqa: F401  (real-Mongo lesson completion harness)
-from test_trainer_billing_packages import (_FakeDB, _FakeStripeClient, _client, _owner, _package_row, _trainer,
-                                           _webhook_client)
+from test_trainer_billing_packages import (_FakeDB, _FakeStripeClient, _PAID_SESSION, _SAVED_SESSION, _client, _owner,
+                                           _package_row, _paid_session_of, _trainer, _webhook_client)
 from test_trainer_package_expiry import EXPIRED, NOW, _row, _scenario
 
 ON = "packages,credit_expiry"
@@ -97,7 +97,8 @@ def _buy(monkeypatch, db, **body) -> Dict[str, Any]:
     assert bought.status_code == 200, bought.text
     purchase = db.trainer_package_purchases.rows[-1]
     event = {"type": "checkout.session.completed",
-             "data": {"object": {"metadata": {"trainer_package_purchase_id": purchase["id"]}, "payment_intent": "pi_1"}}}
+             "data": {"object": {**_paid_session_of(purchase), "metadata": {"trainer_package_purchase_id": purchase["id"]},
+                                 "payment_intent": "pi_1"}}}
     assert _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={"id": "evt_b1", **event}).status_code == 200
     return db.trainer_package_purchases.rows[-1]
 
@@ -164,9 +165,11 @@ def test_activation_reads_the_terms_not_the_switch(monkeypatch):
     for pid, terms in (("tpp-terms", SHOWN), ("tpp-broken", {"expires": True}), ("tpp-never", None)):
         db.trainer_package_purchases.rows.append({"id": pid, "status": "pending", "lesson_credits_total": 4,
                                                   "lesson_credits_remaining": 0, "trainer_user_id": "trainer-1",
-                                                  "rider_id": "rider-1", **({"credit_expiry": terms} if terms else {})})
+                                                  "rider_id": "rider-1", **_SAVED_SESSION,
+                                                  **({"credit_expiry": terms} if terms else {})})
         event = {"type": "checkout.session.completed",
-                 "data": {"object": {"metadata": {"trainer_package_purchase_id": pid}, "payment_intent": "pi_" + pid}}}
+                 "data": {"object": {**_PAID_SESSION, "metadata": {"trainer_package_purchase_id": pid},
+                                     "payment_intent": "pi_" + pid}}}
         assert _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={"id": "evt_" + pid, **event}).status_code == 200
     dated, broken, never = db.trainer_package_purchases.rows
     late = (datetime.fromisoformat(dated["credit_expires_at"]) + timedelta(days=1)).isoformat()

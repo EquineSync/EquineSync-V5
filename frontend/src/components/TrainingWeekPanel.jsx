@@ -1,0 +1,204 @@
+import React, { useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import { api, sessionIdentity } from "../lib/api";
+import { Card, StatusPill } from "./Primitives";
+import TrainingWorkRecord from "./TrainingWorkRecord";
+import { useWeekRead, WeekReadState } from "./TrainingWeekRead";
+
+function weekDate(monday, offset) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(monday)) throw new Error("Invalid week");
+  const d = new Date(`${monday}T00:00:00Z`);
+  if (d.getUTCDay() !== 1 || d.toISOString().slice(0, 10) !== monday) throw new Error("Invalid week");
+  d.setUTCDate(d.getUTCDate() + offset);
+  return d.toISOString().slice(0, 10);
+}
+
+const words = value => String(value || "").replace(/_/g, " ");
+const savedText = { exception: "Exception recorded.", correction: "Correction saved.", goals: "Goal links saved." };
+
+function Session({ item, date, canOpenWork, onSelect }) {
+  switch (item.kind) {
+    case "program_work":
+      return <>
+        <span>Planned {words(item.planned)} · slot {item.slot}</span>{" "}
+        <StatusPill tone="neutral">{words(item.state)}</StatusPill>{" "}
+        {canOpenWork && <button type="button" className="underline min-h-[44px]" onClick={onSelect}
+          aria-label={`View work record for ${date}, slot ${item.slot}`}>View work record</button>}
+      </>;
+    case "lesson":
+      return <>Lesson · {item.actual_recorded ? "Actual horse recorded" : "Planned horse"}
+        {item.trainer_name && ` · ${item.trainer_name}`}{canOpenWork && item.attendance && ` · ${words(item.attendance)}`}</>;
+    case "training_log":
+      return <>Training log{item.discipline && ` · ${item.discipline}`}{item.trainer_name && ` · ${item.trainer_name}`}</>;
+    case "other_trainer_session":
+      return <>Another trainer’s session</>;
+    default:
+      return <>Recorded session</>;
+  }
+}
+
+export default function TrainingWeekPanel({ horseId, user, scope, ownerView = false }) {
+  if (scope.locked || !user?.id) return null;
+  return <HorseWeek key={JSON.stringify([horseId, user.id, user.role, scope.barnId, ownerView, sessionIdentity?.version()])}
+    horseId={horseId} user={user} scope={scope} ownerView={ownerView} />;
+}
+
+function HorseWeek({ scope, ...props }) {
+  const [page, setPage] = useState({ weekOf: null, returnTo: null });
+  const currentVisit = useRef(null);
+  const inFlight = useRef(new Set());
+  const [pendingKeys, setPendingKeys] = useState([]);
+  const captureScope = scope.capture;
+  const capture = useCallback(() => {
+    const current = captureScope();
+    const session = sessionIdentity?.version();
+    return () => current() && session === sessionIdentity?.version();
+  }, [captureScope]);
+  // Week navigation replaces the editor, but the mounted horse still owns its outstanding command.
+  const beginCommand = key => {
+    const commands = inFlight.current;
+    if (commands.has(key)) return null;
+    commands.add(key);
+    setPendingKeys([...commands]);
+    return () => {
+      commands.delete(key);
+      setPendingKeys([...commands]);
+    };
+  };
+  return <WeekPage key={page.weekOf || "current"} {...props} scope={{ ...scope, capture }} {...page} setPage={setPage}
+    currentVisit={currentVisit} pendingKeys={pendingKeys} beginCommand={beginCommand} />;
+}
+
+function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, currentVisit, pendingKeys, beginCommand }) {
+  const canOpenWork = !ownerView && ["admin", "barn_manager", "trainer"].includes(user.role);
+  const [selection, setSelection] = useState(null);
+  const [terminal, setTerminal] = useState("");
+  const [notice, setNotice] = useState(null);
+  const outcome = useRef(null);
+  const selectedDetail = useRef(null);
+  const visitId = useId();
+  const { requestConfig, capture } = scope;
+  const signedOut = useCallback(() => {
+    if (currentVisit.current?.id !== visitId) return;
+    currentVisit.current = null;
+    setNotice(null);
+    setTerminal("signedOut");
+  }, [currentVisit, visitId]);
+  const load = useCallback(async (requestedWeek = weekOf) => {
+    const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-week`,
+      requestedWeek === null ? requestConfig : { ...requestConfig, params: { week_of: requestedWeek } });
+    if (data?.horse?.id !== horseId || (requestedWeek !== null && data.week_of !== requestedWeek)) throw new Error("Invalid week");
+    const dates = Array.from({ length: 7 }, (_, i) => weekDate(data.week_of, i));
+    if (!Array.isArray(data.days) || !data.days.length ||
+        !data.days.every((day, i) => dates.includes(day?.date) && Array.isArray(day.sessions) &&
+          day.sessions.every(item => item !== null && typeof item === "object" && !Array.isArray(item)) &&
+          (i === 0 || day.date > data.days[i - 1].date)) ||
+        !Array.isArray(data.limits)) throw new Error("Invalid week");
+    return data;
+  }, [horseId, weekOf, requestConfig]);
+  const read = useWeekRead(load, capture, signedOut, { retainOnRefreshFailure: true });
+  const refreshWeek = read.refresh;
+  const displayedMonday = terminal ? null : read.data?.week_of;
+  // An explicit return may still be loading a pre-commit snapshot. Refresh supersedes that GET.
+  const monday = displayedMonday ?? (["loading", "refreshing"].includes(read.state) ? weekOf : null);
+  useImperativeHandle(currentVisit, () => terminal ? null : ({
+    id: visitId,
+    monday,
+    synchronize(result, rowId, savedVersion) {
+      const detail = selectedDetail.current?.id === rowId ? selectedDetail.current : null;
+      if (result === "saved" || result === "conflict") {
+        refreshWeek(monday);
+        if (result === "saved") detail?.reconcile(savedVersion);
+        else detail?.refresh();
+      } else if (result === "refused") detail?.reauthorize();
+    },
+  }), [terminal, visitId, monday, refreshWeek]);
+  useEffect(() => { if (notice || terminal) outcome.current?.focus(); }, [notice, terminal]);
+  const move = offset => {
+    const monday = read.data.week_of;
+    setPage({ weekOf: weekDate(monday, offset), returnTo: monday });
+  };
+  const settleCommand = (result, action, row, originatingEditor, savedVersion) => {
+    const visit = currentVisit.current;
+    if (!displayedMonday || visit?.monday !== displayedMonday) return false;
+    if (visit.id !== visitId) {
+      visit.synchronize(result, row.id, savedVersion);
+      return false;
+    }
+    const record = `${row.date}, slot ${row.slot}`;
+    const detail = selectedDetail.current?.id === row.id ? selectedDetail.current : null;
+    switch (result) {
+      case "signedOut":
+        signedOut();
+        break;
+      case "refused":
+        if (originatingEditor) {
+          // Preserve the current editor's neutral refusal. A detached refusal belongs to its record alone.
+          currentVisit.current = null;
+          setNotice(null);
+          setTerminal("refused");
+        } else {
+          setNotice({ line: `The change to the work record for ${record} is unavailable.` });
+          detail?.reauthorize();
+        }
+        break;
+      case "conflict":
+        setNotice({ line: originatingEditor ? "The record needs another review. Loading the current version." :
+          `The record for ${record} needs another review. Refreshing this week.` });
+        read.refresh(displayedMonday);
+        detail?.refresh();
+        break;
+      case "invalid":
+        setNotice({ line: originatingEditor ? "Check the choices and try again." : `Check the choices for ${record} and try again.` });
+        break;
+      case "saved":
+        setNotice({ line: savedText[action] });
+        if (!originatingEditor) detail?.reconcile(savedVersion);
+        if (action === "exception") {
+          if (originatingEditor) setSelection(selected => selected === selection ? null : selected);
+          read.refresh(displayedMonday);
+        }
+        break;
+      default:
+        setNotice({ line: `Could not confirm the change for ${record}. Try again.` });
+    }
+    return true;
+  };
+  if (terminal) return <div tabIndex={-1} ref={outcome}><WeekReadState state={terminal} /></div>;
+  if (ownerView && weekOf === null && (read.state === "loading" || read.state === "refused")) return null;
+  const showSelectedWork = canOpenWork && selection && read.data?.days.some(day => day.date === selection.date &&
+    day.sessions.some(item => item.kind === "program_work" && item.id === selection.id));
+  return <Card hover={false} className="mb-4 space-y-3">
+    {notice && displayedMonday && <p role="status" ref={outcome} tabIndex={-1}>{notice.line}</p>}
+    {read.state !== "ready" ? <>
+      <WeekReadState {...read} name="the training week"
+        retry={displayedMonday ? () => read.refresh(displayedMonday) : read.retry} />
+      {read.state === "refused" && returnTo && <button type="button" className="btn-secondary"
+        onClick={() => setPage({ weekOf: returnTo, returnTo: null })}>Return to week of {returnTo}</button>}
+    </> : <>
+      <h2 className="font-display text-xl">Training week</h2>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className="btn-secondary" onClick={() => move(-7)}>Previous week</button>
+        <span>Week of {read.data.week_of} · {read.data.barn_timezone}</span>
+        <button type="button" className="btn-secondary" onClick={() => move(7)}>Next week</button>
+      </div>
+      {read.data.days.length < 7 && <p>Only the dates available to you are shown.</p>}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {read.data.days.map(day => <section key={day.date} className="rounded border border-equine-hairline p-3">
+          <h3 className="font-medium">{day.date}</h3>
+          {day.review && <p className="mt-1"><StatusPill tone="warning">{day.review}</StatusPill></p>}
+          {day.sessions.length ? <ul className="space-y-1 mt-2">{day.sessions.map((item, i) =>
+            <li key={item.id || i}><Session item={item} date={day.date} canOpenWork={canOpenWork} onSelect={() => {
+              setNotice(null);
+              setSelection(selected => selected && selected.id === item.id && selected.date === day.date ?
+                selected : { id: item.id, date: day.date });
+            }} /></li>)}</ul> : <p>No sessions to show for this day.</p>}
+        </section>)}
+      </div>
+      {read.data.truncated && <p>More records may exist for this week.</p>}
+      <ul className="text-sm text-equine-inkMuted">{read.data.limits.map(line => <li key={line}>{line}</li>)}</ul>
+    </>}
+    {showSelectedWork && <TrainingWorkRecord key={selection.id} selection={selection} horseId={horseId} user={user} scope={scope}
+      zone={read.data.barn_timezone} detailRef={selectedDetail} pendingKeys={pendingKeys} beginCommand={beginCommand}
+      onSignedOut={signedOut} onSettlement={settleCommand} />}
+  </Card>;
+}

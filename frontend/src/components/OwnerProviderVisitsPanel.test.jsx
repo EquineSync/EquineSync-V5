@@ -4,6 +4,7 @@ import React from "react";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import OwnerProviderVisitsPanel from "./OwnerProviderVisitsPanel";
+import { ClinicalAskProvider } from "./ClinicalCorrectionRequests";
 import routes from "../pages/__fixtures__/provider_visit_routes.json";
 import { api } from "../lib/api";
 import { toast } from "sonner";
@@ -354,4 +355,14 @@ test("a virtual visit says so to the owner side", async () => {
   serve({ items: [{ ...items[0], visit_mode: "virtual" }] });
   show();
   expect(await screen.findByTestId(`owner-visit-${items[0].id}`)).toHaveTextContent("Virtual");
+});
+
+test("FF-06-R008-B: the owner side may ask the provider to correct a recorded result, and nothing else", async () => {
+  api.get.mockImplementation((url) => (url === `/horses/${HORSE}/clinical-correction-requests`
+    ? Promise.resolve({ data: { can_ask: true, requests: [] } }) : Promise.resolve({ data: routes.owner_visits })));
+  render(<MemoryRouter initialEntries={["/owner/horses/pvs-h1"]}><ClinicalAskProvider horseId={HORSE}>
+    <OwnerProviderVisitsPanel horseId={HORSE} /></ClinicalAskProvider></MemoryRouter>);
+  const recorded = items.find((row) => row.result);
+  expect(await screen.findByTestId(`correction-ask-${recorded.id}`)).toHaveTextContent("Ask for a correction");
+  expect(screen.queryByTestId(`correction-ask-${planned.id}`)).toBeNull();   // nothing recorded to ask about
 });

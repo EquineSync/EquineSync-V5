@@ -62,29 +62,36 @@ async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: 
     AI weekly summary (kind ``ai_week``) rebuilds its sources on context, prepare and every re-read, so its totals
     run above the number of distinct summaries."""
     cache: Dict[Tuple[Any, Any], bool] = {}
-    kept: List[Dict[str, Any]] = []
+    kept = []
     hidden = 0
     for doc in docs:
-        ok = doc.get(STAMP)
-        if ok is None:
-            key = (doc.get("barn_id"), doc.get(author_field))
-            if key not in cache:
-                try:
-                    cache[key] = await _eligible(db, key[0], key[1])
-                except Exception:  # noqa: BLE001 - fail closed: the update is hidden
-                    cache[key] = False
-            ok = cache[key]
-        if ok is True:
+        if await minor_may_read_update(db, doc, author_field, cache):
             kept.append(doc)
         else:
             hidden += 1
+    await record_hidden_updates(db, barn_id, kind, hidden, len(kept))
+    return kept
+
+
+async def minor_may_read_update(db, doc, author_field, cache):
+    ok = doc.get(STAMP)
+    if ok is None:
+        key = (doc.get("barn_id"), doc.get(author_field))
+        if key not in cache:
+            try:
+                cache[key] = await _eligible(db, key[0], key[1])
+            except Exception:  # noqa: BLE001 - an unknown sender decision withholds this update
+                cache[key] = False
+        ok = cache[key]
+    return ok is True
+
+
+async def record_hidden_updates(db, barn_id, kind, hidden, shown):
     if hidden:
         from core import audit
         await audit.record(action="minor_communication.owner_update_hidden", user=None, request=None, barn_id=barn_id,
                            resource_type="owner_update", resource_id=None,
-                           metadata={"kind": kind, "hidden": hidden, "shown": len(kept)}, _db=db)
-    return kept
-
+                           metadata={"kind": kind, "hidden": hidden, "shown": shown}, _db=db)
 
 
 async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author_field: str, care: bool) -> List[str]:
@@ -219,14 +226,22 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
     return out
 
 
+# FF-11-R005: the fields of a care update (``owner_updates``) an owner or guardian reads. A list of what is kept,
+# so a staff field added later stays with staff. Never theirs: the reviewer's note and who reviewed it, who wrote
+# and published it, the sensitive flag, request receipts, where it came from (``source``), the migration fields,
+# and the stamp (whether an author may message minors).
+OWNER_FIELDS = ("id", "horse_id", "kind", "body", "visibility", "status", "published_at", "created_at")
+
+
 def owner_view(doc: Dict[str, Any]) -> Dict[str, Any]:
-    """An update as an owner or guardian reads it: without the stamp (whether an author may message minors is
-    not theirs to see)."""
-    return {k: v for k, v in doc.items() if k != STAMP}
+    """A care update as an owner or guardian reads it: OWNER_FIELDS only. Applied after every rule that decides
+    whether they read it (those rules read the author and the dates)."""
+    return {k: doc[k] for k in OWNER_FIELDS if k in doc}
 
 
 def for_child(doc: Dict[str, Any], wards: List[Tuple[str, str]], field: str) -> Dict[str, Any]:
-    """A guardian's view of an update: the child (or children) named, first name only."""
+    """A guardian's view of an update already in its owner shape (a care update through owner_view, a training
+    update through core.training_program_updates.update_view): the child (or children) named, first name only."""
     names = [name for _uid, name in wards]
     label = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-    return {**owner_view(doc), "for_child": label, field: f"For {label}: {doc.get(field) or ''}"}
+    return {**{k: v for k, v in doc.items() if k != STAMP}, "for_child": label, field: f"For {label}: {doc.get(field) or ''}"}

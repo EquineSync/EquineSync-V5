@@ -43,7 +43,7 @@ const SECTION_LABEL = {
 };
 
 // FF-07-R003: what granting would issue, shown before it is issued. The
-// server composes the exact view and versions it; "Grant access" sends that
+// server composes the exact view and versions it; "Share with [recipient]" sends that
 // version, and the server refuses (409) if anything changed since.
 function ShareReview({ review, muted, text }) {
   const sections = review.projection?.sections || {};
@@ -81,7 +81,21 @@ function ShareReview({ review, muted, text }) {
   );
 }
 
-export default function HorseLedgerAccessPanel({ horseId, showUnavailable = false }) {
+// FF-07-R009 with the lead's L1 (22 Nov): the reviewed share is "Share Passport", and its last button names the person
+// it is for (founder 13a). ``startShare`` opens it for someone who can share (a Share Passport link): it is a value
+// that changes each time the link is followed (the navigation's key), so following it again reopens a closed form.
+// ``onCanShare`` tells the page whether this person can, from the first render (no until a read says yes).
+// ``onShareTarget`` tells it when there is something for the link to land on (``#share-passport``), and what: "share"
+// once it opens, or what the panel says instead: "refused", "failed" (a first read that failed; Try again may still
+// open the share) or "panel" (someone who can't share, told sharing isn't available to them); false while nothing is
+// there. ``shareOpened``: the share already opened for this link, so a new panel (one remounted after a handover)
+// doesn't open it again. ``showFailure``: a first read that failed for another
+// reason says so.
+const recipientName = (recipient) => (!recipient?.has_account ? recipient?.email
+  : recipient.full_name || recipient.email || recipient.user_id) || "them";
+
+export default function HorseLedgerAccessPanel({ horseId, showUnavailable = false, showFailure = showUnavailable,
+                                                 startShare = false, shareOpened = false, onCanShare, onShareTarget }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -132,15 +146,18 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
+  // FF-07-R009: a re-read that failed leaves the list on screen as it was, but whether this person may still share is
+  // no longer known, so the page is told no until a read says yes.
+  const [readStale, setReadStale] = useState(false);
   const load = useCallback(() => {
     return read(`/horses/${horseId}/ledger-access`)
-      .then((r) => { shown.current = true; setData(r.data); setForbidden(false); setFailed(false); })
+      .then((r) => { shown.current = true; setData(r.data); setForbidden(false); setFailed(false); setReadStale(false); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setForbidden(true);
-        else if (showUnavailable && !shown.current) setFailed(true);
-        else toast.error(e?.response?.data?.detail || "Could not load ledger access.");
+        else if (showFailure && !shown.current) setFailed(true);
+        else { setReadStale(true); toast.error(e?.response?.data?.detail || "Could not load ledger access."); }
       });
-  }, [horseId, read, showUnavailable]);
+  }, [horseId, read, showFailure]);
 
   useEffect(() => { load(); }, [load]);
   // Only where the server offers extending (the owner side, switch on): the requests route says 404 to anyone else.
@@ -153,17 +170,30 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       .catch(() => { if (active) setAsks([]); });
     return () => { active = false; };
   }, [data, mayExtend, horseId, read]);
+  // Who may share is who gets the Share Passport button below (an owner-side reader who sees people); a refused read
+  // can't. The page's own Share Passport link opens it only for them.
+  const canShare = !forbidden && Boolean(data?.viewer_role) && data?.people_shown !== false;   // a later refusal ends it
+  useEffect(() => { onCanShare?.(canShare && !readStale); }, [canShare, readStale, onCanShare]);
+  useEffect(() => { if (startShare && canShare && !shareOpened) setShowForm(true); }, [startShare, canShare, shareOpened]);
+  const shareAnchor = startShare ? "share-passport" : undefined;
+  // What a Share Passport link has to land on, and what it is: the share open, a refusal, a failed read (Try again
+  // may still open the share), or the panel itself for someone who can't share. false: nothing yet.
+  const shareTarget = !startShare ? false : (failed && showFailure && !data) ? "failed"
+    : (forbidden && showUnavailable) ? "refused"
+    : (!forbidden && data && showForm) ? "share"
+    : (!forbidden && data && !canShare) ? "panel" : false;
+  useEffect(() => { onShareTarget?.(shareTarget); }, [shareTarget, onShareTarget]);
 
-  if (failed && showUnavailable && !data) {
+  if (failed && showFailure && !data) {
     return (
-      <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-failed">
+      <p id={shareAnchor} className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-failed">
         This horse&apos;s ledger access couldn&apos;t be loaded.{" "}
         <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try again</button>
       </p>
     );
   }
   if (forbidden && showUnavailable) {
-    return <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
+    return <p id={shareAnchor} className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
   }
   if (forbidden || !data) return null;
 
@@ -541,8 +571,9 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   ));
 
   return (
-    <div data-testid="horse-ledger-access-panel" data-viewer-role={viewerRole || ""}>
+    <div id={showForm ? undefined : shareAnchor} data-testid="horse-ledger-access-panel" data-viewer-role={viewerRole || ""}>
       <CareEditorStatus editor={editor} />
+      {startShare && !canShare && <p className="text-[13px] text-equine-inkMuted mb-2" data-testid="horse-ledger-share-unavailable">Sharing this horse isn&apos;t available to you.</p>}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
           <div className="label-eyebrow">Ledger access</div>
@@ -552,7 +583,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         </div>
         {viewerRole && peopleShown && (
           <button type="button" onClick={() => editor.guardLeave(() => setShowForm((v) => !v))} className={`${button} ${text}`} data-testid="ledger-grant-open">
-            {showForm ? "Close" : "Grant access"}
+            {showForm ? "Close" : "Share Passport"}
           </button>
         )}
       </div>
@@ -570,7 +601,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       </div>
 
       {showForm && (
-        <form onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
+        <form id="share-passport" onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
           <PrivacyNudge context="ledger" tone="light" />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
@@ -616,7 +647,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
               <ShareReview review={review} muted={muted} text={text} />
               <div className="flex flex-col sm:flex-row gap-2">
                 <button type="button" onClick={submitGrant} disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="ledger-grant-submit">
-                  {saving ? "Saving…" : "Grant access"}
+                  {saving ? "Saving…" : `Share with ${recipientName(review.recipient)}`}
                 </button>
                 <button type="button" onClick={() => setReview(null)} className={`${button} ${muted}`} data-testid="ledger-grant-edit">Edit</button>
               </div>

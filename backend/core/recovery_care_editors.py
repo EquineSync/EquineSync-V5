@@ -150,7 +150,9 @@ async def authorize(db, user, context):
         return
     if name == "incident":
         require_capability(user, "incident:evidence")
-        if not await db.incidents.find_one(barn_filter(user, {"id": subject}), {"id": 1}): deny(status=404)
+        from core.horse_scope import fence_clause  # FD-27: a removed custodian opens no incident about that horse
+        fence = await fence_clause(db, user, "horse_id")
+        if not await db.incidents.find_one(barn_filter(user, {"id": subject, **fence}), {"id": 1}): deny(status=404)
         if record is not None: deny(status=422)
         return
     if name == "miss":

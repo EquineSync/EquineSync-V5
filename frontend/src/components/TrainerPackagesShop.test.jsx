@@ -155,6 +155,25 @@ test("a pending bank-transfer purchase is labelled as awaiting the transfer", as
   expect(screen.getByTestId("shop-purchase-tpp_2")).toHaveTextContent("payment returned");
 });
 
+// #1775: a bank account that failed microdeposit verification was never debited; its purchase is not "payment returned".
+test("a purchase whose bank account could not be verified is labelled so, not as a returned payment", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
+    if (url === "/trainer-package-purchases") return Promise.resolve({ data: [
+      { id: "tpp_3", package_name: "Ten lessons", price: 471.87, status: "failed", payment_rail: "bank_transfer",
+        settlement_status: "verification_failed", lesson_credits_total: 10, lesson_credits_remaining: 0 },
+      { id: "tpp_4", package_name: "Ten lessons", price: 471.87, status: "failed", payment_rail: "bank_transfer",
+        settlement_status: "returned", lesson_credits_total: 10, lesson_credits_remaining: 0 },
+    ] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesShop />);
+  const unverified = await screen.findByTestId("shop-purchase-tpp_3");
+  expect(unverified).toHaveTextContent("bank account not verified");
+  expect(unverified).not.toHaveTextContent("payment returned");
+  expect(screen.getByTestId("shop-purchase-tpp_4")).toHaveTextContent("payment returned");
+});
+
 test("the buyer reads a package's expiry terms before buying, and each purchase's expiry", async () => {
   const expiring = { ...pkg, id: "tpkg_x", credit_expiry: { expires: true, expires_after_days: 60, at_expiry: "refund", refund_form: "cash", terms_version: 1 } };
   const bought = { id: "tpp_x", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 4, activated_at: "2025-11-02T12:00:00+00:00",

@@ -2,7 +2,10 @@
 
 Trainers / barn owners / service providers self-register via /auth/signup with
 role_status="pending_review". This module surfaces the queue and the
-approve/reject actions to admins (capability: barn:manage).
+approve/reject actions to platform staff (super_admin, platform_admin,
+support_admin; see _REVIEW_ROLES below). With
+IDENTITY_FEATURES=platform_role_matrix on (FF-42-R001 H2), approving and
+rejecting are super_admin's alone.
 
 Reject = soft (role_status="rejected"); the account stays for audit/support
 history per the user's explicit choice (no hard delete).
@@ -18,7 +21,7 @@ from pydantic import BaseModel
 
 from core import audit
 from core.permissions import require, require_capability, require_platform_role
-from core import privileged_session
+from core import platform_authority, privileged_session
 
 
 def _now_iso() -> str:
@@ -32,6 +35,8 @@ class RejectBody(BaseModel):
 # Audit X4 (2 Oct 2026): the queue lists and approves pending marketplace
 # signups from every barn, and was open to any barn's admin or manager
 # (barn:manage). Reviewing who may join the platform is a platform action.
+# With IDENTITY_FEATURES=platform_role_matrix on (FF-42-R001 H2), approving and
+# rejecting are the founder's alone; the queue's reads keep these roles.
 _REVIEW_ROLES = ("super_admin", "platform_admin", "support_admin")
 _SAFE_USER_PROJECTION = {"_id": 0, **{field: 0 for field in USER_SECRET_FIELDS}}
 
@@ -67,7 +72,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/review-queue/{user_id}/approve")
     async def approve(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user, *_REVIEW_ROLES)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/review-queue/{user_id}/approve",
+                                                               _REVIEW_ROLES))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:
@@ -97,7 +103,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/review-queue/{user_id}/reject")
     async def reject(user_id: str, body: RejectBody, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user, *_REVIEW_ROLES)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/review-queue/{user_id}/reject",
+                                                               _REVIEW_ROLES))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         target = await db.users.find_one({"id": user_id}, _SAFE_USER_PROJECTION)
         if not target:

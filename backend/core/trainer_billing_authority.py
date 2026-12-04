@@ -282,6 +282,12 @@ async def respond(db, user, agreement_id, number, accept):
         return {'status': desired, 'version': number, 'effect_ready': False}
     if version['status'] != 'pending':
         raise HTTPException(409, 'This agreement version has already been answered')
+    if accept and number > 1 and version['effective_from'] < date.today().isoformat():
+        # QR-103 (lead LQ3, 22 Nov 2026): a change is accepted only before it takes effect, so a late acceptance never
+        # rewrites days already lived or extends an expired agreement. Creation holds amendments to the same date rule;
+        # a first version may still record an arrangement already under way, as creation allows.
+        raise HTTPException(409, "This change's start date has passed, so it can't be accepted now. "
+                                 "Decline it, and the trainer can propose it again with a new date.")
     fields = {'versions.$[v].status': desired, 'versions.$[v].responded_at': now(), 'versions.$[v].responded_by': user['id']}
     if accept:
         expected = pricing_disclosure(version['price_cents'], version['currency'])
