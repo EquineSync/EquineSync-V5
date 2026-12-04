@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -45,23 +46,23 @@ def feeds(monkeypatch, *items):
     monkeypatch.setattr(calendar_link_fetch, "fetch_calendar", fetch)
 
 
-def review_and_confirm(client, monkeypatch, source, text):
+def review_and_confirm(client, monkeypatch, source, text, *, actor="trainer_cal", trainer="trainer_cal"):
     """Review through either real route, with only the private provider read simulated."""
     from tests.test_calendar_import_commit import commit
 
     if source == "link":
-        cid = create(client)
+        cid = create(client, who=actor, trainer=trainer)
         feeds(monkeypatch, text, text)
-        response = use(client, cid)
+        response = use(client, cid, who=actor)
     else:
-        response = file_import.preview(client, text)
+        response = file_import.preview(client, text, user=actor, trainer_user_id=trainer)
     assert response.is_success, response.text
     review = response.json()
 
     def confirm(picks):
         if source == "link":
-            return use(client, cid, "commit", receipt=review["receipt"], rows=picks)
-        return commit(client, text, picks)
+            return use(client, cid, "commit", who=actor, receipt=review["receipt"], rows=picks)
+        return commit(client, text, picks, user=actor, trainer_user_id=trainer)
 
     return review, confirm
 
@@ -157,6 +158,44 @@ def test_disconnect_during_confirm_stops_later_rows(client, linked, monkeypatch,
     assert linked.training.count_documents({"calendar_connection_id": cid}) == 0
 
 
+@pytest.mark.parametrize("source", ["file", "link"])
+def test_trainer_role_lost_at_writer_preflight_stops_batch_even_after_recovery(client, linked, monkeypatch, source):
+    from routes import operations
+    from tests.test_calendar_import_commit import THREE_LESSONS, _rider_logins
+
+    monkeypatch.setenv("TRAINING_FEATURES", BOTH + ",lesson_notices")
+    _rider_logins(linked)
+    target = "trainer_cal"
+    review, confirm = review_and_confirm(client, monkeypatch, source, cal(*THREE_LESSONS),
+                                         actor="manager_cal", trainer=target)
+    assert [r["status"] for r in review["rows"]] == ["ready"] * 3
+    preflight = operations._require_same_barn_trainer
+    calls = []
+
+    async def check_trainer(db, user, trainer_id):
+        calls.append(trainer_id)
+        if len(calls) != 2:
+            return await preflight(db, user, trainer_id)
+        # The ordinary writer sees a non-trainer before its schedule transaction starts.
+        await db.users.update_one({"id": target}, {"$set": {"role": "groom"}})
+        try:
+            return await preflight(db, user, trainer_id)
+        finally:
+            await db.users.update_one({"id": target}, {"$set": {"role": "trainer"}})
+
+    monkeypatch.setattr(operations, "_require_same_barn_trainer", check_trainer)
+    response = confirm([{"key": r["key"]} for r in review["rows"]])
+    assert response.status_code in (403, 404, 422), response.text
+    assert calls == [target, target]
+    assert linked.lessons.distinct("calendar_uid") == ["u1"]
+    audit = linked.audit_log.find_one({"action": "calendar_import.committed"})
+    assert (audit["status_code"], audit["metadata"]["counts"]) == (response.status_code, {"created": 1})
+    summaries = list(linked.notifications.find({"event_type": "lesson.calendar_import"}))
+    assert {n["user_id"] for n in summaries} == {"ada_user", target}
+    assert len(summaries) == 2
+    assert all(n["summary"].startswith("1 lesson") for n in summaries)
+
+
 @pytest.mark.parametrize("code", ["timeout", "unavailable", "invalid_link", "too_large"])
 def test_fetch_failure_never_puts_the_link_in_a_response_log_or_audit(client, linked, monkeypatch, caplog, code):
     from core import calendar_link_fetch
@@ -201,7 +240,14 @@ def test_logs_and_breadcrumbs_are_omitted_while_handling_a_credential():
 
 def test_only_a_successful_preview_or_confirm_counts_as_use(client, linked, monkeypatch):
     from core import calendar_link_connections as connections
+    clock = datetime(2026, 1, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(connections, "_now", lambda: clock)
     cid = create(client)
+
+    def deadline():
+        return linked.calendar_link_connections.find_one({"id": cid})["expires_at"].replace(tzinfo=timezone.utc)
+
+    assert deadline() == datetime(2027, 1, 10, tzinfo=timezone.utc)
     used = []
     original = connections.mark_used
     async def record_use(db, user, lease):
@@ -211,14 +257,20 @@ def test_only_a_successful_preview_or_confirm_counts_as_use(client, linked, monk
     first = cal(ev("lesson", "Lesson Ada Lovelace", "20990105T160000"))
     changed = first.replace("Ada Lovelace", "Bea Smith")
     feeds(monkeypatch, first, changed, first)
+    clock += timedelta(days=1)
     result = use(client, cid)
     assert result.status_code == 200
     assert used == [cid]
+    assert deadline() == datetime(2027, 1, 11, tzinfo=timezone.utc)
     payload = {"receipt": result.json()["receipt"], "rows": [{"key": result.json()["rows"][0]["key"]}]}
+    clock += timedelta(days=1)
     assert use(client, cid, "commit", **payload).status_code == 409
     assert used == [cid]
+    assert deadline() == datetime(2027, 1, 11, tzinfo=timezone.utc)
+    clock += timedelta(days=1)
     assert use(client, cid, "commit", **payload).status_code == 200
     assert used == [cid, cid]
+    assert deadline() == datetime(2027, 1, 13, tzinfo=timezone.utc)
 
 
 def test_replaced_link_refuses_old_confirmation_before_another_provider_fetch(client, linked, monkeypatch):
@@ -739,23 +791,32 @@ def test_visiting_manager_authority_uses_the_active_membership_and_ends_with_it(
     assert linked.lessons.count_documents({}) == 0
 
 
-def test_manager_cannot_confirm_for_a_trainer_whose_account_closed_after_review(client, linked, monkeypatch):
+@pytest.mark.parametrize("change", [
+    pytest.param({"account_status": "closed"}, id="closed-account"),
+    pytest.param({"role": "barn_manager"}, id="manager-is-not-a-trainer-target"),
+])
+def test_manager_needs_a_current_trainer_target_for_file_and_saved_link(client, linked, monkeypatch, change):
     from tests.test_calendar_import_commit import commit
 
     manager, trainer = "manager_cal", "trainer_two"
     text = cal(ev("lesson", "Lesson Ada Lovelace", "20990105T160000"))
     row = file_import.one(client, text, user=manager, trainer_user_id=trainer)
     cid = create(client, who=manager, trainer=trainer)
-    feeds(monkeypatch, text)
+    feeds(monkeypatch, text, text)
     review = use(client, cid, who=manager)
     assert review.is_success, review.text
-    linked.users.update_one({"id": trainer}, {"$set": {"account_status": "closed"}})
+    linked.users.update_one({"id": trainer}, {"$set": change})
     response = client.get(TRAINER_OPTIONS, headers=h(manager))
     assert response.is_success and {p["id"] for p in response.json()["trainers"]} == {"trainer_cal"}
-    assert file_import.preview(client, text, user=manager, trainer_user_id=trainer).status_code == 422
     picks = [{"key": row["key"]}]
-    assert commit(client, text, picks, user=manager, trainer_user_id=trainer).status_code == 422
-    assert use(client, cid, "commit", who=manager, receipt=review.json()["receipt"], rows=picks).status_code in (403, 404)
+    assert (
+        file_import.preview(client, text, user=manager, trainer_user_id=trainer).status_code,
+        commit(client, text, picks, user=manager, trainer_user_id=trainer).status_code,
+        client.post(PATH, headers=h(manager), json={"trainer_user_id": trainer, "url": LINK}).status_code,
+        use(client, cid, "commit", who=manager, receipt=review.json()["receipt"], rows=picks).status_code,
+    ) == (422, 422, 422, 404)
+    assert client.get(PATH, headers=h(manager)).json()["connections"] == []
+    assert linked.calendar_link_connections.find_one({"id": cid}) is None
     assert linked.lessons.count_documents({}) == 0
 
 

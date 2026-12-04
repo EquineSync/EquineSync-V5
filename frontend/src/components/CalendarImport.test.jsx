@@ -139,6 +139,31 @@ test("the two fall-back occurrences show their different UTC offsets", () => {
   expect(second).toHaveTextContent(/01:30.*[-−]06:00/);
 });
 
+test("literal names colliding with generated rider labels stay distinct and keep their selected ID", () => {
+  const people = [
+    { id: "rider-a", full_name: "José" },
+    { id: "rider-b", full_name: "Jose\u0301" },
+    { id: "rider-c", full_name: "José · rider-a" },
+    { id: "rider-d", full_name: "Jose\u0301 · rider-b" },
+  ];
+  const confirm = jest.fn();
+  const show = entries => <CalendarImportPreview onConfirm={confirm} preview={{
+    ...review({ ...lesson, status: "needs_choice" }), participant_options: participantOptions(entries, horses),
+  }} />;
+  const { rerender } = render(show(people));
+  const label = "Rider for Morning lesson";
+  const labels = optionsFor(label);
+  expect(Object.keys(labels)).toHaveLength(people.length);
+  expect(new Set(Object.values(labels).map(name => name.normalize("NFC"))).size).toBe(people.length);
+  fireEvent.change(screen.getByLabelText(label), { target: { value: "rider-d" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Import Morning lesson" }));
+  rerender(show([...people].reverse()));
+  expect(optionsFor(label)).toEqual(labels);
+  expect(screen.getByLabelText(label)).toHaveValue("rider-d");
+  fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
+  expect(confirm).toHaveBeenCalledWith([expect.objectContaining({ rider_id: "rider-d" })]);
+});
+
 test.each(["file", "link"])("%s preview shows and confirms participants outside the Lessons lists", async source => {
   const rosterRiders = [{ id: "roster-only-rider", full_name: "Roster-only rider" }];
   const rosterHorses = [{ id: "roster-only-horse", name: "Roster-only horse" }];
