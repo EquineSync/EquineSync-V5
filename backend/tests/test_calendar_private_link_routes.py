@@ -12,6 +12,7 @@ from tests.test_calendar_import import cal, ev, h, past_stamp
 db = file_import.db  # reuse the same barn, trainers and import window as the file path
 
 PATH = "/api/calendar-import/connections"
+REMOVABLE = "/api/calendar-import/removable-connections"
 LINK = "https://calendar.example.test/private/synthetic-cal-token"
 BOTH = "lessons,programs,calendar_import,calendar_private_links"
 RETENTION = "CALENDAR_LINK_RETENTION_ENABLED"
@@ -88,9 +89,11 @@ def test_private_links_require_both_public_tokens_and_retention(client, linked, 
     if tokens == BOTH:
         from tests.test_calendar_import_commit import ok_commit
 
+        assert client.get(REMOVABLE, headers=h()).status_code == 404
         offered = client.get("/api/calendar-import/availability", headers=h())
         assert offered.status_code == 200
         assert offered.json()["file_import"] is True and offered.json()["private_links"] is False
+        assert "disconnect_only" not in offered.json()
         text = cal(ev("file-only", "Lesson Ada Lovelace", "20990105T160000"))
         row = file_import.one(client, text)
         assert ok_commit(client, text, [{"key": row["key"]}])[row["key"]]["status"] == "created"
@@ -189,7 +192,7 @@ def test_rollback_closes_import_routes_but_the_same_store_expires_links_and_deli
     assert fetches == []
 
 
-def test_rollback_allows_only_authorized_disconnects_without_calendar_keys(client, linked, monkeypatch):
+def test_rollback_offers_only_authorized_removals_without_calendar_keys(client, linked, monkeypatch):
     from core import calendar_link_connections as connections
 
     clock = datetime(2024, 2, 29, 12, tzinfo=timezone.utc)
@@ -203,8 +206,15 @@ def test_rollback_allows_only_authorized_disconnects_without_calendar_keys(clien
                                  "account_status": "active", "role_status": "active", "minor_status": "adult"})
     viewers = ("manager_cal", "trainer_cal", "other_admin", "other_manager", "owner")
     ids = [create(client, who="manager_cal") for _ in viewers]
+    other_barn = "away"
+    linked.barns.insert_one({"id": other_barn, "name": "Away Barn", "status": "active", "timezone": "UTC"})
+    foreign = linked.users.find_one({"id": "trainer_cal"}, {"_id": 0})
+    linked.users.insert_one({**foreign, "id": "away_trainer", "email": "away_trainer@example.test", "barn_id": other_barn})
+    other_headers = {"Authorization": "Bearer " + file_import.create_token("away_trainer", "trainer", other_barn)}
+    saved = client.post(PATH, headers=other_headers, json={"url": LINK, "trainer_user_id": "away_trainer"})
+    assert saved.is_success, saved.text
+    other_id = saved.json()["id"]
     changed = create(client, who="manager_cal", trainer="trainer_two")
-    linked.users.update_one({"id": "trainer_two"}, {"$set": {"role": "groom"}})
     credentials = linked[connections.COLLECTION]
     owed = linked[connections.EXPIRY_NOTICES]
     expected = {row["id"]: row for row in credentials.find({})}
@@ -213,8 +223,50 @@ def test_rollback_allows_only_authorized_disconnects_without_calendar_keys(clien
     monkeypatch.delenv("CALENDAR_LINK_ACTIVE_KEY_ID")
     monkeypatch.delenv("CALENDAR_LINK_KEYRING_JSON")
 
+    availability = "/api/calendar-import/availability"
+
+    def assert_removable(headers, expected_ids):
+        response = client.get(REMOVABLE, headers=headers)
+        assert response.status_code == 200, response.text
+        assert set(response.json()) == {"connections"}
+        assert sorted(response.json()["connections"], key=lambda row: row["id"]) == [
+            {"id": cid, "label": "Private calendar"} for cid in sorted(expected_ids)
+        ]
+
+    for who in viewers:
+        offered = client.get(availability, headers=h(who))
+        assert offered.status_code == 200, offered.text
+        assert offered.json()["disconnect_only"] is True
+        assert offered.json()["private_links"] is False and offered.json()["file_import"] is False
+        assert_removable(h(who), ids if who == "trainer_cal" else [*ids, changed])
+        assert client.get(PATH, headers=h(who)).status_code == 404
+    assert_removable(h("trainer_two"), [changed])
+    assert_removable(other_headers, [other_id])
+    outsider = client.get(REMOVABLE, headers=h("groom_cal"))
+    if outsider.is_success:
+        assert outsider.json() == {"connections": []}
+    else:
+        assert outsider.status_code in (403, 404)
+        assert all(cid not in outsider.text for cid in expected)
+    unavailable = client.get(availability, headers=h("groom_cal"))
+    assert unavailable.status_code in (200, 403, 404)
+    if unavailable.is_success:
+        assert unavailable.json().get("disconnect_only") is not True
+    assert {row["id"]: row for row in credentials.find({})} == expected
+    assert owed.count_documents({}) == 0
+
+    # The manager saw these choices before losing removal authority.
+    linked.users.update_one({"id": "other_manager"}, {"$set": {"role": "groom"}})
+    revoked = client.delete(f"{PATH}/{ids[3]}", headers=h("other_manager"))
+    assert revoked.status_code == 404
+    assert {row["id"]: row for row in credentials.find({})} == expected
+    linked.users.update_one({"id": "other_manager"}, {"$set": {"role": "barn_manager"}})
+    linked.users.update_one({"id": "trainer_two"}, {"$set": {"role": "groom"}})
+    assert_removable(h("manager_cal"), ids)
+    assert {row["id"]: row for row in credentials.find({})} == expected
     missing = client.delete(f"{PATH}/missing", headers=h("groom_cal"))
     assert missing.status_code == 404
+    assert revoked.json() == missing.json()
     for cid in (ids[0], changed, due):
         hidden = client.delete(f"{PATH}/{cid}", headers=h("groom_cal"))
         assert hidden.status_code == 404 and hidden.json() == missing.json()
@@ -227,6 +279,15 @@ def test_rollback_allows_only_authorized_disconnects_without_calendar_keys(clien
         assert response.status_code == 200 and response.json() == {"disconnected": True}
         del expected[cid]
         assert {row["id"]: row for row in credentials.find({})} == expected
+        if cid == ids[0]:
+            assert_removable(h("trainer_cal"), ids[1:])
+            with monkeypatch.context() as file_only:
+                file_only.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import")
+                offered = client.get(availability, headers=h())
+                assert offered.is_success
+                assert offered.json()["file_import"] is True and offered.json()["disconnect_only"] is True
+                assert offered.json()["private_links"] is False
+                assert file_import.preview(client, cal()).is_success
     assert owed.count_documents({}) == 0
     assert linked.notifications.count_documents({"event_type": "calendar_link.expired"}) == 0
 
@@ -472,7 +533,10 @@ def test_revoked_supplier_confirm_removes_connection_even_before_a_fetch(client,
 ])
 def test_normal_lessons_screen_discovers_only_its_available_import_modes(client, db, monkeypatch, features, who, status, expected):
     from tests.test_calendar_import import ROLES
-    monkeypatch.setenv(RETENTION, " YeS ")
+    if features == BOTH:
+        monkeypatch.setenv(RETENTION, " YeS ")
+    else:
+        monkeypatch.delenv(RETENTION, raising=False)
     if who == "owner":
         monkeypatch.setitem(ROLES, who, "barn_owner")
         db.users.insert_one({"id": who, "email": "facility@example.test", "full_name": "Facility",
