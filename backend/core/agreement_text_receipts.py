@@ -31,6 +31,7 @@ or written here.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from core import agreement_texts as texts
@@ -39,6 +40,7 @@ log = logging.getLogger(__name__)
 
 ENVELOPE_FIELD = "agreement_text_envelope"
 RECEIPTS_FIELD = "agreement_text_receipts"
+PENDING_SIGNED = "docusign_send.pending_signed_receipt"
 # Local request status -> receipt event.
 EVENTS = {"sent": "sent", "viewed": "viewed", "completed": "signed"}
 
@@ -106,13 +108,43 @@ async def _record(db, collection: str, doc: Dict[str, Any], event: str, now: str
     if existing:
         return existing
     key = f"{RECEIPTS_FIELD}.{event}"
+    scope = {"id": doc["id"], "barn_id": doc.get("barn_id"), key: {"$exists": False}}
+    update = {}
+    pending = (doc.get("docusign_send") or {}).get("pending_signed_receipt")
+    if event == "signed" and (pending or doc.get("boarding_term")) and doc.get("provider_envelope_id"):
+        scope.update({"provider_envelope_id": doc["provider_envelope_id"], ENVELOPE_FIELD: doc.get(ENVELOPE_FIELD)})
+        update["$unset"] = {PENDING_SIGNED: ""}
+        if pending:
+            if pending["envelope_id"] != doc["provider_envelope_id"]:
+                return None
+            now = pending["at"]
     receipt = _receipt(doc, now)
-    result = await db[collection].update_one(
-        {"id": doc["id"], "barn_id": doc.get("barn_id"), key: {"$exists": False}},
-        {"$set": {key: receipt}},
-    )
+    update["$set"] = {key: receipt}
+    result = await db[collection].update_one(scope, update)
     if result.modified_count:
         return receipt
     current = await db[collection].find_one({"id": doc["id"], "barn_id": doc.get("barn_id")}, {"_id": 0, key: 1})
     held = (current or {}).get(RECEIPTS_FIELD)
     return held.get(event) if isinstance(held, dict) else None
+
+
+async def retry_recovered_signed(db, collection, *, now, limit):
+    """Retry only receipts journaled when the original envelope reported completion."""
+    if not enabled():
+        return
+    due = f"{PENDING_SIGNED}.next_at"
+    requests = db[collection]
+    scope = {due: {"$lte": now.isoformat()}, "local_status": "completed"}
+    projection = {"_id": 0, "id": 1, "barn_id": 1, "provider_envelope_id": 1,
+                  ENVELOPE_FIELD: 1, RECEIPTS_FIELD: 1, PENDING_SIGNED: 1}
+    rows = await requests.find(scope, projection).sort(due, 1).to_list(limit)
+    for row in rows:
+        work = row["docusign_send"]["pending_signed_receipt"]
+        key = {"id": row["id"], "barn_id": row["barn_id"], "provider_envelope_id": work["envelope_id"],
+               "local_status": "completed", PENDING_SIGNED: work}
+        if (row.get(RECEIPTS_FIELD) or {}).get("signed"):
+            await requests.update_one(key, {"$unset": {PENDING_SIGNED: ""}})
+            continue
+        claim = await requests.update_one(key, {"$set": {due: (now + timedelta(hours=1)).isoformat()}})
+        if claim.matched_count:
+            await record_receipt(db, collection, row, local_status="completed", now=work["at"])

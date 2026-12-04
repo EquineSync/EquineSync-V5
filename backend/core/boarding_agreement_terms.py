@@ -42,18 +42,24 @@ async def validate_offer(db, term, *, template, minor_status, subject_id):
         raise HTTPException(422, "Choose a current horse owner at this barn for a fixed-term boarding agreement.")
 
 
-async def bound_owner_profile(db, barn_id, owner_id, profile_id):
-    """Resolve the account's existing profile reference within this barn."""
+async def _current_owner_profile(db, barn_id, owner_id, profile_id):
+    """The one issuing-barn profile whose typed account links agree on this owner."""
     from core.minor_communication import _STUDENT_USER_FIELDS
+    from core.minor_safety import AGE_BASIS_FIELD
 
     if not isinstance(profile_id, str) or not profile_id or not owner_id:
         return None
-    profiles = await db.student_profiles.find({"barn_id": barn_id, "id": profile_id},
-                                              {field: 1 for field in _STUDENT_USER_FIELDS}).to_list(2)
+    projection = {field: 1 for field in (*_STUDENT_USER_FIELDS, "minor_status", "birthdate", AGE_BASIS_FIELD)}
+    profiles = await db.student_profiles.find({"barn_id": barn_id, "id": profile_id}, projection).to_list(2)
     if len(profiles) != 1:
         return None
-    links = [profiles[0][field] for field in _STUDENT_USER_FIELDS if profiles[0].get(field) not in (None, "")]
-    if not links or any(link != owner_id for link in links):
+    student = profiles[0]
+    links = [student[field] for field in _STUDENT_USER_FIELDS if student.get(field) not in (None, "")]
+    return student if links and all(link == owner_id for link in links) else None
+
+
+async def bound_owner_profile(db, barn_id, owner_id, profile_id):
+    if not await _current_owner_profile(db, barn_id, owner_id, profile_id):
         return None
     # A profile-only request has no explicit subject to disambiguate two
     # accounts that both refer to the same profile.
@@ -66,15 +72,17 @@ async def eligible_guest_draft_owner(db, barn_id, form, template):
     from core.minor_communication import account_minor_status
 
     owner = form.get("subject_user_id")
-    dates = (form.get("boarding_effective_from"), form.get("boarding_effective_through"))
-    if (template or {}).get("document_type") != DOCUMENT_TYPE or not any(isinstance(v, str) and v.strip() for v in dates):
+    if (template or {}).get("document_type") != DOCUMENT_TYPE:
         return False
     principal = await barn_principal(db, barn_id, owner)
     if not principal or principal["role"] != "horse_owner":
         return False
     profile = form.get("subject_student_profile_id")
-    if profile and not await bound_owner_profile(db, barn_id, owner, profile):
-        return False
+    if profile:
+        from core.minor_safety import minor_status_for_student
+        student = await _current_owner_profile(db, barn_id, owner, profile)
+        if not student or minor_status_for_student(student) != "adult":
+            return False
     return await account_minor_status(db, barn_id=barn_id, user_id=owner) == "adult"
 
 

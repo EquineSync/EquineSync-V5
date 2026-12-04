@@ -216,28 +216,40 @@ def boarding_request_matches_subject(row, *, subject_user_id, bound_student_prof
 async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
     """None when the subject is not a current member of this barn."""
     from core.account_memberships import MEMBERSHIP_COLLECTION, principal_is_current
+    from core.tenancy import resolve_barn_id
 
     now = now or datetime.now(timezone.utc)
     memberships = await db[MEMBERSHIP_COLLECTION].find(
         {"user_id": subject_user_id, "barn_id": barn_id, "membership_status": "active"}, {"_id": 0, "role": 1}).to_list(50)
     subject = await db.users.find_one({"id": subject_user_id}, {"_id": 0, "password_hash": 0})
-    if not memberships or not principal_is_current(subject):
+    if not principal_is_current(subject):
         return None
     roles = sorted({m.get("role") for m in memberships if m.get("role")})
+    # A facility invite may place a guest at the issuing barn by account_id.
+    # Credit that membership for boarding only. Other requirements keep their original role set.
+    boarding_type = boarding_agreement_terms.DOCUMENT_TYPE
+    boarding_roles = roles
+    if "horse_owner" not in roles and resolve_barn_id(subject) != barn_id:
+        from core import barn_members
+        if await barn_members.members(db, barn_id, ["horse_owner"], only=[subject_user_id]):
+            boarding_roles = sorted([*roles, "horse_owner"])
+    if not memberships and not boarding_roles:
+        return None
     minor_status = normalize_minor_status((subject or {}).get("minor_status") or MINOR_STATUS_UNKNOWN)
-    templates = await db[DOCUMENT_TEMPLATES_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+    review_scope = {"barn_id": barn_id}
+    if not memberships:
+        review_scope["document_type"] = boarding_type
+    templates = await db[DOCUMENT_TEMPLATES_COLLECTION].find(review_scope, {"_id": 0}).to_list(500)
     if len(templates) == 500:
-        boarding_type = boarding_agreement_terms.DOCUMENT_TYPE
         templates = [t for t in templates if t.get("document_type") != boarding_type]
         templates.extend(await db[DOCUMENT_TEMPLATES_COLLECTION].find(
             {"barn_id": barn_id, "document_type": boarding_type}, {"_id": 0}).to_list(None))
     versions = {t.get("id"): int(t.get("version") or 1) for t in templates}
     current = _current_versions([t for t in templates if t.get("status") == "active"])
     required = {key: rows for key, rows in current.items()
-                if any(set(roles) & set(t.get("required_for_roles") or []) for t in rows)}
+                if any(set(boarding_roles if key == boarding_type else roles) & set(t.get("required_for_roles") or []) for t in rows)}
     renewal_days = await saved_days(db, barn_id) if BARN_RENEWAL_TYPES.intersection(required) else None
     # A minor's paperwork may name their student profile instead of their login.
-    boarding_type = boarding_agreement_terms.DOCUMENT_TYPE
     subjects = [{"subject_user_id": subject_user_id}]
     bound_profile = None
     profile_id = (subject or {}).get("student_profile_id")
@@ -249,7 +261,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
                 subjects.append({"document_type": boarding_type, "subject_user_id": {"$in": [None, ""]},
                                  "subject_student_profile_id": bound_profile})
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
-    scope = {"barn_id": barn_id, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
+    scope = {**review_scope, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
     requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(scope, {"_id": 0}).to_list(500)
     items = []
     for key in sorted(required):
@@ -271,7 +283,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
         uncertain.append("no_active_templates_in_barn")
     return {
         "subject_user_id": subject_user_id, "barn_id": barn_id, "as_of": now.isoformat(),
-        "subject_roles": roles, "subject_age_known": minor_status != MINOR_STATUS_UNKNOWN,
+        "subject_roles": boarding_roles, "subject_age_known": minor_status != MINOR_STATUS_UNKNOWN,
         "subject_is_adult": minor_status == MINOR_STATUS_ADULT,
         "review_aid": True, "binding": False, "effects": [], "not_decided": list(NOT_DECIDED),
         "uncertain": uncertain,

@@ -1488,6 +1488,10 @@ def test_manager_review_reads_verified_boarding_for_account_id_facility_membersh
         assert completed["accepted_boarding_term"]["request_id"] == rid
         # A separate ordinary pending request remains visible as its own evidence.
         pending = await create_request(api, template_id, LATER_TERM)
+        # Only boarding uses this additional membership placement in Review.
+        response_json(await api.post(f"{DOCUMENTS}/templates", json={
+            "document_type": "general_liability_waiver", "status": "active",
+        }, headers={"X-Editor-Request-ID": "fictional-waiver-control"}))
         item = await review_on(api, monkeypatch, "2026-12-04")
         term = item["agreement_term"]
         assert term["request_id"] == rid and term["status"] == "in_force"

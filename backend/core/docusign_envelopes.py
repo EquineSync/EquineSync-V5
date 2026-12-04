@@ -733,7 +733,11 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
             update.update(observed)
         elif local_status == "completed" and update[f"{SEND_FIELD}.adopted_earlier_envelope"]:
             update["provider_completion_evidence"] = "provider_lookup_only"
-    result = await db[collection].update_one(mine, {"$set": update})
+    write = {"$set": update}
+    if dated_boarding and update["local_status"] == "completed":
+        from core.docusign_signed_copies import recovered_completion_update
+        write = recovered_completion_update(update, found["envelope_id"], stamp, env=env)
+    result = await db[collection].update_one(mine, write)
     if result.matched_count != 1:
         if found.get("attempt_id") == attempt_id:
             # This attempt's envelope exists but another attempt recorded first: keep it visible.
@@ -755,10 +759,12 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         # The webhook also rechecks attachment after its quarantine write.
         observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"])
         if observed:
+            from core.docusign_signed_copies import recovered_completion_update
             await db[collection].update_one(
                 {**here, "provider_envelope_id": found["envelope_id"], f"{SEND_FIELD}.sent.account_id": sent_contents["account_id"],
                  "local_status": {"$in": ["draft", "sent", "viewed", "completed"]},
-                 "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}}, {"$set": observed})
+                 "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}},
+                recovered_completion_update(observed, found["envelope_id"], stamp, env=env))
     recorded = await db[collection].find_one(here, {"_id": 0})
     receipt_status = recorded["local_status"] if dated_boarding else local_status
     await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
