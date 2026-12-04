@@ -297,6 +297,23 @@ def _student_account_ids(student: Dict[str, Any]) -> set:
     return {str(student.get(field)) for field in _STUDENT_USER_FIELDS if student.get(field)}
 
 
+async def _document_subject_age(database, user, subject_id, profile_id):
+    student = None
+    if profile_id:
+        student = await _load_student_profile(database, user, profile_id)
+        minor_status = minor_status_for_student(student)
+        if subject_id and str(subject_id) not in _student_account_ids(student):
+            raise HTTPException(status_code=422, detail=SUBJECT_NOT_STUDENT)
+        # The account's own reading never loosens the profile's (the stricter of the two, as the recipient
+        # rules take it).
+        from core.minor_communication import _stricter
+        for account_id in sorted(_student_account_ids(student)):   # every account the profile names
+            minor_status = _stricter(minor_status, await _subject_minor_status(database, user, account_id))
+    else:
+        minor_status = await _subject_minor_status(database, user, subject_id)
+    return student, minor_status
+
+
 def _document_guard_workflow(document_type: str) -> str:
     normalized = (document_type or "").strip().lower()
     if normalized == "media_photo_release":
@@ -653,6 +670,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         ).sort("created_at", -1).to_list(500)
         from core import owner_document_contexts  # call time: harnesses stub core modules
         listed = [_manager_request_row(row) for row in rows]
+        await boarding_agreement_terms.annotate_draft_offers(database, rows, listed, user)
         if docusign_signed_copies.enabled():
             # FF-30-R006 F1c: where each signed copy stands; management may open a kept one.
             from core import signed_copy_readers
@@ -685,19 +703,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 body.subject_student_profile_id)
         # The subject's age is the server's reading, never the client's (lead, 3 Nov 2026): the named student
         # profile, else the recipient rules' reading of the subject account. body.minor_status is ignored.
-        student = None
-        if body.subject_student_profile_id:
-            student = await _load_student_profile(database, user, body.subject_student_profile_id)
-            minor_status = minor_status_for_student(student)
-            if body.subject_user_id and str(body.subject_user_id) not in _student_account_ids(student):
-                raise HTTPException(status_code=422, detail=SUBJECT_NOT_STUDENT)
-            # The account's own reading never loosens the profile's (the stricter of the two, as the recipient
-            # rules take it).
-            from core.minor_communication import _stricter
-            for account_id in sorted(_student_account_ids(student)):   # every account the profile names
-                minor_status = _stricter(minor_status, await _subject_minor_status(database, user, account_id))
-        else:
-            minor_status = await _subject_minor_status(database, user, body.subject_user_id)
+        student, minor_status = await _document_subject_age(database, user, body.subject_user_id,
+                                                            body.subject_student_profile_id)
         signer_contract = signer_requirements_for_subject(
             template["document_type"],
             minor_status=minor_status,
@@ -913,6 +920,20 @@ def build_webhook_router(*, db=None) -> APIRouter:
     database = db if db is not None else default_db
     router = APIRouter(tags=["document-signatures"])
 
+    def dated_completion(doc, local_status):
+        return (local_status == "completed" and doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+                and bool(doc.get("boarding_term")))
+
+    def callback_update(doc, fields):
+        if not dated_completion(doc, fields.get("local_status")):
+            return {"$set": fields}
+        # A repeated callback may race a verified copy. Read its evidence in
+        # the same atomic write that publishes the provider status.
+        values = {key: {"$literal": value} for key, value in fields.items()}
+        return [{"$set": {**values, "provider_completion_evidence": {"$cond": [
+            {"$eq": ["$provider_completion_evidence", "signed_copy_verified"]}, "signed_copy_verified", "callback_only",
+        ]}}}]
+
     async def _gated_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
                                     payload: Dict[str, Any], provider_status: str, local_status: str):
         """FF-30-R010/R007 (COMMS_FEATURES=signature_webhook_gate): see core/signature_webhook_gate.py."""
@@ -949,10 +970,16 @@ def build_webhook_router(*, db=None) -> APIRouter:
             # Compare-and-set on the status and delivery state this decision was made from.
             result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
                 {"id": doc["id"], **match_filter, "local_status": doc.get("local_status"),
-                 "delivery_state": doc.get("delivery_state")}, {"$set": update})
+                 "delivery_state": doc.get("delivery_state")}, callback_update(doc, update))
             if getattr(result, "matched_count", 0) != 1:
                 raise HTTPException(status_code=409, detail="Document request changed; retry the event")
             doc.update(update)
+        if (outcome == webhook_gate.DUPLICATE and dated_completion(doc, local_status)
+                and not doc.get("provider_completion_evidence")):
+            # An adopted envelope may already have completed at lookup.
+            await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
+                {"id": doc["id"], **match_filter, "local_status": "completed", "provider_completion_evidence": None},
+                {"$set": {"provider_completion_evidence": "callback_only"}})
         if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
             # Write-once: a retry after a lost receipt write records it then.
             await agreement_text_receipts.record_receipt(
@@ -1066,9 +1093,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "updated_at": now,
         }
         await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
-            {"id": doc["id"], **match_filter},
-            {"$set": update},
-        )
+            {"id": doc["id"], **match_filter}, callback_update(doc, update))
         doc.update(update)
         # FF-30-R012: a receipt of the envelope's text version for sent, viewed or signed.
         await agreement_text_receipts.record_receipt(

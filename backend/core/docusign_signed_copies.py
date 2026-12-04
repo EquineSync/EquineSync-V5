@@ -143,6 +143,8 @@ def check_pdf(data: bytes, what: str) -> None:
 def check_envelope(row: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, Any]:
     """The envelope is the one EquineSync sent for this request, completed by exactly the signers it was sent to."""
     from core.docusign_envelopes import REQUEST_ID_FIELD
+    if envelope.get("envelopeId") and envelope["envelopeId"] != row["provider_envelope_id"]:
+        raise Mismatch("envelope_id_mismatch")
     if str(envelope.get("status") or "").lower() != "completed" or not envelope.get("completedDateTime"):
         raise Mismatch("envelope_not_completed")
     fields = {f.get("name"): f.get("value")
@@ -432,11 +434,18 @@ async def _check_and_store(row: Dict[str, Any], *, env: Optional[Mapping[str, st
             "document_bytes": len(document), "certificate_bytes": len(certificate),
             "document_key": document_key, "certificate_key": certificate_key,
             "mode": sent.get("mode") or _mode(env)}
-    if sent.get("boarding_term") is not None:
-        from core import boarding_agreement_terms
-        fact = boarding_agreement_terms.accepted_fact(row, envelope, kept)
-        if fact is not None:
-            kept["accepted_boarding_term"] = fact
+    if sent.get("execution_proof"):
+        from core import boarding_agreement_terms as boarding
+        try:
+            matches = await _within("boarding_proof_unavailable", boarding.execution_matches, row, envelope, document)
+        except Transient as failure:
+            if failure.args[0] == "docusign_busy":
+                raise  # retry an interrupted check that never examined the document
+            matches = False
+        if matches:
+            fact = boarding.fact_from_proof(row, sent, kept)
+            if fact is not None:
+                kept["accepted_boarding_term"] = fact
     return kept
 
 
@@ -541,7 +550,8 @@ async def fetch_and_verify(db, doc: Dict[str, Any], *, env: Optional[Mapping[str
         # The claim's end was set before its update ran. An update so slow that the claim no longer covers a whole
         # check (its sign-in, three reads and two writes, each to its deadline) starts none: another check could take
         # the copy over halfway and repeat the work (CodeRabbit on #1668). No try is counted; the claim runs out.
-        if _clock() - asked > CLAIM.total_seconds() - _whole_check():
+        proof_time = READ_DEADLINE + WAIT_MARGIN if sent.get("execution_proof") else 0
+        if _clock() - asked > CLAIM.total_seconds() - _whole_check() - proof_time:
             return PENDING
         if report is not None:
             report["ran"] = True

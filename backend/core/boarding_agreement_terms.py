@@ -1,6 +1,7 @@
 """Fixed terms offered in an adult owner's boarding envelope (FF-30-R008)."""
 import hashlib
 import json
+import unicodedata
 from datetime import date
 
 from fastapi import HTTPException
@@ -41,36 +42,134 @@ async def validate_offer(db, term, *, template, minor_status, subject_id):
         raise HTTPException(422, "Choose a current horse owner at this barn for a fixed-term boarding agreement.")
 
 
+def named_countersigner(row):
+    """An adult boarding request stores its subject first, then its named manager."""
+    ids = row.get("required_signer_user_ids") or []
+    if len(ids) == 2 and ids[0] == row.get("subject_user_id"):
+        return ids[1]
+    return None
+
+
+async def annotate_draft_offers(db, requests, listed, manager):
+    drafts = [(row, projection) for row, projection in zip(requests, listed)
+              if row.get("document_type") == DOCUMENT_TYPE and row.get("local_status") == "draft"
+              and valid_term(row.get("boarding_term"))]
+    if not drafts:
+        return
+    from core.facility_maintenance import barn_principals
+    from core.tenancy import resolve_barn_id
+
+    ids = {uid for row, _ in drafts for uid in (row["subject_user_id"], named_countersigner(row) or manager["id"])}
+    people = await barn_principals(db, resolve_barn_id(manager), list(ids))
+    for row, projection in drafts:
+        owner = people.get(row["subject_user_id"]) or {}
+        counter = people.get(named_countersigner(row) or manager["id"]) or {}
+        projection["boarding_offer"] = {**row["boarding_term"], "subject_name": owner.get("name"),
+                                        "countersigner_name": counter.get("name")}
+
+
+def term_lines(term):
+    return ("Fixed boarding term", f'Effective date: {term["effective_from"]}',
+            f'End date: {term["effective_through"]} (inclusive)', "No continuation.")
+
+
+def recipient_digest(recipient):
+    # Use only the REST recipient fields we actually sent, including the
+    # substituted sandbox address. Keep private identity data out of reads.
+    name = recipient.get("name")
+    email = recipient.get("email")
+    if not isinstance(name, str) or not name.strip() or not isinstance(email, str) or not email.strip():
+        return None
+    return hashlib.sha256(json.dumps([name.strip(), email.strip()], ensure_ascii=False).encode()).hexdigest()
+
+
+def _blank_signing_fields(page):
+    import pymupdf
+
+    blanks = []
+    for marker in ("/es_sig_1/", "/es_date_1/", "/es_sig_2/", "/es_date_2/"):
+        for anchor in page.search_for(marker):
+            for above, below in ((14, 20), (2, 2)):
+                box = pymupdf.Rect(anchor.x0, anchor.y0 - above, anchor.x0 + 150, anchor.y1 + below)
+                rect = (box & page.rect).irect
+                patch = page.get_pixmap(clip=rect)
+                if patch.samples == b"\xff" * (patch.stride * patch.height):
+                    blanks.append(list(rect))
+                    break
+    return blanks
+
+
+def document_appearance(pdf, *, signature_fields=None, offered_wording=None):
+    """Fingerprint the complete visible letter pages. At issue, locate the four
+    reserved signing fields. Only blank paper beside the original anchors may
+    receive signing ink. At completion always use the *frozen* rectangles.
+    A changed layout, extra page or unreadable rendition cannot establish a term.
+    """
+    import pymupdf
+
+    issuing = signature_fields is None
+    fields = [] if issuing else signature_fields
+    digest = hashlib.sha256()
+    try:
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            if not 1 <= len(document) <= 300 or (not issuing and len(fields) != len(document)):
+                return None
+            words = []
+            for i, page in enumerate(document):
+                if page.rect != pymupdf.paper_rect("letter"):
+                    return None
+                if issuing:
+                    words.extend(page.get_text().split())
+                    fields.append(_blank_signing_fields(page))
+                pixels = page.get_pixmap()
+                for box in fields[i]:
+                    pixels.set_rect(pymupdf.IRect(box), (255, 255, 255))
+                digest.update(pixels.samples_mv)
+            if issuing:
+                readable = unicodedata.normalize("NFKC", " ".join(words))
+                if not offered_wording or unicodedata.normalize("NFKC", " ".join(offered_wording.split())) not in readable:
+                    return None
+    except (ValueError, TypeError, RuntimeError, OSError, pymupdf.mupdf.FzErrorBase):
+        return None
+    return {"pages_sha256": digest.hexdigest(), "signature_fields": fields}
+
+
 def offer_digest(row, contents):
     # The request exists before its envelope ID does. The provider carries the
     # attempt ID, including on recovery. Its frozen PDF identifies the exact
     # document rendered for these signers under this version of the template.
     material = {"barn_id": row["barn_id"], "request_id": row["id"], "template_id": row["template_id"],
                 **{key: contents[key] for key in ("boarding_term", "attempt_id", "text", "pdf_sha256",
-                                                  "signers", "mode", "account_id")}}
+                                                  "signers", "mode", "account_id", "execution_proof")}}
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def accepted_fact(row, envelope, copy):
-    """Called only after checking both recipients, completion time, and keeping both files."""
+def execution_matches(row, envelope, document):
+    """Match the completed provider document and both resolved recipients to this attempt."""
     from core.docusign_envelopes import ATTEMPT_ID_FIELD
 
     sent = (row.get("docusign_send") or {}).get("sent") or {}
     fields = {f.get("name"): f.get("value") for f in (envelope.get("customFields") or {}).get("textCustomFields", [])}
     if (not sent.get("attempt_id") or fields.get(ATTEMPT_ID_FIELD) != sent["attempt_id"]
             or envelope.get("envelopeId") != row["provider_envelope_id"]):
-        return None
-    # In sandbox both recipients use one inbox. The recipient IDs assigned
-    # on the outbound envelope identify their distinct signing positions.
-    recipients = envelope["recipients"]["signers"]
-    if any(str(s.get("recipientId")) != str(s.get("routingOrder")) for s in recipients):
-        return None
-    return _fact_from_proof(row, sent, copy)
+        return False
+    proof = sent.get("execution_proof") or {}
+    recipients = sorted(envelope["recipients"]["signers"], key=lambda s: str(s.get("routingOrder")))
+    if [(s.get("recipientId"), s.get("routingOrder")) for s in recipients] != [("1", "1"), ("2", "2")]:
+        return False
+    identities = [recipient_digest(s) for s in recipients]
+    if None in identities or len(set(identities)) != 2 or identities != proof.get("recipients"):
+        return False
+    appearance = proof.get("appearance")
+    if not appearance or not isinstance(appearance.get("signature_fields"), list):
+        return False
+    return document_appearance(document, signature_fields=appearance["signature_fields"]) == appearance
 
 
-def _fact_from_proof(row, sent, copy):
+def fact_from_proof(row, sent, copy):
     term = sent.get("boarding_term")
-    if not valid_term(term) or row.get("document_type") != DOCUMENT_TYPE or row.get("guardian_envelope_of"):
+    if (not sent.get("execution_proof") or not valid_term(term) or row.get("document_type") != DOCUMENT_TYPE
+            or row.get("guardian_envelope_of")):
         return None
     signers = sent.get("signers") or []
     if ([s.get("role") for s in signers] != ["subject", "facility_countersigner"]
@@ -78,7 +177,8 @@ def _fact_from_proof(row, sent, copy):
             or [s.get("routing_order") for s in signers] != [1, 2]):
         return None
     evidence = copy.get("signers") or []
-    if ([s.get("routing_order") for s in evidence] != [1, 2] or not all(s.get("signed_at") for s in evidence)
+    if (sent.get("mode") != copy.get("mode") or [s.get("routing_order") for s in evidence] != [1, 2]
+            or not all(s.get("signed_at") for s in evidence)
             or not all(copy.get(k) for k in ("envelope_completed_at", "document_sha256", "certificate_sha256"))):
         return None
     text = sent.get("text") or {}
@@ -88,7 +188,7 @@ def _fact_from_proof(row, sent, copy):
         return None
     return {**term, "barn_id": row["barn_id"], "request_id": row["id"], "template_id": text["template_id"],
             "version_id": text["version_id"], "text_sha256": text["sha256"], "pdf_sha256": sent["pdf_sha256"],
-            "offer_sha256": sent["offer_sha256"], "attempt_id": sent["attempt_id"],
+            "offer_sha256": sent["offer_sha256"], "mode": sent["mode"], "attempt_id": sent["attempt_id"],
             "envelope_id": row["provider_envelope_id"], "envelope_completed_at": copy["envelope_completed_at"],
             "signers": [{**s, "signed_at": execution["signed_at"]} for s, execution in zip(signers, evidence)],
             "document_sha256": copy["document_sha256"], "certificate_sha256": copy["certificate_sha256"]}
@@ -100,7 +200,7 @@ def review_term(row, day):
         return None
     sent = (row.get("docusign_send") or {}).get("sent") or {}
     copy = row.get("signed_copy") or {}
-    if copy.get("state") != "verified" or _fact_from_proof(row, sent, copy) != fact:
+    if copy.get("state") != "verified" or fact_from_proof(row, sent, copy) != fact:
         return None
     term = {key: fact[key] for key in ("effective_from", "effective_through", "continuation")}
     status = "in_force"

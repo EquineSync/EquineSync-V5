@@ -143,6 +143,14 @@ export default function FormsSignatures() {
   const showsBoardingTerm = form => boardingTermsOn && Boolean(form.subject_user_id) &&
     !["minor_13_to_17", "under_13"].includes(form.minor_status) && templates.some(template =>
     template.id === form.template_id && template.document_type === "boarding_facility_services_agreement");
+  const hasBoardingDates = form => Boolean(form.boarding_effective_from || form.boarding_effective_through);
+  const showBoardingDates = form => showsBoardingTerm(form) || hasBoardingDates(form);
+  const boardingDraftMessage = form => {
+    if (!hasBoardingDates(form) || showsBoardingTerm(form)) return null;
+    return boardingTermsOn
+      ? "These dates require an adult owner's boarding agreement. Restore that selection or clear both dates to continue."
+      : "New fixed-term boarding offers are paused. Keep these dates for later or clear both to create an undated request.";
+  };
   const listedTemplates = templates.filter((template, index) => allTemplates || index < 5 || shownTemplates.current.has(template.id));
   listedTemplates.forEach((template) => shownTemplates.current.add(template.id));
 
@@ -429,8 +437,8 @@ export default function FormsSignatures() {
           { key: "minor_status", label: "Minor status", kind: "select", opts: MINOR_STATUSES },
           { key: "guardian_user_ids", label: "Guardian user IDs", placeholder: "Comma-separated, if required", full: true },
           { key: "facility_countersigner_user_id", label: "Facility countersigner", placeholder: "Optional user ID", full: true },
-          { key: "boarding_effective_from", label: "Boarding effective date (adult horse owner)", type: "date", showWhen: showsBoardingTerm },
-          { key: "boarding_effective_through", label: "Boarding end date (no continuation)", type: "date", showWhen: showsBoardingTerm },
+          { key: "boarding_effective_from", label: "Boarding effective date (adult horse owner)", type: "date", showWhen: showBoardingDates },
+          { key: "boarding_effective_through", label: "Boarding end date (no continuation)", type: "date", showWhen: showBoardingDates },
           { key: "expires_at", label: "Expires at", type: "date" },
           ...(contextsOn ? [
             { key: "purpose", label: "Purpose (shown to the signer)", placeholder: "Why the barn needs this, 200 characters at most", full: true },
@@ -440,19 +448,19 @@ export default function FormsSignatures() {
         ]}
         endpoint="/document-signatures/requests"
         initialValues={{ minor_status: "unknown" }}
-        transform={({ purpose, due_at, boarding_effective_from, boarding_effective_through, ...form }) => ({
-          ...form,
-          ...(showsBoardingTerm(form) && (boarding_effective_from || boarding_effective_through) ? {
-            boarding_term: { effective_from: boarding_effective_from, effective_through: boarding_effective_through,
-              continuation: "none" },
-          } : {}),
-          // A purpose or due date restored from a draft is sent only while the form shows those fields.
-          ...(contextsOn ? { purpose, due_at } : {}),
-          guardian_user_ids: String(form.guardian_user_ids || "")
-            .split(",")
-            .map((item) => item.trim())
-            .filter(Boolean),
-        })}
+        submissionBlockReason={boardingDraftMessage}
+        transform={draft => {
+          const { purpose, due_at, boarding_effective_from, boarding_effective_through, ...form } = draft;
+          return {
+            ...form,
+            ...(hasBoardingDates(draft) ? {
+              boarding_term: { effective_from: boarding_effective_from, effective_through: boarding_effective_through,
+                continuation: "none" },
+            } : {}),
+            ...(contextsOn ? { purpose, due_at } : {}),
+            guardian_user_ids: String(form.guardian_user_ids || "").split(",").map(item => item.trim()).filter(Boolean),
+          };
+        }}
         submitLabel="Create request"
         testidPrefix="document-request-add"
         onCreated={loadDocumentWorkflow}

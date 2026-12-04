@@ -74,6 +74,57 @@ def _status(row: Dict[str, Any]) -> str:
     return row.get("local_status") or row.get("status") or ""
 
 
+def _boarding_periods(item, completed, current_ids, now):
+    """Keep the evidence on each request. Only current-template completions
+    can satisfy the requirement. Independent requests have no succession order.
+    """
+    sources = {s["id"]: s for s in item["sources"] if s["kind"] == "document_request"}
+    periods = []
+    missing = False
+    for row in completed:
+        source = sources[row["id"]]
+        evidence = row.get("provider_completion_evidence")
+        if evidence in {"callback_only", "signed_copy_verified"}:
+            source["provider_completion_evidence"] = evidence
+        term = boarding_agreement_terms.review_term(row, now.date().isoformat())
+        qualifications = []
+        if term:
+            source["agreement_term"] = term
+            if (row.get("signed_copy") or {}).get("mode") == "sandbox":
+                source["signed_copy_test"] = True
+        else:
+            qualifications.append("agreement_term_not_recorded")
+        if evidence == "callback_only":
+            qualifications.append("completion_evidence_callback_only")
+        expires = _parse(row.get("expires_at"))
+        if expires and expires <= now:
+            qualifications.append("request_expiry_date_passed_meaning_unsettled")
+        if qualifications:
+            source["uncertain"] = qualifications
+        if row.get("template_id") in current_ids:
+            if term:
+                periods.append(term)
+            else:
+                missing = True
+            item["uncertain"].extend(q for q in qualifications if q not in item["uncertain"])
+    if missing:
+        item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+    covering = [term for term in periods if term["status"] == "in_force"]
+    if len(covering) > 1:
+        return {**item, "finding": "unsettled", "reason": "overlapping_boarding_terms"}
+    if covering:
+        return {**item, "agreement_term": covering[0], "finding": "match", "reason": "completed_on_current_version"}
+    if missing:
+        return {**item, "finding": "unsettled", "reason": "agreement_term_not_recorded"}
+    if not periods:
+        return None  # existing template-version rules decide
+    if len(periods) == 1:
+        term = periods[0]
+        reason = "agreement_term_ended" if term["status"] == "ended" else "agreement_term_not_started"
+        return {**item, "agreement_term": term, "finding": "gap", "reason": reason}
+    return {**item, "finding": "gap", "reason": "no_boarding_term_in_force"}
+
+
 def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
           minor_status: str, now: datetime, *, barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
     """A match, a gap, or unsettled when the records cannot decide."""
@@ -94,6 +145,11 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
         item["uncertain"].append("request_status_needs_attention")
     completed = [r for r in requests if _status(r) == "completed"]
     on_current = [r for r in completed if r.get("template_id") in current_ids]
+    if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE and any(
+            r.get("boarding_term") or r.get("accepted_boarding_term") for r in completed):
+        period = _boarding_periods(item, completed, current_ids, now)
+        if period:
+            return period
     if on_current:
         row = max(on_current, key=lambda r: str(r.get("provider_status_changed_at") or r.get("updated_at") or ""))
         if row.get("provider_completion_evidence") == "callback_only":
@@ -105,14 +161,6 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
             # meaning (signing deadline or validity), so it cannot decide.
             item["uncertain"].append("request_expiry_date_passed_meaning_unsettled")
         if item["document_type"] in ROLE_REQUIRED_AGREEMENTS:
-            if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE:
-                term = boarding_agreement_terms.review_term(row, now.date().isoformat())
-                if term:
-                    item["agreement_term"] = term
-                    if term["status"] != "in_force":
-                        reason = "agreement_term_ended" if term["status"] == "ended" else "agreement_term_not_started"
-                        return {**item, "finding": "gap", "reason": reason}
-                    return {**item, "finding": "match", "reason": "completed_on_current_version"}
             item["uncertain"].append("agreement_term_not_recorded")
             item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
         else:
@@ -173,12 +221,18 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     if (subject or {}).get("student_profile_id"):
         subjects.append({"subject_student_profile_id": subject["student_profile_id"]})
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
-    requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-        {"barn_id": barn_id, "$or": subjects, "guardian_envelope_of": {"$exists": False}}, {"_id": 0}).to_list(500)
+    scope = {"barn_id": barn_id, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
+    requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(scope, {"_id": 0}).to_list(500)
     items = []
     for key in sorted(required):
         mine = [r for r in requests if r.get("document_type") == key]
-        items.append(match(required[key], mine, versions, minor_status, now, barn_renewal_days=renewal_days))
+        clock = now
+        if key == boarding_agreement_terms.DOCUMENT_TYPE:
+            from core.barn_clock import barn_zone
+            clock = now.astimezone(await barn_zone(db, barn_id))
+            if len(requests) == 500:
+                mine = await db[DOCUMENT_REQUESTS_COLLECTION].find({**scope, "document_type": key}, {"_id": 0}).to_list(None)
+        items.append(match(required[key], mine, versions, minor_status, clock, barn_renewal_days=renewal_days))
     uncertain = []
     if minor_status == MINOR_STATUS_UNKNOWN:
         uncertain.append("age_unknown")

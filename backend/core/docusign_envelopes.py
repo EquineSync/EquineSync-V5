@@ -247,9 +247,8 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
         for s in signers)
     term_block = ""
     if boarding_term is not None:
-        term_block = (f'<p>Fixed boarding term<br/>Effective date: {html.escape(boarding_term["effective_from"])}'
-                      f'<br/>End date: {html.escape(boarding_term["effective_through"])} (inclusive)'
-                      '<br/>No continuation.</p>')
+        from core.boarding_agreement_terms import term_lines
+        term_block = "<p>" + "<br/>".join(html.escape(line) for line in term_lines(boarding_term)) + "</p>"
     content = (f'<html><body><h1>{html.escape(title)}</h1>'
                f'<p class="ref">Agreement text version {html.escape(str(reference["version"]))} · '
                f'sha256 {html.escape(reference["sha256"])}</p>'
@@ -259,6 +258,8 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
       .text { white-space: pre-wrap; margin: 10pt 0 18pt; }
       .sign { border-top: .6pt solid #999; padding-top: 8pt; margin-top: 14pt; page-break-inside: avoid; }
       .anchor { color: #ffffff; font-size: 6pt; }'''
+    if boarding_term is not None:
+        style += ".sign p { margin: 34pt 0; }"  # leave space for the completed signature and date
     story = pymupdf.Story(html=content, user_css=style)
     output = io.BytesIO()
     writer = pymupdf.DocumentWriter(output)
@@ -518,8 +519,34 @@ def envelope_body(*, title: str, pdf: bytes, signers: List[Dict[str, Any]], requ
 
 # ------------------------------------------------------------------- send
 
-async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row: Dict[str, Any],
-               signers: List[Dict[str, Any]], send_mode: str, extra_update: Dict[str, Any],
+def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox, attempt_id):
+    from core import agreement_texts as texts
+    from core import boarding_agreement_terms as boarding
+
+    term = doc.get("boarding_term")
+    if term is not None and (not boarding.valid_term(term) or doc.get("document_type") != boarding.DOCUMENT_TYPE
+                             or doc.get("minor_status") != "adult" or doc.get("guardian_envelope_of")
+                             or [s["role"] for s in signers] != ["subject", "facility_countersigner"]):
+        raise SendRefused(422, "invalid_boarding_offer", "This fixed boarding offer cannot be sent for signature.")
+    reference = texts.reference(text_row)
+    pdf = render_pdf(title=title, text=text_row["text"], reference=reference, signers=signers, boarding_term=term)
+    body = envelope_body(title=title, pdf=pdf, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
+                         sandbox_inbox=sandbox_inbox)
+    contents = {"text": reference, "pdf_sha256": hashlib.sha256(pdf).hexdigest(),
+                "signers": [{k: s[k] for k in ("role", "user_id", "routing_order")} for s in signers],
+                "mode": send_mode, "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
+    if term is not None:
+        wording = " ".join((text_row["text"], *boarding.term_lines(term)))
+        contents.update(boarding_term=term, attempt_id=attempt_id, execution_proof={
+            "appearance": boarding.document_appearance(pdf, offered_wording=wording),
+            "recipients": [boarding.recipient_digest(r) for r in body["recipients"]["signers"]],
+        })
+        contents["offer_sha256"] = boarding.offer_digest(doc, contents)
+    return contents, body
+
+
+async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row=None, signers=None,
+               send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None,
                env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
@@ -532,7 +559,6 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     that created it sent."""
     import asyncio
     from core import agreement_text_receipts as receipts
-    from core import agreement_texts as texts
     from core import boarding_agreement_terms as boarding
     from core.document_signing import DOCUSIGN_SANDBOX_SIGNER_EMAIL
     from core.document_workflows import provider_status_to_local_status
@@ -541,35 +567,25 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     sandbox_inbox = e.get(DOCUSIGN_SANDBOX_SIGNER_EMAIL, "").strip() if send_mode == MODE_SANDBOX else None
     if send_mode == MODE_SANDBOX and not sandbox_inbox:
         raise SendRefused(409, "sandbox_inbox_missing", "The sandbox signer inbox is not configured.")
-    term = doc.get("boarding_term")
-    if term is not None and (not boarding.valid_term(term) or doc.get("document_type") != boarding.DOCUMENT_TYPE
-                             or doc.get("minor_status") != "adult" or doc.get("guardian_envelope_of")
-                             or [s["role"] for s in signers] != ["subject", "facility_countersigner"]):
-        raise SendRefused(422, "invalid_boarding_offer", "This fixed boarding offer cannot be sent for signature.")
-    pdf_bytes = await asyncio.to_thread(render_pdf, title=title, text=text_row["text"],
-                                        reference=texts.reference(text_row), signers=signers, boarding_term=term)
-    contents = {"text": texts.reference(text_row), "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
-                "signers": [{"role": s["role"], "user_id": s["user_id"], "routing_order": s["routing_order"]} for s in signers],
-                "mode": send_mode,
-                # FF-30-R006 F1: the account the envelope is in, so its signed copy is read from that account only.
-                "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
-    now = _now()
     attempt_id = uuid.uuid4().hex
-    if term is not None:
-        contents.update(boarding_term=term, attempt_id=attempt_id)
-        contents["offer_sha256"] = boarding.offer_digest(doc, contents)
+    contents = None
+    if prepare_boarding_issue is None:
+        if doc.get("boarding_term") is not None:
+            raise SendRefused(422, "invalid_boarding_offer", "This boarding offer needs current signer checks.")
+        contents, body = await asyncio.to_thread(_prepare_envelope, doc, title, text_row, signers,
+                                                 send_mode, e, sandbox_inbox, attempt_id)
+    now = _now()
+    claim = {"$set": {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.attempt_id": attempt_id,
+                      f"{SEND_FIELD}.claimed_at": now.isoformat()}, "$inc": {f"{SEND_FIELD}.attempts": 1}}
+    attempt = {"attempt_id": attempt_id, "claimed_at": now.isoformat()}
+    if contents is not None:
+        claim["$push"] = {f"{SEND_FIELD}.uncertain": {**attempt, "contents": contents}}
     key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
     mine = {**key, f"{SEND_FIELD}.attempt_id": attempt_id}
     before = await db[collection].find_one_and_update(
         {**key, "$or": [{f"{SEND_FIELD}.state": {"$nin": [CLAIMED, SENT]}},
                         {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.claimed_at": {"$lt": (now - CLAIM_STALE_AFTER).isoformat()}}]},
-        # Write-ahead: this attempt is uncertain from the moment it is
-        # claimed, so a crash, a cancellation or a failed write anywhere after
-        # the POST still leaves a record the next attempt looks up.
-        {"$set": {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.attempt_id": attempt_id,
-                  f"{SEND_FIELD}.claimed_at": now.isoformat()},
-         "$push": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id, "claimed_at": now.isoformat(), "contents": contents}},
-         "$inc": {f"{SEND_FIELD}.attempts": 1}},
+        claim,
         projection={"_id": 0, SEND_FIELD: 1}, return_document=ReturnDocument.BEFORE)
     if before is None:
         current = await db[collection].find_one({"id": doc["id"], "barn_id": doc["barn_id"]},
@@ -582,6 +598,12 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
 
     found, sent_contents, extra = None, contents, []
     if uncertain:
+        if prepare_boarding_issue and any(
+                (u.get("contents") or {}).get("account_id") != (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+                or (u.get("contents") or {}).get("mode") != send_mode for u in uncertain):
+            await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
+            raise SendRefused(409, "boarding_attempt_account_changed",
+                              "The earlier boarding envelope must be checked in its original account.")
         since = min(datetime.fromisoformat(u["claimed_at"]) for u in uncertain) - timedelta(days=1)
         try:
             envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since)
@@ -601,16 +623,22 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
                 # Found in this account, so it is in this account.
                 "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if found is None:
-        if term is not None and not boarding.enabled():
-            # An already issued envelope can still be adopted while paused.
-            # This attempt has issued nothing. Keep any older unresolved attempts.
-            await db[collection].update_one(mine, {
-                "$set": {f"{SEND_FIELD}.state": "unresolved" if uncertain else FAILED},
-                "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}},
-            })
-            raise SendRefused(409, "boarding_offers_paused", "New fixed-term boarding offers are paused.")
-        body = envelope_body(title=title, pdf=pdf_bytes, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
-                             sandbox_inbox=sandbox_inbox)
+        if prepare_boarding_issue is not None:
+            # Lookup was empty. Only now read current eligibility and wording.
+            # A claim with no journal entry has made no provider POST.
+            try:
+                if not boarding.enabled():
+                    raise SendRefused(409, "boarding_offers_paused", "New fixed-term boarding offers are paused.")
+                title, text_row, signers = await prepare_boarding_issue()
+                sent_contents, body = await asyncio.to_thread(_prepare_envelope, doc, title, text_row, signers,
+                                                             send_mode, e, sandbox_inbox, attempt_id)
+            except Exception:
+                await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": FAILED}})
+                raise
+            recorded = await db[collection].update_one(
+                mine, {"$push": {f"{SEND_FIELD}.uncertain": {**attempt, "contents": sent_contents}}})
+            if not recorded.matched_count:
+                raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
         try:
             created = await asyncio.to_thread(create_envelope, e, body)
         except DocuSignSignInFailed as failure:

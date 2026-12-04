@@ -4,7 +4,8 @@ The isolated Mongo fixture injects a fictional manager at the auth dependency.
 Only provider creation/lookup, signed-copy HTTP and private storage use the
 existing substitutes. The outbound PDF is real; the returned "signed copy"
 adds a fictional PDF comment to those bytes. Signer metadata and certificate
-evidence come from the synthetic provider.
+evidence come from the synthetic provider. Separate completion controls use
+a different readable edition or a printed date at the second signing position.
 Review also reads an unaccepted offer created as a separate ordinary draft.
 """
 import asyncio
@@ -370,7 +371,8 @@ def test_only_verified_completion_records_one_boarding_term(
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=owner_app), base_url="http://test") as owner_api:
             [listed] = response_json(await owner_api.get("/api/owner-portal/documents"))["documents"]
         assert listed["id"] == rid and listed["status"] == "completed"
-        assert {"boarding_term", "accepted_boarding_term", "docusign_send", "provider_envelope_id"}.isdisjoint(listed)
+        assert {"boarding_offer", "boarding_term", "accepted_boarding_term", "docusign_send",
+                "provider_envelope_id"}.isdisjoint(listed)
         assert await db.document_requests.count_documents({"accepted_boarding_term": {"$type": "object"}}) == 1
 
         await completed_callback(api, envelope_id)
@@ -519,10 +521,12 @@ def test_new_issue_checks_current_eligibility(ordinary_boarding, ds, changed):
             person = OWNER if changed == "owner-role" else COUNTERSIGNER["id"]
             await db.users.update_one({"id": person}, {"$set": {"role": "rider"}})
             await db.account_memberships.update_many({"user_id": person}, {"$set": {"role": "rider"}})
-        # Isolate current owner checks from the empty-body countersigner default.
-        response = await send(api, rid) if changed.startswith("owner-") else await api.post(
-            f"{REQUESTS}/{rid}/docusign-send", json={})
-        assert response.status_code in {409, 422}, response.text
+        # Exercise the fresh-issue validator directly. A refusal issues no envelope.
+        from routes.docusign_sending import boarding_issue_signers
+        with pytest.raises(envelopes.SendRefused) as refused:
+            await boarding_issue_signers(db, await stored(db, rid), MANAGER, BARN, None)
+        assert refused.value.code == ("countersigner_not_barn_management" if changed == "countersigner-role"
+                                      else "boarding_owner_unavailable")
         assert ds.created == []
         assert (await stored(db, rid))["local_status"] == "draft"
 
@@ -530,7 +534,8 @@ def test_new_issue_checks_current_eligibility(ordinary_boarding, ds, changed):
 
 
 @pytest.mark.parametrize("evidence", [
-    "different-envelope", "older-response-without-envelope-id", "no-readable-term", "no-party-identity", "matching",
+    "different-envelope", "older-response-without-envelope-id", "no-readable-term", "no-party-identity",
+    "corrected-recipient", "other-wording", "printed-date", "matching",
 ])
 def test_copy_custody_and_accepted_term_have_distinct_evidence(ordinary_boarding, ds, monkeypatch, evidence):
     async def scenario(db, api, template_id, version, provider, store):
@@ -552,6 +557,25 @@ def test_copy_custody_and_accepted_term_have_distinct_evidence(ordinary_boarding
                        for recipient, s in zip(body["recipients"]["signers"], sent["docusign_send"]["sent"]["signers"])]
             provider.document = envelopes.render_pdf(title="Fictional boarding agreement", text=TEMPLATE_TEXT,
                                                      reference=version, signers=signers)
+        elif evidence == "other-wording":
+            # A separately prepared ordinary document, same period and signing pair.
+            revision = await save_text(api, template_id, REVISED_TEXT, 1)
+            pair = [{"name": r["name"], **s} for r, s in zip(body["recipients"]["signers"],
+                                                              sent["docusign_send"]["sent"]["signers"])]
+            provider.document = envelopes.render_pdf(title=sent["display_name"], text=REVISED_TEXT, reference=revision,
+                                                     signers=pair, boarding_term=TERM)
+        elif evidence == "corrected-recipient":
+            # The completed second position identifies a different named manager.
+            provider.envelope_json["recipients"]["signers"][1]["name"] = MANAGER["full_name"]
+        elif evidence == "printed-date":
+            # Ordinary printed completion date on the PDF. This is a synthetic
+            # appearance fixture, with no assertion about an actual signature.
+            import pymupdf
+            with pymupdf.open(stream=provider.document, filetype="pdf") as completed_pdf:
+                [(page_number, field)] = [(page.number, box) for page in completed_pdf
+                                          for box in page.search_for("/es_date_2/")]
+                completed_pdf[page_number].insert_text((field.x0 + 2, field.y1), "2025-10-01", fontsize=8)
+                provider.document = completed_pdf.tobytes()
         elif evidence == "no-party-identity":
             for recipient in provider.envelope_json["recipients"]["signers"]:
                 recipient.pop("name")
@@ -571,7 +595,7 @@ def test_copy_custody_and_accepted_term_have_distinct_evidence(ordinary_boarding
             assert copy["document_sha256"] == sha256(provider.document).hexdigest()
             assert len(store.puts) == 2
             fact = completed.get("accepted_boarding_term")
-            if evidence == "matching":
+            if evidence in {"matching", "printed-date"}:
                 assert provider.document != document_bytes(body)
                 assert fact is not None and fact["document_sha256"] == copy["document_sha256"]
                 assert {key: fact[key] for key in TERM} == TERM
@@ -645,6 +669,7 @@ def test_review_keeps_independent_agreements_and_uses_barn_midnight(ordinary_boa
             evidence = sources(after_future)
             assert set(evidence) == {current, callback, future}
             assert evidence[current]["agreement_term"]["status"] == "in_force"
+            assert evidence[current]["signed_copy_test"] is True
             assert evidence[future]["agreement_term"]["status"] == "scheduled"
             assert evidence[callback]["provider_completion_evidence"] == "callback_only"
             assert evidence[callback].get("agreement_term") is None
@@ -683,5 +708,25 @@ def test_issued_attempt_can_be_reconciled_after_signers_change_roles(ordinary_bo
         assert adopted["docusign_send"]["sent"] == original["contents"]
         assert adopted["docusign_send"]["sent"]["boarding_term"] == TERM
         assert adopted["docusign_send"]["sent"]["signers"][1]["user_id"] == COUNTERSIGNER["id"]
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_empty_lookup_issues_the_current_wording_to_the_eligible_named_pair(ordinary_boarding, ds):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        ds.create_result = RuntimeError("Fictional send outcome unknown")
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}), 502)
+        await db.document_requests.update_one({"id": rid}, {"$set": {
+            "docusign_send.claimed_at": (SENT_AT - timedelta(minutes=11)).isoformat(),
+        }})
+        current = await save_text(api, template_id, REVISED_TEXT, 1)
+        ds.create_result = None  # the ordinary lookup returns an empty list
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
+        sent = (await stored(db, rid))["docusign_send"]
+        assert ds.lookups == [rid] and len(ds.created) == 2 and not sent["adopted_earlier_envelope"]
+        assert sent["sent"]["text"]["version_id"] == current["id"]
+        assert [s["user_id"] for s in sent["sent"]["signers"]] == [OWNER, COUNTERSIGNER["id"]]
+        assert "labeled lead rope" in " ".join(pdf_text(ds.created[-1]).split())
 
     ordinary_boarding(scenario, terms=True)

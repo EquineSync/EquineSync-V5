@@ -49,7 +49,8 @@ function wireBoarding(termsEnabled, requests = []) {
     document_type: type, status: "active" };
   const reads = {
     "/document-signatures/document-types": { document_types: { [type]: { display_name: template.display_name } } },
-    "/document-signatures/templates": { templates: [template] },
+    "/document-signatures/templates": { templates: [template, { id: "fictional-waiver",
+      document_type: "general_liability_waiver", display_name: "Fictional Waiver", status: "active" }] },
     "/document-signatures/requests": { requests, boarding_agreement_terms_enabled: termsEnabled },
     "/document-signatures/providers": {},
     "/document-signatures/docusign-send/mode": { mode: "sandbox", document_types: [type] },
@@ -151,4 +152,26 @@ test("a recovered dated request stays intact while new fixed terms are paused", 
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   expect(await form.findByLabelText(/effective date/i)).toHaveValue("2025-10-01");
   expect(await form.findByLabelText(/end date/i)).toHaveValue("2026-12-31");
+  await waitFor(() => expect(form.getByRole("button", { name: "Create request" })).toBeEnabled());
+  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/document-signatures/requests", expect.objectContaining({
+    boarding_term: { effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none" },
+  }), expect.any(Object)));
+});
+
+test("changing the template keeps the dates until the manager clears both", async () => {
+  const { form } = await openBoardingRequest(true);
+  fireEvent.change(form.getByLabelText(/effective date/i), { target: { value: "2025-10-01" } });
+  fireEvent.change(form.getByLabelText(/end date/i), { target: { value: "2026-12-31" } });
+  fireEvent.change(form.getByLabelText("Template"), { target: { value: "fictional-waiver" } });
+  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(mockCompleteDraft).not.toHaveBeenCalled();
+  fireEvent.change(form.getByLabelText(/effective date/i), { target: { value: "" } });
+  fireEvent.change(form.getByLabelText(/end date/i), { target: { value: "" } });
+  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const [, submitted] = api.post.mock.calls[0];
+  expect(submitted.template_id).toBe("fictional-waiver");
+  expect(submitted).not.toHaveProperty("boarding_term");
 });

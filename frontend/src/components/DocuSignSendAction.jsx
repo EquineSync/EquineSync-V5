@@ -38,6 +38,11 @@ function confirmText(request) {
       + "who already has one isn't sent another, and each guardian is checked again first."
       + (countersigns ? " You countersign each new copy first." : "");
   }
+  if (request.boarding_offer) {
+    const offer = request.boarding_offer;
+    return `Boarding runs from ${offer.effective_from} through ${offer.effective_through}, with no continuation. `
+      + `${offer.subject_name || "The owner"} signs first. ${offer.countersigner_name || "The facility manager"} countersigns for the barn.`;
+  }
   if (!aboutAMinor(request)) {
     return "DocuSign emails the signer a copy of the stored agreement text to sign."
       + (countersigns ? " Once they've signed, DocuSign emails you to countersign for the barn." : "");
