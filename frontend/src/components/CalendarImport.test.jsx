@@ -37,6 +37,26 @@ function optionsFor(label) {
 beforeEach(() => jest.resetAllMocks());
 
 test.each([
+  ["older preview", undefined],
+  ["missing horse list", { riders: [{ id: "rider-a", name: "Casey Lane" }] }],
+  ["missing inferred rider", participantOptions([], horses)],
+  ["missing inferred lesson horse", participantOptions(riders, [])],
+])("%s asks for a fresh preview before confirmation", (_case, options) => {
+  const row = { ...lesson, status: "ready", rider_id: riders[0].id, horses: [horses[0]] };
+  const confirm = jest.fn();
+  const show = data => <CalendarImportPreview preview={data} riders={riders} horses={horses} onConfirm={confirm} />;
+  const { rerender } = render(show(review(row)));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Import Morning lesson" }));
+  expect(screen.getByRole("button", { name: "Confirm import" })).toBeEnabled();
+
+  rerender(show({ ...review(row), participant_options: options }));
+  expect(screen.getByRole("status")).toHaveTextContent(/preview.*again/i);
+  const submit = screen.queryByRole("button", { name: "Confirm import" });
+  if (submit) fireEvent.click(submit);
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+test.each([
   { event: lesson, label: "Rider", field: "rider_id", people: riders },
   { event: training, label: "Horse", field: "horse_id", people: horses },
 ])("only an occupied, unstamped $event.kind can be confirmed with a different participant", ({ event, label, field, people }) => {

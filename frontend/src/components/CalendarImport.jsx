@@ -15,7 +15,7 @@ function readFile(file) {
   });
 }
 
-function CalendarFile({ scope, user, trainers, riders, horses, onImported }) {
+function CalendarFile({ scope, user, trainers, onImported }) {
   const [file, setFile] = useState(null);
   const [target, setTarget] = useState("");
   const [review, setReview] = useState(null);
@@ -76,7 +76,7 @@ function CalendarFile({ scope, user, trainers, riders, horses, onImported }) {
       }} />
     </label>
     <button type="button" className="btn-secondary" disabled={busy || !file || !trainer} onClick={() => submit(null)}>Preview file</button>
-    {review && <CalendarImportPreview preview={review.data} riders={riders} horses={horses} busy={busy} onConfirm={submit} />}
+    {review && <CalendarImportPreview preview={review.data} busy={busy} onConfirm={submit} />}
     {outcome && <ImportResults outcome={outcome} />}
     {busy && <p className="text-sm" role="status">Reading calendar…</p>}
     {message && <p className="text-sm" role="status">{message}</p>}

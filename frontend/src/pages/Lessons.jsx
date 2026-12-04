@@ -220,7 +220,7 @@ function LessonsWorkspace() {
       <LessonRequestQueue riders={riders} horses={horses} onBooked={load} />
       {isTrainer && <LessonHorseChoices riders={riders} horses={horses} />}
 
-      <CalendarImport scope={scope} user={user} staff={staff} riders={riders} horses={horses} onImported={load} />
+      <CalendarImport scope={scope} user={user} staff={staff} onImported={load} />
 
       <LessonOpeningsEditor riders={riders} staff={staff} user={user} />
 

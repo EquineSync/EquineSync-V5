@@ -50,7 +50,7 @@ function LinkForm({ replacement = false, trainers, disabled, onSave }) {
   </form>;
 }
 
-export default function CalendarLinks({ scope, user, trainers, staff, riders, horses, onImported }) {
+export default function CalendarLinks({ scope, user, trainers, staff, onImported }) {
   const { capture, requestConfig } = scope;
   const [listing, setListing] = useState(null);
   const [retryList, setRetryList] = useState(false);
@@ -169,7 +169,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, riders, ho
               <button type="button" className="btn-secondary" onClick={() => setAction(null)}>Keep link</button>
             </div>}
             {connection.can_use === true && outcome?.id === id && <ImportResults outcome={outcome} />}
-            {connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data} riders={riders} horses={horses}
+            {connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data}
               busy={busy} sourceLabel={label} onConfirm={rows => confirm(id, rows)} />}
           </div>;
         })}

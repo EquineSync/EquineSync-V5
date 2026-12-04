@@ -539,6 +539,8 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
     for row in plan["rows"]:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
     return {"trainer_user_id": plan["trainer_id"], "barn_timezone": str(plan["zone"].key),
+            "participant_options": {"riders": _pick(plan["ctx"]["riders"], "full_name"),
+                                    "horses": _pick(plan["ctx"]["horses"], "name")},
             "today": plan["today"].isoformat(), "rows": plan["rows"], "counts": counts, "problems": plan["problems"]}
 
 

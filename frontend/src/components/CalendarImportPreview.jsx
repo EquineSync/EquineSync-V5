@@ -56,11 +56,31 @@ function reviewedMatch(row) {
   };
 }
 
-export default function CalendarImportPreview({ preview, riders, horses, busy, onConfirm, sourceLabel }) {
+function participantIds(options) {
+  if (!Array.isArray(options)) return null;
+  const ids = new Set();
+  for (const option of options) {
+    if (typeof option?.id !== "string" || !option.id.trim() ||
+        typeof option.name !== "string" || !option.name.trim()) return null;
+    ids.add(option.id);
+  }
+  return ids;
+}
+
+export default function CalendarImportPreview({ preview, busy, onConfirm, sourceLabel }) {
   const [choices, setChoices] = useState({});
   const [selected, setSelected] = useState([]);
   const [page, setPage] = useState(0);
   const rows = preview.rows;
+  const { riders, horses } = preview.participant_options || {};
+  const riderIds = participantIds(riders);
+  const horseIds = participantIds(horses);
+  const inRoster = ({ rider_id, horse_id }) =>
+    (rider_id == null || riderIds.has(rider_id)) && (horse_id == null || horseIds.has(horse_id));
+  if (!riderIds || !horseIds || rows.some(row =>
+    !inRoster(reviewedMatch(row)) || (choices[row.key] && !inRoster(choices[row.key])))) {
+    return <p className="mt-2 text-sm" role="status">Participant choices are unavailable. Preview the calendar again.</p>;
+  }
   const update = (row, field, value) => {
     setChoices(old => ({ ...old, [row.key]: { ...old[row.key], [field]: value || null } }));
     if (field === (row.kind === "lesson" ? "rider_id" : "horse_id") &&
