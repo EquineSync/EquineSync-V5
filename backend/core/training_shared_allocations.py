@@ -1,4 +1,6 @@
 """FF-36-R002. Event-scoped trainer planning lines and their immutable approved splits."""
+from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from fastapi import HTTPException
@@ -59,11 +61,8 @@ async def party_names(db, event, ids, session=None):
     return {p["id"]: p.get("full_name") or "Rider" async for p in people}
 
 
-async def summaries(db, event, *, entry_id=None, session=None):
-    query = scope(event)
-    if entry_id is not None:
-        query["rows.entries.id"] = entry_id
-    return await db[ALLOCATIONS].find(query, {"_id": 0, "id": 1, "version": 1, "label": 1}, session=session).sort(
+async def summaries(db, event, *, session=None):
+    return await db[ALLOCATIONS].find(scope(event), {"_id": 0, "id": 1, "version": 1, "label": 1}, session=session).sort(
         [("approved_at", -1), ("id", 1)]).to_list(None)
 
 
@@ -244,6 +243,187 @@ def allocation_readback(receipt, withdrawals, *, accepted_terms=()):
     return {"receipt": receipt, "withdrawals": dispositions}
 
 
+def _instant(value):
+    try:
+        instant = datetime.fromisoformat(value)
+        return instant if instant.utcoffset() is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _entered_at(entry):
+    if entry.get("entered_at"):
+        return _instant(entry["entered_at"])
+    if not (entry["active"] or entry.get("withdrawn_from_state") == te.ENTERED):
+        # A legacy terminal row without its previous state might only have waited.
+        return None
+    # Legacy entries can be admitted first to the waitlist and then to a
+    # place. Once entered they cannot be admitted again. A retained final
+    # admit therefore establishes entry for a row known to have held a place.
+    for operation in reversed(entry.get("request_log") or []):
+        if operation.get("op") == "admit":
+            return _instant(operation.get("at"))
+        if operation.get("op") == "create":
+            return _instant(entry.get("created_at"))
+    if entry.get("version") == 1 and entry.get("state") == te.ENTERED:
+        return _instant(entry.get("created_at"))
+    return None
+
+
+async def _entry_history(db, event, riders, session):
+    query = {**scope(event), "rider_id": {"$in": list(riders)}, "$or": [
+        {"state": te.ENTERED, "active": True},
+        {"state": te.WITHDRAWN, "active": False, "withdrawn_from_state": {"$in": [te.ENTERED, None]}},
+    ]}
+    fields = {key: 1 for key in ("id", "rider_id", "active", "state", "version", "created_at", "updated_at",
+                                 "entered_at", "entered_revision", "withdrawn_revision", "withdrawn_from_state",
+                                 "request_log.op", "request_log.at", "request_log.request_id")}
+    parties = defaultdict(dict)
+    async for entry in db[te.ENTRIES].find(query, fields, session=session):
+        parties[entry["rider_id"]][entry["id"]] = entry
+    return parties
+
+
+def _withdrawal_fact(entry):
+    return {"rider_id": entry["rider_id"], "entry_id": entry["id"], "entry_version": entry["version"],
+            "withdrawn_at": entry["updated_at"]}
+
+
+def _consistent_clock(entries):
+    """A mixed legacy/new history needs UTC times that agree with the known fence order."""
+    transitions = {}
+    for entry in entries:
+        for rev_field, time_field in (("entered_revision", "entered_at"), ("withdrawn_revision", "updated_at")):
+            revision = entry.get(rev_field)
+            if revision is None:
+                continue
+            instant = _instant(entry.get(time_field))
+            if instant is None or transitions.setdefault(revision, instant) != instant:
+                return False
+    times = [transitions[revision] for revision in sorted(transitions)]
+    return all(earlier < later for earlier, later in zip(times, times[1:]))
+
+
+@dataclass
+class Participation:
+    exit_entry: dict | None = None
+    joint_exits: list = field(default_factory=list)
+    originals_withdrawn: list = field(default_factory=list)
+    active: bool = False
+    unknown: bool = False
+
+
+def _participation(row, entries):
+    """Find the first gap in entered places since this receipt, even after a return.
+
+    The original places overlapped at approval. Extend their last exit only
+    through intervals that already held a place before that exit.
+    """
+    result = Participation(active=any(entry["active"] for entry in entries.values()))
+    original_ids = {e["id"] for e in row["entries"]}
+    if not original_ids or not original_ids.issubset(entries):
+        result.unknown = True
+        return result
+    originals = [entries[key] for key in original_ids]
+    if any(entry["active"] for entry in originals):
+        return result
+
+    others = [entry for key, entry in entries.items() if key not in original_ids]
+    # All modern transitions are ordered by the same event fence, including
+    # all exits in one cancellation. Older records have UTC operation times.
+    ordered = (all(isinstance(e.get("withdrawn_revision"), int) for e in entries.values() if not e["active"])
+               and all(isinstance(e.get("entered_revision"), int) for e in others))
+    if not ordered and not _consistent_clock(entries.values()):
+        result.unknown = True
+        return result
+
+    def end(e):
+        return e["withdrawn_revision"] if ordered else _instant(e.get("updated_at"))
+
+    if any(_instant(e.get("updated_at")) is None for e in entries.values() if not e["active"]):
+        result.unknown = True
+        return result
+    original_facts = sorted(originals, key=lambda e: e["id"])
+    last = max(originals, key=lambda e: (end(e), e["id"]))
+    known, uncertain = [], []
+    for entry in others:
+        if not entry["active"] and end(entry) <= end(last):
+            continue
+        start = entry["entered_revision"] if ordered else _entered_at(entry)
+        if start is None:
+            uncertain.append((_instant(entry.get("created_at")), entry))
+            # Even when the admission itself aged out, a confirmation proves
+            # that the rider was already entered then. Use it only as an upper bound.
+            proofs = [_instant(op.get("at")) for op in (entry.get("request_log") or [])
+                      if op.get("op", "").startswith("confirmation:")]
+            if entry["active"]:
+                proofs.append(_instant(entry.get("updated_at")))
+            proved = min((at for at in proofs if at is not None), default=None)
+            if proved is not None:
+                known.append((proved, entry))
+        else:
+            known.append((start, entry))
+    for start, entry in sorted(known, key=lambda pair: (pair[0], pair[1]["id"])):
+        if start > end(last):
+            break
+        if start == end(last):
+            # Without distinct operation order, equality cannot prove overlap.
+            uncertain.append((start, entry))
+        elif entry["active"]:
+            result.originals_withdrawn = original_facts
+            return result
+        elif end(entry) > end(last):
+            last = entry
+
+    for earliest, entry in uncertain:
+        if (earliest is None or earliest <= end(last)) and (entry["active"] or end(entry) > end(last)):
+            result.unknown = True
+            result.originals_withdrawn = original_facts
+            return result
+    # One bulk cancellation can remove several places atomically. Preserve
+    # that joint cause without inventing an order between those entries.
+    simultaneous = [e for e in entries.values() if not e["active"] and end(e) == end(last)]
+    if len(simultaneous) > 1:
+        if not ordered:
+            commands = {next((op.get("request_id") for op in reversed(e.get("request_log") or [])
+                              if op.get("op") == "cancel_with_withdrawals"), None) for e in simultaneous}
+            if len(commands) != 1 or None in commands:
+                result.unknown = True
+                return result
+        result.joint_exits = sorted(simultaneous, key=lambda e: e["id"])
+        last = result.joint_exits[0]
+    result.exit_entry = last
+    if last["id"] not in original_ids:
+        result.originals_withdrawn = original_facts
+    return result
+
+
+async def entry_impact(db, event, entry, session):
+    """Original contribution or a later place whose removal ends continuous participation."""
+    if entry["state"] != te.ENTERED:
+        return [], {}
+    rider_id = entry["rider_id"]
+    query = {**scope(event), "rows.rider_id": rider_id}
+    fields = {"_id": 0, "id": 1, "label": 1, "version": 1, "rows": {"$elemMatch": {"rider_id": rider_id}}}
+    saved, amounts = [], {}
+    history = None
+    async for receipt in db[ALLOCATIONS].find(query, fields, session=session).sort([("approved_at", -1), ("id", 1)]):
+        row, = receipt.pop("rows")
+        if not any(e["id"] == entry["id"] for e in row["entries"]):
+            if history is None:
+                history = (await _entry_history(db, event, [rider_id], session))[rider_id]
+            if any(e["active"] and e["id"] != entry["id"] for e in history.values()):
+                continue
+            state = _participation(row, history)
+            if state.exit_entry or not state.active:
+                continue
+            # When older provenance is incomplete this existing line is
+            # still relevant to the review; opening it shows the uncertainty.
+        saved.append(receipt)
+        amounts[receipt["id"]] = row["cents"]
+    return saved, amounts
+
+
 async def read(db, user, event_id, allocation_id):
     require_trainer(user)
     async with await db.client.start_session(snapshot=True) as session:
@@ -252,23 +432,26 @@ async def read(db, user, event_id, allocation_id):
         receipt = await db[ALLOCATIONS].find_one({**scope(event), "_id": allocation_id}, PUBLIC, session=session)
         if not receipt:
             raise HTTPException(404, "Shared allocation unavailable.")
-        ids = [entry["id"] for row in receipt["rows"] for entry in row["entries"]]
-        query = {**scope(event), "id": {"$in": ids}}
-        fields = {"id": 1, "rider_id": 1, "state": 1, "active": 1, "version": 1, "updated_at": 1, "withdrawn_from_state": 1}
-        current = {e["id"]: e async for e in db[te.ENTRIES].find(query, fields, session=session)}
-        withdrawals = []
-        unknown = []
+        history = await _entry_history(db, event, (r["rider_id"] for r in receipt["rows"]), session)
+        exits, contributing, returned, unknown = [], [], [], []
         for row in receipt["rows"]:
-            originals = [current.get(e["id"]) for e in row["entries"]]
-            if any(not e or e["rider_id"] != row["rider_id"] for e in originals):
-                unknown.append(row["rider_id"])
-                continue
-            if all(e["state"] == te.WITHDRAWN and not e["active"] and e.get("withdrawn_from_state") == te.ENTERED
-                   for e in originals):
-                last = max(originals, key=lambda e: (e["updated_at"], e["id"]))
-                withdrawals.append({"rider_id": row["rider_id"], "entry_id": last["id"], "entry_version": last["version"],
-                                    "withdrawn_at": last["updated_at"]})
-        view = allocation_readback(receipt, withdrawals)
+            rid = row["rider_id"]
+            state = _participation(row, history[rid])
+            if state.unknown:
+                unknown.append(rid)
+            if state.exit_entry:
+                fact = _withdrawal_fact(state.exit_entry)
+                if state.joint_exits:
+                    fact["joint_entries"] = [{"entry_id": e["id"], "entry_version": e["version"]} for e in state.joint_exits]
+                exits.append(fact)
+                if state.active:
+                    returned.append(rid)
+            contributing.extend(_withdrawal_fact(e) for e in state.originals_withdrawn)
+        view = allocation_readback(receipt, exits)
+        if contributing:
+            view["contributing_entry_withdrawals"] = contributing
+        if returned:
+            view["entered_again"] = returned
         if unknown:
             view["unavailable_entry_history"] = unknown
         return view

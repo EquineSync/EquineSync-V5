@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { send } from "./TrainingEvents";
+import { allocationReceiptLabels } from "../lib/eventRiderLabels";
 
 // FF-17 staff panels on the event page: cancel with an impact preview
 // (R010), document readiness (R008) and ride-time import (R003). The server
@@ -46,6 +47,7 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
   };
   if (event.status === "cancelled") return null;
   if (!preview) return <button type="button" onClick={review}>Cancel event</button>;
+  const receiptLabels = allocationReceiptLabels(preview.shared_allocations || []);
   return (
     <section aria-label="Cancel event" className="border rounded p-3 space-y-2">
       <h3 className="font-semibold">Before you cancel</h3>
@@ -56,7 +58,7 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
       ))}</ul>
       {allocationScope && preview.shared_allocations?.map(row => <p key={row.allocation_id}>
         <a className="underline" href={HOME + "/" + encodeURIComponent(event.id) + "/costs?allocation=" + encodeURIComponent(row.allocation_id)}>
-          {row.label} · Approved v{row.version}
+          {receiptLabels.get(row.allocation_id).label}
         </a>
       </p>)}
       <ul className="text-sm">{Object.entries(preview.downstream).map(([key, value]) => (

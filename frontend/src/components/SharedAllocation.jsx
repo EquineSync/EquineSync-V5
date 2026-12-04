@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 import { eventCents, eventDollars, eventMoney } from "../lib/eventMoney";
 import { newOperationId } from "../lib/providerVisits";
+import { allocationReceiptLabels, allocationRiderLabels, cleanName } from "../lib/eventRiderLabels";
 import { Card } from "./Primitives";
 
 const labels = { days: "Inclusive days", fixed: "Fixed amounts", percentages: "Percentages" };
@@ -40,18 +41,6 @@ function receiptFor(receipt, eventId) {
     Number.isInteger(receipt.version) && receipt.version > 0 && validDate(receipt.approved_at);
 }
 
-function partyLabels(rows) {
-  const counts = new Map();
-  for (const row of rows) {
-    const name = row.rider_name || "Rider";
-    counts.set(name, (counts.get(name) || 0) + 1);
-  }
-  return new Map(rows.map(row => {
-    const name = row.rider_name || "Rider";
-    return [row.rider_id, counts.get(name) > 1 ? name + " · " + row.rider_id : name];
-  }));
-}
-
 function inputLabel(method, input) {
   if (method === "fixed") return eventMoney(input.cents);
   if (method === "percentages") return (input.basis_points / 100) + "%";
@@ -59,10 +48,15 @@ function inputLabel(method, input) {
   return input.start_date + " to " + input.end_date + " · " + days + (days === 1 ? " day" : " days");
 }
 
-function SplitTable({ split, withdrawals = [], unknown = [], parties }) {
-  const names = partyLabels(split.rows);
+function SplitTable({ split, withdrawals = [], unknown = [], parties, contributing = [], returned = [] }) {
+  const names = allocationRiderLabels(split.rows);
   const entered = new Map((parties || []).filter(p => p.entry_ids).map(p => [p.rider_id, new Set(p.entry_ids)]));
   const facts = new Map(withdrawals.map(fact => [fact.rider_id, fact]));
+  const originalExits = new Map();
+  for (const entry of contributing) {
+    if (!originalExits.has(entry.rider_id)) originalExits.set(entry.rider_id, []);
+    originalExits.get(entry.rider_id).push(entry);
+  }
   return <>
     <p>{split.label}</p><p>{labels[split.method]}</p>
     <table><thead><tr><th>Rider</th><th>Input</th><th>Share (USD)</th></tr></thead>
@@ -72,14 +66,22 @@ function SplitTable({ split, withdrawals = [], unknown = [], parties }) {
         const originalCount = row.entries?.length;
         const stillEntered = entered.has(row.rider_id) && originalCount
           ? row.entries.filter(entry => entered.get(row.rider_id).has(entry.id)).length : null;
-        return <tr key={row.rider_id}><th scope="row">{row.rider_name || "Rider"} <small>({row.rider_id})</small></th>
+        return <tr key={row.rider_id}><th scope="row">{cleanName(row.rider_name) ? row.rider_name : "Rider"} <small>({row.rider_id})</small></th>
           <td>{inputLabel(split.method, split.inputs[row.rider_id])}</td>
           <td>{eventMoney(row.cents)}
-            {unknown.includes(row.rider_id) && <p>Original entry history unavailable</p>}
+            {unknown.includes(row.rider_id) && <p>Participation history unavailable</p>}
             {!fact && !unknown.includes(row.rider_id) && stillEntered > 0 && stillEntered < originalCount &&
               <p>{stillEntered} of {originalCount} original entries entered when event costs were loaded.</p>}
-            {fact && <p>Withdrawn · {fact.status === "unresolved" ? "Withdrawal treatment unresolved"
+            {originalExits.get(row.rider_id)?.map(entry => <p key={entry.entry_id}>
+              Original entry {entry.entry_id} (v{entry.entry_version}) withdrawn <time dateTime={entry.withdrawn_at}>{entry.withdrawn_at}</time>
+            </p>)}
+            {originalExits.has(row.rider_id) && !fact && !unknown.includes(row.rider_id) && <p>Still entered in the event</p>}
+            {fact && <p>{returned.includes(row.rider_id) ? "Entered again after withdrawal" : "Withdrawn"} · {fact.status === "unresolved" ? "Withdrawal treatment unresolved"
               : fact.status + " under accepted terms"}</p>}
+            {fact?.withdrawn_at && <p>First event exit after approval · {fact.joint_entries
+              ? fact.joint_entries.map(e => e.entry_id + " (v" + e.entry_version + ")").join(", ")
+              : fact.entry_id + " (v" + fact.entry_version + ")"} · <time dateTime={fact.withdrawn_at}>
+              {fact.withdrawn_at}</time></p>}
             {term && <p>Term {term.id} · v{term.term_version} · accepted <time dateTime={term.accepted_at}>{term.accepted_at}</time></p>}
           </td></tr>;
       })}</tbody></table>
@@ -131,9 +133,7 @@ export default function SharedAllocation({ event, data, scope }) {
   const working = useRef(false);
 
   const saved = [...added, ...data.shared_allocations.filter(row => !added.some(extra => extra.id === row.id))];
-  const savedCounts = new Map();
-  const savedKey = row => JSON.stringify([row.label.trim().toLowerCase(), row.version]);
-  for (const row of saved) savedCounts.set(savedKey(row), (savedCounts.get(savedKey(row)) || 0) + 1);
+  const receiptLabels = allocationReceiptLabels(saved);
   // Older event detail responses also have a staff roster. The API verifies
   // the complete entered roster again for every preview and approval.
   const parties = data.shared_allocation_parties === undefined
@@ -222,7 +222,7 @@ export default function SharedAllocation({ event, data, scope }) {
   }
 
   if (refused) return <p role="status">Shared allocations are unavailable.</p>;
-  const names = partyLabels(parties || []);
+  const names = allocationRiderLabels(parties || []);
   const canPlan = event.status !== "cancelled" && parties?.length > 0;
   return <Card>
     <h2>Shared allocations</h2>
@@ -233,10 +233,14 @@ export default function SharedAllocation({ event, data, scope }) {
         reset(); setForm(formFor(parties));
       }}>Preview shared allocation</button>}
       {parties === null && <p>A complete split is unavailable for a roster over 5,000 entries.</p>}
-      {!form && saved.map(row => <div key={row.id} role="group" aria-label={row.label} className="flex gap-2">
-        <span>{row.label}</span><button type="button" className="btn-secondary" onClick={() => open(row.id)}>Open approved v{row.version}{
-          savedCounts.get(savedKey(row)) > 1 && " · " + row.id}</button>
-      </div>)}
+      {!form && saved.map(row => {
+        const label = receiptLabels.get(row.id);
+        return <div key={row.id} role="group" aria-label={label.label} className="flex gap-2">
+          <span id={"split-label-" + row.id}>{label.name}</span><button type="button" className="btn-secondary"
+            aria-describedby={"split-label-" + row.id} onClick={() => open(row.id)}>
+            Open approved v{row.version}{label.suffix}</button>
+        </div>;
+      })}
       {form && <form onSubmit={calculate} className="space-y-3">
         <fieldset disabled={Boolean(retry)} className="space-y-2">
           <legend>{form.prior_allocation_id ? "Revise shared allocation" : "New shared allocation"}</legend>
@@ -267,7 +271,8 @@ export default function SharedAllocation({ event, data, scope }) {
       </section>}
       {view && <section aria-label={"Approved v" + view.receipt.version}>
         <h3>Approved v{view.receipt.version}</h3><SplitTable split={view.receipt} withdrawals={view.withdrawals}
-          unknown={view.unavailable_entry_history} parties={parties} />
+          unknown={view.unavailable_entry_history} parties={parties} contributing={view.contributing_entry_withdrawals}
+          returned={view.entered_again} />
         <p>Approved by {view.receipt.approved_by_name || "Trainer"} · <time dateTime={view.receipt.approved_at}>
           {new Date(view.receipt.approved_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></p>
         {view.receipt.prior_allocation_id && <button type="button" className="btn-secondary"

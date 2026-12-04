@@ -39,7 +39,14 @@ async def scoped_preview(db, user, event, entries, names, *, entry_id=None, sess
 
     result = preview(event, entries, names, entry_id=entry_id)
     if allocations.available(user):
-        saved = await allocations.summaries(db, event, entry_id=entry_id, session=session)
+        await allocations.current_trainer(db, user, session)
+        if entry_id is None:
+            saved = await allocations.summaries(db, event, session=session)
+        else:
+            entry = next(e for e in entries if e["id"] == entry_id)
+            saved, amounts = await allocations.entry_impact(db, event, entry, session)
+            if amounts:
+                result["shared_allocation_approved_cents"] = amounts
         if saved:
             result["downstream"]["shared_costs"] = "approved_allocations"
             result["shared_allocations"] = [
