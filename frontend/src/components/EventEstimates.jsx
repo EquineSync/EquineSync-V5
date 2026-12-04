@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { Card } from "./Primitives";
 import { Nomination } from "./EventEstimateReview";
 import EventFamilyLimit from "./EventFamilyLimit";
+import SharedAllocation from "./SharedAllocation";
 import { dollarHelp, eventCents, eventDollars, eventMoney as money } from "../lib/eventMoney";
 import { words } from "./EventSectionPage";
 
@@ -20,9 +21,22 @@ export function validEstimate(data, event) {
         Object.values(data.my_budgets).every(budget => isCents(budget?.max_cents) && typeof budget.share_with_trainer === "boolean"));
 }
 
-export function estimateFields({ event_id, version, label, parties, items, my_budgets, nomination_parties }, event) {
+export function estimateFields({ event_id, version, label, parties, items, my_budgets, nomination_parties,
+  can_preview_shared_allocation, shared_allocations, shared_allocation_parties }, event) {
   const estimate = { event_id, version, label, parties };
   if (Array.isArray(nomination_parties)) estimate.nomination_parties = nomination_parties.filter(id => typeof id === "string");
+  if (event.can_manage && can_preview_shared_allocation === true && Array.isArray(shared_allocations)) {
+    estimate.can_preview_shared_allocation = true;
+    estimate.shared_allocations = shared_allocations.filter(row => typeof row?.id === "string" &&
+      typeof row.label === "string" && Number.isInteger(row.version)).map(({ id, version, label }) => ({ id, version, label }));
+    if (shared_allocation_parties !== undefined) {
+      estimate.shared_allocation_parties = Array.isArray(shared_allocation_parties) &&
+        shared_allocation_parties.every(p => typeof p?.rider_id === "string" && typeof p.rider_name === "string")
+        ? shared_allocation_parties.map(({ rider_id, rider_name, entry_ids }) => ({
+          rider_id, rider_name, entry_ids: Array.isArray(entry_ids) && entry_ids.every(id => typeof id === "string") ? entry_ids : undefined,
+        })) : null;
+    }
+  }
   if (event.can_manage) return { ...estimate, items };
   const limits = Object.entries(my_budgets).map(([id, { max_cents, share_with_trainer }]) => [id, { max_cents, share_with_trainer }]);
   return { ...estimate, my_budgets: Object.fromEntries(limits) };
@@ -73,6 +87,9 @@ export default function EventEstimates({ data, event, write, scope }) {
         {event.status !== "cancelled" && <button type="button" className="btn-secondary" onClick={() => edit(true)}>Edit estimate</button>}
       </>}
     </Card>}
+    {event.can_manage && data.can_preview_shared_allocation && scope.user?.role === "trainer" &&
+      <SharedAllocation key={JSON.stringify([event.id, event.version, data.shared_allocation_parties])}
+        event={event} data={data} scope={scope} />}
     {parties.size === 0 && <p>No party estimates are available for this event.</p>}
     {Array.from(partyIds, id => {
       const party = parties.get(id);

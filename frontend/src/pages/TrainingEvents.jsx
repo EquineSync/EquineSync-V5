@@ -2,7 +2,7 @@ import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
-import { api } from "../lib/api";
+import { activeBarn, api } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
 import { useTrainingEventCapabilities, useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
@@ -358,6 +358,13 @@ function Divisions({ event }) {
 }
 
 export function TrainingEventDetail() {
+  const { user } = useAuth();
+  const { eventId } = useParams();
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  return <EventDetailWorkspace key={JSON.stringify([eventId, user?.id, barn, user?.role])} barn={barn} />;
+}
+
+function EventDetailWorkspace({ barn }) {
   const { eventId } = useParams();
   const { user } = useAuth();
   const switches = useTrainingEventCapabilities(true);
@@ -426,7 +433,8 @@ export function TrainingEventDetail() {
               <div className="flex gap-2">
                 {(STATUS_ACTIONS[event.status] || []).map(([target, label]) => <button key={target} type="button" onClick={() => status(target)}>{label}</button>)}
               </div>
-              <CancelPanel event={event} onChanged={changed} />
+              <CancelPanel event={event} onChanged={changed} allocationScope={user?.role === "trainer"
+                ? { _expectedUser: user.id, _expectedBarn: barn } : undefined} />
               <p className="text-sm">Cancelling shows everything it touches first. It never refunds, reallocates or cancels transport by itself.</p>
               <p className="text-sm">Roster: {event.roster_visibility === "names_released" ? "names released to participants" : "participants see counts only"}.</p>
               {event.status === "open" && (event.divisions || []).length > 0 && <AddEntryForm event={event} onChanged={changed} reload={load} />}

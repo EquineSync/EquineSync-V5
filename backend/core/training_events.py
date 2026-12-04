@@ -544,15 +544,17 @@ async def set_event_status(db, user, event_id: str, body: Dict[str, Any]) -> Dic
 
 # -------------------------------------------------------------- entries
 
-async def _subject_names(db, user, entries: List[Dict[str, Any]], *, as_recorded: bool = False) -> Dict[str, Dict[str, str]]:
+async def _subject_names(db, user, entries: List[Dict[str, Any]], *, as_recorded: bool = False,
+                         session=None) -> Dict[str, Dict[str, str]]:
     """The names this person may read. ``as_recorded`` skips the FD-27 fence, for a check that must see every entry and
     shows no name: it must never reach a response."""
     from core import training_event_documents as tdocs
     rider_ids = sorted({e["rider_id"] for e in entries})
     horse_ids = sorted({e["horse_id"] for e in entries if e.get("horse_id")})
-    riders = await db.riders.find(barn_filter(user, {"id": {"$in": rider_ids}}), {"_id": 0, "id": 1, "full_name": 1}).to_list(len(rider_ids) or 1)
+    riders = await db.riders.find(barn_filter(user, {"id": {"$in": rider_ids}}),
+                                  {"_id": 0, "id": 1, "full_name": 1}, session=session).to_list(len(rider_ids) or 1)
     horses = await db.horses.find(barn_filter(user, {"id": {"$in": horse_ids}}),
-                                  {"_id": 0, "id": 1, "name": 1, **tdocs.FENCE_FIELDS}).to_list(len(horse_ids) or 1)
+                                  {"_id": 0, "id": 1, "name": 1, **tdocs.FENCE_FIELDS}, session=session).to_list(len(horse_ids) or 1)
     return {"riders": {r["id"]: r.get("full_name") or "Rider" for r in riders},
             "horses": {h["id"]: h.get("name") or "Horse" for h in horses if as_recorded or not tdocs.removed_from(user, h)}}
 
@@ -771,6 +773,7 @@ async def _estimate_entries_changed(db, event, session):
 async def _new_entry_doc(user, event, division, rider_id, horse_id, request_id, body_hash, state, position, seq=None) -> Dict[str, Any]:
     now = _now()
     return {"id": _new("tee"), "barn_id": event["barn_id"], "event_id": event["id"], "division_id": division["id"],
+            **({"entered_at": now, "entered_revision": event["admission_revision"]} if state == ENTERED else {}),
             "rider_id": rider_id, "horse_id": horse_id, "horse_key": horse_id or "", "state": state, "active": True,
             "waitlist_position": position, "waitlist_seq": seq, "version": 1,
             "confirmation": {"state": NOT_RECORDED, "note": None, "by_user_id": None, "at": None},
@@ -891,9 +894,16 @@ async def _entry_step(db, user, event_id: str, entry_id: str, body: Dict[str, An
         if entry.get("version") != body.get("version"):
             raise _changed("entry_changed", "This entry changed. Review the current event.")
         changes = await decide(event, entry, session)
+        now = _now()
+        # An entry holds a place in one continuous interval. Its request log is
+        # bounded, so keep the actual admission and the order of a terminal exit.
+        if changes.get("state") == ENTERED and entry["state"] != ENTERED:
+            changes.update(entered_at=now, entered_revision=event["admission_revision"])
+        if changes.get("state") == WITHDRAWN and entry["state"] == ENTERED:
+            changes["withdrawn_revision"] = event["admission_revision"]
         result = await db[ENTRIES].update_one(
-            {"id": entry_id, "version": entry["version"]},
-            {"$set": {**changes, "updated_at": _now(), "updated_by_user_id": user.get("id")}, "$inc": {"version": 1},
+            {"barn_id": event["barn_id"], "event_id": event_id, "id": entry_id, "version": entry["version"]},
+            {"$set": {**changes, "updated_at": now, "updated_by_user_id": user.get("id")}, "$inc": {"version": 1},
              "$push": _push_log(_log_entry(request_id, op, user, body_hash))}, session=session)
         if result.modified_count != 1:
             raise _changed("entry_changed", "This entry changed. Review the current event.")
@@ -935,10 +945,11 @@ async def withdraw_entry(db, user, event_id: str, entry_id: str, body: Dict[str,
             raise _changed("entry_not_active", "This entry is already withdrawn.")
         if body.get("preview_version") is not None:
             # Withdraw exactly as previewed (FF-17-R010): the impact must be unchanged.
-            from core.training_event_withdrawals import preview
-            entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0},
-                                             session=session).to_list(5000)
-            if preview(event, entries, await _subject_names(db, user, entries), entry_id=entry["id"])["preview_version"] != body["preview_version"]:
+            from core.training_event_withdrawals import scoped_preview
+            if not entry.get("active"):
+                raise HTTPException(404, "Entry not found")
+            impact = await scoped_preview(db, user, event, entry=entry, session=session)
+            if impact["preview_version"] != body["preview_version"]:
                 raise _changed("preview_changed", "The entry or event changed since the impact was reviewed. Review it again.")
         # Withdrawing frees a place but fills nothing: staff admit the next entry.
         return {"state": WITHDRAWN, "active": False, "withdrawn_reason": reason,
@@ -1059,12 +1070,22 @@ async def guardian_review(db, user, event_id: str, entry_id: str, body: Dict[str
 
 async def withdrawal_preview(db, user, event_id: str, entry_id: Optional[str] = None) -> Dict[str, Any]:
     """FF-17-R010: what cancelling the event, or withdrawing one entry, touches."""
-    from core.training_event_withdrawals import preview
+    from core.training_event_withdrawals import cancellation_entries, scoped_preview
     require_permission(user, "training:write")
-    event = await _event(db, user, _id(event_id, "event_id"))
-    entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0}).to_list(5000)
-    names = await _subject_names(db, user, entries)
-    return preview(event, entries, names, entry_id=_id(entry_id, "entry_id") if entry_id is not None else None)
+    event_id = _id(event_id, "event_id")
+    if entry_id is not None:
+        entry_id = _id(entry_id, "entry_id")
+
+    async with await db.client.start_session(snapshot=True) as session:
+        event = await _event(db, user, event_id, session=session)
+        if entry_id is not None:
+            entry = await db[ENTRIES].find_one({"event_id": event["id"], "barn_id": event["barn_id"],
+                                                "id": entry_id, "active": True}, {"_id": 0}, session=session)
+            if not entry:
+                raise HTTPException(404, "Entry not found")
+            return await scoped_preview(db, user, event, entry=entry, session=session)
+        entries = await cancellation_entries(db, event, session)
+        return await scoped_preview(db, user, event, entries=entries, session=session)
 
 
 async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -1074,7 +1095,7 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
     and every entry must still be at its previewed version, or nothing changes.
     Nothing is refunded, reallocated or sent.
     """
-    from core.training_event_withdrawals import preview
+    from core.training_event_withdrawals import CANCELLATION_LIMIT, cancellation_entries, scoped_preview
     require_permission(user, "training:write")
     request_id = request_id_of(body.get("request_id"))
     reason = _text(body.get("reason"), "reason", 500, required=True)
@@ -1089,7 +1110,7 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
         # answer and on any replay after an unknown result.
         rows = await db[ENTRIES].find({"event_id": current["id"], "barn_id": current["barn_id"],
                                        "request_log": {"$elemMatch": {"request_id": request_id, "op": "cancel_with_withdrawals"}}},
-                                      {"_id": 0, "id": 1, "withdrawn_from_state": 1, "version": 1}).to_list(5000)
+                                      {"_id": 0, "id": 1, "withdrawn_from_state": 1, "version": 1}).to_list(CANCELLATION_LIMIT)
         view = await event_view(db, user, event_doc)
         view["withdrawn"] = sorted(({"entry_id": r["id"], "from_state": r.get("withdrawn_from_state"), "version": r.get("version")}
                                     for r in rows), key=lambda r: r["entry_id"])
@@ -1104,26 +1125,26 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
         # The fence first: any admission or edit to this event conflicts with
         # this transaction, which then re-reads and finds the preview changed.
         event = await _fence(db, user, current["id"], session)
-        entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0},
-                                         session=session).to_list(5000)
-        names = await _subject_names(db, user, entries)
-        now_preview = preview(event, entries, names)
+        entries = await cancellation_entries(db, event, session)
+        now_preview = await scoped_preview(db, user, event, entries=entries, session=session)
         if now_preview["preview_version"] != preview_version:
             raise _changed("preview_changed", "The event or its entries changed since the impact was reviewed. Review it again.",
                            now_preview)
         now = _now()
         for entry in entries:
             result = await db[ENTRIES].update_one(
-                {"id": entry["id"], "version": entry["version"], "active": True},
+                {"barn_id": event["barn_id"], "event_id": event["id"], "id": entry["id"],
+                 "version": entry["version"], "active": True},
                 {"$set": {"state": WITHDRAWN, "active": False, "withdrawn_reason": f"Event cancelled: {reason}",
                           "withdrawn_from_state": entry["state"], "waitlist_position": None,
+                          **({"withdrawn_revision": event["admission_revision"]} if entry["state"] == ENTERED else {}),
                           "updated_at": now, "updated_by_user_id": user.get("id")},
                  "$inc": {"version": 1}, "$push": _push_log(_log_entry(request_id, "cancel_with_withdrawals", user, body_hash))},
                 session=session)
             if result.modified_count != 1:
                 raise _changed("preview_changed", "An entry changed while cancelling. Review the impact again.")
         result = await db[EVENTS].update_one(
-            {"id": event["id"], "version": event["version"], "status": {"$ne": CANCELLED}},
+            {"barn_id": event["barn_id"], "id": event["id"], "version": event["version"], "status": {"$ne": CANCELLED}},
             {"$set": {"status": CANCELLED, "cancel_reason": reason, "updated_at": now, "updated_by_user_id": user.get("id")},
              "$inc": {"version": 1, "admission_revision": 1}, "$push": _push_log(_log_entry(request_id, "cancel_with_withdrawals", user, body_hash))},
             session=session)

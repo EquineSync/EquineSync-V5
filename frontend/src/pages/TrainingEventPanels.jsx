@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { send } from "./TrainingEvents";
+import { allocationReceiptLabels } from "../lib/eventRiderLabels";
 
 // FF-17 staff panels on the event page: cancel with an impact preview
 // (R010), document readiness (R008) and ride-time import (R003). The server
@@ -16,20 +17,22 @@ const errorText = (e, fallback) => {
 };
 
 const DOWNSTREAM_LABEL = {
+  approved_allocations: "approved planning splits recorded",
   not_recorded_in_equinesync: "not recorded in EquineSync — check it yourself",
   never_automatic: "never automatic",
   not_sent: "not sent — tell people through Messages",
 };
 
-export function CancelPanel({ event, onChanged }) {
+export function CancelPanel({ event, onChanged, allocationScope }) {
   const [preview, setPreview] = useState(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const review = async () => {
-    setError("");
-    try { setPreview((await api.get(`${HOME}/${event.id}/withdrawal-preview`)).data); }
-    catch (err) { setError(errorText(err, "The impact could not be loaded.")); }
+    setError(""); setBusy(true);
+    try { setPreview((await api.get(`${HOME}/${event.id}/withdrawal-preview`, allocationScope)).data); }
+    catch (err) { setPreview(null); setError(errorText(err, "The impact could not be loaded.")); }
+    finally { setBusy(false); }
   };
   const confirm = async () => {
     setError(""); setBusy(true);
@@ -39,11 +42,17 @@ export function CancelPanel({ event, onChanged }) {
     } catch (err) {
       const current = err?.response?.data?.detail?.current;
       setError(errorText(err, "The event was not cancelled."));
-      if (current) setPreview(current);
+      if ([401, 403, 404].includes(err?.response?.status) ||
+          err?.response?.data?.detail?.code === "cancellation_too_large") setPreview(null);
+      else if (current) setPreview(current);
     } finally { setBusy(false); }
   };
   if (event.status === "cancelled") return null;
-  if (!preview) return <button type="button" onClick={review}>Cancel event</button>;
+  if (!preview) return <>
+    <button type="button" disabled={busy} onClick={review}>Cancel event</button>
+    {error && <p role="alert">{error}</p>}
+  </>;
+  const receiptLabels = allocationReceiptLabels(preview.shared_allocations || []);
   return (
     <section aria-label="Cancel event" className="border rounded p-3 space-y-2">
       <h3 className="font-semibold">Before you cancel</h3>
@@ -52,13 +61,18 @@ export function CancelPanel({ event, onChanged }) {
       <ul>{preview.affected.map((row) => (
         <li key={row.entry_id}>{row.rider_name}{row.horse_name ? ` on ${row.horse_name}` : ""} — {row.state}{row.division ? ` · ${row.division}` : ""}</li>
       ))}</ul>
+      {allocationScope && preview.shared_allocations?.map(row => <p key={row.allocation_id}>
+        <a className="underline" href={HOME + "/" + encodeURIComponent(event.id) + "/costs?allocation=" + encodeURIComponent(row.allocation_id)}>
+          {receiptLabels.get(row.allocation_id).label}
+        </a>
+      </p>)}
       <ul className="text-sm">{Object.entries(preview.downstream).map(([key, value]) => (
         <li key={key}>{key.replace("_", " ")}: {DOWNSTREAM_LABEL[value] || value}</li>
       ))}</ul>
       <label className="block">Reason<input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} /></label>
       {error && <p role="alert">{error}</p>}
       <button type="button" disabled={busy || !reason.trim()} onClick={confirm}>Cancel and withdraw these entries</button>
-      <button type="button" onClick={() => setPreview(null)}>Keep the event</button>
+      <button type="button" onClick={() => { setError(""); setPreview(null); }}>Keep the event</button>
     </section>
   );
 }
