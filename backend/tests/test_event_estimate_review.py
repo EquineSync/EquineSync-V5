@@ -393,6 +393,110 @@ def accepted_personal_review(client, show, db, monkeypatch):
     return row, path, version
 
 
+def seed_estimate_roster(db, show, monkeypatch, *, overflow):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    from core import training_events as te
+
+    scope = {"barn_id": BARN, "event_id": show["id"]}
+    entries = db[te.ENTRIES]
+    entered = list(entries.find({**scope, "state": te.ENTERED, "active": True}, {"_id": 0}))
+    assert len(entered) == 4
+    template = entered[0]
+
+    def seed(index, state, *, active=True):
+        key = f"roster-fixture-{index:04d}"
+        return {
+            **template, "id": key, "create_request_id": key, "rider_id": f"z-{key}",
+            "horse_id": None, "horse_key": "", "active": active, "state": state,
+            "waitlist_position": index + 1 if state == te.WAITLISTED else None,
+            "waitlist_seq": index + 1 if state == te.WAITLISTED else None,
+        }
+
+    if not overflow:
+        entries.delete_many({**scope, "state": te.ENTERED, "active": True})
+    if overflow:
+        entries.delete_many({**scope, "state": {"$ne": te.ENTERED}})
+        padding = [seed(i, te.ENTERED) for i in range(5001 - len(entered))]
+    else:
+        padding = [seed(i, te.INTERESTED if i % 2 else te.WAITLISTED) for i in range(5000)]
+    inactive = seed(5001, te.ENTERED, active=False)
+    # Keep Ada within the independent, newest-first rider directory limit.
+    db.riders.update_one({"barn_id": BARN, "id": "r_adult"}, {"$set": {"created_at": template["created_at"]}})
+    db.riders.insert_many(
+        {"id": row["rider_id"], "barn_id": BARN, "full_name": row["rider_id"], "minor_status": "adult"}
+        for row in [*padding, inactive]
+    )
+    entries.insert_many([inactive, *padding])
+    if not overflow:
+        entries.insert_many(entered)
+
+    original_find = AsyncIOMotorCollection.find
+
+    def find_in_fixture_order(collection, *args, **kwargs):
+        cursor = original_find(collection, *args, **kwargs)
+        query = args[0] if args else kwargs.get("filter")
+        # Both estimate readers leave ordering unspecified. Pin a valid
+        # natural-order plan so different Mongo planners give the same prefix.
+        if (collection.full_name == entries.full_name and query and query.get("active") is True
+                and "rider_id" not in query and all(query.get(k) == v for k, v in scope.items())):
+            return cursor.hint([("$natural", 1)])
+        return cursor
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", find_in_fixture_order)
+
+
+@pytest.mark.parametrize("audience", ["training", "designated-payer", "already-accepted-payer"])
+def test_estimate_counts_only_active_entered_rows_before_limit(client, show, db, monkeypatch, audience):
+    expected = estimate(client, show, "ada_tc")["parties"]["r_adult"]
+    assert expected["total_cents"] == 34001
+    assert [line["inputs"]["horse_id"] for line in expected["lines"] if line["basis"] == "per_horse"] == ["h1", "h2"]
+    shared, = [line for line in expected["lines"] if line["basis"] == "shared"]
+    assert shared["inputs"] == {"amount_cents": 30001, "parties": 3} and shared["cents"] == 10001
+    if audience == "training":
+        seed_estimate_roster(db, show, monkeypatch, overflow=False)
+        shown = estimate(client, show, "ada_tc")
+        assert shown["parties"].get("r_adult") == expected
+        assert shown["nomination_parties"] == ["r_adult"]
+        return
+
+    add_adult(db, monkeypatch, "sam_tc", "barn_owner", "Sam")
+    row = nominate(client, db, show, "r_adult", "ada_tc", "Sam", email="sam_tc@example.test")
+    if audience == "designated-payer":
+        seed_estimate_roster(db, show, monkeypatch, overflow=False)
+    path, version = accept(client, db, row, "sam_tc", "Ada")
+    if audience == "already-accepted-payer":
+        before = read_review(client, path, "sam_tc")
+        seed_estimate_roster(db, show, monkeypatch, overflow=False)
+        assert read_review(client, path, "sam_tc") == before
+    first = read_review(client, path, "sam_tc")["current"]
+    assert_shared(first, expected)
+    assert db.event_estimate_shares.find_one({"designation": row["id"]})["source_estimate_version"] == (
+        estimate(client, show, "ada_tc")["estimate_version"])
+    answer = respond(client, db, path, "sam_tc", version, first, "reviewed_for_planning", "mixed-roster-review")
+    assert read_review(client, path, "sam_tc") == {"current": answer, "history": [answer]}
+
+
+def test_estimates_keep_distinct_limits_for_actual_entered_overflow(client, show, db, monkeypatch):
+    seed_estimate_roster(db, show, monkeypatch, overflow=True)
+    shown = estimate(client, show, "ada_tc")["parties"]["r_adult"]
+    shared, = [line for line in shown["lines"] if line["basis"] == "shared"]
+    # Training still prices the first 5,000 entry rows. Two of those belong
+    # to Ada, so the shared line divides across 4,999 distinct riders.
+    assert shared["inputs"] == {"amount_cents": 30001, "parties": 4999}
+    assert shared["cents"] == 7 and shown["total_cents"] == 24007
+
+    row = nominate(client, db, show, "r_adult", "ada_tc", "Ada")
+    path = f"{ASSIGNMENTS}/{row['id']}"
+    before = planning_records(db)
+    refused = client.post(path + "/accept", headers=h("ada_tc"), json={
+        "request_id": "entered-overflow-accept", "version": row["version"], "accept": True})
+    assert refused.status_code == 404
+    assert refused.json()["detail"] == "Estimate review unavailable."
+    assert db.event_estimate_shares.count_documents({"designation": row["id"]}) == 0
+    assert planning_records(db) == before
+
+
 def test_answered_party_estimate_records_have_no_horse_reference(client, show, db, accepted_personal_review):
     from core import event_estimate_reviews as reviews, training_events as te
 

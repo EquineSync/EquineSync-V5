@@ -14,7 +14,9 @@ import importlib.util
 import logging
 import os
 from pathlib import Path
+import re
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +29,7 @@ from core import finance_features, training_features
 BACKEND = Path(__file__).resolve().parents[1]
 _MISSING = object()
 _REAL_IMPORT = builtins.__import__
+ESTIMATE_INDEX_BLOCK = "estimate_review"
 _ALLOWED_IMPORTS = frozenset({
     "__future__", "asyncio", "collections", "contextlib", "contextvars",
     "datetime", "fastapi", "logging", "re", "typing", "uuid",
@@ -149,6 +152,8 @@ class _Probe:
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
         self.estimate_index_calls = []
+        self.estimate_index_error = None
+        self.index_steps = []
         self.job_failures = []
         self.timer, self.db, self.original_store = _Timer(), _Database(), _Database()
         self.client_closed = False
@@ -203,13 +208,31 @@ class _Probe:
         def close_client():
             self.client_closed = True
 
+        self.runtime = _private_module("_dunning_test_runtime", BACKEND / "core/runtime_state.py",
+                                       {"time": time}, self.unexpected)
+
+        def mark_started():
+            self.runtime.mark_started()
+            self.dependency_calls.append("runtime.started")
+
+        def mark_index_block(name, ok):
+            self.runtime.mark_index_block(name, ok)
+            self.index_results.append((name, ok))
+            self.index_steps.append((name, ok))
+
+        def mark_index_block_skipped(name):
+            self.runtime.mark_index_block_skipped(name)
+            self.skipped.append(name)
+            self.index_steps.append((name, "skipped"))
+
+        def mark_job_failure(name):
+            self.runtime.mark_job_failure(name)
+            self.job_failures.append(name)
+
         runtime = SimpleNamespace(
-            mark_started=lambda: self.dependency_calls.append("runtime.started"),
-            mark_index_block=lambda name, ok: self.index_results.append((name, ok)),
-            mark_index_block_skipped=self.skipped.append,
-            mark_job_failure=lambda name: self.job_failures.append(name),
-            snapshot=lambda: {"indexes_ensured": True, "index_blocks_failed": [],
-                              "index_blocks_skipped": self.skipped},
+            mark_started=mark_started, mark_index_block=mark_index_block,
+            mark_index_block_skipped=mark_index_block_skipped, mark_job_failure=mark_job_failure,
+            snapshot=self.runtime.snapshot,
         )
 
         async def tick(database):
@@ -226,6 +249,9 @@ class _Probe:
         async def estimate_review_indexes(database):
             assert database is self.db
             self.estimate_index_calls.append(database)
+            self.index_steps.append((ESTIMATE_INDEX_BLOCK, "attempt"))
+            if self.estimate_index_error is not None:
+                raise self.estimate_index_error
 
         core = SimpleNamespace(audit=self.audit, runtime_state=runtime,
                                event_estimate_reviews=SimpleNamespace(
@@ -293,11 +319,14 @@ class _Probe:
         self.tasks.append(task)
         return task
 
-    async def startup(self):
+    async def start_handlers(self):
         assert len(self.app.router.on_startup) == 1
         for handler in self.app.router.on_startup:
             await handler()
         assert not self.unexpected
+
+    async def startup(self):
+        await self.start_handlers()
         assert not self.errors, "Startup swallowed a synthetic-dependency failure"
         assert self.index_results and all(ok for _, ok in self.index_results)
         assert "runtime.started" in self.dependency_calls
@@ -340,19 +369,14 @@ class _Probe:
 
 
 @asynccontextmanager
-async def _running(flag=_MISSING, *, tick_raises=False, decision_sweep=None,
-                   training_features=None, finance_features=None):
+async def _isolated_probe(flag=_MISSING, *, tick_raises=False, decision_sweep=None):
     # Only these existing module identities are relevant; no global import patch.
-    names = ("core.audit", "core.lifespan", "core.db", "core.dunning", "core.event_estimate_reviews")
+    names = ("core.audit", "core.lifespan", "core.db", "core.dunning", "core.event_estimate_reviews",
+             "core.runtime_state")
     modules_before = {name: sys.modules.get(name) for name in names}
     env_before, path_before, sleep_before = dict(os.environ), list(sys.path), asyncio.sleep
     probe = _Probe(flag, tick_raises, decision_sweep)
     try:
-        if training_features is not None:
-            probe.env["TRAINING_FEATURES"] = training_features
-        if finance_features is not None:
-            probe.env["FINANCE_FEATURES"] = finance_features
-        await probe.startup()
         yield probe
     finally:
         try:
@@ -362,6 +386,18 @@ async def _running(flag=_MISSING, *, tick_raises=False, decision_sweep=None,
             assert dict(os.environ) == env_before
             assert sys.path == path_before
             assert asyncio.sleep is sleep_before
+
+
+@asynccontextmanager
+async def _running(flag=_MISSING, *, tick_raises=False, decision_sweep=None,
+                   training_features=None, finance_features=None):
+    async with _isolated_probe(flag, tick_raises=tick_raises, decision_sweep=decision_sweep) as probe:
+        if training_features is not None:
+            probe.env["TRAINING_FEATURES"] = training_features
+        if finance_features is not None:
+            probe.env["FINANCE_FEATURES"] = finance_features
+        await probe.startup()
+        yield probe
 
 
 def _run(coroutine):
@@ -394,6 +430,50 @@ def test_private_startup_gates_estimate_review_indexes(training, finance, expect
             assert ("horse_provider_assignments", "create_index") in probe.db.operations
             assert probe.index_results.count(("horse_ledger", True)) == 1
             assert probe.tasks == []
+            assert ESTIMATE_INDEX_BLOCK in probe.runtime.INDEX_BLOCKS
+            status = probe.runtime.snapshot()
+            assert status["indexes_ensured"] is True
+            assert status["index_blocks_pending"] == status["index_blocks_failed"] == []
+            assert (ESTIMATE_INDEX_BLOCK in status["index_blocks_skipped"]) == (expected_calls == 0)
+            horse_done = probe.index_steps.index(("horse_ledger", True))
+            estimate_steps = [step for step in probe.index_steps if step[0] == ESTIMATE_INDEX_BLOCK]
+            assert estimate_steps == ([(ESTIMATE_INDEX_BLOCK, "attempt"), (ESTIMATE_INDEX_BLOCK, True)]
+                                      if expected_calls else [(ESTIMATE_INDEX_BLOCK, "skipped")])
+            assert probe.index_steps.index(estimate_steps[0]) > horse_done
+        assert probe.client_closed and not probe.original_store.operations
+    _run(scenario())
+
+
+@pytest.mark.parametrize("environment", ["development", "production"])
+def test_private_startup_attributes_estimate_index_failure(environment):
+    async def scenario():
+        async with _isolated_probe() as probe:
+            probe.env.update(APP_ENV=environment, TRAINING_FEATURES="events", FINANCE_FEATURES="estimate_review")
+            error = RuntimeError("synthetic estimate index interruption")
+            probe.estimate_index_error = error
+            if environment == "production":
+                with pytest.raises(RuntimeError) as refused:
+                    await probe.start_handlers()
+                assert refused.value is error
+            else:
+                await probe.start_handlers()
+                assert ("database", "ping") in probe.db.operations
+
+            assert not probe.unexpected and probe.tasks == []
+            assert probe.estimate_index_calls == [probe.db]
+            assert ("horse_provider_assignments", "create_index") in probe.db.operations
+            assert ("horse_ledger", True) in probe.index_results
+            assert probe.index_steps.index(("horse_ledger", True)) < probe.index_steps.index(
+                (ESTIMATE_INDEX_BLOCK, "attempt")) < probe.index_steps.index((ESTIMATE_INDEX_BLOCK, False))
+            status = probe.runtime.snapshot()
+            assert status["indexes_ensured"] is False
+            assert status["index_blocks_failed"] == [ESTIMATE_INDEX_BLOCK]
+            assert len(probe.errors) == 1 and re.search(r"estimate[ _-]+review", probe.errors[0], re.IGNORECASE)
+            if environment == "development":
+                assert status["index_blocks_pending"] == []
+            else:
+                assert "owner_digest" in status["index_blocks_pending"]
+                assert ("database", "ping") not in probe.db.operations
         assert probe.client_closed and not probe.original_store.operations
     _run(scenario())
 
