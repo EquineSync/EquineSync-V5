@@ -45,6 +45,27 @@ def feeds(monkeypatch, *items):
     monkeypatch.setattr(calendar_link_fetch, "fetch_calendar", fetch)
 
 
+def review_and_confirm(client, monkeypatch, source, text):
+    """Review through either real route, with only the private provider read simulated."""
+    from tests.test_calendar_import_commit import commit
+
+    if source == "link":
+        cid = create(client)
+        feeds(monkeypatch, text, text)
+        response = use(client, cid)
+    else:
+        response = file_import.preview(client, text)
+    assert response.is_success, response.text
+    review = response.json()
+
+    def confirm(picks):
+        if source == "link":
+            return use(client, cid, "commit", receipt=review["receipt"], rows=picks)
+        return commit(client, text, picks)
+
+    return review, confirm
+
+
 @pytest.mark.parametrize("tokens", ["", "calendar_import", "calendar_private_links"])
 def test_private_links_require_both_switches(client, db, monkeypatch, tokens):
     monkeypatch.setenv("TRAINING_FEATURES", tokens)
@@ -292,6 +313,92 @@ def test_file_confirm_accepts_deliberate_picks_but_rejects_a_changed_reviewed_ma
     assert response.is_success, response.text
     lesson = linked.lessons.find_one({"calendar_event_key": row["key"]})
     assert lesson["rider_id"] == "r_bea" and lesson["horse_id"] is None
+
+
+@pytest.mark.parametrize("source", ["file", "link"])
+def test_preview_omits_retired_riders_and_blank_labels_without_hiding_current_matches(client, linked, monkeypatch, source):
+    barn = file_import.BARN
+    for collection, field, uid in ((linked.riders, "full_name", "r_blank"), (linked.horses, "name", "h_blank")):
+        collection.insert_one({"id": uid, "barn_id": barn, field: " \t ", "minor_status": "adult"})
+    # rider_access.is_live_record uses recorded retirement markers, not the event date.
+    retired = [
+        ("Deleted Flag", {"deleted": True}), ("Deleted Time", {"deleted_at": "2026-01-03"}),
+        ("Archived Time", {"archived_at": "2026-01-03"}), ("Inactive Status", {"status": " Inactive "}),
+        ("Archived Status", {"status": "archived"}), ("Deleted Status", {"status": "deleted"}),
+    ]
+    linked.riders.insert_many([
+        {"id": f"r_retired_{i}", "barn_id": barn, "full_name": name, **fields}
+        for i, (name, fields) in enumerate(retired)
+    ])
+    linked.riders.update_one({"id": "r_bea"}, {"$set": {
+        "deleted": False, "deleted_at": "", "archived_at": None, "status": "",
+    }})
+    text = cal(
+        ev("ready", "Lesson Bea Smith on Apple", "20990105T160000"),
+        ev("unmatched", "Lesson " + " · ".join(name for name, _ in retired), "20990105T180000"),
+    )
+    review, confirm = review_and_confirm(client, monkeypatch, source, text)
+    ready, unmatched = review["rows"]
+    options = review["participant_options"]
+    assert {p["id"] for p in options["riders"]} == {"r_ada", "r_ada2", "r_bea"}
+    assert {p["id"] for p in options["horses"]} == {"h_apple", "h_berry"}
+    assert (ready["status"], ready["rider_id"], ready["horses"]) == (
+        "ready", "r_bea", [{"id": "h_apple", "name": "Apple"}],
+    )
+    assert unmatched["status"] == "needs_choice" and unmatched.get("rider_id") is None
+    assert unmatched["riders"] == unmatched["horses"] == []
+    response = confirm([{"key": ready["key"]}, {"key": unmatched["key"], "rider_id": "r_ada", "horse_id": None}])
+    assert response.is_success, response.text
+    assert response.json()["counts"] == {"created": 2}
+    assert {r["calendar_uid"]: (r["rider_id"], r.get("horse_id")) for r in linked.lessons.find({})} == {
+        "ready": ("r_bea", "h_apple"), "unmatched": ("r_ada", None),
+    }
+
+
+@pytest.mark.parametrize("source", ["file", "link"])
+def test_manual_choices_are_rechecked_when_rider_retires_or_a_label_becomes_blank(client, linked, monkeypatch, source):
+    text = cal(ev("retired", "Lesson", "20990105T150000"),
+               ev("blank-rider", "Lesson", "20990105T160000"),
+               ev("blank-horse", "Lesson", "20990105T170000"),
+               ev("valid", "Lesson Ada Lovelace on Apple", "20990105T180000"))
+    review, confirm = review_and_confirm(client, monkeypatch, source, text)
+    retired, blank_rider, blank_horse, valid = review["rows"]
+    assert all(r["status"] == "needs_choice" and r["riders"] == r["horses"] == []
+               for r in (retired, blank_rider, blank_horse))
+    options = review["participant_options"]
+    assert {"r_bea", "r_ada2"} <= {p["id"] for p in options["riders"]}
+    assert "h_berry" in {p["id"] for p in options["horses"]}
+    linked.riders.update_one({"id": "r_bea"}, {"$set": {"archived_at": "2026-01-03"}})
+    linked.riders.update_one({"id": "r_ada2"}, {"$set": {"full_name": " \t "}})
+    linked.horses.update_one({"id": "h_berry"}, {"$set": {"name": " \t "}})
+    response = confirm([
+        {"key": retired["key"], "rider_id": "r_bea"},
+        {"key": blank_rider["key"], "rider_id": "r_ada2"},
+        {"key": blank_horse["key"], "rider_id": "r_ada", "horse_id": "h_berry"},
+        {"key": valid["key"]},
+    ])
+    assert response.is_success, response.text
+    assert response.json()["counts"] == {"needs_choice": 3, "created": 1}
+    assert list(linked.lessons.find({}, {"_id": 0, "calendar_uid": 1, "rider_id": 1, "horse_id": 1})) == [
+        {"calendar_uid": "valid", "rider_id": "r_ada", "horse_id": "h_apple"},
+    ]
+
+
+@pytest.mark.parametrize("source", ["file", "link"])
+def test_inferred_rider_retirement_requires_a_fresh_review_even_with_an_eligible_override(client, linked, monkeypatch, source):
+    text = cal(ev("inferred", "Lesson Ada Lovelace", "20990105T160000"))
+    review, confirm = review_and_confirm(client, monkeypatch, source, text)
+    row, = review["rows"]
+    assert row["rider_id"] == "r_ada"
+    linked.riders.update_one({"id": "r_ada"}, {"$set": {"archived_at": "2026-01-03"}})
+    pick = {"key": row["key"], "rider_id": "r_bea"}
+    if source == "file":
+        pick["reviewed_match"] = {"rider_id": "r_ada", "horse_id": None, "start": row["start"]}
+    # The private receipt independently binds the former inference, even without reviewed_match in the pick.
+    response = confirm([pick])
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "calendar_preview_required"
+    assert linked.lessons.count_documents({}) == 0
 
 
 def test_both_previews_offer_only_eligible_participants_beyond_the_lessons_page(client, linked, monkeypatch):
@@ -544,6 +651,112 @@ def test_same_label_connections_keep_their_public_ids_through_replace_confirm_an
 
 
 TRAINER_OPTIONS = "/api/calendar-import/trainer-options"
+
+
+@pytest.mark.parametrize("who,retirement", [
+    pytest.param("manager_cal", {"role_status": "suspended"}, id="manager-suspended-role"),
+    pytest.param("manager_cal", {"account_status": "closed"}, id="manager-closed-account"),
+    pytest.param("manager_cal", {"status": "suspended"}, id="manager-legacy-suspension"),
+    pytest.param("manager_cal", {"status": "disabled"}, id="manager-legacy-disablement"),
+    pytest.param("trainer_cal", {"role_status": "suspended"}, id="trainer-suspended-role"),
+])
+def test_file_import_rechecks_current_actor_like_private_links(client, linked, app, monkeypatch, who, retirement):
+    from core.auth import get_current_user
+    from tests.test_calendar_import_commit import commit
+
+    trainer = "trainer_two" if who == "manager_cal" else who
+    # Both missing and empty statuses are current for these legacy accounts.
+    linked.users.update_one({"id": who}, {"$unset": {"role_status": ""}, "$set": {"account_status": ""}})
+    text = cal(ev("lesson", "Lesson Ada Lovelace", "20990105T160000"))
+    cid = create(client, who=who, trainer=trainer)
+    feeds(monkeypatch, text)
+    link = use(client, cid, who=who)
+    assert link.is_success, link.text
+    row = file_import.one(client, text, user=who, trainer_user_id=trainer)
+    if who == "manager_cal":
+        options = client.get(TRAINER_OPTIONS, headers=h(who))
+        assert options.is_success and {p["id"] for p in options.json()["trainers"]} == {"trainer_cal", "trainer_two"}
+    stale = linked.users.find_one({"id": who}, {"_id": 0})
+    linked.users.update_one({"id": who}, {"$set": retirement})
+
+    assert client.post(PATH, headers=h(who), json={"trainer_user_id": trainer, "url": LINK}).status_code == 403
+    assert file_import.preview(client, text, user=who, trainer_user_id=trainer).status_code == 403
+    if who == "manager_cal":
+        assert client.get(TRAINER_OPTIONS, headers=h(who)).status_code == 403
+
+    async def previously_authenticated():
+        return dict(stale)
+
+    # Only the request identity is stale. Commit sees the real, changed user row.
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, previously_authenticated)
+    picks = [{"key": row["key"]}]
+    assert use(client, cid, "commit", who=who, receipt=link.json()["receipt"], rows=picks).status_code in (403, 404)
+    assert commit(client, text, picks, user=who, trainer_user_id=trainer).status_code == 403
+    assert linked.lessons.count_documents({}) == 0
+
+
+def test_visiting_manager_authority_uses_the_active_membership_and_ends_with_it(client, linked, app, monkeypatch):
+    from core.auth import get_current_user
+
+    barn, visitor, target = file_import.BARN, "manager_cal", "trainer_two"
+    linked.barns.insert_one({"id": "away", "name": "Away Barn", "status": "active"})
+    linked.users.update_one({"id": visitor}, {"$set": {"barn_id": "away", "role": "groom"}})
+    membership = {"id": "manager-visit", "user_id": visitor, "barn_id": barn, "account_id": barn,
+                  "account_type": "facility", "membership_status": "active", "source": "invite", "role": "barn_manager"}
+    linked.account_memberships.insert_one(membership)
+    headers = {**h(visitor), "X-Active-Barn": barn}
+    text = cal(ev("visit", "Lesson Ada Lovelace", "20990105T160000"))
+    body = {"ics": text, "trainer_user_id": target}
+    assert client.get(TRAINER_OPTIONS, headers=h(visitor)).status_code == 403
+    options = client.get(TRAINER_OPTIONS, headers=headers)
+    assert options.is_success, options.text
+    assert {p["id"] for p in options.json()["trainers"]} == {"trainer_cal", target}
+    assert all(set(p) == {"id", "full_name"} for p in options.json()["trainers"])
+    response = client.post("/api/calendar-import/preview", headers=headers, json=body)
+    assert response.is_success, response.text
+    row, = response.json()["rows"]
+    connection = client.post(PATH, headers=headers, json={"trainer_user_id": target, "url": LINK})
+    assert connection.is_success, connection.text
+    path = f"{PATH}/{connection.json()['id']}"
+    feeds(monkeypatch, text)
+    link = client.post(path + "/preview", headers=headers, json={})
+    assert link.is_success, link.text
+
+    stale = linked.users.find_one({"id": visitor}, {"_id": 0})
+    stale.update(barn_id=barn, role="barn_manager", home_barn_id="away", home_role="groom",
+                 active_membership_id=membership["id"])
+    linked.account_memberships.update_one({"id": membership["id"]}, {"$set": {"membership_status": "ended"}})
+
+    async def previously_authenticated_visit():
+        return dict(stale)
+
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, previously_authenticated_visit)
+    picks = [{"key": row["key"]}]
+    assert client.get(TRAINER_OPTIONS, headers=headers).status_code == 403
+    assert client.post("/api/calendar-import/commit", headers=headers, json={**body, "rows": picks}).status_code == 403
+    assert client.post(path + "/commit", headers=headers,
+                       json={"receipt": link.json()["receipt"], "rows": picks}).status_code in (403, 404)
+    assert linked.lessons.count_documents({}) == 0
+
+
+def test_manager_cannot_confirm_for_a_trainer_whose_account_closed_after_review(client, linked, monkeypatch):
+    from tests.test_calendar_import_commit import commit
+
+    manager, trainer = "manager_cal", "trainer_two"
+    text = cal(ev("lesson", "Lesson Ada Lovelace", "20990105T160000"))
+    row = file_import.one(client, text, user=manager, trainer_user_id=trainer)
+    cid = create(client, who=manager, trainer=trainer)
+    feeds(monkeypatch, text)
+    review = use(client, cid, who=manager)
+    assert review.is_success, review.text
+    linked.users.update_one({"id": trainer}, {"$set": {"account_status": "closed"}})
+    response = client.get(TRAINER_OPTIONS, headers=h(manager))
+    assert response.is_success and {p["id"] for p in response.json()["trainers"]} == {"trainer_cal"}
+    assert file_import.preview(client, text, user=manager, trainer_user_id=trainer).status_code == 422
+    picks = [{"key": row["key"]}]
+    assert commit(client, text, picks, user=manager, trainer_user_id=trainer).status_code == 422
+    assert use(client, cid, "commit", who=manager, receipt=review.json()["receipt"], rows=picks).status_code in (403, 404)
+    assert linked.lessons.count_documents({}) == 0
 
 
 def test_manager_calendar_trainer_options_follow_writer_eligibility_past_500(client, linked, monkeypatch):
