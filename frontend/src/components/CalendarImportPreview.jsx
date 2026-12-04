@@ -26,19 +26,22 @@ export function ImportResults({ outcome }) {
 }
 
 export function CalendarTrainerSelect({ label, people, value, onChange }) {
-  return <label className="block text-sm">{label}
-    <select className="input mt-1" value={value} onChange={e => onChange(e.target.value)}>
-      <option value="">Choose a trainer</option>
-      {people.map(person => <option key={person.id} value={person.id}>{person.full_name || person.name}</option>)}
-    </select>
-  </label>;
+  return <Pick caption={label} people={people} value={value} onChange={onChange} placeholder="Choose a trainer" />;
 }
 
-function Pick({ caption, value, people, onChange }) {
+function Pick({ caption, value, people, onChange, placeholder = "Choose…" }) {
+  const options = people.map(person => {
+    const name = (person.full_name || person.name || person.id).trim().replace(/\s+/g, " ");
+    return { id: person.id, name, normalized: name.toLowerCase() };
+  });
+  const counts = new Map();
+  for (const { normalized } of options) counts.set(normalized, (counts.get(normalized) || 0) + 1);
   return <label className="block text-sm">{caption}
     <select className="input mt-1" value={value || ""} onChange={e => onChange(e.target.value)}>
-      <option value="">Choose…</option>
-      {people.map(person => <option key={person.id} value={person.id}>{person.full_name || person.name}</option>)}
+      <option value="">{placeholder}</option>
+      {options.map(({ id, name, normalized }) => <option key={id} value={id}>
+        {counts.get(normalized) > 1 ? `${name} · ${id}` : name}
+      </option>)}
     </select>
   </label>;
 }
@@ -53,15 +56,15 @@ function reviewedMatch(row) {
   };
 }
 
-export default function CalendarImportPreview({ preview, riders, horses, busy, onConfirm }) {
+export default function CalendarImportPreview({ preview, riders, horses, busy, onConfirm, sourceLabel }) {
   const [choices, setChoices] = useState({});
   const [selected, setSelected] = useState([]);
   const [page, setPage] = useState(0);
   const rows = preview.rows;
   const update = (row, field, value) => {
     setChoices(old => ({ ...old, [row.key]: { ...old[row.key], [field]: value || null } }));
-    // A row whose required match is cleared needs a fresh selection.
-    if (!value && field === (row.kind === "lesson" ? "rider_id" : "horse_id")) {
+    if (field === (row.kind === "lesson" ? "rider_id" : "horse_id") &&
+        (!value || (row.can_choose_another_participant === true && value === row[field]))) {
       setSelected(old => old.filter(key => key !== row.key));
     }
   };
@@ -89,19 +92,21 @@ export default function CalendarImportPreview({ preview, riders, horses, busy, o
         const title = row.title || "Untitled event";
         const lesson = row.kind === "lesson";
         const supported = lesson || row.kind === "past_training";
-        const editable = supported && ["ready", "needs_choice"].includes(row.status);
+        const occupied = row.status === "already_here" && row.can_choose_another_participant === true;
+        const editable = supported && (occupied || ["ready", "needs_choice"].includes(row.status));
         const matchField = lesson ? "rider_id" : "horse_id";
         const picks = choices[row.key] || {};
         const match = matchField in picks ? picks[matchField] : row[matchField];
+        const canSelect = match && (!occupied || match !== row[matchField]);
         const isSelected = selected.includes(row.key);
         return <li key={page * PER_PAGE + i} className="rounded-lg border border-equine-cloud p-3 space-y-2">
           <div className="font-medium">{title}</div>
           <div className="text-sm text-equine-inkMuted">{KINDS[row.kind] || "Event"} · {STATUSES[row.status] || "Unavailable"}
-            {row.start && <> · <time dateTime={row.start}>{row.start.replace("T", " ").slice(0, 16)} {preview.barn_timezone}</time></>}
+            {row.start && <> · <time dateTime={row.start}>{row.start.replace("T", " ").replace(/([+-]\d\d:\d\d)$/, " UTC$1")} {preview.barn_timezone}</time></>}
           </div>
           {row.reasons?.map((reason, j) => <p key={j} className="text-sm">{reason}</p>)}
           {editable && <>
-            {(row.status === "needs_choice" || isSelected || !match) && <>
+            {(occupied || row.status === "needs_choice" || isSelected || !match) && <>
               <Pick caption={`${lesson ? "Rider" : "Horse"} for ${title}`} value={match} people={lesson ? riders : horses}
                 onChange={value => update(row, matchField, value)} />
               {lesson && <Pick caption={`Lesson horse for ${title} (optional)`}
@@ -109,7 +114,7 @@ export default function CalendarImportPreview({ preview, riders, horses, busy, o
                 people={horses} onChange={value => update(row, "horse_id", value)} />}
             </>}
             <label className="inline-flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={isSelected} disabled={!match || (!isSelected && selected.length >= MAX_CONFIRM)}
+              <input type="checkbox" checked={isSelected} disabled={!canSelect || (!isSelected && selected.length >= MAX_CONFIRM)}
                 onChange={() => toggle(row.key)} />
               Import {title}
             </label>
@@ -125,7 +130,7 @@ export default function CalendarImportPreview({ preview, riders, horses, busy, o
     <div className="flex flex-wrap items-center gap-3">
       <button type="button" className="btn-primary" disabled={!selected.length || busy}
         onClick={confirm}>Confirm import</button>
-      <span className="text-sm">{selected.length} selected</span>
+      <span className="text-sm">{selected.length} selected{sourceLabel && ` from ${sourceLabel}`}</span>
     </div>
   </div>;
 }

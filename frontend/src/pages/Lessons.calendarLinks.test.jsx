@@ -47,6 +47,7 @@ beforeEach(() => {
       return { data: listing };
     }
     if (url === "/staff-portal/staff-directory") return { data: staff };
+    if (url === "/calendar-import/trainer-options") return { data: { trainers: staff.map(({ id, full_name }) => ({ id, full_name })) } };
     if (url === "/riders") return { data: [{ id: "r1", full_name: "Avery Rider" }, { id: "r2", full_name: "Second Rider" }] };
     if (url === "/horses") return { data: [{ id: "h1", name: "Juniper" }] };
     if (url === "/safety-stops/record-flags") return { data: { flags: [] } };

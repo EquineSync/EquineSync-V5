@@ -90,9 +90,8 @@ async def members(db, barn_id: Any, roles: Any, only: Optional[Iterable[str]] = 
     return found
 
 
-async def member_rows(db, barn_id: Any, roles: Iterable[str], ids: Iterable[str], projection: dict) -> List[Dict[str, Any]]:
-    """The users rows, by ``projection``, of those among ``ids`` who are current members of ``barn_id`` holding one of
-    ``roles`` there. For a check on a named person: an ended membership doesn't count."""
+async def member_rows(db, barn_id: Any, roles: Iterable[str], ids: Optional[Iterable[str]], projection: dict) -> List[Dict[str, Any]]:
+    """Project current members holding a requested role here. Pass ids to check specific people, or None for all."""
     here = await members(db, barn_id, roles, only=ids)
     if not here:
         return []

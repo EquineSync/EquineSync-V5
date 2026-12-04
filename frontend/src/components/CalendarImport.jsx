@@ -92,7 +92,17 @@ export default function CalendarImport(props) {
     async function discover() {
       try {
         const { data } = await api.get("/calendar-import/availability", requestConfig);
-        if (current() && (data?.file_import === true || data?.private_links === true)) setOffered(data);
+        if (!current() || !(data?.file_import === true || data?.private_links === true)) return;
+        let trainers = null;
+        if (data.can_select_trainer === true) {
+          // An empty list keeps manager actions requiring a target disabled.
+          trainers = [];
+          try {
+            const options = await api.get("/calendar-import/trainer-options", requestConfig);
+            if (Array.isArray(options.data?.trainers)) trainers = options.data.trainers;
+          } catch { /* Existing connections can still be listed. */ }
+        }
+        if (current()) setOffered({ ...data, trainers });
       } catch { /* Unavailable imports have no controls. */ }
     }
     discover();
@@ -102,7 +112,7 @@ export default function CalendarImport(props) {
   const link = offered.private_links === true;
   if (!file && !link) return null;
   const showFile = file && (!link || source === "file");
-  const trainers = offered.can_select_trainer === true ? props.staff.filter(person => ["trainer", "barn_manager"].includes(person.role)) : null;
+  const trainers = offered.trainers;
 
   return <section className="sentry-block mb-6" aria-label="Calendar import" data-sentry-block>
     <Card hover={false}>

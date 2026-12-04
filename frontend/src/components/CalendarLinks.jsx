@@ -4,6 +4,9 @@ import CalendarImportPreview, { CalendarTrainerSelect, ImportResults, summarizeI
 
 const CONNECTIONS = "/calendar-import/connections";
 const linkPath = id => `${CONNECTIONS}/${encodeURIComponent(id)}`;
+// The public connection ID survives a replacement and is present on legacy summaries too.
+const connectionLabel = connection => `${connection.label} · ${connection.id}`;
+const SAVED = "Calendar link saved.";
 const statusWords = { saved: "Saved", ready: "Last fetch succeeded", unavailable: "Last fetch failed" };
 
 function errorWords(error, action) {
@@ -107,7 +110,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, riders, ho
   const save = (url, target, id) => run("save",
     () => id ? api.put(linkPath(id), { url }, requestConfig)
       : api.post(CONNECTIONS, { trainer_user_id: target || user.id, url }, requestConfig),
-    () => { setAction(null); setNotice("Calendar link saved."); });
+    data => { setAction({ kind: "saved", id: data?.id || id }); setNotice(SAVED); });
   const disconnect = id => run("disconnect", () => api.delete(linkPath(id), requestConfig),
     () => { setAction(null); setNotice("Calendar link disconnected."); });
   const read = id => run("preview", () => api.post(linkPath(id) + "/preview", {}, requestConfig), data => {
@@ -136,15 +139,18 @@ export default function CalendarLinks({ scope, user, trainers, staff, riders, ho
       <button type="button" disabled={busy} className="btn-secondary" onClick={refresh}>Retry connection list</button>
     </section>;
   }
+  const saved = notice === SAVED && listing.connections.find(link => link.id === action?.id && link.can_use === true);
   return <section aria-label="Private calendar links">
       <fieldset disabled={busy} className="min-w-0">
         {listing.can_supply && <LinkForm trainers={trainers} disabled={busy} onSave={(url, target) => save(url, target)} />}
         {!listing.can_supply && listing.connections.length === 0 && <p className="text-sm">No saved calendar links.</p>}
         {listing.connections.map(connection => {
           const id = connection.id;
-          const target = staff.find(person => person.id === connection.trainer_user_id);
-          return <div key={id} className="mt-4 border-t border-equine-cloud pt-4">
-            <h3 className="font-semibold">{connection.label}{target?.full_name && ` · ${target.full_name}`}</h3>
+          const target = (trainers || staff).find(person => person.id === connection.trainer_user_id);
+          const label = connectionLabel(connection);
+          const heading = `calendar-connection-${id}`;
+          return <div key={id} role="group" aria-labelledby={heading} className="mt-4 border-t border-equine-cloud pt-4">
+            <h3 id={heading} className="font-semibold break-words">{label}{target?.full_name && ` · ${target.full_name}`}</h3>
             <p className="text-sm text-equine-inkMuted">Supplied by {connection.supplier_name} · {statusWords[connection.status] || "Saved"}
               {connection.last_fetched_at && ` · Last successful fetch ${fmtDateTime(connection.last_fetched_at)}`}</p>
             <div className="flex flex-wrap gap-2 mt-2">
@@ -158,17 +164,17 @@ export default function CalendarLinks({ scope, user, trainers, staff, riders, ho
             {connection.can_use === true && action?.kind === "replace" && action.id === id &&
               <LinkForm replacement disabled={busy} onSave={url => save(url, null, id)} />}
             {connection.can_disconnect === true && action?.kind === "disconnect" && action.id === id && <div className="mt-3 space-y-2">
-              <p>Remove this saved link? Previously imported lessons and training stay on the schedule.</p>
+              <p>Disconnect {label}? Previously imported lessons and training stay on the schedule.</p>
               <button type="button" className="btn-secondary mr-2" onClick={() => disconnect(id)}>Confirm disconnect</button>
               <button type="button" className="btn-secondary" onClick={() => setAction(null)}>Keep link</button>
             </div>}
             {connection.can_use === true && outcome?.id === id && <ImportResults outcome={outcome} />}
             {connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data} riders={riders} horses={horses}
-              busy={busy} onConfirm={rows => confirm(id, rows)} />}
+              busy={busy} sourceLabel={label} onConfirm={rows => confirm(id, rows)} />}
           </div>;
         })}
       </fieldset>
       {busy && <p className="mt-2 text-sm" role="status">Working…</p>}
-      {notice && <p className="mt-2 text-sm" role="status">{notice}</p>}
+      {notice && <p className="mt-2 text-sm" role="status">{notice}{saved && ` ${connectionLabel(saved)}`}</p>}
   </section>;
 }

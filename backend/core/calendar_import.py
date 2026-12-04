@@ -457,8 +457,12 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
             # The lesson's rider now: a substitute takes the lesson over, as the lesson readers read it.
             starts.add((row.get("substitute_rider_id") or row.get("rider_id"), when.astimezone(timezone.utc)))
     trained = set()
-    for row in await db.training.find({"barn_id": barn_id, "date": {"$gte": lo.astimezone(zone).date().isoformat()},
-                                       "$or": trainers_records(trainer_id)}, TRAINING_FIELDS).to_list(None):
+    # The event can move back into the import window after its original training session has aged out.
+    training_query = {"barn_id": barn_id, "$and": [
+        {"$or": trainers_records(trainer_id)},
+        {"$or": [{"date": {"$gte": lo.astimezone(zone).date().isoformat()}}, {"calendar_event_key": {"$type": "string"}}]},
+    ]}
+    for row in await db.training.find(training_query, TRAINING_FIELDS).to_list(None):
         if row.get("calendar_event_key"):
             keys.add(row["calendar_event_key"])
         if _trained(row, trainer_id):   # the horse and trainer it has now, as for lessons
@@ -521,6 +525,8 @@ async def _plan(db, user: Dict[str, Any], text: Any, trainer_user_id: Any, conne
         row["connection_id"] = connection_id
         if row["key"] in shared:   # every copy, so the commit (which keeps one row per key) answers as the preview
             row["status"], row["reasons"] = HELD, [SAME_ID]
+        elif row["status"] == ALREADY and row["kind"] in (LESSON, PAST_TRAINING) and row["key"] not in existing["keys"]:
+            row["can_choose_another_participant"] = True
     return {"barn_id": barn_id, "trainer_id": trainer_id, "ctx": ctx, "existing": existing, "zone": zone, "now": now,
             "today": today, "rows": rows, "problems": read["problems"]}
 
@@ -576,11 +582,14 @@ def reviewed_match(row):
 
 
 def review_context(zone, rows):
-    # A provider's event order is insignificant. Bind the resolved instant, category and matches of
-    # the actual plan. Neither titles nor identity lists need to leave the server in a signed receipt.
-    records = sorted(json.dumps([row["key"], row["kind"], reviewed_match(row)], sort_keys=True,
-                                separators=(",", ":")) for row in rows)
-    return hashlib.sha256(json.dumps([str(zone), records], separators=(",", ":")).encode()).hexdigest()
+    # Bind the displayed candidates too: two different ambiguous matches can both resolve to null.
+    # A new booking affects occupancy, not inference. Event and directory order are insignificant.
+    records = []
+    for row in rows:
+        candidates = [sorted((p["id"], p["name"]) for p in row.get(field, [])) for field in ("riders", "horses")]
+        records.append(json.dumps([row["key"], row["kind"], reviewed_match(row), candidates],
+                                  sort_keys=True, separators=(",", ":")))
+    return hashlib.sha256(json.dumps([str(zone), sorted(records)], separators=(",", ":")).encode()).hexdigest()
 
 
 async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any = None, choices: Any = None,
@@ -616,10 +625,9 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             continue
         # "Already here" for the rider or horse the preview matched says nothing of another the importer picks (the
         # pick is checked as itself below); an event already imported stays already here whatever is picked.
-        picks = {LESSON: "rider_id", PAST_TRAINING: "horse_id"}
-        picked = choice.get(picks.get(row["kind"], ""))
-        repicked = (row["status"] == ALREADY and key not in existing["keys"] and isinstance(picked, str)
-                    and picked != row.get(picks.get(row["kind"], "")))
+        participant = "rider_id" if row["kind"] == LESSON else "horse_id"
+        picked = choice.get(participant)
+        repicked = row.get("can_choose_another_participant") and isinstance(picked, str) and picked != row.get(participant)
         if row["status"] in (SKIPPED, HELD, ALREADY) and not repicked:   # first: a held standing lesson isn't "later"
             results.append(_result(key, row["status"], row["reasons"], kind=row["kind"]))
             continue
@@ -813,9 +821,9 @@ def _lesson_row(uid, start, local, now, riders, first_only, existing, when) -> D
         return _row(key, uid, SKIPPED, SKIPPED, ["A past lesson: only lessons still to come are imported."], **when)
     if start > now + timedelta(days=FUTURE_DAYS):
         return _row(key, uid, SKIPPED, SKIPPED, ["More than a year ahead."], **when)
-    if key in existing["keys"]:
-        return _row(key, uid, LESSON, ALREADY, ["Already imported from this calendar."], **when)
     rider_id, reasons, status = _rider_state(riders, first_only)
+    if key in existing["keys"]:
+        return _row(key, uid, LESSON, ALREADY, [ALREADY_IMPORTED], rider_id=rider_id, **when)
     if rider_id and (rider_id, start.astimezone(timezone.utc)) in existing["starts"]:
         return _row(key, uid, LESSON, ALREADY, ["This rider already has a lesson with this trainer at this time."],
                     rider_id=rider_id, **when)
@@ -833,9 +841,9 @@ def _standing_row(uid, weekday, local, until, today, riders, first_only, existin
     if until is not None and first > until:   # the series ends before this weekday comes round again
         return _row(key, uid, STANDING, SKIPPED, ["No weeks of this repeating lesson are left on this day."],
                     weekly=weekly, **when)
-    if key in existing["keys"]:
-        return _row(key, uid, STANDING, ALREADY, ["Already imported from this calendar."], weekly=weekly, **when)
     rider_id, reasons, status = _rider_state(riders, first_only)
+    if key in existing["keys"]:
+        return _row(key, uid, STANDING, ALREADY, [ALREADY_IMPORTED], rider_id=rider_id, weekly=weekly, **when)
     covered = _coverage(existing["held"].get((rider_id, weekday, weekly["start_time"]), []), weekly["starts_on"],
                         weekly["ends_on"]) if rider_id else "none"
     if covered == "all":
@@ -857,13 +865,13 @@ def _training_row(uid, start, local, now, today, horses, existing, when) -> Dict
         return _row(key, uid, SKIPPED, SKIPPED, ["Training more than a year ago."], **when)
     if not past and day > today + timedelta(days=FUTURE_DAYS):
         return _row(key, uid, SKIPPED, SKIPPED, ["More than a year ahead."], **when)
+    horse_id = horses[0]["id"] if len(horses) == 1 else None
     if key in existing["keys"]:
-        return _row(key, uid, kind, ALREADY, ["Already imported from this calendar."], **when)
-    if len(horses) != 1:
+        return _row(key, uid, kind, ALREADY, [ALREADY_IMPORTED], horse_id=horse_id, **when)
+    if horse_id is None:
         reason = "It names more than one horse here: pick the horse." if horses else \
             "No horse here matches this event: pick one, or add it."
         return _row(key, uid, kind, CHOOSE, [reason], horse_id=None, **when)
-    horse_id = horses[0]["id"]
     if (horse_id, day.isoformat()) in existing["trained"]:
         return _row(key, uid, kind, ALREADY, [ALREADY_TRAINED],
                     horse_id=horse_id, **when)

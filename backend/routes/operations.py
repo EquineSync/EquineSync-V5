@@ -147,9 +147,13 @@ def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
                 and str(row.get("status") or "").lower() not in {"deleted", "archived", "inactive"})
 
 
-async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
+async def _assignable_trainers(db, user, ids, projection):
     from core.barn_members import member_rows  # call time: harnesses stub core modules
-    trainers = await member_rows(db, resolve_barn_id(user), {"trainer"}, [trainer_id], {"_id": 0, "id": 1, "full_name": 1, "email": 1})
+    return await member_rows(db, resolve_barn_id(user), {"trainer"}, ids, projection)
+
+
+async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
+    trainers = await _assignable_trainers(db, user, [trainer_id], {"_id": 0, "id": 1, "full_name": 1, "email": 1})
     if not trainers:
         raise HTTPException(422, "Unknown trainer")
     trainer = trainers[0]
@@ -2242,6 +2246,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                resource_id=lesson_id, outcome="success", status_code=200,
                                metadata={"allowance_use_id": use_id, "trainer_id": trainer_id})
         return clean(result)
+
+    @router.get("/calendar-import/trainer-options")
+    async def calendar_trainer_options(user=Depends(get_current_user)):
+        from core import calendar_import
+        if not calendar_import.enabled():
+            raise HTTPException(404, "Not found")
+        if barn_scope.role_of(user) not in calendar_import.IMPORTING_MANAGEMENT:
+            raise HTTPException(403, "Only importing managers can choose a trainer.")
+        trainers = await _assignable_trainers(db, user, None, {"_id": 0, "id": 1, "full_name": 1})
+        options = [{"id": p["id"], "full_name": p.get("full_name") or p["id"]} for p in trainers]
+        options.sort(key=lambda p: (p["full_name"].casefold(), p["id"]))
+        return {"trainers": options}
 
     # Founder, 15 Nov 2026: calendar import, step C1 (core/calendar_import): what each event of a calendar file would
     # become. Writes nothing. 404 unless TRAINING_FEATURES names calendar_import.
