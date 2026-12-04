@@ -15,6 +15,14 @@ function readFile(file) {
   });
 }
 
+async function trainerOptions(requestConfig) {
+  try {
+    const { data } = await api.get("/calendar-import/trainer-options", requestConfig);
+    if (Array.isArray(data?.trainers)) return { trainers: data.trainers, trainerListFailed: false };
+  } catch { /* Existing connections can still be used. */ }
+  return { trainers: [], trainerListFailed: true };
+}
+
 function CalendarFile({ scope, user, trainers, onImported }) {
   const [file, setFile] = useState(null);
   const [target, setTarget] = useState("");
@@ -87,26 +95,25 @@ export default function CalendarImport(props) {
   const { capture, requestConfig } = props.scope;
   const [offered, setOffered] = useState(null);
   const [source, setSource] = useState("file");
+  const [changingLink, setChangingLink] = useState(false);
   useEffect(() => {
     const current = capture();
     async function discover() {
       try {
         const { data } = await api.get("/calendar-import/availability", requestConfig);
         if (!current() || !(data?.file_import === true || data?.private_links === true)) return;
-        let trainers = null;
-        if (data.can_select_trainer === true) {
-          // An empty list keeps manager actions requiring a target disabled.
-          trainers = [];
-          try {
-            const options = await api.get("/calendar-import/trainer-options", requestConfig);
-            if (Array.isArray(options.data?.trainers)) trainers = options.data.trainers;
-          } catch { /* Existing connections can still be listed. */ }
-        }
-        if (current()) setOffered({ ...data, trainers });
+        const options = data.can_select_trainer === true ? await trainerOptions(requestConfig) : { trainers: null };
+        if (current()) setOffered({ ...data, ...options });
       } catch { /* Unavailable imports have no controls. */ }
     }
     discover();
   }, [capture, requestConfig]);
+  const retryTrainers = async () => {
+    const current = capture();
+    setOffered(last => ({ ...last, trainerListFailed: false }));
+    const options = await trainerOptions(requestConfig);
+    if (current()) setOffered(last => ({ ...last, ...options }));
+  };
   if (!offered) return null;
   const file = offered.file_import === true && offered.can_supply === true;
   const link = offered.private_links === true;
@@ -118,12 +125,17 @@ export default function CalendarImport(props) {
     <Card hover={false}>
       <h2 className="font-display text-2xl mb-3">Import calendar</h2>
       {file && link && <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Calendar source">
-        <button type="button" className={showFile ? "btn-primary" : "btn-secondary"} aria-pressed={showFile}
+        <button type="button" className={showFile ? "btn-primary" : "btn-secondary"} aria-pressed={showFile} disabled={changingLink}
           onClick={() => setSource("file")}>File</button>
-        <button type="button" className={!showFile ? "btn-primary" : "btn-secondary"} aria-pressed={!showFile}
+        <button type="button" className={!showFile ? "btn-primary" : "btn-secondary"} aria-pressed={!showFile} disabled={changingLink}
           onClick={() => setSource("link")}>Private link</button>
       </div>}
-      {showFile ? <CalendarFile {...props} trainers={trainers} /> : <CalendarLinks {...props} trainers={trainers} />}
+      {offered.trainerListFailed && <div className="mb-3">
+        <p role="status" className="text-sm">The trainer list could not be loaded.</p>
+        <button type="button" className="btn-secondary" onClick={retryTrainers}>Retry trainer list</button>
+      </div>}
+      {showFile ? <CalendarFile {...props} trainers={trainers} />
+        : <CalendarLinks {...props} trainers={trainers} onMutationPending={setChangingLink} />}
     </Card>
   </section>;
 }

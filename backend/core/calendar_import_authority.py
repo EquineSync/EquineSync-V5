@@ -3,7 +3,7 @@ import secrets
 
 from fastapi import HTTPException
 
-from core.barn_members import PERSON_PROJECTION, first_rows, person_is_current, placed_at
+from core.barn_members import PERSON_PROJECTION, SCHEDULE_TRAINER_ROLES, first_rows, person_is_current, placed_at
 from core.barn_scope import role_of
 from core.tenancy import resolve_barn_id
 
@@ -52,7 +52,6 @@ def actor_role(user, people):
 
 async def require_importer(db, user, trainer_user_id, *, session=None):
     """Resolve the file or link actor and target before reading participants or committing a row."""
-    from core.training_programs import TRAINER_ROLES
     barn_id = resolve_barn_id(user)
     actor = user.get("id")
     people = await current_people(db, barn_id, [actor, trainer_user_id], session)
@@ -65,7 +64,7 @@ async def require_importer(db, user, trainer_user_id, *, session=None):
         raise ImportAuthorityChanged(403, "Only trainers and barn managers can import a calendar.")
     elif not isinstance(trainer_user_id, str) or not trainer_user_id:
         raise ImportAuthorityChanged(422, "Choose whose calendar this is: a trainer at this barn.")
-    elif people.get(trainer_user_id, {}).get("role") not in TRAINER_ROLES:
+    elif people.get(trainer_user_id, {}).get("role") not in SCHEDULE_TRAINER_ROLES:
         raise ImportAuthorityChanged(422, "Choose a current trainer at this barn.")
     if session is not None:
         await guard_schedule_write(db, barn_id, people, trainer_user_id, session)
@@ -76,7 +75,7 @@ async def guard_schedule_write(db, barn_id, people, trainer_id, session):
     """Keep the schedule writer's trainer qualification and both people's authority through commit."""
     if session is None or not session.in_transaction:
         raise RuntimeError("Calendar authority requires the schedule row transaction.")
-    if people.get(trainer_id, {}).get("role") != "trainer":  # operations._assignable_trainers
+    if people.get(trainer_id, {}).get("role") not in SCHEDULE_TRAINER_ROLES:
         raise ImportAuthorityChanged(422, "Choose a current trainer at this barn.")
     ids = sorted(people)
     touch = {"$set": {"_calendar_link_write_guard": secrets.token_hex(12)}}

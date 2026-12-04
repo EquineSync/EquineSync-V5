@@ -25,6 +25,7 @@ from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 MEMBERSHIPS = "account_memberships"
 ANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is
+SCHEDULE_TRAINER_ROLES = frozenset({"trainer"})
 PERSON_PROJECTION = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
 
 

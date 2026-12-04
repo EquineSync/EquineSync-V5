@@ -20,11 +20,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
+from core.barn_members import SCHEDULE_TRAINER_ROLES
 from core.barn_scope import BARN_MANAGEMENT_ROLES
 from core.calendar_import_authority import (IMPORTING_MANAGEMENT, ImportAuthorityChanged, actor_role, current_people,
                                             guard_schedule_write)
 from core.tenancy import resolve_barn_id
-from core.training_programs import TRAINER_ROLES
 
 BARN_LIMIT = 10
 FETCH_LIMIT = 10
@@ -146,10 +146,10 @@ def _can_supply(role, supplier, target):
     return role in IMPORTING_MANAGEMENT or (role == "trainer" and supplier == target)
 
 
-def _valid(row, people):
+def _valid(row, people, *, target_roles=SCHEDULE_TRAINER_ROLES):
     supplier, target = row["supplier_user_id"], row["trainer_user_id"]
     return (_can_supply(people.get(supplier, {}).get("role"), supplier, target)
-            and people.get(target, {}).get("role") in TRAINER_ROLES)
+            and people.get(target, {}).get("role") in target_roles)
 
 
 def _visible(row, actor, people):
@@ -226,7 +226,7 @@ async def create_connection(db, user, trainer_user_id, url):
     target = supplier if role == "trainer" and trainer_user_id in (None, "") else trainer_user_id
     if not _can_supply(role, supplier, target):
         raise _forbidden()
-    if not isinstance(target, str) or people.get(target, {}).get("role") not in TRAINER_ROLES:
+    if not isinstance(target, str) or people.get(target, {}).get("role") not in SCHEDULE_TRAINER_ROLES:
         raise _error(422, "invalid_target", "Choose a current trainer in this barn.")
     _validate(url)
     saved = _now()
@@ -310,11 +310,13 @@ async def guard_write(db, user, connection_id, revision, *, session):
 
 async def rotate_envelopes(db):
     """Operator maintenance. Keep old keys until all unreadable/superseded rows and backup recovery are checked."""
+    from core.training_programs import TRAINER_ROLES
     active, keys = _keys()
     counts = {"rotated": 0, "unreadable": 0, "superseded": 0}
     async for row in db[COLLECTION].find({"envelope.key_id": {"$ne": active}}):
         people = await current_people(db, row["barn_id"], [row["supplier_user_id"], row["trainer_user_id"]])
-        if not _valid(row, people):
+        # Preserve the rotation retention rule for legacy credentials. Use is checked separately.
+        if not _valid(row, people, target_roles=TRAINER_ROLES):
             await db[COLLECTION].delete_one(_version(row))
             continue
         try:

@@ -29,19 +29,46 @@ export function CalendarTrainerSelect({ label, people, value, onChange }) {
   return <Pick caption={label} people={people} value={value} onChange={onChange} placeholder="Choose a trainer" />;
 }
 
-function Pick({ caption, value, people, onChange, placeholder = "Choose…" }) {
+const labelKey = label => label.normalize("NFC").toLowerCase();
+
+function pickerOptions(people) {
+  const counts = new Map();
   const options = people.map(person => {
     const name = (person.full_name || person.name || person.id).trim().replace(/\s+/g, " ");
-    return { id: person.id, name, normalized: name.normalize("NFC").toLowerCase() };
+    const key = labelKey(name);
+    counts.set(key, (counts.get(key) || 0) + 1);
+    return { id: person.id, name, label: name };
   });
-  const counts = new Map();
-  for (const { normalized } of options) counts.set(normalized, (counts.get(normalized) || 0) + 1);
+  const used = new Set();
+  const collisions = new Set();
+  for (const option of options) {
+    if (counts.get(labelKey(option.name)) > 1) option.label = `${option.name} · ${option.id}`;
+    const key = labelKey(option.label);
+    if (used.has(key)) collisions.add(key);
+    used.add(key);
+  }
+  if (collisions.size) {
+    // A literal name can already contain someone else's ID. Reserve the unique labels
+    // and resolve the remaining choices by public ID, independently of roster order.
+    for (const key of collisions) used.delete(key);
+    const ambiguous = options.filter(option => collisions.has(labelKey(option.label)));
+    ambiguous.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    for (const option of ambiguous) {
+      const base = `${option.name} · ${option.id}`;
+      option.label = base;
+      let suffix = 2;
+      while (used.has(labelKey(option.label))) option.label = `${base} (${suffix++})`;
+      used.add(labelKey(option.label));
+    }
+  }
+  return options;
+}
+
+function Pick({ caption, value, people, onChange, placeholder = "Choose…" }) {
   return <label className="block text-sm">{caption}
     <select className="input mt-1" value={value || ""} onChange={e => onChange(e.target.value)}>
       <option value="">{placeholder}</option>
-      {options.map(({ id, name, normalized }) => <option key={id} value={id}>
-        {counts.get(normalized) > 1 ? `${name} · ${id}` : name}
-      </option>)}
+      {pickerOptions(people).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
     </select>
   </label>;
 }

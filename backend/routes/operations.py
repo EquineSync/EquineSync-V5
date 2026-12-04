@@ -147,15 +147,19 @@ def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
                 and str(row.get("status") or "").lower() not in {"deleted", "archived", "inactive"})
 
 
+class _TrainerAssignmentRefused(HTTPException):
+    """The writer could not assign the trainer shared by all rows of a calendar import."""
+
+
 async def _assignable_trainers(db, user, ids, projection):
-    from core.barn_members import member_rows  # call time: harnesses stub core modules
-    return await member_rows(db, resolve_barn_id(user), {"trainer"}, ids, projection)
+    from core.barn_members import SCHEDULE_TRAINER_ROLES, member_rows  # call time: harnesses stub core modules
+    return await member_rows(db, resolve_barn_id(user), SCHEDULE_TRAINER_ROLES, ids, projection)
 
 
 async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
     trainers = await _assignable_trainers(db, user, [trainer_id], {"_id": 0, "id": 1, "full_name": 1, "email": 1})
     if not trainers:
-        raise HTTPException(422, "Unknown trainer")
+        raise _TrainerAssignmentRefused(422, "Unknown trainer")
     trainer = trainers[0]
     return trainer
 
@@ -164,7 +168,7 @@ async def _stamp_trainer_identity(db, user: Dict[str, Any], doc: Dict[str, Any])
     trainer_id = doc.get("trainer_id")
     if _is_trainer(user):
         if trainer_id and trainer_id != user.get("id"):
-            raise HTTPException(403, "Trainer can only assign their own trainer id")
+            raise _TrainerAssignmentRefused(403, "Trainer can only assign their own trainer id")
         doc["trainer_id"] = user.get("id")
         doc["trainer_name"] = user.get("full_name") or user.get("email") or user.get("id")
         return doc
@@ -2357,7 +2361,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         raise HTTPException(422, refusal_detail.detail(error.errors())) from None
                     doc = await _write_training(session_in, request, user, extra=stamp, calendar_guard=guard)
                     results.append({"key": key, "status": "created", "kind": kind, "id": doc["id"], "reasons": []})
-            except ImportAuthorityChanged:
+            except (ImportAuthorityChanged, _TrainerAssignmentRefused):
                 raise
             except HTTPException as error:
                 # A refusal particular to this row leaves the others eligible.

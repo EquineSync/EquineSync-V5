@@ -50,9 +50,10 @@ function LinkForm({ replacement = false, trainers, disabled, onSave }) {
   </form>;
 }
 
-export default function CalendarLinks({ scope, user, trainers, staff, onImported }) {
+export default function CalendarLinks({ scope, user, trainers, staff, onImported, onMutationPending }) {
   const { capture, requestConfig } = scope;
   const [listing, setListing] = useState(null);
+  const [checkingList, setCheckingList] = useState(false);
   const [retryList, setRetryList] = useState(false);
   const [action, setAction] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -64,6 +65,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
   const refresh = useCallback(async () => {
     const current = capture();
     const turn = ++generation.current;
+    setCheckingList(true);
     let available = null;
     let temporary = false;
     try {
@@ -75,6 +77,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
     }
     if (!current() || generation.current !== turn) return;
     setListing(available); setRetryList(temporary);
+    setCheckingList(false);
     if (!temporary) {
       // A successful refresh can also withdraw access to a single connection.
       const mayUse = id => available?.connections.some(link => link.id === id && link.can_use === true);
@@ -89,6 +92,8 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
     const current = capture();
     if (!current() || sending.current) return;
     sending.current = true;
+    const changesConnection = kind === "save" || kind === "disconnect";
+    if (changesConnection) onMutationPending?.(true);
     setBusy(true);
     setOutcome(null);
     setPreview(null);
@@ -102,7 +107,11 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
       if (current()) {
         if (kind === "commit") onImported?.();
         await refresh();
-        if (current()) { sending.current = false; setBusy(false); }
+        if (current()) {
+          sending.current = false;
+          setBusy(false);
+          if (changesConnection) onMutationPending?.(false);
+        }
       }
     }
   };
@@ -136,10 +145,11 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
       {notice && <p role="status">{notice}</p>}
       {outcome && <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>}
       <p className="text-sm mb-2">The connection list could not be refreshed.</p>
-      <button type="button" disabled={busy} className="btn-secondary" onClick={refresh}>Retry connection list</button>
+      <button type="button" disabled={busy || checkingList} className="btn-secondary" onClick={refresh}>Retry connection list</button>
     </section>;
   }
   const saved = notice === SAVED && listing.connections.find(link => link.id === action?.id && link.can_use === true);
+  const showDetails = !checkingList && !busy;
   return <section aria-label="Private calendar links">
       <fieldset disabled={busy} className="min-w-0">
         {listing.can_supply && <LinkForm trainers={trainers} disabled={busy} onSave={(url, target) => save(url, target)} />}
@@ -168,8 +178,8 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
               <button type="button" className="btn-secondary mr-2" onClick={() => disconnect(id)}>Confirm disconnect</button>
               <button type="button" className="btn-secondary" onClick={() => setAction(null)}>Keep link</button>
             </div>}
-            {connection.can_use === true && outcome?.id === id && <ImportResults outcome={outcome} />}
-            {connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data}
+            {showDetails && connection.can_use === true && outcome?.id === id && <ImportResults outcome={outcome} />}
+            {showDetails && connection.can_use === true && preview?.id === id && <CalendarImportPreview preview={preview.data}
               busy={busy} sourceLabel={label} onConfirm={rows => confirm(id, rows)} />}
           </div>;
         })}
