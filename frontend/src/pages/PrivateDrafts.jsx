@@ -131,7 +131,9 @@ function DraftList({ user, barn }) {
           <h2 className="capitalize font-semibold">{label(row.adapter, row.subject_id)}</h2>
           <p className="text-sm">Last saved: {row.updated_at ? new Date(row.updated_at).toLocaleString() : 'No account snapshot yet'}</p>
           {row.state === 'discarded' && row.restore_until && <p className="text-sm">Recovery window ends: {new Date(row.restore_until).toLocaleDateString()}</p>}
-          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role)}>Open editor</Link>}</div>
+          <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role)}
+            state={row.adapter === 'paperwork_renewal' && row.state === 'active' && row.subject_id === barn
+              ? { paperworkDraft: { id: row.draft_id, actor: user?.id, barn } } : undefined}>Open editor</Link>}</div>
           {row.can_restore && <div className="mt-3"><label className="flex gap-2"><input type="checkbox" checked={confirmed === row.draft_id} disabled={busy} onChange={(e) => setConfirmed(e.target.checked ? row.draft_id : null)} />Restore this discarded draft for review.</label><button className="btn-primary mt-2" disabled={busy || confirmed !== row.draft_id} onClick={() => act(row, 'restore')}>Restore draft</button></div>}
         </li>)}</ul>
         {cursor && <button className="btn-secondary mt-4" disabled={busy} onClick={() => load(cursor)}>Load more drafts</button>}

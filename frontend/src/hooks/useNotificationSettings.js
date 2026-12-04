@@ -2,7 +2,7 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {api} from '../lib/api';
 import useWorkspaceEditor from './useWorkspaceEditor';
 
-export default function useNotificationSettings({adapter,url,defaults,label,fromServer=data=>data,onRead,loadAfterSource=false}){
+export default function useNotificationSettings({adapter,url,defaults,label,fromServer=data=>data,onRead,loadAfterSource=false,recoveryDraftId}){
  const [form,setRaw]=useState(defaults),[loaded,setLoaded]=useState(false),[loadError,setLoadError]=useState('');
  const edited=useRef(false),live=useRef(null),sequence=useRef(0),defaultsRef=useRef(defaults),fromServerRef=useRef(fromServer),onReadRef=useRef(onRead);
  onReadRef.current=onRead;
@@ -14,7 +14,7 @@ export default function useNotificationSettings({adapter,url,defaults,label,from
    setLoaded(true);setLoadError('');
   }catch{if(current()&&attempt===sequence.current)setLoadError('Current settings could not be loaded. Your private input remains available.');}
  },[url]);
- const editor=useWorkspaceEditor({adapter,form,setForm:setRaw,emptyForm:defaults,label,dirty:edited.current,
+ const editor=useWorkspaceEditor({adapter,form,setForm:setRaw,emptyForm:defaults,label,dirty:edited.current,recoveryDraftId,
   onRestore:()=>{edited.current=true;setLoaded(true);},onLock:()=>{edited.current=false;setLoaded(false);sequence.current+=1;},
   onSuccess:async()=>{edited.current=false;await load();},onDiscard:()=>{edited.current=false;load();}});
  live.current=editor;

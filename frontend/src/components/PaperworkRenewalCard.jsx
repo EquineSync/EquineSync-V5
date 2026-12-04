@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import useNotificationSettings from "../hooks/useNotificationSettings";
-import { activeBarn } from "../lib/api";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { activeBarn, api } from "../lib/api";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { Card } from "./Primitives";
 
@@ -12,10 +13,51 @@ const fromServer = (data) => data?.paperwork_renewal_stored === false ? defaults
 
 export default function PaperworkRenewalCard(props) {
   const { user } = useAuth();
-  return <PaperworkRenewalEditor key={JSON.stringify([user?.id, activeBarn.get(), user?.barn_id])} {...props} />;
+  return <PaperworkRenewalEntry key={JSON.stringify([user?.id, activeBarn.get(), user?.barn_id, user?.role])} {...props} />;
 }
 
-function PaperworkRenewalEditor({ className }) {
+function PaperworkRenewalEntry({ className }) {
+  const { state, hash } = useLocation();
+  const { user, barnId, capture, locked, requestConfig } = useOperationalContext();
+  const [offer, setOffer] = useState({ status: "loading" });
+  const sequence = useRef(0);
+  const readOffer = useCallback(async () => {
+    const attempt = ++sequence.current;
+    const current = capture();
+    const isCurrent = () => current() && attempt === sequence.current;
+    if (!isCurrent() || !requestConfig._expectedUser || !barnId) return;
+    setOffer({ status: "loading", attempt });
+    try {
+      const { data } = await api.get("/editor-sources/paperwork_renewal", {
+        ...requestConfig, params: { subject_id: barnId },
+      });
+      if (isCurrent()) setOffer({ status: data?.source_version ? "enabled" : "error", attempt });
+    } catch (error) {
+      const status = error?.response?.status;
+      if (isCurrent()) setOffer({ status: status === 404 ? "paused" : status === 403 ? "denied" : "error", attempt });
+    }
+  }, [barnId, capture, requestConfig]);
+  useEffect(() => { readOffer(); }, [readOffer]);
+
+  const draft = state?.paperworkDraft;
+  const draftId = hash === "#paperwork-renewal" && draft?.actor === user?.id && draft?.barn === barnId
+    ? draft.id : undefined;
+  if (locked) return null;
+  if (offer.status === "error") return (
+    <Card className={className}>
+      <h3 className="font-display text-2xl text-equine-ivory">Paperwork renewal</h3>
+      <p role="alert">Paperwork renewal settings could not be checked.</p>
+      <button type="button" className="btn-secondary" onClick={readOffer}>Retry paperwork source</button>
+    </Card>
+  );
+  if (offer.status !== "enabled" && !(offer.status === "paused" && draftId)) return null;
+  // When paused, the catalogue explicitly selects an existing draft. Opening
+  // by ID reauthorizes that draft and cannot create a replacement.
+  return <PaperworkRenewalEditor key={JSON.stringify([offer.attempt, draftId])} className={className}
+    canEdit={offer.status === "enabled"} draftId={draftId} retryRecovery={readOffer} />;
+}
+
+function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) {
   const { hash } = useLocation();
   const [offered, setOffered] = useState(null);
   const { form, setForm, loaded, loadError, editor, reload } = useNotificationSettings({
@@ -24,25 +66,29 @@ function PaperworkRenewalEditor({ className }) {
     label: "Paperwork renewal",
     defaults,
     fromServer,
-    onRead: data => setOffered(data?.paperwork_renewal_enabled === true),
+    onRead: data => setOffered(canEdit && data?.paperwork_renewal_enabled === true),
     loadAfterSource: true,
+    recoveryDraftId: draftId,
   });
-  const unavailable = offered === false || editor.sourceStatus === 404 || editor.sourceStatus === 403;
+  const unavailable = !canEdit || offered === false || editor.sourceStatus === 404 || editor.sourceStatus === 403;
   useEffect(() => {
     if (offered && !unavailable && hash === "#paperwork-renewal") {
       document.getElementById("paperwork-renewal")?.scrollIntoView?.();
     }
   }, [hash, offered, unavailable]);
-  if (unavailable || (offered === null && !editor.sourceError && !loadError)) {
-    return editor.pending ? <OperationalRecoveryStatus editor={editor} /> : null;
-  }
+  const recoveryRetry = editor.recovery.status === "unavailable" && !editor.pending && !editor.locked;
+  const retry = recoveryRetry && (
+    <button type="button" className="btn-secondary" onClick={retryRecovery}>Retry private recovery</button>
+  );
+  if (unavailable) return editor.pending || draftId ? <><OperationalRecoveryStatus editor={editor} />{retry}</> : null;
   const days = Number(form.paperwork_renewal_days);
   const valid = Number.isSafeInteger(days) && days > 0;
   const reviewing = editor.pending ? null : editor.sourceReview;
   const reviewedDays = reviewing?.review[0]?.values?.paperwork_renewal_days;
+  const disabled = !offered || !loaded || !editor.recovery.ready || editor.disabled || Boolean(editor.error || loadError || reviewing);
   const save = async (event) => {
     event.preventDefault();
-    if (!offered || !valid || editor.disabled || editor.error) return;
+    if (!offered || !valid || disabled) return;
     if (await editor.execute("save", { paperwork_renewal_days: days })) {
       toast.success("Paperwork renewal saved");
     }
@@ -58,6 +104,7 @@ function PaperworkRenewalEditor({ className }) {
         Save 365 days to set yearly renewal for the barn.
       </p>
       <OperationalRecoveryStatus editor={editor} />
+      {retry}
       {loadError && (
         <div>
           <p role="alert">{loadError}</p>
@@ -80,7 +127,7 @@ function PaperworkRenewalEditor({ className }) {
       )}
       {loaded && offered && (
         <form onSubmit={save} className="mt-4">
-          <fieldset disabled={editor.disabled || Boolean(editor.error) || Boolean(loadError) || Boolean(reviewing)} className="flex flex-wrap items-end gap-3">
+          <fieldset disabled={disabled} className="flex flex-wrap items-end gap-3">
             <label className="block">
               <span className="block text-sm mb-1.5">Paperwork renewal days</span>
               <input
@@ -96,7 +143,7 @@ function PaperworkRenewalEditor({ className }) {
                 className="w-full rounded-lg border border-equine-graphite/60 bg-equine-soft px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none"
               />
             </label>
-            <button type="submit" disabled={!valid || editor.disabled || Boolean(loadError)} className="btn-primary disabled:opacity-50">
+            <button type="submit" disabled={!valid || disabled} className="btn-primary disabled:opacity-50">
               {editor.busy ? "Saving…" : "Save paperwork renewal"}
             </button>
           </fieldset>

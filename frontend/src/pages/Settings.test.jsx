@@ -251,7 +251,10 @@ describe("paperwork renewal recovery lifecycle", () => {
       } };
       if (url === source) {
         if (!offered) throw serviceError(404);
-        if (failSource) { failSource = false; throw serviceError(503); }
+        if (failSource && api.post.mock.calls.some(([path]) => path === open)) {
+          failSource = false;
+          throw serviceError(503);
+        }
         return { data: { source_version: "policy-current", ...(config?.params?.review ? {
           review: [{ label: "current barn interval", values: { paperwork_renewal_days: 730 } }],
         } : {}) } };
@@ -363,6 +366,7 @@ describe("paperwork renewal recovery lifecycle", () => {
     expect(api.post).not.toHaveBeenCalled();
     fireEvent.click(link);
     const check = await screen.findByRole("button", { name: "Check action receipt" });
+    expect(api.post).toHaveBeenCalledWith(open, expect.objectContaining({ draft_id: binding.draft_id }), receiptConfig);
     expect(checkReceipt).not.toHaveBeenCalled();
     expectSaveUnavailable();
     fireEvent.click(check);

@@ -27,7 +27,7 @@ const scopeHeld = "This action's original context is unavailable. Keep the saved
 
 // Only explicit, server-registered commands may mutate domain records. Recovery
 // reads receipts; it never repeats a write whose outcome is uncertain.
-export default function useRegisteredEditor({ adapter, subjectId, recordId = null,
+export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
   onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
@@ -59,7 +59,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     setBusy(false); setPending(null); setRestored(false); setError(""); setForm(emptyForm);
     onLock?.();
   });
-  const identity = JSON.stringify([adapter, subjectId || scope.barnId, recordId, sourceVersion, routePrefix, domainProtocol]);
+  const identity = JSON.stringify([adapter, subjectId || scope.barnId, recordId, sourceVersion, routePrefix, domainProtocol, recoveryDraftId]);
   const initialIdentity = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
   // Reused drawers must remount for a new subject. Seal immediately so an old
@@ -97,6 +97,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     }
   }
   const recovery = useProtectedDraft({ adapter, subjectId: subjectId || scope.barnId, recordId, sourceVersion,
+    ...(recoveryDraftId ? { draftId: recoveryDraftId } : {}),
     enabled: enabled && !locked, value: recoveryValue, resetToken: epoch, label,
     dirty: hasPending(pendingCreate) || restored || (dirtyOverride === undefined ? JSON.stringify(form) !== formBaseline.current : Boolean(dirtyOverride)),
     onRestore: saved => {

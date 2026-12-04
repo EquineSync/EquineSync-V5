@@ -727,6 +727,8 @@ class RecoveryStore:
             if any(row.get(k) != context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")):
                 fail(409, "recovery_context_changed", "This private draft belongs to another context.")
             return await self._response(row, user, keys)
+        if context["adapter"] == comms_features.PAPERWORK_RENEWAL and not comms_features.enabled(comms_features.PAPERWORK_RENEWAL):
+            fail(404, "recovery_not_offered", "Paperwork renewal changes are unavailable.")
         scope = {k: context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")}
         scope.update(user_id=user["id"], barn_id=resolve_barn_id(user))
         scope_key = hashlib.sha256(canonical(scope)).hexdigest()
