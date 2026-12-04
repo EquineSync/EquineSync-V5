@@ -509,6 +509,74 @@ test("round4 paid invoice checks only its retained original Send command", async
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
+test.each([0, 4])("round6 refreshed Billing counts accepted and unsent email with %i unknown", async unknown => {
+  invoice = { ...invoice, status: "open", sent_at: "2099-10-17T18:00:00Z",
+    last_delivery: { protocol: "invoice-channels-v1", request_id: "current-send", inbox: false,
+      in_app: { status: "pending" }, email: { status: "pending" } },
+    email_delivery: { protocol: "invoice-email-delivery-v1", request_id: "current-send", status: "partial",
+      awaiting_receipt: 2, not_sent: 3, unknown, delivered: 0, bounced: 0, conflicting: 0, held: 0 } };
+  show();
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
+  await userEvent.click(screen.getByTestId("invoice-expand-source-review"));
+  const status = screen.getByTestId("invoice-notice-source-review");
+  expect(status).toHaveTextContent(/2(?: recipients?)? accepted.*(awaiting|unconfirmed|not confirmed)/i);
+  expect(status).toHaveTextContent(/3(?: recipients?)? (?:were )?not sent/i);
+  if (unknown) {
+    expect(status).toHaveTextContent(/4(?: recipients?)? (?:remain )?(?:unknown|unconfirmed)/i);
+  } else {
+    expect(status).not.toHaveTextContent(/other recipients remain unconfirmed|(?:\d+ )?(?:outcomes? )?unknown/i);
+  }
+  expect(status).not.toHaveTextContent(/\b[1-9]\d* delivered|disabled|sandbox|failed|held/i);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["retained-403", "open", 403, true, true],
+  ["retained-404", "overdue", 404, true, true],
+  ["retained-rejected", "open", 409, true, false],
+  ["initial-denied", "open", 403, false, false],
+  ["initial-uncertain", "open", null, false, true],
+])("round6 %s keeps a Send key only when the outcome remains unknown", async (scenario, status, errorStatus, retained, keep) => {
+  const path = "/invoices/source-review/send";
+  const original = { request_id: "original-notification-send" };
+  invoice = { ...invoice, status, due_date: "2099-11-02", sent_at: "2099-10-17T18:00:00Z" };
+  if (retained) mockSendRestore = { attempts: { [invoice.id]: original } };
+  const detail = errorStatus === 409 ? { code: "invoice_send_rejected" }
+    : errorStatus === 404 ? "Invoice not found" : "Barn staff only";
+  api.post.mockRejectedValueOnce(errorStatus
+    ? { response: { status: errorStatus, data: { detail } } } : new Error("Synthetic lost Send response"));
+
+  show();
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
+  const row = within(screen.getByTestId("invoice-row-source-review"));
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(await row.findByRole("button", { name: retained ? "Retry original Send" : "Send again" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+  const body = retained ? original : { request_id: expect.any(String) };
+  expect(api.post.mock.calls).toEqual([[path, body]]);
+  const [, submitted] = api.post.mock.calls[0];
+  expect(submitted.request_id).toBeTruthy();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.warning).not.toHaveBeenCalled();
+
+  if (keep) {
+    const check = await row.findByRole("button", { name: "Check original Send receipt" });
+    await waitFor(() => expect(check).toBeEnabled());
+    expect(api.post).toHaveBeenCalledTimes(1);
+    api.post.mockResolvedValueOnce({ data: { ...invoice,
+      delivery: { inbox: true, in_app: { status: "created" }, email: { status: "provider_accepted" } } } });
+    await userEvent.click(check);
+    await waitFor(() => expect(api.post.mock.calls).toEqual([
+      [path, submitted], [path, submitted, { params: { receipt_only: true } }],
+    ]));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/in-app notice created.*delivery is not confirmed/i)));
+  } else {
+    expect(await row.findByRole("button", { name: "Send again" })).toBeEnabled();
+    expect(row.queryByRole("button", { name: /original Send/ })).not.toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  }
+});
+
 test.each(["draft", "open", "overdue"])("round5 %s checks a missing Send receipt before a deliberate retry", async status => {
   const path = "/invoices/source-review/send";
   const original = {

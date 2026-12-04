@@ -127,12 +127,17 @@ test("a late attachment-review response after actor/facility change does not exp
   api.get.mockImplementation((url, ...rest) => url.endsWith("attachment-review") ? new Promise((done) => { resolve = done; }) : get(url, ...rest));
   const view = mount(); await openSaved();
   const oldResolve = resolve;
+  expect(screen.getByRole("dialog", { name: "Review invoice attachments" })).toBeVisible();
+  invoices = [];
   useAuth.mockReturnValue({ user: { id: "other", barn_id: "barn-b", role: "barn_manager" } });
   view.rerender(<MemoryRouter><Billing /></MemoryRouter>);
   await act(async () => oldResolve({ data: { invoice_id: draft.id, attachments: [officialFile], payer: { id: "payer-1", display_name: "PRIVATE PAYER" }, attachment_review_hash: "b".repeat(64) } }));
   expect(screen.queryByText("Recipient: PRIVATE PAYER")).not.toBeInTheDocument();
+  expect(screen.queryByText(officialFile.name, { exact: true })).not.toBeInTheDocument();
+  expect(await screen.findByText("No invoices yet.")).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Review invoice attachments" })).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: /approve sharing/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Continue to send" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Continue to send" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 

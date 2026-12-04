@@ -1171,7 +1171,10 @@ def test_round3_send_review_identifies_equal_names_and_unnamed_payer(billing):
     notify.assert_not_awaited()
 
 
-@pytest.mark.parametrize("event", ["responsibility-held", "same-command-email", "same-command-delivered", "other-command-email"])
+@pytest.mark.parametrize("event", [
+    "responsibility-held", "responsibility-held-before-publish",
+    "same-command-email", "same-command-delivered", "other-command-email",
+])
 def test_round3_send_recovery_uses_only_original_command_channel_evidence(billing, monkeypatch, event):
     from core import invoice_email_delivery, invoice_notices
     from routes import billing as routes
@@ -1179,7 +1182,9 @@ def test_round3_send_recovery_uses_only_original_command_channel_evidence(billin
     client, db, headers, notify = billing
     issuer = headers["active"]
     source(db)
-    if event == "responsibility-held":
+    held = event.startswith("responsibility-held")
+    before_publish = event == "responsibility-held-before-publish"
+    if held:
         assignment = accepted_responsibility(client, headers)
         url, command = assigned_issue(client, issuer, assignment, "send")
     else:
@@ -1195,7 +1200,7 @@ def test_round3_send_recovery_uses_only_original_command_channel_evidence(billin
     monkeypatch.setattr(routes, "mailer_send", no_external_mail)
 
     async def interrupt(store, invoice, *, actor, new_id, request_id):
-        if event == "responsibility-held":
+        if held:
             # Model an ordinary revocation already recorded before the notifier's check.
             updated = await store.billing_responsibilities.update_one(
                 {"id": assignment["id"], "barn_id": BARN, "status": "active", "version": assignment["version"]},
@@ -1225,14 +1230,34 @@ def test_round3_send_recovery_uses_only_original_command_channel_evidence(billin
         raise RuntimeError("Synthetic interruption before send response aggregation")
 
     notify.side_effect = interrupt
+    update_one = AsyncIOMotorCollection.update_one
+
+    async def interrupt_hold_publish(collection, query, update, *args, **kwargs):
+        delivery = update.get("$set", {}).get("last_delivery", {})
+        if (collection.name == "invoices" and delivery.get("request_id") == command["request_id"]
+                and delivery.get("in_app", {}).get("reason") == "responsibility_changed"):
+            raise RuntimeError("Synthetic interruption after recording the hold and before publishing it")
+        return await update_one(collection, query, update, *args, **kwargs)
+
     with monkeypatch.context() as isolated:
+        if before_publish:
+            isolated.setattr(AsyncIOMotorCollection, "update_one", interrupt_hold_publish)
         isolated.setattr(client._transport, "raise_server_exceptions", False)
         assert client.post(url, headers=issuer, json=command).status_code == 500
     notify.assert_awaited_once()
     invoice_id = url.split("/")[-2]
     saved = db.invoices.find_one({"id": invoice_id, "barn_id": BARN})
     assert saved["tax_details"] == tax_display()
-    if event == "responsibility-held":
+    if before_publish:
+        pending = saved["last_delivery"]
+        assert pending["request_id"] == command["request_id"]
+        assert pending["in_app"]["status"] == pending["email"]["status"] == "pending"
+        attempt = db.invoice_notice_attempts.find_one({
+            "barn_id": BARN, "invoice_id": invoice_id, "request_id": command["request_id"],
+        })
+        assert attempt["status"] == "complete"
+        assert attempt["original_delivery"]["in_app"] == {"status": "held", "reason": "responsibility_changed"}
+    elif held:
         assert saved["last_delivery"]["email"]["status"] == "held"
     else:
         dispatch = db.invoice_email_dispatches.find_one({"invoice_id": invoice_id, "barn_id": BARN})
@@ -1263,9 +1288,22 @@ def test_round3_send_recovery_uses_only_original_command_channel_evidence(billin
         assert receipt["delivery_state"] in {"notification_pending", "notification_unknown"}
         assert not delivery.get("emails")
         assert email.get("status") not in {"provider_accepted", "delivered"}
-    elif event == "responsibility-held":
+    elif held:
         assert delivery.get("request_id") == command["request_id"]
         assert (delivery.get("in_app") or {}).get("status") == email.get("status") == "held"
+        if before_publish:
+            held_reason = {"status": "held", "reason": "responsibility_changed"}
+            assert delivery["in_app"] == held_reason
+            assert email["outcomes"] == [held_reason]
+            row = next(row for row in ok(client.get(INVOICES, headers=issuer)) if row["id"] == invoice_id)
+            assert snapshot() == before
+            notify.assert_awaited_once()
+            no_external_mail.assert_not_called()
+            current = row["last_delivery"]
+            assert current["request_id"] == command["request_id"]
+            assert current["in_app"] == held_reason
+            assert current["email"]["status"] == "held"
+            assert current["email"]["outcomes"] == [held_reason]
     else:
         assert delivery.get("request_id") == command["request_id"]
         if event == "same-command-delivered":

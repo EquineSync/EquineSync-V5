@@ -125,9 +125,15 @@ test("issued resend preserves its original basis and does not require a new issu
 test("late old-context preview cannot restore its timezone or approval",async()=>{
   let resolve;const get=api.get.getMockImplementation();api.get.mockImplementation(path=>path==="/billing/aging-basis"?new Promise(done=>{resolve=done;}):get(path));
   const view=show();await openReview();const oldResolve=resolve;
+  expect(screen.getByRole("dialog", { name: /Review invoice INV-A/ })).toBeVisible();
   useAuth.mockReturnValue({user:{id:"other",barn_id:"barn-b",role:"barn_manager"}});view.rerender(<MemoryRouter><Billing /></MemoryRouter>);
   await act(async()=>oldResolve({data:basis({issuer_timezone:"Pacific/Honolulu"})}));
-  expect(screen.queryByText(/Pacific\/Honolulu/)).not.toBeInTheDocument();expect(screen.getByTestId("send-date-keep-aging")).toBeDisabled();expect(api.post).not.toHaveBeenCalled();
+  expect(await screen.findByTestId("invoice-group-toggle-owner")).toBeVisible();
+  expect(screen.queryByText(/Pacific\/Honolulu/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /Review invoice INV-A/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { name: /I reviewed the invoice due date/ })).not.toBeInTheDocument();
+  expect(screen.queryByTestId("send-date-keep-aging")).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 
@@ -136,7 +142,10 @@ test("reopened pending send restores the exact reviewed request without a fresh 
     issue_date: "2099-10-17", due_date: "2099-12-31", attachment_review_hash: "old-reviewed-attachment" };
   mockRestoredSendAttempts = { aging: saved };
   currentBasis = basis({ basis_version: "b".repeat(64), issuer_timezone: "Asia/Tokyo" });
-  show(); await openReview();
+  show();
+  await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole("button", { name: "Retry original Send" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledWith("/invoices/aging/send", saved);
   expect(api.get.mock.calls.some(([path]) => path === "/billing/aging-basis")).toBe(false);
