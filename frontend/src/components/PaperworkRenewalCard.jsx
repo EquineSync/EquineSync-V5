@@ -76,7 +76,7 @@ function PaperworkRenewalEditor({ className, canEdit, draftId, retryRecovery }) 
       document.getElementById("paperwork-renewal")?.scrollIntoView?.();
     }
   }, [hash, offered, unavailable]);
-  const recoveryRetry = editor.recovery.status === "unavailable" && !editor.pending && !editor.locked;
+  const recoveryRetry = (editor.recovery.openFailed || editor.recovery.status === "unavailable") && !editor.pending && !editor.locked;
   const retry = recoveryRetry && (
     <button type="button" className="btn-secondary" onClick={retryRecovery}>Retry private recovery</button>
   );

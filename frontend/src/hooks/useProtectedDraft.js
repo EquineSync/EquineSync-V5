@@ -91,7 +91,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       }
     }).catch((error) => {
       current.seal();
-      if (alive) setState({ status: error?.response?.status === 409 ? "conflict" : "unavailable", error: recoveryError(error), restored: false, ready: false });
+      if (alive) setState({ status: error?.response?.status === 409 ? "conflict" : "unavailable",
+        error: recoveryError(error), restored: false, ready: false, openFailed: true });
     });
     return () => { alive = false; participantHandoff.current = null; window.removeEventListener("online", reconnect); removeLifecycle(); current.seal(); if (session.current === current) session.current = null; };
     // Identity is deliberately primitive: callback/options changes cannot

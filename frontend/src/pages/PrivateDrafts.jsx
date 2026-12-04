@@ -4,6 +4,8 @@ import { api, activeBarn } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Card, PageHeader } from '../components/Primitives';
 import PrivateCustodyControls from '../components/PrivateCustodyControls';
+import { canSetBarnClock } from '../lib/barnZones';
+import { createDraftJournal } from '../lib/protectedDraftJournal';
 import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
 
 const label = (adapter, subject) => adapter === 'engine_turnout' ? 'Turnout record' : adapter === 'onboarding_barn' ? 'Facility profile'
@@ -75,17 +77,19 @@ export default function PrivateDrafts() {
 }
 function DraftList({ user, barn }) {
   const [kind, setKind] = useState('active'), [rows, setRows] = useState([]), [cursor, setCursor] = useState(null);
+  const [deviceRows, setDeviceRows] = useState([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [confirmed, setConfirmed] = useState(null), [locked, setLocked] = useState(false);
   const generation = useRef(0), inFlight = useRef(false);
   const config = { _expectedUser: user?.id, _expectedBarn: barn };
   useEffect(() => {
-    const remove = registerRecoveryLifecycle({ seal: async () => { generation.current += 1; setRows([]); setCursor(null); setConfirmed(null); setNotice(''); setLocked(true); return true; } });
+    const remove = registerRecoveryLifecycle({ seal: async () => { generation.current += 1; setRows([]); setDeviceRows([]); setCursor(null); setConfirmed(null); setNotice(''); setLocked(true); return true; } });
     return () => { generation.current += 1; remove(); };
   }, []);
   const load = async (after = null) => {
     const attempt = ++generation.current;
     setBusy(true); setError(''); setConfirmed(null);
+    if (!after) setDeviceRows([]);
     try {
       const { data } = await api.get('/recovery-drafts/catalogue', { ...config, params: { state: kind, ...(after ? { after } : {}) } });
       if (attempt !== generation.current) return;
@@ -96,6 +100,44 @@ function DraftList({ user, barn }) {
   useEffect(() => { setRows([]); setCursor(null); setNotice(''); load(); /* scoped remount controls identity */
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind]);
+  const findOnDevice = async () => {
+    if (locked || busy || inFlight.current || !user?.id || !barn) return;
+    const attempt = ++generation.current;
+    const current = () => attempt === generation.current;
+    inFlight.current = true;
+    setBusy(true); setError(''); setNotice(''); setConfirmed(null); setDeviceRows([]);
+    try {
+      // Match local ciphertext IDs to currently authorized account metadata.
+      const journal = createDraftJournal();
+      const localIds = new Set(await journal.draftIds());
+      const found = [];
+      let after = null;
+      while (localIds.size && current()) {
+        const { data } = await api.get('/recovery-drafts', {
+          ...config, params: { adapter: 'paperwork_renewal', subject_id: barn, ...(after ? { after } : {}) },
+        });
+        if (!current()) return;
+        for (const draft of data.drafts || []) {
+          if (!current()) return;
+          if (draft.subject_id !== barn || !localIds.delete(draft.draft_id)) continue;
+          const copies = await journal.list(draft.draft_id);
+          if (copies.some(copy => !copy.acknowledged && !copy.completed && !copy.conflict_archive)) {
+            found.push({ ...draft, adapter: 'paperwork_renewal', state: 'active', can_export: false });
+          }
+        }
+        if (!data.has_more || !data.next_after || data.next_after === after) break;
+        after = data.next_after;
+      }
+      if (!current()) return;
+      setDeviceRows(found);
+      if (!found.length) setNotice('No paperwork renewal drafts found on this device.');
+    } catch {
+      if (current()) setError('Paperwork renewal drafts on this device could not be checked. Try again.');
+    } finally {
+      inFlight.current = false;
+      if (current()) setBusy(false);
+    }
+  };
   const act = async (row, action) => {
     if (locked || inFlight.current || busy || (action === 'restore' && confirmed !== row.draft_id)) return;
     inFlight.current = true; setBusy(true); setError(''); const attempt = generation.current;
@@ -116,6 +158,9 @@ function DraftList({ user, barn }) {
       if (attempt === generation.current) { const detail = e?.response?.data?.detail; setError(detail?.message || 'The result could not be confirmed. Refresh the list before trying again.'); }
     } finally { inFlight.current = false; if (attempt === generation.current) setBusy(false); }
   };
+  const visibleRows = kind === 'active'
+    ? [...rows, ...deviceRows.filter(device => !rows.some(row => row.draft_id === device.draft_id))]
+    : rows;
   return <div data-testid="private-drafts-page">
     <PageHeader eyebrow="Your account" title="Private drafts" subtitle="Review your account-saved input for this facility. Restoring a draft does not submit it." />
     <Card className="mt-4">
@@ -123,11 +168,13 @@ function DraftList({ user, barn }) {
       {locked ? <p role="status">Sign in again to review your private drafts.</p> : <>
         <label className="block mt-4">Draft state <select aria-label="Draft state" value={kind} disabled={busy} onChange={(e) => setKind(e.target.value)} className="ml-2 border rounded p-2"><option value="active">Active</option><option value="discarded">Discarded</option></select></label>
         <button className="btn-secondary mt-3" disabled={busy} onClick={() => load()}>Refresh drafts</button>
+        {kind === 'active' && (canSetBarnClock(user) || activeBarn?.get?.()) &&
+          <button type="button" className="btn-secondary mt-3" disabled={busy} onClick={findOnDevice}>Find paperwork drafts on this device</button>}
         {busy && <p role="status">Loading private drafts…</p>}
         {error && <p role="alert" className="mt-3">{error}</p>}
         {notice && <p role="status" className="mt-3">{notice}</p>}
-        {!busy && !error && !rows.length && <p className="mt-4">No accessible {kind} drafts on this page.</p>}
-        <ul className="mt-4 space-y-4">{rows.map((row) => <li key={row.draft_id} className="border rounded-xl p-4">
+        {!busy && !error && !visibleRows.length && <p className="mt-4">No accessible {kind} drafts on this page.</p>}
+        <ul className="mt-4 space-y-4">{visibleRows.map((row) => <li key={row.draft_id} className="border rounded-xl p-4">
           <h2 className="capitalize font-semibold">{label(row.adapter, row.subject_id)}</h2>
           <p className="text-sm">Last saved: {row.updated_at ? new Date(row.updated_at).toLocaleString() : 'No account snapshot yet'}</p>
           {row.state === 'discarded' && row.restore_until && <p className="text-sm">Recovery window ends: {new Date(row.restore_until).toLocaleDateString()}</p>}

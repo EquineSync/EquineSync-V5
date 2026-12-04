@@ -768,8 +768,15 @@ class RecoveryStore:
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
-        if adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
+        paperwork = adapter == comms_features.PAPERWORK_RENEWAL
+        if not paperwork and adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
             fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
+        if paperwork:
+            if subject_id != resolve_barn_id(user):
+                fail(403, "recovery_context_invalid", "Choose the current barn to review paperwork drafts.")
+            await authorize(self.db, user, {
+                "adapter": adapter, "subject_id": subject_id, "record_id": None, "source_version": "everyday-editor:v1",
+            })
         if adapter == "participant_reply" and subject_id is None:
             fail(422, "recovery_context_required", "Choose a current conversation before reviewing its saved replies.")
         # Participant recovery is contextual metadata only. A prior completed
@@ -786,7 +793,7 @@ class RecoveryStore:
                 from core import participant_replies
                 _, _, current_root = await participant_replies.state(self.db, user, subject_id)
                 participant_root_version = current_root["context_version"]
-        if subject_id is not None and adapter != "participant_reply":
+        if subject_id is not None and adapter != "participant_reply" and not paperwork:
             fail(422, "recovery_context_invalid", "Context filtering is not registered for this form.")
         query = {"user_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "state": "active"}
         if subject_id is not None:
@@ -802,6 +809,8 @@ class RecoveryStore:
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
+                if paperwork:
+                    require_current_policy(row)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
                     # A stale binding may hold another reply only after the

@@ -693,7 +693,6 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 raise HTTPException(422, "Quiet hours need start and end as HH:MM")
             if quiet["quiet_hours_start"] == quiet["quiet_hours_end"]:
                 raise HTTPException(422, "Quiet hours cannot start and end at the same time")
-        doc["id"] = barn_id
         doc["updated_at"] = _iso(_now_utc())
         if saves_renewal:
             paperwork_renewal.require_enabled()
@@ -701,6 +700,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 **doc, **paperwork_renewal.renewal_fields(body.paperwork_renewal_days), "profile_in_barns": True,
             })
         else:
+            doc["id"] = barn_id
             await write_barn_profile(db, barn_id, doc)
 
     # ---------- Locations ----------
