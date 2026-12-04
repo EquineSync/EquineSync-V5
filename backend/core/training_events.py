@@ -935,10 +935,12 @@ async def withdraw_entry(db, user, event_id: str, entry_id: str, body: Dict[str,
             raise _changed("entry_not_active", "This entry is already withdrawn.")
         if body.get("preview_version") is not None:
             # Withdraw exactly as previewed (FF-17-R010): the impact must be unchanged.
-            from core.training_event_withdrawals import preview
+            from core.training_event_withdrawals import scoped_preview
             entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0},
                                              session=session).to_list(5000)
-            if preview(event, entries, await _subject_names(db, user, entries), entry_id=entry["id"])["preview_version"] != body["preview_version"]:
+            impact = await scoped_preview(db, user, event, entries, await _subject_names(db, user, entries),
+                                          entry_id=entry["id"], session=session)
+            if impact["preview_version"] != body["preview_version"]:
                 raise _changed("preview_changed", "The entry or event changed since the impact was reviewed. Review it again.")
         # Withdrawing frees a place but fills nothing: staff admit the next entry.
         return {"state": WITHDRAWN, "active": False, "withdrawn_reason": reason,
@@ -1059,12 +1061,12 @@ async def guardian_review(db, user, event_id: str, entry_id: str, body: Dict[str
 
 async def withdrawal_preview(db, user, event_id: str, entry_id: Optional[str] = None) -> Dict[str, Any]:
     """FF-17-R010: what cancelling the event, or withdrawing one entry, touches."""
-    from core.training_event_withdrawals import preview
+    from core.training_event_withdrawals import scoped_preview
     require_permission(user, "training:write")
     event = await _event(db, user, _id(event_id, "event_id"))
     entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0}).to_list(5000)
     names = await _subject_names(db, user, entries)
-    return preview(event, entries, names, entry_id=_id(entry_id, "entry_id") if entry_id is not None else None)
+    return await scoped_preview(db, user, event, entries, names, entry_id=_id(entry_id, "entry_id") if entry_id is not None else None)
 
 
 async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -1074,7 +1076,7 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
     and every entry must still be at its previewed version, or nothing changes.
     Nothing is refunded, reallocated or sent.
     """
-    from core.training_event_withdrawals import preview
+    from core.training_event_withdrawals import scoped_preview
     require_permission(user, "training:write")
     request_id = request_id_of(body.get("request_id"))
     reason = _text(body.get("reason"), "reason", 500, required=True)
@@ -1107,7 +1109,7 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
         entries = await db[ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0},
                                          session=session).to_list(5000)
         names = await _subject_names(db, user, entries)
-        now_preview = preview(event, entries, names)
+        now_preview = await scoped_preview(db, user, event, entries, names, session=session)
         if now_preview["preview_version"] != preview_version:
             raise _changed("preview_changed", "The event or its entries changed since the impact was reviewed. Review it again.",
                            now_preview)

@@ -16,19 +16,20 @@ const errorText = (e, fallback) => {
 };
 
 const DOWNSTREAM_LABEL = {
+  approved_allocations: "approved planning splits recorded",
   not_recorded_in_equinesync: "not recorded in EquineSync — check it yourself",
   never_automatic: "never automatic",
   not_sent: "not sent — tell people through Messages",
 };
 
-export function CancelPanel({ event, onChanged }) {
+export function CancelPanel({ event, onChanged, allocationScope }) {
   const [preview, setPreview] = useState(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const review = async () => {
     setError("");
-    try { setPreview((await api.get(`${HOME}/${event.id}/withdrawal-preview`)).data); }
+    try { setPreview((await api.get(`${HOME}/${event.id}/withdrawal-preview`, allocationScope)).data); }
     catch (err) { setError(errorText(err, "The impact could not be loaded.")); }
   };
   const confirm = async () => {
@@ -39,7 +40,8 @@ export function CancelPanel({ event, onChanged }) {
     } catch (err) {
       const current = err?.response?.data?.detail?.current;
       setError(errorText(err, "The event was not cancelled."));
-      if (current) setPreview(current);
+      if ([401, 403, 404].includes(err?.response?.status)) setPreview(null);
+      else if (current) setPreview(current);
     } finally { setBusy(false); }
   };
   if (event.status === "cancelled") return null;
@@ -52,6 +54,11 @@ export function CancelPanel({ event, onChanged }) {
       <ul>{preview.affected.map((row) => (
         <li key={row.entry_id}>{row.rider_name}{row.horse_name ? ` on ${row.horse_name}` : ""} — {row.state}{row.division ? ` · ${row.division}` : ""}</li>
       ))}</ul>
+      {allocationScope && preview.shared_allocations?.map(row => <p key={row.allocation_id}>
+        <a className="underline" href={HOME + "/" + encodeURIComponent(event.id) + "/costs?allocation=" + encodeURIComponent(row.allocation_id)}>
+          {row.label} · Approved v{row.version}
+        </a>
+      </p>)}
       <ul className="text-sm">{Object.entries(preview.downstream).map(([key, value]) => (
         <li key={key}>{key.replace("_", " ")}: {DOWNSTREAM_LABEL[value] || value}</li>
       ))}</ul>

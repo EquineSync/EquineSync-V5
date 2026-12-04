@@ -169,6 +169,9 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
         from core.event_estimate_reviews import nomination_parties
         base["nomination_parties"] = await nomination_parties(db, user, event["id"], estimates.keys())
     if staff:
+        from core import training_shared_allocations as allocations
+        if allocations.available(user):
+            base.update(await allocations.cost_surface(db, event, entries))
         return {**base, "items": record["items"], "parties": estimates,
                 "shared_budgets": {rid: b["max_cents"] for rid, b in (record.get("budgets") or {}).items() if b.get("share_with_trainer")}}
     mine = await adult_payer_riders(db, user, event["id"])

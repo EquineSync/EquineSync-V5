@@ -3,10 +3,9 @@
 Before staff cancel an event or withdraw an entry they see exactly what the
 change touches: the affected entries and their states, which of them the show
 office has already confirmed (someone must tell the show office), the places
-freed and who is waiting, and how many families are affected. Transport,
-shared costs and event duties are not recorded in EquineSync yet, so the
-preview says so rather than implying nothing is affected. Nothing is refunded,
-reallocated, rebooked, cancelled elsewhere or sent: notices go separately
+freed and who is waiting, and how many families are affected. A trainer can
+also see approved planning splits when shared expense allocation is enabled.
+Nothing is refunded, reallocated, rebooked, cancelled elsewhere or sent: notices go separately
 through messaging, and money stays with Finance.
 
 The preview carries a version digest of the event and every affected entry.
@@ -32,6 +31,22 @@ DOWNSTREAM = {
     "notices": "not_sent",
 }
 SCHEDULE_FIELDS = ("start_date", "end_date", "location")
+
+
+async def scoped_preview(db, user, event, entries, names, *, entry_id=None, session=None):
+    from core import training_shared_allocations as allocations
+    from core.training_events import _digest
+
+    result = preview(event, entries, names, entry_id=entry_id)
+    if allocations.available(user):
+        saved = await allocations.summaries(db, event, entry_id=entry_id, session=session)
+        if saved:
+            result["downstream"]["shared_costs"] = "approved_allocations"
+            result["shared_allocations"] = [
+                {"allocation_id": row["id"], "version": row["version"], "label": row["label"]} for row in saved
+            ]
+            result["preview_version"] = _digest([result["preview_version"], result["shared_allocations"]])
+    return result
 
 
 def schedule_of(event: Dict[str, Any]) -> Dict[str, Any]:

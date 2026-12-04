@@ -28,6 +28,7 @@ PROVIDER_CHECKOUT_LOOKUP = "provider_checkout_lookup"
 CO_OWNER_PAYERS = "co_owner_payers"  # C98: any one co-owner designates or ends a provider payer
 EXPORT_PROVENANCE = "export_provenance"  # FF-36-R004: the accounting CSV names barn, created time and mapping version
 ESTIMATE_REVIEW = "estimate_review"  # FF-36-R001: party-specific planning review
+SHARED_EXPENSE_SPLIT = "shared_expense_split"  # FF-36-R002: trainer-approved event planning splits
 EXPENSE_CORRECTIONS = "expense_corrections"  # FF-36-R005: who entered an expense, review, and corrections that keep the original
 
 
