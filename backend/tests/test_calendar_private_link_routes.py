@@ -99,6 +99,55 @@ def test_private_links_require_both_public_tokens_and_retention(client, linked, 
         assert ok_commit(client, text, [{"key": row["key"]}])[row["key"]]["status"] == "created"
 
 
+@pytest.mark.parametrize("file_enabled", [True, False], ids=["file-available", "disconnect-only"])
+def test_retained_inventory_outage_does_not_block_discovery(client, linked, monkeypatch, file_enabled):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import calendar_link_connections as connections
+    from core.db import db as store
+
+    cid = create(client, who="manager_cal")
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs" + (",calendar_import" if file_enabled else ""))
+    feeds(monkeypatch)  # Any provider call fails the test.
+    availability = "/api/calendar-import/availability"
+    headers = h()
+    collection = type(store[connections.COLLECTION])
+    find = collection.find
+    marker = "synthetic-inventory-outage"
+
+    def unavailable_inventory(coll, *args, **kwargs):
+        if coll.name == connections.COLLECTION:
+            raise ServerSelectionTimeoutError(marker)
+        return find(coll, *args, **kwargs)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(collection, "find", unavailable_inventory)
+        # Inspect the response a browser sees while keeping the shared app client's portal.
+        outage.setattr(client._transport, "raise_server_exceptions", False)
+        offered = client.get(availability, headers=headers)
+        assert offered.is_success, offered.text
+        assert offered.json()["disconnect_only"] is True
+        assert offered.json()["file_import"] is file_enabled and offered.json()["private_links"] is False
+        unavailable = client.get(REMOVABLE, headers=headers)
+        assert 500 <= unavailable.status_code < 600
+        for response in (offered, unavailable):
+            assert all(private not in response.text for private in (cid, LINK, marker, "manager_cal"))
+        if file_enabled:
+            review = file_import.one(client, cal(ev("file-outage", "Lesson Ada Lovelace", "20990105T160000")))
+            assert review["status"] == "ready" and review["rider_id"] == "r_ada"
+        assert client.get(PATH, headers=headers).status_code == 404
+
+    recovered = client.get(availability, headers=headers)
+    assert recovered.is_success and recovered.json()["disconnect_only"] is True
+    assert client.get(REMOVABLE, headers=headers).json() == {
+        "connections": [{"id": cid, "label": "Private calendar"}],
+    }
+    empty_but_eligible = h("trainer_two")
+    offered = client.get(availability, headers=empty_but_eligible)
+    assert offered.is_success and offered.json()["disconnect_only"] is True
+    assert client.get(REMOVABLE, headers=empty_but_eligible).json() == {"connections": []}
+
+
 def test_rollback_closes_import_routes_but_the_same_store_expires_links_and_delivers_owed_notices(
         client, linked, monkeypatch):
     from core import calendar_link_connections as connections, calendar_link_fetch, in_app_notices
@@ -262,8 +311,6 @@ def test_rollback_offers_only_authorized_removals_without_calendar_keys(client, 
     assert {row["id"]: row for row in credentials.find({})} == expected
     linked.users.update_one({"id": "other_manager"}, {"$set": {"role": "barn_manager"}})
     linked.users.update_one({"id": "trainer_two"}, {"$set": {"role": "groom"}})
-    assert_removable(h("manager_cal"), ids)
-    assert {row["id"]: row for row in credentials.find({})} == expected
     missing = client.delete(f"{PATH}/missing", headers=h("groom_cal"))
     assert missing.status_code == 404
     assert revoked.json() == missing.json()
@@ -273,6 +320,9 @@ def test_rollback_offers_only_authorized_removals_without_calendar_keys(client, 
         assert cid not in hidden.text and "synthetic-cal-token" not in hidden.text
         assert {row["id"]: row for row in credentials.find({})} == expected
         assert owed.count_documents({}) == 0
+    assert_removable(h("manager_cal"), ids)
+    del expected[changed]
+    assert {row["id"]: row for row in credentials.find({})} == expected
 
     for who, cid in zip(viewers, ids):
         response = client.delete(f"{PATH}/{cid}", headers=h(who))
@@ -290,6 +340,160 @@ def test_rollback_offers_only_authorized_removals_without_calendar_keys(client, 
                 assert file_import.preview(client, cal()).is_success
     assert owed.count_documents({}) == 0
     assert linked.notifications.count_documents({"event_type": "calendar_link.expired"}) == 0
+
+
+def assert_no_calendar_expiry_notice(linked, connections):
+    assert linked[connections.EXPIRY_NOTICES].count_documents({}) == 0
+    assert linked.notifications.count_documents({"event_type": "calendar_link.expired"}) == 0
+
+
+@pytest.mark.parametrize(("encounter", "loses_role"), [
+    pytest.param("visiting-chooser", "target", id="visiting-chooser-target"),
+    pytest.param("pending-delete", "target", id="pending-delete-target"),
+    pytest.param("visiting-chooser", "supplier", id="visiting-chooser-supplier"),
+])
+def test_authorized_rollback_encounter_retires_revoked_link_before_reactivation(client, linked, app, monkeypatch,
+                                                                              encounter, loses_role):
+    from core import calendar_link_connections as connections
+    from core.auth import get_current_user
+
+    supplier, target, barn = "manager_cal", "trainer_two", file_import.BARN
+    cid = create(client, who=supplier, trainer=target)
+    sibling = create(client)
+    records = linked[connections.COLLECTION]
+    original, untouched = (records.find_one({"id": key}) for key in (cid, sibling))
+    chooser = encounter == "visiting-chooser"
+    authorized = h(supplier)
+    if chooser:
+        visitor = "visiting_manager"
+        linked.barns.insert_one({"id": "away", "name": "Away Barn", "status": "active"})
+        person = linked.users.find_one({"id": supplier}, {"_id": 0})
+        linked.users.insert_one({**person, "id": visitor, "barn_id": "away", "role": "groom",
+                                 "email": "visiting-manager@example.test"})
+        linked.account_memberships.insert_one({"id": "calendar-visit", "user_id": visitor, "barn_id": barn,
+                                               "account_id": barn, "account_type": "facility",
+                                               "membership_status": "active", "source": "invite", "role": "barn_manager"})
+        authorized = {"Authorization": "Bearer " + file_import.create_token(visitor, "groom", "away"),
+                      "X-Active-Barn": barn}
+
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    feeds(monkeypatch)
+    expected_choice = {"id": cid, "label": "Private calendar"}
+    before = client.get(REMOVABLE, headers=authorized)
+    assert before.is_success and expected_choice in before.json()["connections"]
+
+    former = target if loses_role == "target" else supplier
+    member = {"id": former}
+    stale_actor = linked.users.find_one(member, {"_id": 0})
+    old_role = stale_actor["role"]
+    assert linked.users.update_one(member, {"$set": {"role": "groom"}}).modified_count == 1
+    outsider = h("groom_cal")
+    missing = client.delete(PATH + "/missing", headers=outsider)
+    assert missing.status_code == 404
+
+    def assert_denied(headers):
+        hidden = client.get(REMOVABLE, headers=headers)
+        assert (hidden.is_success and hidden.json() == {"connections": []}) or hidden.status_code in (403, 404)
+        assert cid not in hidden.text and LINK not in hidden.text
+        denied = client.delete(f"{PATH}/{cid}", headers=headers)
+        assert denied.status_code == 404 and denied.json() == missing.json()
+        assert records.find_one({"id": cid}) == original
+        assert records.find_one({"id": sibling}) == untouched
+        assert_no_calendar_expiry_notice(linked, connections)
+
+    assert_denied(outsider)
+    assert_denied(h(former))
+
+    async def previously_authenticated():
+        return dict(stale_actor)
+
+    with monkeypatch.context() as stale:
+        stale.setitem(app.dependency_overrides, get_current_user, previously_authenticated)
+        assert_denied(h(former))
+
+    if chooser:
+        remaining = client.get(REMOVABLE, headers=authorized)
+        assert remaining.is_success and remaining.json() == {
+            "connections": [{"id": sibling, "label": "Private calendar"}],
+        }
+    else:
+        # Confirm the ID from the earlier chooser, after the target lost trainer standing.
+        retired = client.delete(f"{PATH}/{cid}", headers=authorized)
+        assert retired.status_code == 404 and retired.json() == missing.json()
+    assert records.find_one({"id": cid}) is None
+    assert records.find_one({"id": sibling}) == untouched
+
+    assert linked.users.update_one(member, {"$set": {"role": old_role}}).modified_count == 1
+    monkeypatch.setenv("TRAINING_FEATURES", BOTH)
+    active = client.get(PATH, headers=h(supplier))
+    assert active.is_success and [row["id"] for row in active.json()["connections"]] == [sibling]
+    assert use(client, cid, who=supplier).status_code == 404
+    assert list(records.find({})) == [untouched]
+    assert_no_calendar_expiry_notice(linked, connections)
+
+
+@pytest.mark.parametrize("change", ["new-revision", "recycled-slot", "restored-role", "lookup-unavailable"])
+def test_rollback_revocation_respects_current_standing_and_exact_observed_credential(client, linked, monkeypatch, change):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import calendar_import_authority as authority, calendar_link_connections as connections
+
+    supplier, target = "manager_cal", "trainer_two"
+    cid = create(client, who=supplier, trainer=target)
+    sibling = create(client)
+    records = linked[connections.COLLECTION]
+    observed, untouched = (records.find_one({"id": key}) for key in (cid, sibling))
+    member = {"id": target}
+    linked.users.update_one(member, {"$set": {"role": "groom"}})
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    feeds(monkeypatch)
+    lookup = authority.current_people
+    changes = []
+
+    async def interleave(db, barn, ids, session=None, **kwargs):
+        people = await lookup(db, barn, ids, session, **kwargs)
+        if changes or target not in ids:
+            return people
+        assert people[target]["role"] == "groom"
+        changes.append(observed)
+        if change == "lookup-unavailable":
+            raise ServerSelectionTimeoutError("synthetic authority lookup outage")
+        linked.users.update_one(member, {"$set": {"role": "trainer"}})
+        if change == "new-revision":
+            actor = linked.users.find_one({"id": supplier})
+            await connections.replace_connection(db, actor, cid, LINK)
+        elif change == "recycled-slot":
+            actor = linked.users.find_one({"id": supplier})
+            await connections.disconnect(db, actor, cid)
+            await connections.create_connection(db, actor, target, LINK)
+        if change in {"new-revision", "recycled-slot"}:
+            replacement = records.find_one({"_id": observed["_id"]})
+            assert replacement["revision"] != observed["revision"]
+            assert (replacement["id"] == cid) == (change == "new-revision")
+            changes[0] = replacement
+            # Leave the standing invalid so rechecking standing alone cannot protect the replacement.
+            linked.users.update_one(member, {"$set": {"role": "groom"}})
+        return people
+
+    with monkeypatch.context() as race:
+        race.setattr(authority, "current_people", interleave)
+        race.setattr(connections, "current_people", interleave)
+        if change == "lookup-unavailable":
+            race.setattr(client._transport, "raise_server_exceptions", False)
+        offered = client.get(REMOVABLE, headers=h(supplier))
+    assert len(changes) == 1, "The request must observe the revoked target before interleaving."
+    if change == "lookup-unavailable":
+        assert 500 <= offered.status_code < 600
+        assert "synthetic authority lookup outage" not in offered.text
+    else:
+        assert offered.is_success
+    assert records.find_one({"_id": observed["_id"]}) == changes[0]
+    assert records.find_one({"id": sibling}) == untouched
+    assert_no_calendar_expiry_notice(linked, connections)
+    linked.users.update_one(member, {"$set": {"role": "trainer"}})
+    recovered = client.get(REMOVABLE, headers=h(supplier))
+    assert recovered.is_success
+    assert {row["id"] for row in recovered.json()["connections"]} == {changes[0]["id"], sibling}
 
 
 def test_provider_timestamp_and_event_order_can_change_between_preview_and_commit(client, linked, monkeypatch):
