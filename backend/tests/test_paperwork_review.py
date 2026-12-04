@@ -1,6 +1,6 @@
 """FF-30-R012: paperwork matches and gaps are a cited, uncertain-aware review aid."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import uuid
 
 import pytest
@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core import paperwork_review as pr
+from core.document_workflows import ACKNOWLEDGEMENT_DOCUMENT_TYPES, build_template_contract
 from core.mongo import mongo_client_kwargs
 
 NOW = datetime(2026, 10, 25, 12, tzinfo=timezone.utc)
@@ -106,14 +107,12 @@ def test_expiry_by_template_term_is_a_gap_and_unclear_dates_are_uncertain(on_mon
             template("t-a", "general_liability_waiver"),
             template("t-b", "media_photo_release", expires_after_days=365),
             template("t-c", "emergency_vet_authorization", expires_after_days=365),
-            template("t-d", "lesson_program_agreement", expires_after_days=365),
         ])
         await db.document_requests.insert_many([
             # A request's own expires_at has no stated meaning once completed.
             request("r-a", "t-a", "general_liability_waiver", "completed", expires_at="2026-10-01T00:00:00+00:00"),
             request("r-b", "t-b", "media_photo_release", "completed", provider_status_changed_at="2025-09-01T00:00:00Z"),
             {**request("r-c", "t-c", "emergency_vet_authorization", "completed"), "updated_at": None},
-            request("r-d", "t-d", "lesson_program_agreement", "completed", provider_status_changed_at="2026-06-01T00:00:00Z"),
         ])
         items = by_type(await run_review(db))
         assert items["general_liability_waiver"]["finding"] == "match"
@@ -121,8 +120,72 @@ def test_expiry_by_template_term_is_a_gap_and_unclear_dates_are_uncertain(on_mon
         assert items["media_photo_release"]["reason"] == "completed_request_older_than_template_term"
         assert items["emergency_vet_authorization"]["finding"] == "match"
         assert items["emergency_vet_authorization"]["uncertain"] == ["completion_time_unknown_expiry_unsettled"]
-        assert (items["lesson_program_agreement"]["finding"], items["lesson_program_agreement"]["uncertain"]) == ("match", [])
     on_mongo(scenario)
+
+
+def test_completed_agreement_without_a_recorded_term_reports_missing_term(on_mongo):
+    async def scenario(db):
+        document_type = "lesson_program_agreement"
+        await db.document_templates.insert_one(build_template_contract(
+            document_type, template_id="t-lesson", barn_id="barn", status="active",
+        ))
+        completed_at = "2025-10-01T00:00:00+00:00"
+        await db.document_requests.insert_one(request(
+            "r-lesson", "t-lesson", document_type, "completed",
+            updated_at=completed_at,
+            provider_status_changed_at=completed_at,
+            provider_completion_evidence="signed_copy_verified",
+            due_at="2025-10-02",
+            expires_at="2025-10-03",
+        ))
+
+        agreement = by_type(await run_review(db))[document_type]
+
+        assert "agreement_term_not_recorded" in agreement["uncertain"]
+        assert agreement["finding"] != "gap"
+        assert {source["id"] for source in agreement["sources"]} == {"t-lesson", "r-lesson"}
+        assert "completion_evidence_callback_only" not in agreement["uncertain"]
+
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("days_since_completion,expected_finding", [
+    pytest.param(364, "match", id="before-yearly-renewal"),
+    pytest.param(366, "gap", id="after-yearly-renewal"),
+])
+def test_waiver_uses_yearly_default_in_ordinary_review(on_mongo, days_since_completion, expected_finding):
+    async def scenario(db):
+        document_type = "general_liability_waiver"
+        await db.document_templates.insert_one(build_template_contract(
+            document_type, template_id="t-waiver", barn_id="barn", status="active",
+        ))
+        completed_at = (NOW - timedelta(days=days_since_completion)).isoformat()
+        await db.document_requests.insert_one(request(
+            "r-waiver", "t-waiver", document_type, "completed",
+            updated_at=completed_at,
+            provider_status_changed_at=completed_at,
+            provider_completion_evidence="signed_copy_verified",
+        ))
+
+        waiver = by_type(await run_review(db))[document_type]
+
+        assert waiver["finding"] == expected_finding
+
+    on_mongo(scenario)
+
+
+def test_registered_acknowledgement_templates_default_to_yearly_renewal():
+    durations = {
+        document_type: build_template_contract(
+            document_type, template_id="t-acknowledgement", barn_id="barn", status="active",
+        )["expires_after_days"]
+        for document_type in ACKNOWLEDGEMENT_DOCUMENT_TYPES
+    }
+    assert durations == {
+        "arena_facility_rules_acknowledgement": 365,
+        "community_program_acknowledgement": 365,
+        "onboarding_policy_acknowledgement": 365,
+    }
 
 
 def test_unknown_age_and_provider_attention_are_uncertain_not_guessed(on_mongo):
