@@ -294,6 +294,84 @@ def test_file_confirm_accepts_deliberate_picks_but_rejects_a_changed_reviewed_ma
     assert lesson["rider_id"] == "r_bea" and lesson["horse_id"] is None
 
 
+def test_both_previews_offer_only_eligible_participants_beyond_the_lessons_page(client, linked, monkeypatch):
+    from core import horse_ledger_grants as hlg
+    from tests.test_calendar_import_commit import commit
+
+    barn, viewer, trainer = file_import.BARN, "manager_cal", "trainer_two"
+    for collection, field, prefix in ((linked.riders, "full_name", "r"), (linked.horses, "name", "h")):
+        collection.insert_many([
+            {"id": f"{prefix}_page_{i:03d}", "barn_id": barn, field: f"Page {i:03d}",
+             "minor_status": "adult", "created_at": "2026-01-02"}
+            for i in range(500)
+        ])
+
+    rider_names = {"r_z_inferred": "Zoe North", "r_z_a": "Zoe West", "r_z_b": "Zoe West"}
+    horse_names = {"h_z_inferred": "Zinnia", "h_z_a": "Zephyr", "h_z_b": "Zephyr"}
+    linked.riders.insert_many([
+        {"id": uid, "barn_id": barn, "full_name": name, "minor_status": "adult", "created_at": "2026-01-01"}
+        for uid, name in rider_names.items()
+    ] + [{"id": "r_z_other", "barn_id": "another_barn", "full_name": "Zoe North"}])
+    excluded_horses = [
+        {"id": "h_z_other", "barn_id": "another_barn"},
+        {"id": "h_z_inactive", "status": "inactive"},
+        {"id": "h_z_merged", "lifecycle_state": "merged"},
+        {"id": "h_z_deleted", "deleted_at": "2026-01-03"},
+        {"id": "h_z_trainer_blocked", hlg.REMOVED_FIELD: [trainer]},
+        {"id": "h_z_viewer_blocked", hlg.REMOVED_FIELD: [viewer]},
+    ]
+    linked.horses.insert_many([
+        {"id": uid, "barn_id": barn, "name": name, "created_at": "2026-01-01"}
+        for uid, name in horse_names.items()
+    ] + [{"barn_id": barn, "name": "Zinnia", "owner_id": "other_owner", **horse} for horse in excluded_horses])
+
+    cid = create(client, who=viewer, trainer=trainer)
+    for source, day in (("file", "20990105"), ("link", "20990106")):
+        text = cal(ev(f"{source}-inferred", "Lesson Zoe North on Zinnia", day + "T160000"),
+                   ev(f"{source}-ambiguous", "Lesson Zoe West on Zephyr", day + "T180000"))
+        if source == "link":
+            feeds(monkeypatch, text, text)
+            preview = use(client, cid, who=viewer)
+        else:
+            preview = file_import.preview(client, text, user=viewer, trainer_user_id=trainer)
+        assert preview.is_success, preview.text
+        data = preview.json()
+        inferred, ambiguous = data["rows"]
+        assert (inferred["status"], inferred["rider_id"], inferred["horses"]) == (
+            "ready", "r_z_inferred", [{"id": "h_z_inferred", "name": "Zinnia"}],
+        )
+        assert ambiguous["status"] == "needs_choice"
+        assert {item["id"] for item in ambiguous["riders"]} == {"r_z_a", "r_z_b"}
+        assert {item["id"] for item in ambiguous["horses"]} == {"h_z_a", "h_z_b"}
+
+        choices = data["participant_options"]
+        assert set(choices) == {"riders", "horses"}
+        for kind, prefix, late_names, existing in (
+            ("riders", "r", rider_names, {"r_ada", "r_ada2", "r_bea"}),
+            ("horses", "h", horse_names, {"h_apple", "h_berry"}),
+        ):
+            assert all(set(item) == {"id", "name"} for item in choices[kind])
+            by_id = {item["id"]: item["name"] for item in choices[kind]}
+            assert set(by_id) == existing | late_names.keys() | {f"{prefix}_page_{i:03d}" for i in range(500)}
+            assert {uid: by_id[uid] for uid in late_names} == late_names
+
+        picks = []
+        for row, baseline_rider, baseline_horse, rider_id, horse_id in (
+            (inferred, "r_z_inferred", "h_z_inferred", "r_z_inferred", "h_z_inferred"),
+            (ambiguous, None, None, "r_z_b", "h_z_b"),
+        ):
+            picks.append({"key": row["key"], "rider_id": rider_id, "horse_id": horse_id,
+                          "reviewed_match": {"start": row["start"], "rider_id": baseline_rider, "horse_id": baseline_horse}})
+        result = (use(client, cid, "commit", who=viewer, receipt=data["receipt"], rows=picks) if source == "link"
+                  else commit(client, text, picks, user=viewer, trainer_user_id=trainer))
+        assert result.is_success, result.text
+        assert result.json()["counts"] == {"created": 2}
+        saved = {row["calendar_event_key"]: (row["rider_id"], row["horse_id"]) for row in linked.lessons.find(
+            {"calendar_event_key": {"$in": [pick["key"] for pick in picks]}, "trainer_id": trainer},
+        )}
+        assert saved == {pick["key"]: (pick["rider_id"], pick["horse_id"]) for pick in picks}
+
+
 def test_disconnect_after_completed_import_preserves_response_and_audit(client, linked, monkeypatch):
     from core import calendar_link_connections as connections
     cid = create(client)

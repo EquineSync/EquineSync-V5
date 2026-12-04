@@ -18,8 +18,15 @@ const horses = [{ id: "horse-a", name: "Clover" }, { id: "horse-b", name: "Clove
 const lesson = { key: "lesson", kind: "lesson", title: "Morning lesson", start: "2099-01-05T09:00:00-06:00" };
 const training = { key: "training", kind: "past_training", title: "Schooling", start: "2025-03-01T09:00:00-06:00" };
 
+function participantOptions(people, mounts) {
+  return {
+    riders: people.map(({ id, full_name }) => ({ id, name: full_name })),
+    horses: mounts.map(({ id, name }) => ({ id, name })),
+  };
+}
+
 function review(...rows) {
-  return { barn_timezone: "America/Chicago", rows };
+  return { barn_timezone: "America/Chicago", rows, participant_options: participantOptions(riders, horses) };
 }
 
 function optionsFor(label) {
@@ -76,7 +83,8 @@ test.each([
   const confirm = jest.fn();
   const preview = review({ ...lesson, status: "needs_choice" }, { ...training, status: "needs_choice" });
   const show = (people, mounts) => (
-    <CalendarImportPreview preview={preview} riders={people} horses={mounts} onConfirm={confirm} />
+    <CalendarImportPreview preview={{ ...preview, participant_options: participantOptions(people, mounts) }}
+      riders={people} horses={mounts} onConfirm={confirm} />
   );
   const { rerender } = render(show(sameNameRiders, horses));
   const labels = ["Rider for Morning lesson", "Lesson horse for Morning lesson (optional)", "Horse for Schooling"];
@@ -109,6 +117,72 @@ test("the two fall-back occurrences show their different UTC offsets", () => {
   const [first, second] = screen.getAllByRole("listitem");
   expect(first).toHaveTextContent(/01:30.*[-−]05:00/);
   expect(second).toHaveTextContent(/01:30.*[-−]06:00/);
+});
+
+test.each(["file", "link"])("%s preview shows and confirms participants outside the Lessons lists", async source => {
+  const rosterRiders = [{ id: "roster-only-rider", full_name: "Roster-only rider" }];
+  const rosterHorses = [{ id: "roster-only-horse", name: "Roster-only horse" }];
+  const inferredRider = { id: "r_z_inferred", name: "Zoe North" };
+  const inferredHorse = { id: "h_z_inferred", name: "Zinnia" };
+  const ambiguousRiders = [{ id: "r_z_a", name: "Zoe West" }, { id: "r_z_b", name: "Zoe West" }];
+  const ambiguousHorses = [{ id: "h_z_a", name: "Zephyr" }, { id: "h_z_b", name: "Zephyr" }];
+  const inferred = { ...lesson, title: "Inferred lesson", status: "ready", rider_id: inferredRider.id,
+    riders: [inferredRider], horses: [inferredHorse] };
+  const ambiguous = { ...lesson, key: "ambiguous", title: "Ambiguous lesson", status: "needs_choice", rider_id: null,
+    riders: ambiguousRiders, horses: ambiguousHorses };
+  const data = { ...review(inferred, ambiguous), participant_options: {
+    riders: [inferredRider, ...ambiguousRiders], horses: [inferredHorse, ...ambiguousHorses],
+  } };
+  const isLink = source === "link";
+  const connection = { id: "connection", label: "Private calendar", can_use: true };
+  const path = isLink ? `${connectionsPath}/${connection.id}` : "/calendar-import";
+  api.get.mockImplementation(url => Promise.resolve({ data: {
+    "/calendar-import/availability": { file_import: true, private_links: isLink, can_supply: true },
+    [connectionsPath]: { can_supply: true, connections: [connection] },
+  }[url] }));
+  api.post.mockResolvedValueOnce({ data: isLink ? { ...data, receipt: "review-token" } : data })
+    .mockResolvedValueOnce({ data: { results: [inferred, ambiguous].map(({ key }) => ({ key, status: "created" })) } });
+  render(<CalendarImport scope={scope} user={{ id: "trainer" }} staff={[]} riders={rosterRiders} horses={rosterHorses} />);
+
+  const ics = "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n";
+  if (isLink) {
+    fireEvent.click(await screen.findByRole("button", { name: "Private link" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Preview", exact: true }));
+  } else {
+    fireEvent.change(await screen.findByLabelText("Calendar file (.ics)"), {
+      target: { files: [new File([ics], "ordinary.ics", { type: "text/calendar" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview file" }));
+  }
+
+  const inferredCheck = await screen.findByRole("checkbox", { name: "Import Inferred lesson" });
+  await waitFor(() => expect(inferredCheck).toBeEnabled());
+  fireEvent.click(inferredCheck);
+  const inferredRiderPick = screen.getByLabelText("Rider for Inferred lesson");
+  const inferredHorsePick = screen.getByLabelText("Lesson horse for Inferred lesson (optional)");
+  expect(inferredRiderPick.selectedOptions[0]).toHaveTextContent("Zoe North");
+  expect(inferredRiderPick).toHaveValue(inferredRider.id);
+  expect(inferredHorsePick.selectedOptions[0]).toHaveTextContent("Zinnia");
+  expect(inferredHorsePick).toHaveValue(inferredHorse.id);
+
+  const riderLabel = "Rider for Ambiguous lesson";
+  const horseLabel = "Lesson horse for Ambiguous lesson (optional)";
+  expect(optionsFor(riderLabel)).toEqual({ r_z_inferred: "Zoe North", r_z_a: "Zoe West · r_z_a", r_z_b: "Zoe West · r_z_b" });
+  expect(optionsFor(horseLabel)).toEqual({ h_z_inferred: "Zinnia", h_z_a: "Zephyr · h_z_a", h_z_b: "Zephyr · h_z_b" });
+  fireEvent.change(screen.getByLabelText(riderLabel), { target: { value: "r_z_b" } });
+  fireEvent.change(screen.getByLabelText(horseLabel), { target: { value: "h_z_b" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Import Ambiguous lesson" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith(`${path}/commit`, {
+    ...(isLink ? { receipt: "review-token" } : { ics, trainer_user_id: "trainer" }),
+    rows: [
+      { key: inferred.key, rider_id: inferredRider.id, horse_id: inferredHorse.id,
+        reviewed_match: { start: inferred.start, rider_id: inferredRider.id, horse_id: inferredHorse.id } },
+      { key: ambiguous.key, rider_id: "r_z_b", horse_id: "h_z_b",
+        reviewed_match: { start: ambiguous.start, rider_id: null, horse_id: null } },
+    ],
+  }, scope.requestConfig));
+  expect(await screen.findByText("2 imported. 0 not imported.")).toBeInTheDocument();
 });
 
 test("a manager can choose either same-name trainer using the calendar options in both modes", async () => {

@@ -16,6 +16,12 @@ const own = { id: "connection-1", trainer_user_id: "trainer", supplier_name: "Te
   can_use: true, can_disconnect: true, status: "saved", last_fetched_at: null };
 const secret = "https://calendar.example.test/private/fictional-marker";
 const row = { key: "ev01", kind: "lesson", status: "ready", title: "Lesson with Avery", rider_id: "r1", start: "2026-11-23T09:00:00-06:00", reasons: [] };
+const riders = [{ id: "r1", full_name: "Avery Rider" }, { id: "r2", full_name: "Second Rider" }];
+const horses = [{ id: "h1", name: "Juniper" }];
+const participantOptions = {
+  riders: riders.map(({ id, full_name }) => ({ id, name: full_name })),
+  horses,
+};
 const staff = [{ id: "trainer", role: "trainer", full_name: "Taylor Trainer" }];
 let listing;
 let availability;
@@ -48,8 +54,8 @@ beforeEach(() => {
     }
     if (url === "/staff-portal/staff-directory") return { data: staff };
     if (url === "/calendar-import/trainer-options") return { data: { trainers: staff.map(({ id, full_name }) => ({ id, full_name })) } };
-    if (url === "/riders") return { data: [{ id: "r1", full_name: "Avery Rider" }, { id: "r2", full_name: "Second Rider" }] };
-    if (url === "/horses") return { data: [{ id: "h1", name: "Juniper" }] };
+    if (url === "/riders") return { data: riders };
+    if (url === "/horses") return { data: horses };
     if (url === "/safety-stops/record-flags") return { data: { flags: [] } };
     return { data: [] };
   });
@@ -117,7 +123,7 @@ test("a barn owner can remove a listed link without a save form or use controls"
 
 test("preview fetches on click; confirm sends only explicitly selected importable rows with the receipt", async () => {
   api.post.mockImplementation(async url => {
-    if (url.endsWith("/preview")) return { data: { receipt: "signed-receipt", barn_timezone: "America/Chicago", rows: [
+    if (url.endsWith("/preview")) return { data: { participant_options: participantOptions, receipt: "signed-receipt", barn_timezone: "America/Chicago", rows: [
       row, { ...row, key: "other", title: "Already here", status: "already_here" },
       { key: "ev02", kind: "past_training", status: "needs_choice", title: "Training ride", reasons: ["Pick a horse."] },
     ], problems: [] } };
@@ -139,7 +145,7 @@ test("preview fetches on click; confirm sends only explicitly selected importabl
 });
 
 test("a changed feed clears its receipt and selected rows and asks for another preview", async () => {
-  api.post.mockResolvedValueOnce({ data: { receipt: "will-expire", rows: [row] } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "will-expire", rows: [row] } })
     .mockRejectedValueOnce({ response: { status: 409, data: { detail: secret } } });
   openPage(); await panel();
   fireEvent.click(button("Preview"));
@@ -173,13 +179,13 @@ test("a preview returned after switching barns cannot appear in the next workspa
   rerender(<MemoryRouter><Lessons /></MemoryRouter>);
   await panel();
   expect(await screen.findByText(/New barn supplier/)).toBeInTheDocument();
-  await act(async () => resolvePreview({ data: { receipt: "old", rows: [row] } }));
+  await act(async () => resolvePreview({ data: { participant_options: participantOptions, receipt: "old", rows: [row] } }));
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
   expect(screen.queryByRole("button", { name: "Confirm import" })).toBeNull();
 });
 
 test("a partial import identifies each selected row without showing raw refusal details", async () => {
-  api.post.mockResolvedValueOnce({ data: { receipt: "reviewed", rows: [row, { ...row, key: "ev02", title: "Second lesson" }] } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "reviewed", rows: [row, { ...row, key: "ev02", title: "Second lesson" }] } })
     .mockResolvedValueOnce({ data: { results: [{ key: "ev02", status: "refused", detail: secret }, { key: "ev01", status: "created" }] } });
   openPage(); await panel();
   fireEvent.click(button("Preview"));
@@ -193,7 +199,7 @@ test("a partial import identifies each selected row without showing raw refusal 
 });
 
 test("only a supplier with a fresh preview receipt can confirm an import", async () => {
-  api.post.mockResolvedValueOnce({ data: { rows: [row] } });
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, rows: [row] } });
   openPage(); await panel();
   fireEvent.click(button("Preview"));
   expect(await screen.findByText(/preview could not be confirmed/i)).toBeInTheDocument();
@@ -204,7 +210,7 @@ test("only a supplier with a fresh preview receipt can confirm an import", async
 test("a refresh that no longer grants use withholds even a successfully fetched preview", async () => {
   api.post.mockImplementation(async () => {
     listing = { can_supply: true, connections: [{ ...own, can_use: "false" }] };
-    return { data: { receipt: "previous-authority", rows: [row] } };
+    return { data: { participant_options: participantOptions, receipt: "previous-authority", rows: [row] } };
   });
   openPage(); await panel();
   fireEvent.click(button("Preview"));
@@ -225,7 +231,7 @@ test("a disabled calendar importer renders neither source and makes no connectio
 test("file-only import uses the existing C1/C2 endpoints and sends the same reviewed file and selected rows", async () => {
   availability = { file_import: true, private_links: false, can_supply: true };
   const ics = "BEGIN:VCALENDAR\r\nEND:VCALENDAR";
-  api.post.mockResolvedValueOnce({ data: { rows: [row], problems: [], barn_timezone: "America/Chicago" } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, rows: [row], problems: [], barn_timezone: "America/Chicago" } })
     .mockResolvedValueOnce({ data: { results: [{ key: row.key, status: "created" }] } });
   openPage();
   const field = await screen.findByLabelText("Calendar file (.ics)");
@@ -244,7 +250,7 @@ test("file-only import uses the existing C1/C2 endpoints and sends the same revi
 
 test("changing the selected file discards the prior preview and its row selections", async () => {
   const other = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR";
-  api.post.mockResolvedValue({ data: { rows: [row] } });
+  api.post.mockResolvedValue({ data: { participant_options: participantOptions, rows: [row] } });
   openPage(); const input = await screen.findByLabelText("Calendar file (.ics)");
   fireEvent.change(input, { target: { files: [new File(["calendar"], "first.ics")] } });
   fireEvent.click(button("Preview file"));
@@ -256,7 +262,7 @@ test("changing the selected file discards the prior preview and its row selectio
 
 test("management must choose the file's trainer; switching to Private link discards the file review", async () => {
   setUser("barn_manager");
-  api.post.mockResolvedValue({ data: { rows: [row] } });
+  api.post.mockResolvedValue({ data: { participant_options: participantOptions, rows: [row] } });
   openPage(); const input = await screen.findByLabelText("Calendar file (.ics)");
   fireEvent.change(input, { target: { files: [new File(["calendar"], "lesson.ics")] } });
   expect(button("Preview file")).toBeDisabled();
@@ -280,7 +286,7 @@ test("a file preview that finishes after switching sources cannot restore its pr
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   fireEvent.click(button("Private link"));
   await screen.findByLabelText("Private calendar link");
-  await act(async () => finish({ data: { rows: [row] } }));
+  await act(async () => finish({ data: { participant_options: participantOptions, rows: [row] } }));
   expect(screen.queryByText("Lesson with Avery")).toBeNull();
 });
 
@@ -319,7 +325,7 @@ test("a calendar file over 5 MB is refused before opening the file or sending it
 
 test("a file import confirmed after switching to Private link refreshes Lessons in the same barn", async () => {
   let confirm;
-  api.post.mockResolvedValueOnce({ data: { rows: [row] } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, rows: [row] } })
     .mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
   openPage(); const input = await screen.findByLabelText("Calendar file (.ics)");
   fireEvent.change(input, { target: { files: [new File(["calendar"], "session.ics")] } });
@@ -337,7 +343,7 @@ test("a file import confirmed after switching to Private link refreshes Lessons 
 
 test.each(["lesson", "past_training"])("a cleared required %s match can be chosen again without another preview", async kind => {
   const event = kind === "lesson" ? row : { ...row, kind, horse_id: "h1", rider_id: undefined };
-  api.post.mockResolvedValue({ data: { receipt: "reviewed", rows: [event] } });
+  api.post.mockResolvedValue({ data: { participant_options: participantOptions, receipt: "reviewed", rows: [event] } });
   openPage(); await panel(); fireEvent.click(button("Preview"));
   const check = await screen.findByRole("checkbox", { name: "Import Lesson with Avery" });
   fireEvent.click(check);
@@ -353,7 +359,7 @@ test("the selected row contains its reviewed auto-match and time separately from
   const matched = { ...row, horses: [{ id: "h1", name: "Juniper" }] };
   const training = { ...row, key: "training", kind: "past_training", title: "Comet workout", rider_id: undefined, horse_id: "h1" };
   const ambiguous = { ...row, key: "ambiguous", title: "Barn lesson", horses: [{ id: "h1" }, { id: "h2" }] };
-  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [matched, training, ambiguous] } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [matched, training, ambiguous] } })
     .mockResolvedValueOnce({ data: { results: [] } });
   openPage(); await panel(); fireEvent.click(button("Preview"));
   fireEvent.click(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" }));
@@ -369,7 +375,7 @@ test("the selected row contains its reviewed auto-match and time separately from
 });
 
 test.each(["file", "link"])("a failed %s confirmation refreshes possible partial writes for the same barn", async source => {
-  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [row] } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } })
     .mockRejectedValueOnce({ response: { status: 500 } });
   openPage();
   if (source === "file") {
@@ -384,7 +390,7 @@ test.each(["file", "link"])("a failed %s confirmation refreshes possible partial
 
 test.each(["file", "link"])("a failed %s confirmation from the old barn cannot refresh or report in the new barn", async source => {
   let fail;
-  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [row] } })
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } })
     .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
   const { rerender } = openPage();
   if (source === "file") {
@@ -426,7 +432,7 @@ test("a temporary list failure keeps a safe action status and a metadata-only re
 test("recovering the connection list restores only a still-authorized supplier's pending preview", async () => {
   api.post.mockImplementation(async () => {
     listing = Object.assign(new Error(secret), { response: { status: 502 } });
-    return { data: { receipt: "signed", rows: [row] } };
+    return { data: { participant_options: participantOptions, receipt: "signed", rows: [row] } };
   });
   openPage(); await panel(); fireEvent.click(button("Preview"));
   await screen.findByRole("button", { name: "Retry connection list" });
@@ -439,7 +445,7 @@ test("recovering the connection list restores only a still-authorized supplier's
 
 
 test("a temporary list failure after commit shows only counts until authority for detailed results is confirmed", async () => {
-  api.post.mockResolvedValueOnce({ data: { receipt: "signed", rows: [row] } }).mockImplementationOnce(async () => {
+  api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, receipt: "signed", rows: [row] } }).mockImplementationOnce(async () => {
     listing = Object.assign(new Error(secret), { response: { status: 500 } });
     return { data: { results: [{ key: row.key, status: "created" }] } };
   });
