@@ -23,7 +23,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from core.barn_members import SCHEDULE_TRAINER_ROLES
 from core.barn_scope import BARN_LEAD_ROLES, BARN_MANAGEMENT_ROLES, role_of
 from core.calendar_import_authority import (IMPORTING_MANAGEMENT, ImportAuthorityChanged, actor_role, current_people,
-                                            guard_schedule_write)
+                                            guard_people, guard_schedule_write)
 from core.tenancy import resolve_barn_id
 from core.training_features import calendar_link_retention_enabled
 
@@ -266,20 +266,21 @@ async def disconnect(db, user, connection_id):
     await db[COLLECTION].delete_one({"_id": row["_id"], "id": row["id"]})
 
 
-async def _removable(db, user, *, connection_id=None, session=None):
-    """Read only removal authority. Expiry and pruning belong to other paths."""
+async def _removal_candidates(db, user, *, connection_id=None, session=None):
+    """Authorize the remover independently of whether the connection still qualifies."""
     role = role_of(user)
     if role not in BARN_LEAD_ROLES:
         return [], {}
     barn = resolve_barn_id(user)
     actor = user["id"]
     query = {**_scope(barn), "expires_at": {"$gt": _now()}}
-    fields = {"_id": 0, "id": 1, "supplier_user_id": 1, "trainer_user_id": 1}
+    fields = {"id": 1, "revision": 1, "supplier_user_id": 1, "trainer_user_id": 1}
     if role == "trainer":
-        query["$or"] = [{"supplier_user_id": actor}, {"trainer_user_id": actor}]
+        # Trainers may supply only for themselves. A former manager's supplier ID alone
+        # does not give them control of another trainer's link after a demotion.
+        query["trainer_user_id"] = actor
     if connection_id is not None:
         query["id"] = connection_id
-        fields["_id"] = 1
     rows = await db[COLLECTION].find(query, fields, session=session).sort("_id", 1).to_list(BARN_LIMIT)
     if not rows:
         return [], {}
@@ -287,31 +288,52 @@ async def _removable(db, user, *, connection_id=None, session=None):
     people = await current_people(db, barn, ids, session)
     if actor_role(user, people) is None:
         return [], {}
-    return [r for r in rows if _valid(r, people) and _visible(r, actor, people)], people
+    return [r for r in rows if _visible(r, actor, people)], people
 
 
 async def removable_connections(db, user):
-    rows, _ = await _removable(db, user)
-    return [{"id": row["id"], "label": LABEL} for row in rows]
+    try:
+        rows, people = await _removal_candidates(db, user)
+        choices = []
+        for row in rows:
+            if _valid(row, people):
+                choices.append({"id": row["id"], "label": LABEL})
+            else:
+                await _remove_retained(db, user, row["id"], revoked_version=_version(row))
+        return choices
+    except PyMongoError:
+        raise _error(503, "inventory_unavailable", "The connection list could not be loaded. Try again.") from None
+
+
+async def _remove_retained(db, user, connection_id, *, revoked_version=None):
+    """Return true only for a confirmed disconnect. Retirement commits before a neutral refusal."""
+    async def remove(session):
+        nonlocal revoked_version
+        rows, people = await _removal_candidates(db, user, connection_id=connection_id, session=session)
+        if not rows:
+            return False
+        row, = rows
+        version = _version(row)
+        valid = _valid(row, people)
+        if revoked_version is not None and (version != revoked_version or valid):
+            return False
+        if not valid:
+            # Once loss is observed (including during DELETE), retries may retire only this version.
+            revoked_version = version
+        parties = (row["supplier_user_id"], row["trainer_user_id"])
+        await guard_people(db, resolve_barn_id(user), people, session, include_ids=parties)
+        removed = await db[COLLECTION].delete_one({**version, "expires_at": {"$gt": _now()}}, session=session)
+        return valid and bool(removed.deleted_count)
+
+    return await _transaction(db, remove)
 
 
 async def disconnect_retained(db, user, connection_id):
     if not isinstance(connection_id, str) or not connection_id:
         raise _not_found()
-
-    async def remove(session):
-        rows, people = await _removable(db, user, connection_id=connection_id, session=session)
-        if not rows:
-            raise _not_found()
-        row, = rows
-        await guard_schedule_write(db, resolve_barn_id(user), people, row["trainer_user_id"], session)
-        selected = {"_id": row["_id"], "id": connection_id, "expires_at": {"$gt": _now()}}
-        removed = await db[COLLECTION].delete_one(selected, session=session)
-        if not removed.deleted_count:
-            raise _not_found()
-
     try:
-        await _transaction(db, remove)
+        if not await _remove_retained(db, user, connection_id):
+            raise _not_found()
     except PyMongoError:
         raise _error(503, "disconnect_unconfirmed",
                      "The disconnect could not be confirmed. Check the connection list.") from None

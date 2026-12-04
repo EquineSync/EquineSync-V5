@@ -46,9 +46,7 @@ def attach(router, db, get_current_user, commit_rows):
         offered = {"file_import": file_import, "private_links": private, "can_supply": file_import,
                    "can_select_trainer": file_import and can_select}
         if not private and role in barn_scope.BARN_LEAD_ROLES and training_features.calendar_link_retention_enabled():
-            from core import calendar_link_connections as connections
-            if await connections.removable_connections(db, user):
-                offered["disconnect_only"] = True
+            offered["disconnect_only"] = True
         if not (file_import or private or offered.get("disconnect_only")):
             raise HTTPException(404, "Not found")
         return offered
