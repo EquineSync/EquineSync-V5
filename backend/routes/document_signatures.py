@@ -689,11 +689,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         if not body.subject_user_id and not body.subject_student_profile_id:
             raise HTTPException(status_code=422, detail="subject_user_id or subject_student_profile_id is required")
         from core import owner_document_contexts
-        try:  # FF-30-R004: checked before any guardian check runs
-            context = owner_document_contexts.clean(
-                purpose=body.purpose, due_at=body.due_at, expires_at=body.expires_at)
-        except owner_document_contexts.ContextError as refused:
-            raise HTTPException(status_code=422, detail={"code": refused.code, "message": refused.message})
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():
+            try:
+                context = owner_document_contexts.clean(
+                    purpose=body.purpose, due_at=body.due_at, expires_at=body.expires_at)
+            except owner_document_contexts.ContextError as refused:
+                raise HTTPException(status_code=422, detail={"code": refused.code, "message": refused.message})
         template = await _load_template_or_404(database, user, body.template_id)
         lease = None
         if body.leasee_grant_id:  # FF-07-R002: the lease this agreement starts when its envelope completes
@@ -711,7 +713,6 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         )
         signer_roles = list(signer_contract["signer_roles"])
         if body.boarding_term is not None:
-            from core.quick_add_commands import refusal_writes_nothing
             async with refusal_writes_nothing():
                 await boarding_agreement_terms.validate_offer(
                     database, body.boarding_term, template=template, minor_status=minor_status,
@@ -1152,6 +1153,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
 
         if dated:
             provider_status, changed_at = webhook_gate.boarding_observation(payload)
+            if provider_status is None:
+                return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc),
+                        "outcome": webhook_gate.NO_STATUS_CHANGE}
         else:
             provider_status = docusign_webhook_status(payload)
             changed_at = webhook_gate.status_changed_at(payload)
@@ -1200,9 +1204,16 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "updated_at": now,
         }
         scope = {"id": doc["id"], **match_filter}
+        if dated and local_status == webhook_gate.ATTENTION:
+            current = webhook_gate.current_status(doc)
+            if current in webhook_gate.TERMINAL:
+                return {"accepted": True, "matched": True, "status": current, "outcome": webhook_gate.TERMINAL_CONFLICT}
+            # A completion can commit between this read and the legacy attention write.
+            scope["local_status"] = doc.get("local_status")
         if dated and changed_at:
             update["provider_status_changed_basis"] = webhook_gate.CHANGED_AT_BASIS
-        await apply_callback(doc, scope, update)
+        if not await apply_callback(doc, scope, update):
+            raise HTTPException(status_code=409, detail="Document request changed; retry the event")
         # FF-30-R012: a receipt of the envelope's text version for sent, viewed or signed.
         await agreement_text_receipts.record_receipt(
             database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,

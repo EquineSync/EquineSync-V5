@@ -140,8 +140,7 @@ export default function FormsSignatures() {
   ])), [records]);
   const documentTypeOptions = useMemo(() => Object.keys(documentTypes).sort(), [documentTypes]);
   const templateOptions = useMemo(() => templates.map((template) => template.id), [templates]);
-  const showsBoardingTerm = form => boardingTermsOn && Boolean(form.subject_user_id) &&
-    !["minor_13_to_17", "under_13"].includes(form.minor_status) && templates.some(template =>
+  const showsBoardingTerm = form => boardingTermsOn && Boolean(form.subject_user_id) && templates.some(template =>
     template.id === form.template_id && template.document_type === "boarding_facility_services_agreement");
   const hasBoardingDates = form => Boolean(form.boarding_effective_from || form.boarding_effective_through);
   const showBoardingDates = form => showsBoardingTerm(form) || hasBoardingDates(form);

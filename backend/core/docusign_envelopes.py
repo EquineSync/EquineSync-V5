@@ -27,11 +27,9 @@ agreement_texts.py), the current verified version rendered to a PDF here,
 never a provider-side template: the envelope records the version and the
 hash of both the text and the PDF.
 
-Creating an envelope is idempotent. A request is claimed with a
-compare-and-set (one attempt at a time), the envelope carries the request id
-as a hidden custom field, and an attempt that follows an earlier unfinished
-one first asks DocuSign for an envelope with that field and adopts it rather
-than creating a second.
+A request is claimed with a compare-and-set. A retry checks DocuSign for an
+earlier envelope using the journal and the request's hidden custom field.
+Overlapping attempts can leave extra envelopes for staff to review.
 """
 from __future__ import annotations
 
@@ -39,6 +37,7 @@ import base64
 import hashlib
 import html
 import io
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -414,7 +413,7 @@ def _session(env: Mapping[str, str]) -> Dict[str, str]:
 
 
 def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, timeout: int = 15,
-                   undated_attempt_ids=()) -> List[Dict[str, str]]:
+                   undated_attempt_ids=(), require_request_echo=False) -> List[Dict[str, str]]:
     """Every envelope (not voided) an earlier attempt created for this request,
     oldest first, each with the attempt that created it. Raises RuntimeError
     when DocuSign cannot be asked."""
@@ -429,10 +428,11 @@ def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, 
         payload = response.json()
     except ValueError:
         raise RuntimeError("docusign_envelope_lookup_failed") from None
-    return _lookup_page(payload, request_id, undated_attempt_ids)
+    return _lookup_page(payload, request_id, undated_attempt_ids, require_request_echo=require_request_echo)
 
 
-def _lookup_page(payload, request_id, undated_attempt_ids=()):
+def _lookup_page(payload, request_id, undated_attempt_ids=(), *, require_request_echo=False):
+    from core.document_workflows import PROVIDER_STATUS_TO_LOCAL_STATUS
     from core.signature_webhook_gate import envelope_status_time
     # An incomplete search cannot authorize a new send or choose the oldest
     # of several envelopes. Keep the journal for the next complete lookup.
@@ -460,29 +460,40 @@ def _lookup_page(payload, request_id, undated_attempt_ids=()):
                 or not isinstance(status, str) or not status or status != status.strip()):
             raise incomplete
         seen.add(eid)
+        status = status.lower()
+        if status != "deleted" and status not in PROVIDER_STATUS_TO_LOCAL_STATUS:
+            raise incomplete
         custom = row.get("customFields", {})
         if not isinstance(custom, dict) or not isinstance(custom.get("textCustomFields", []), list):
             raise incomplete
         fields = {}
         for field in custom.get("textCustomFields", []):
-            if not isinstance(field, dict) or not isinstance(field.get("name"), str):
+            if not isinstance(field, dict) or not isinstance(field.get("name"), str) or not field["name"].strip():
                 raise incomplete
             name = field["name"]
-            if name in (REQUEST_ID_FIELD, ATTEMPT_ID_FIELD):
-                if name in fields or not isinstance(field.get("value"), str) or not field["value"].strip():
+            if name.strip() in (REQUEST_ID_FIELD, ATTEMPT_ID_FIELD):
+                value = field.get("value")
+                if (name != name.strip() or name in fields or not isinstance(value, str)
+                        or not value or value != value.strip()):
                     raise incomplete
-                fields[name] = field["value"]
-        # The authenticated search was request-filtered. An undated sender may
-        # recover one envelope by its exact journaled attempt if the echo is omitted.
-        no_echo_match = (REQUEST_ID_FIELD not in fields and len(rows) == 1
-                         and status.lower() not in {"voided", "deleted"}
-                         and fields.get(ATTEMPT_ID_FIELD) in undated_attempt_ids)
-        if fields.get(REQUEST_ID_FIELD) != request_id and not no_echo_match:
+                fields[name] = value
+        terminal = status in {"voided", "deleted"}
+        if REQUEST_ID_FIELD in fields or require_request_echo:
+            if fields.get(REQUEST_ID_FIELD) != request_id:
+                raise incomplete
+        elif terminal:
+            # On an undated filtered lookup only, a complete page can account
+            # for an inactive row even when its request field isn't echoed.
+            if "totalSetSize" not in payload:
+                raise incomplete
+            if ATTEMPT_ID_FIELD in fields and fields[ATTEMPT_ID_FIELD] not in undated_attempt_ids:
+                raise incomplete
+        elif len(rows) != 1 or fields.get(ATTEMPT_ID_FIELD) not in undated_attempt_ids:
             raise incomplete
-        if status.lower() in {"voided", "deleted"}:
+        if terminal:
             continue
-        found.append({"envelope_id": eid, "status": status.lower(), "attempt_id": fields.get(ATTEMPT_ID_FIELD),
-                      "status_changed_at": envelope_status_time(row, status.lower()),
+        found.append({"envelope_id": eid, "status": status, "attempt_id": fields.get(ATTEMPT_ID_FIELD),
+                      "status_changed_at": envelope_status_time(row, status),
                       "created": row.get("createdDateTime") or ""})
     if len(found) > 1:
         from core.signature_webhook_gate import _instant
@@ -598,6 +609,7 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
             raise SendRefused(422, "boarding_proof_unavailable",
                               "The fixed term and both distinct signer positions must be identifiable before sending.")
         contents.update(boarding_term=term, attempt_id=attempt_id,
+                        offer_labels=boarding.offer_labels(signers[0]["name"], signers[1]["name"]),
                         execution_proof={"appearance": appearance, "recipients": recipients})
         contents["offer_sha256"] = boarding.offer_digest(doc, contents)
     return contents, body
@@ -670,7 +682,8 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         by_attempt = {u["attempt_id"]: u.get("contents") for u in uncertain if u.get("attempt_id")}
         try:
             envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since,
-                                                      undated_attempt_ids=undated_attempt_ids)
+                                                      undated_attempt_ids=undated_attempt_ids,
+                                                      require_request_echo=not bool(undated_attempt_ids))
             if prepare_boarding_issue:
                 for envelope in envelopes_found:
                     original_id = envelope.get("attempt_id")
@@ -728,7 +741,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
             raise SendRefused(502, "docusign_rejected", "DocuSign refused the envelope. Nothing was sent.")
         except Exception:  # noqa: BLE001 - already uncertain (write-ahead), so the next attempt looks first
             raise SendRefused(502, "docusign_outcome_unknown",
-                              "DocuSign did not confirm the envelope. Try again in ten minutes; it will not be sent twice.")
+                              "DocuSign did not confirm the send. Try again in ten minutes to check for the earlier envelope.")
         found = {**created, "attempt_id": attempt_id}
     stamp = _now().isoformat()
     dated_boarding = prepare_boarding_issue is not None
@@ -794,8 +807,14 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     if recover_completion and not observed:
         # Cover an event quarantined between the first read and attachment.
         # The webhook also rechecks attachment after its quarantine write.
-        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
-                                                  lookup_completed_at=completed_at)
+        from pymongo.errors import PyMongoError
+        try:
+            observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
+                                                      lookup_completed_at=completed_at)
+        except PyMongoError:
+            # The attachment is committed. The observation remains available
+            # to the ordinary exact-envelope reconciliation pass.
+            logging.getLogger(__name__).warning("Boarding completion read deferred after envelope attachment")
         if observed:
             from core.docusign_signed_copies import recovered_completion_update
             await db[collection].update_one(

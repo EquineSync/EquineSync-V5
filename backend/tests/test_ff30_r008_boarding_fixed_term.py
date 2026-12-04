@@ -1093,6 +1093,28 @@ def test_boarding_recovery_confirmation_keeps_earlier_label_after_rename(ordinar
     ordinary_boarding(scenario, terms=True)
 
 
+def test_manager_confirmation_for_an_older_attempt_without_display_labels(ordinary_boarding, ds):
+    from core.boarding_agreement_terms import annotate_draft_offers
+
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        ds.create_result = RuntimeError("Fictional create response lost")
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}), 502)
+        row = await stored(db, rid)
+        # Read only the fields available to confirmation on a pre-label journal.
+        # This is a manager projection fixture. The stored attempt is untouched.
+        [attempt] = row["docusign_send"]["uncertain"]
+        attempt["contents"] = {k: attempt["contents"][k] for k in ("signers", "boarding_term")}
+        projection = {}
+        await annotate_draft_offers(db, [row], [projection], MANAGER)
+        offer = projection["boarding_offer"]
+        assert {field: offer[field] for field in TERM} == TERM
+        assert not offer.get("subject_name") and not offer.get("countersigner_name")
+        assert offer["fresh_offer"]["countersigner_name"] == COUNTERSIGNER["full_name"]
+
+    ordinary_boarding(scenario, terms=True)
+
+
 @pytest.mark.parametrize("missing", ["same-recipient-label", "unreadable-offer"])
 def test_fresh_issue_needs_usable_term_proof(ordinary_boarding, ds, monkeypatch, missing):
     from core import boarding_agreement_terms as boarding

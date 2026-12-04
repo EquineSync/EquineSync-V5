@@ -94,11 +94,18 @@ def named_countersigner(row):
     return None
 
 
+def offer_labels(subject_name, countersigner_name):
+    # The provider uses an email address as its fallback label. The manager
+    # confirmation uses the signer role when no public display name is available.
+    return {key: value if isinstance(value, str) and value.strip() and "@" not in value else None
+            for key, value in (("subject_name", subject_name), ("countersigner_name", countersigner_name))}
+
+
 def _attempt_plan(attempt):
     contents = attempt.get("contents") or {}
     term, signers = contents.get("boarding_term"), contents.get("signers") or []
     if valid_term(term) and [s.get("role") for s in signers] == ["subject", "facility_countersigner"]:
-        return term, signers[0].get("user_id"), signers[1].get("user_id")
+        return term, signers[0].get("user_id"), signers[1].get("user_id"), contents.get("offer_labels") or {}
     return None
 
 
@@ -114,24 +121,23 @@ async def annotate_draft_offers(db, requests, listed, manager):
     plans = []
     ids = set()
     for row, projection in drafts:
-        fresh = (row["boarding_term"], row["subject_user_id"], named_countersigner(row) or manager["id"])
+        fresh = (row["boarding_term"], row["subject_user_id"], named_countersigner(row) or manager["id"], None)
         attempts = (row.get("docusign_send") or {}).get("uncertain") or []
         earlier = _attempt_plan(attempts[0]) if attempts else None
         if earlier and any(_attempt_plan(attempt) != earlier for attempt in attempts[1:]):
             earlier = None
         plans.append((projection, fresh, bool(attempts), earlier))
-        ids.update(fresh[1:])
+        ids.update(fresh[1:3])
         if earlier:
-            ids.update(earlier[1:])
+            ids.update(earlier[1:3])
     people = await barn_principals(db, resolve_barn_id(manager), list(ids))
 
-    def display_name(uid):
-        name = people.get(uid, {}).get("name")
-        return name if name and "@" not in name else None
-
     def describe(plan):
-        term, owner, counter = plan
-        return {**term, "subject_name": display_name(owner), "countersigner_name": display_name(counter)}
+        term, owner, counter, frozen_labels = plan
+        if frozen_labels is None:
+            return {**term, **offer_labels(people.get(owner, {}).get("name"), people.get(counter, {}).get("name"))}
+        return {**term, **offer_labels(frozen_labels.get("subject_name") if owner in people else None,
+                                       frozen_labels.get("countersigner_name") if counter in people else None)}
 
     issuing = enabled()
     for projection, fresh, recovering, earlier in plans:
@@ -219,6 +225,8 @@ def offer_digest(row, contents):
     material = {"barn_id": row["barn_id"], "request_id": row["id"], "template_id": row["template_id"],
                 **{key: contents[key] for key in ("boarding_term", "attempt_id", "text", "pdf_sha256",
                                                   "signers", "mode", "account_id", "execution_proof")}}
+    if "offer_labels" in contents:
+        material["offer_labels"] = contents["offer_labels"]
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
