@@ -827,6 +827,33 @@ def test_complete_filtered_lookup_has_no_adoptable_envelope_when_only_voided(mon
     assert envelopes.find_envelopes({}, request_id=request_id, since=SENT_AT) == []
 
 
+@pytest.mark.parametrize("case", ["deleted", "dated", "missing-total", "conflicting-echo", "different-attempt",
+                                  "unknown-status"])
+def test_filtered_lookup_terminal_exception_is_limited(monkeypatch, case):
+    request_id, attempt = "fictional-boarding-request", "fictional-original-attempt"
+    row = {"envelopeId": "fictional-envelope", "status": "deleted"}
+    reply = {"envelopes": [row], "resultSetSize": "1", "totalSetSize": "1"}
+    if case == "missing-total":
+        del reply["totalSetSize"]
+    if case == "conflicting-echo":
+        row["customFields"] = {"textCustomFields": [{"name": envelopes.REQUEST_ID_FIELD, "value": "fictional-other"}]}
+    if case == "different-attempt":
+        row["customFields"] = {"textCustomFields": [{"name": envelopes.ATTEMPT_ID_FIELD, "value": "fictional-other"}]}
+    if case == "unknown-status":
+        row.update(status="unknown", customFields={"textCustomFields": [
+            {"name": envelopes.REQUEST_ID_FIELD, "value": request_id},
+            {"name": envelopes.ATTEMPT_ID_FIELD, "value": attempt}]})
+    lookup_http(monkeypatch, json.dumps(reply).encode(), request_id=request_id)
+    options = {"request_id": request_id, "since": SENT_AT, "undated_attempt_ids": () if case == "dated" else (attempt,)}
+    if case == "deleted":
+        assert envelopes.find_envelopes({}, **options) == []
+    else:
+        if case == "dated":
+            options["require_request_echo"] = True
+        with pytest.raises(RuntimeError, match="docusign_envelope_lookup_incomplete"):
+            envelopes.find_envelopes({}, **options)
+
+
 @pytest.mark.parametrize("reply", [
     pytest.param(b'{"envelopes":[],"nextUri":"/envelopes?start_position=1"}', id="continued-page"),
     pytest.param(b'{"envelopes":[],"resultSetSize":"0","totalSetSize":"1"}', id="inconsistent-total"),
