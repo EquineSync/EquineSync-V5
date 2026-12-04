@@ -887,7 +887,12 @@ def test_historical_boarding_receipt_needs_the_original_status_and_arrival():
     viewed["webhook_last_applied"] = {"status": "viewed", "changed_at": None}
     assert receipts.first_progress_observation(viewed, "viewed") is None
     viewed["webhook_last_applied"]["at"] = "2025-10-01T12:11:00Z"
-    assert receipts.first_progress_observation(viewed, "viewed") == {"at": "2025-10-01T12:11:00Z", "changed_at": None}
+    assert receipts.first_progress_observation(viewed, "viewed") is None
+    viewed["webhook_last_applied"]["changed_at"] = "2025-10-01T12:10:00Z"
+    assert receipts.first_progress_observation(viewed, "viewed") is None
+    original = {"at": "2025-10-01T12:05:00Z", "changed_at": None}
+    viewed["docusign_send"]["first_progress"] = {"viewed": original}
+    assert receipts.first_progress_observation(viewed, "viewed") == original
 
 
 @pytest.mark.parametrize("observed_callback", [True, False], ids=["callback-before-attachment", "lookup-only"])
@@ -1999,6 +2004,7 @@ def test_dated_boarding_uses_time_from_the_observed_event(ordinary_boarding, ds,
     pytest.param("gated", "sent", True, True, id="gated-sent-after-completion"),
     pytest.param("gated", "delivered", True, True, id="gated-view-after-verified-completion"),
     pytest.param("legacy", "delivered", True, True, id="legacy-view-after-completion"),
+    pytest.param("legacy", "delivered", False, True, id="legacy-untimed-view-after-completion"),
 ])
 def test_boarding_receipt_retry_preserves_original_observation(ordinary_boarding, ds, monkeypatch,
                                                               webhook_mode, provider_event, timed, after_completion):
@@ -2093,7 +2099,7 @@ def test_boarding_receipt_retry_preserves_original_observation(ordinary_boarding
             monkeypatch.setattr("routes.document_signatures._now_iso", lambda: repeat)
             exact_repeat = after_completion and minute == 20
             response = await status_callback(api, eid, provider_event, provider_time if exact_repeat else repeat,
-                                             event_only=not exact_repeat)
+                                             event_only=not (exact_repeat and timed))
             assert response["status"] == final_status
             saved = await stored(db, rid)
             assert status in saved[receipts.RECEIPTS_FIELD]
@@ -2105,6 +2111,7 @@ def test_boarding_receipt_retry_preserves_original_observation(ordinary_boarding
             if "sent" in initial:
                 assert saved[receipts.RECEIPTS_FIELD]["sent"] == initial["sent"]
             if after_completion:
+                assert response["outcome"] == ("stale" if exact_repeat and timed else "terminal_conflict")
                 assert saved[receipts.RECEIPTS_FIELD] == {**reference[receipts.RECEIPTS_FIELD], status: claim}
                 for key in ("provider_status_changed_at", "provider_completion_evidence", "accepted_boarding_term", "signed_copy"):
                     assert saved.get(key) == reference.get(key)

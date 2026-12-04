@@ -96,14 +96,10 @@ def boarding_receipt(doc, now, changed_at):
 def first_progress_observation(doc, status):
     """Original arrival and event time on the request's one attached dated envelope."""
     observations = (doc.get("docusign_send") or {}).get("first_progress") or {}
-    if status in observations:
-        return observations[status]
-    # Before the separate first observation, an applied callback on this
-    # attachment carried both facts. A status or ordering time alone did not.
-    applied = doc.get("webhook_last_applied") or {}
-    if (doc.get("local_status") == status == applied.get("status")
-            and applied.get("at") and "changed_at" in applied):
-        return {"at": applied["at"], "changed_at": applied["changed_at"]}
+    original = observations.get(status)
+    # Older last-applied tuples could be overwritten by a timed repeat.
+    if isinstance(original, dict) and original.get("at") and "changed_at" in original:
+        return original
     return None
 
 
@@ -143,6 +139,7 @@ async def _record(db, collection: str, doc: Dict[str, Any], event: str, now: str
             return None
         now, changed_at = observation["at"], observation["changed_at"]
         scope["docusign_send.sent.attempt_id"] = attempt
+        scope[f"{FIRST_PROGRESS}.{event}"] = observation
     if dated_event and event == "signed":
         update["$unset"] = {PENDING_SIGNED: ""}
         if pending:

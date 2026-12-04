@@ -997,14 +997,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 update.update(provider_status_changed_at=None, provider_status_changed_basis=None)
             if dated:
                 update["docusign_send.status_order_at"] = changed_at or ordering_time
-            if progress and local_status not in (origins or {}):
-                if local_status != webhook_gate.current_status(doc) or first_after_ack:
-                    original = {"at": now, "changed_at": changed_at}
-                else:
-                    # A timed repeat can enrich the current status while the
-                    # original arrival on an older row remains unknown.
-                    original = agreement_text_receipts.first_progress_observation(doc, local_status)
-                update[f"{agreement_text_receipts.FIRST_PROGRESS}.{local_status}"] = original
+            if (progress and local_status not in (origins or {})
+                    and (local_status != webhook_gate.current_status(doc) or first_after_ack)):
+                update[f"{agreement_text_receipts.FIRST_PROGRESS}.{local_status}"] = {"at": now, "changed_at": changed_at}
             # When this applied status happened, for ordering guardian copies (never staleness):
             # the status time, else DocuSign's event time (no envelope summary), else receipt.
             update["provider_event_at"] = changed_at or webhook_gate.event_time(payload) or now
@@ -1058,8 +1053,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
                                 agreement_text_receipts.PENDING_SIGNED: None})
             await apply_callback(doc, {"id": doc["id"], **match_filter, "local_status": "completed", "$or": missing},
                                  observation)
-        if outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
-            # Write-once: a retry after a lost receipt write records it then.
+        if progress or outcome in (webhook_gate.APPLY, webhook_gate.DUPLICATE):
+            # A dated progress repeat can repair its original receipt even
+            # after a later status wins. The writer requires the retained observation.
             await agreement_text_receipts.record_receipt(
                 database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
             )

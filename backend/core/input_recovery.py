@@ -657,7 +657,7 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
                 if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
                         db, barn, form, template):
                     continue
-                if proposed_edit and (boarding or (template is None and key == "subject_user_id")):
+                if proposed_edit and (boarding or template is None):
                     fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
