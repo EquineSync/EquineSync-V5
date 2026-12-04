@@ -125,31 +125,42 @@ def test_legacy_create_collision_cannot_acknowledge_withdrawal_as_creation(clien
 
 
 def test_delegate_reads_terms_without_owner_command_metadata(client, db, pending, monkeypatch):
+    program_id = pending["program_id"]
+    grants = f"{ROOT}/programs/{program_id}/grants"
     grant = {"grantee_user_id": "trainer_2", "actions": ["read_issuer"], "effective_from": "2020-01-01",
              "source_reference": "Synthetic program reader", "confirmed": True}
-    ok(client.post(f"{ROOT}/programs/{pending['program_id']}/grants", headers=h(TRAINER), json=grant))
+    assert ok(client.post(grants, headers=h(TRAINER), json=grant))["status"] == "active"
+    marker = "b9f30c1e-93f4-4e97-87c0-f51ffae8dc77"
+    manager_grant = {**grant, "grantee_user_id": "manager_br", "request_id": marker}
     reached, resume = Event(), Event()
-    transact = AsyncIOMotorClientSession.with_transaction
+    insert = AsyncIOMotorCollection.insert_one
 
-    async def pause(session, *args, **kwargs):
-        if not reached.is_set():
+    async def pause(collection, document, *args, **kwargs):
+        if (collection.name == tba.GRANTS and document.get("program_id") == program_id
+                and document.get("request_id") == marker):
             reached.set()
             if not await asyncio.to_thread(resume.wait, 15):
                 raise RuntimeError("Test did not release the owner command")
-        return await transact(session, *args, **kwargs)
+        return await insert(collection, document, *args, **kwargs)
 
-    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", pause)
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", pause)
+    scope = {"id": program_id, "trainer_user_id": TRAINER}
     with ThreadPoolExecutor(max_workers=1) as pool:
-        command = pool.submit(withdraw, client, pending)
+        command = pool.submit(client.post, grants, headers=h(TRAINER), json=manager_grant)
         try:
-            assert reached.wait(10), "Owner did not reach the decision transaction"
+            assert reached.wait(10), "Owner did not reach the manager grant insert"
+            claim = db[tba.PROGRAMS].find_one(scope)["authority_command"]
+            assert (claim["action"], claim["actor_id"], claim["request_id"]) == ("grant_authority", TRAINER, marker)
             projection = ok(client.get(ROOT, headers=h("trainer_2")))
+            assert db[tba.PROGRAMS].find_one(scope)["authority_command"] == claim
         finally:
             resume.set()
-        ok(command.result(timeout=15))
+        settled = ok(command.result(timeout=15))
+    assert (settled["grantee_user_id"], settled["request_id"], settled["status"]) == ("manager_br", marker, "active")
+    assert db[tba.PROGRAMS].find_one(scope)["authority_command"] is None
     delegated, = projection["agreements"]
     program, = projection["programs"]
     assert program["id"] == pending["program_id"] and delegated["versions"] == pending["versions"]
     assert not delegated.get("can_withdraw_proposal")
     assert not program.get("authority_command")
-    assert KEY not in str(projection)
+    assert marker not in str(projection)
