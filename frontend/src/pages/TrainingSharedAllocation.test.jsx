@@ -1,5 +1,6 @@
 import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { computeAccessibleDescription, computeAccessibleName } from "dom-accessibility-api";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { TrainingEventDetail, TrainingEventsList } from "./TrainingEvents";
 import TrainingEventTravel from "./TrainingEventTravel";
@@ -101,12 +102,16 @@ beforeEach(() => {
   });
 });
 
-async function openCostScreen() {
-  const mounted = render(<MemoryRouter initialEntries={[home]}><Routes>
+function renderEventRoutes(path = home) {
+  return render(<MemoryRouter initialEntries={[path]}><Routes>
     <Route path={home} element={<TrainingEventsList />} />
     <Route path={home + "/:eventId"} element={<TrainingEventDetail />} />
     <Route path={home + "/:eventId/costs"} element={<TrainingEventTravel section="costs" />} />
   </Routes></MemoryRouter>);
+}
+
+async function openCostScreen() {
+  const mounted = renderEventRoutes();
   fireEvent.click(await screen.findByRole("link", { name: "Winter Show" }));
   fireEvent.click(await screen.findByRole("link", { name: "Event cost estimates" }));
   await screen.findByRole("heading", { name: "Event cost estimates" });
@@ -312,4 +317,185 @@ test("Winter Show revises saved v1 for Ada after Oz withdraws and keeps both ver
     allocations + "/" + saved.id, allocations + "/" + savedRevision.id, allocations + "/" + saved.id,
   ]);
   expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+const riderNamePairs = [
+  ["NFC", "José Bell", "Jose\u0301 Bell"],
+  ["whitespace", "Ana  Bell", "Ana Bell"],
+  ["literal", "Sam Bell", "Sam Bell"],
+];
+const renderedText = text => text.normalize("NFC").replace(/\s+/g, " ").trim();
+const accessibleLabel = control => renderedText(
+  [computeAccessibleName(control), computeAccessibleDescription(control)].filter(Boolean).join(" "),
+);
+
+function riderNames(first, second) {
+  const names = { r_adult: first, r_other: second };
+  currentParties = allocationParties.map(row => ({ ...row, rider_name: names[row.rider_id] }));
+  currentEvent = { ...event, entries: event.entries.map(row => ({
+    ...row, rider_name: names[row.rider_id] || row.rider_name,
+  })) };
+  return names;
+}
+
+test.each(riderNamePairs)("Winter Show distinguishes %s rider names when assigning fixed amounts", async (_, first, second) => {
+  const names = riderNames(first, second);
+  api.post.mockImplementation(async (_, body) => {
+    const response = split("fixed", body.line_id);
+    return { data: { ...response, rows: response.rows.map(row => ({ ...row, rider_name: names[row.rider_id] })) } };
+  });
+  await openCostScreen();
+  fireEvent.click(await screen.findByRole("button", { name: "Preview shared allocation" }));
+  change("Line label", "Shared hauling");
+  change("Amount in dollars", "100.01");
+  change("Split method", "fixed");
+  const form = screen.getByRole("group", { name: "New shared allocation" });
+  const inputs = within(form).getAllByRole("textbox", { name: /fixed amount/i });
+  expect(inputs).toHaveLength(2);
+  // Locate each field by the displayed identity, independent of DOM order.
+  expect(inputs.map(accessibleLabel)).toEqual(expect.arrayContaining([
+    expect.stringContaining("r_adult"), expect.stringContaining("r_other"),
+  ]));
+  for (const [id, amount] of [["r_adult", "55.00"], ["r_other", "45.01"]]) {
+    const input = inputs.find(control => accessibleLabel(control).includes(id));
+    const label = input.labels[0];
+    expect(label).toBeVisible();
+    expect(label.textContent).toContain(names[id]);
+    expect(label.textContent).toContain(id);
+    expect(accessibleLabel(input)).toContain(renderedText(names[id]));
+    fireEvent.change(input, { target: { value: amount } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Calculate preview" }));
+  const [url, request] = api.post.mock.calls[0] || [];
+  expect(url).toBe(allocations + "/preview");
+  expect(request?.inputs).toEqual({ r_adult: { cents: 5500 }, r_other: { cents: 4501 } });
+  const shown = await screen.findByRole("region", { name: "Shared allocation preview" });
+  expect(within(shown).getByRole("row", { name: /r_adult.*\$55\.00/ })).toBeVisible();
+  expect(within(shown).getByRole("row", { name: /r_other.*\$45\.01/ })).toBeVisible();
+});
+
+test("Winter Show identifies the rider receiving the remainder when names render alike", async () => {
+  const names = riderNames("Ana  Bell", "Ana Bell");
+  api.post.mockImplementation(async (_, body) => {
+    const response = split("days", body.line_id);
+    return { data: { ...response, inputs: {
+      r_adult: { start_date: start, end_date: start }, r_other: { start_date: start, end_date: start },
+    }, rows: response.rows.map(row => ({
+      ...row, rider_name: names[row.rider_id], cents: row.rider_id === "r_adult" ? 5001 : 5000,
+    })) } };
+  });
+  await openCostScreen();
+  fireEvent.click(await screen.findByRole("button", { name: "Preview shared allocation" }));
+  change("Line label", "Shared hauling");
+  change("Amount in dollars", "100.01");
+  const form = screen.getByRole("group", { name: "New shared allocation" });
+  // Both get the same dates, so field order cannot decide the remainder.
+  for (const field of ["start date", "end date"]) {
+    const inputs = within(form).getAllByLabelText(new RegExp(field));
+    expect(inputs).toHaveLength(2);
+    inputs.forEach(input => fireEvent.change(input, { target: { value: start } }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Calculate preview" }));
+  const shown = await screen.findByRole("region", { name: "Shared allocation preview" });
+  expect(within(shown).getByRole("row", { name: /r_adult.*\$50\.01/ })).toBeVisible();
+  expect(within(shown).getByRole("row", { name: /r_other.*\$50\.00/ })).toBeVisible();
+  const remainder = within(shown).getByText(/remaining cent per rider/i);
+  expect(remainder).toBeVisible();
+  expect(remainder).toHaveTextContent(/Ana Bell.*r_adult/);
+  expect(remainder).not.toHaveTextContent("r_other");
+});
+
+const receiptLabelPairs = [
+  ["NFC", "José hauling", "Jose\u0301 hauling"],
+  ["whitespace", "Shared  hauling", "Shared hauling"],
+  ["literal", "Shared hauling", "Shared hauling"],
+];
+
+function sameVersionReceipts(first, second) {
+  const approval = {
+    version: 1, event_id: event.id, event_version: 1, barn_id: "barn_tc", start_date: start, end_date: end,
+    approved_by_user_id: "trainer_tc", approved_by_name: "TC Trainer", approved_at: "2026-12-04T12:00:00+00:00",
+  };
+  saved = { ...split("days", "hauling-first"), ...approval, label: first, id: "allocation-first", request_id: "approve-first" };
+  savedRevision = {
+    ...split("fixed", "hauling-second"), ...approval, label: second, id: "allocation-second", request_id: "approve-second",
+  };
+  return [saved, savedRevision];
+}
+
+function receiptReadSince(index) {
+  return api.get.mock.calls.slice(index).map(([url]) => url).filter(url => url.startsWith(allocations + "/"));
+}
+
+async function assertReceiptContents(receipt) {
+  const approved = await screen.findByRole("region", { name: "Approved v1" });
+  expect(within(approved).getByText(receipt.label, {
+    normalizer: text => text,
+  })).toBeVisible();
+  const amount = receipt.method === "days" ? /Ada.*\$66\.68/ : /Ada.*\$55\.00/;
+  expect(within(approved).getByRole("row", { name: amount })).toBeVisible();
+}
+
+test.each(receiptLabelPairs)("Winter Show opens each saved v1 when line labels collide by %s", async (_, first, second) => {
+  const receipts = sameVersionReceipts(first, second);
+  await openCostScreen();
+  const controls = await screen.findAllByRole("button", { name: /Open approved v1/ });
+  expect(controls).toHaveLength(2);
+  expect(controls.map(accessibleLabel)).toEqual(expect.arrayContaining(
+    receipts.map(receipt => expect.stringContaining(receipt.id)),
+  ));
+  for (const receipt of receipts) {
+    const control = controls.find(button => accessibleLabel(button).includes(receipt.id));
+    expect(control).toBeVisible();
+    expect(control).toHaveTextContent(receipt.id);
+    const label = within(control.closest('[role="group"]')).getByText(receipt.label, { normalizer: text => text });
+    expect(label).toBeVisible();
+    const from = api.get.mock.calls.length;
+    fireEvent.click(control);
+    expect(receiptReadSince(from)).toEqual([allocations + "/" + receipt.id]);
+    await assertReceiptContents(receipt);
+  }
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each(receiptLabelPairs)("Winter Show follows each cancellation impact link when v1 labels collide by %s", async (_, first, second) => {
+  const receipts = sameVersionReceipts(first, second);
+  const get = api.get.getMockImplementation();
+  api.get.mockImplementation(async (url, config) => {
+    if (url !== eventPath + "/withdrawal-preview") return get(url, config);
+    return { data: {
+      scope: "event", preview_version: "winter-cancel-impact", families: 2, show_office_to_contact: 0,
+      affected: event.entries.filter(row => row.state === "entered").map(row => ({
+        entry_id: row.id, rider_name: row.rider_name, state: row.state,
+      })),
+      downstream: { shared_costs: "approved_allocations" },
+      shared_allocations: receipts.map(({ id, label, version }) => ({ allocation_id: id, label, version })),
+    } };
+  });
+
+  for (const receipt of receipts) {
+    const mounted = renderEventRoutes();
+    fireEvent.click(await screen.findByRole("link", { name: "Winter Show" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel event" }));
+    const panel = await screen.findByRole("region", { name: "Cancel event" });
+    const links = within(panel).getAllByRole("link", { name: /Approved v1/ });
+    expect(links).toHaveLength(2);
+    expect(links.map(accessibleLabel)).toEqual(expect.arrayContaining(
+      receipts.map(item => expect.stringContaining(item.id)),
+    ));
+    const link = links.find(action => accessibleLabel(action).includes(receipt.id));
+    expect(link).toBeVisible();
+    expect(link.textContent).toContain(receipt.label);
+    expect(link).toHaveTextContent(receipt.id);
+    const selected = link.getAttribute("href");
+    expect(selected).toBe(eventPath + "/costs?allocation=" + receipt.id);
+    mounted.unmount();
+    // Follow the chosen anchor through the app route without a browser document reload.
+    const from = api.get.mock.calls.length;
+    const opened = renderEventRoutes(selected);
+    await assertReceiptContents(receipt);
+    expect(receiptReadSince(from)).toEqual([allocations + "/" + receipt.id]);
+    opened.unmount();
+  }
+  expect(api.post).not.toHaveBeenCalled();
 });

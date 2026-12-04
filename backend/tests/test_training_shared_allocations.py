@@ -260,6 +260,119 @@ def test_tc_approval_retry_impact_and_withdrawals_preserve_v1_then_link_v2(clien
     assert collection_rows(db, DOWNSTREAM) == before
 
 
+@pytest.mark.parametrize("journey", ["continuous", "final-exit", "leave-and-return", "waitlist-only"])
+def test_approved_withdrawal_facts_follow_actual_event_participation(client, db, winter_show, journey):
+    show = winter_show
+    scope = {"barn_id": BARN, "event_id": show["id"]}
+    roster = active_entries(db, show)
+    original, = [row for row in roster if row["rider_id"] == OZ]
+    body = preview_body()
+    receipt = ok(approve(client, show, approval_body(body, preview(client, show, body), "split-withdrawal-history")))
+    assert_split(receipt, body, CASES["days"][1], [ADA], roster)
+    stored = db[ALLOCATIONS].find_one({**scope, "id": receipt["id"]})
+    downstream = collection_rows(db, DOWNSTREAM)
+    ref = {"allocation_id": receipt["id"], "version": 1, "label": body["label"]}
+
+    def enter_oz(event, division, request_id, *, horse=None):
+        ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h(), json={
+            "request_id": request_id, "intent": "enter", "rider_id": OZ, "horse_id": horse,
+            "division_id": event["divisions"][division]["id"],
+        }))
+        return db[te.ENTRIES].find_one({
+            "barn_id": BARN, "event_id": event["id"], "create_request_id": request_id, "rider_id": OZ,
+        })
+
+    def source_fact(entry):
+        row = db[te.ENTRIES].find_one({**scope, "id": entry["id"]})
+        assert (row["active"], row["state"], row["withdrawn_from_state"], row["version"]) == (
+            False, te.WITHDRAWN, te.ENTERED, entry["version"] + 1,
+        )
+        assert datetime.fromisoformat(row["updated_at"]).utcoffset() is not None
+        return {"rider_id": OZ, "entry_id": row["id"], "entry_version": row["version"], "withdrawn_at": row["updated_at"]}
+
+    def disposition(fact):
+        return {**fact, "approved_cents": 3333, "status": "unresolved", "accepted_term": None}
+
+    if journey in {"continuous", "final-exit"}:
+        later = enter_oz(show, 1, "split-next-division")
+        assert (later["state"], later["active"]) == (te.ENTERED, True)
+    elif journey == "waitlist-only":
+        # Different pair, but the first division is full. A waitlisted rider
+        # has no entered place here even if they hold one at another event.
+        waiting = enter_oz(show, 0, "split-only-waiting", horse="h4")
+        assert (waiting["state"], waiting["active"]) == (te.WAITLISTED, True)
+        other = ok(client.post(ROOT, headers=h(), json={
+            "request_id": "split-other-show", "title": "Other show", "start_date": START, "end_date": END,
+            "divisions": [{"name": "Open"}],
+        }))
+        other = ok(client.post(f"{ROOT}/{other['id']}/status", headers=h(), json={
+            "request_id": "split-other-show-open", "version": other["version"], "status": "open",
+        }))
+        assert enter_oz(other, 0, "split-enter-other-show")["state"] == te.ENTERED
+        other_body = {**preview_body("fixed", inputs={OZ: {"cents": 10001}}), "label": "Other hauling"}
+        other_receipt = ok(approve(client, other, approval_body(
+            other_body, preview(client, other, other_body), "split-other-show-approve")))
+        assert other_receipt["id"] != receipt["id"]
+        assert client.get(f"{allocation_path(other)}/{receipt['id']}", headers=h()).status_code == 404
+
+    original_impact = impact(client, show, original)
+    assert original_impact["shared_allocations"] == [ref]
+    assert original_impact["downstream"]["shared_costs"] == "approved_allocations"
+    assert [{key: row[key] for key in ("entry_id", "state")} for row in original_impact["affected"]] == [
+        {"entry_id": original["id"], "state": te.ENTERED},
+    ]
+    withdraw(client, show, original)
+    first = source_fact(original)
+
+    if journey == "continuous":
+        view = reopen(client, show, receipt)
+        assert view["receipt"] == receipt
+        assert [(row["id"], row["state"]) for row in active_entries(db, show) if row["rider_id"] == OZ] == [
+            (later["id"], te.ENTERED),
+        ]
+        assert view["withdrawals"] == []
+        assert [{key: row.get(key) for key in first} for row in view.get("contributing_entry_withdrawals", [])] == [first]
+    elif journey == "final-exit":
+        final_impact = impact(client, show, later)
+        assert [row["entry_id"] for row in final_impact["affected"]] == [later["id"]]
+        withdraw(client, show, later)
+        final = source_fact(later)
+        assert datetime.fromisoformat(final["withdrawn_at"]) > datetime.fromisoformat(first["withdrawn_at"])
+        view = reopen(client, show, receipt)
+        assert {
+            "receipt": view["receipt"], "withdrawals": view["withdrawals"],
+            "impact": final_impact.get("shared_allocations", []), "impact_status": final_impact["downstream"]["shared_costs"],
+        } == {
+            "receipt": receipt, "withdrawals": [disposition(final)],
+            "impact": [ref], "impact_status": "approved_allocations",
+        }
+    elif journey == "leave-and-return":
+        departed = reopen(client, show, receipt)
+        assert departed["receipt"] == receipt and departed["withdrawals"] == [disposition(first)]
+        later = enter_oz(show, 1, "split-return-after-leaving")
+        assert (later["state"], later["active"]) == (te.ENTERED, True)
+        assert later["id"] != first["entry_id"]
+        assert OZ in estimate(client, show)["parties"]
+        returned = reopen(client, show, receipt)
+        assert returned["receipt"] == receipt and returned["withdrawals"] == departed["withdrawals"]
+    else:
+        assert [(row["id"], row["state"]) for row in active_entries(db, show) if row["rider_id"] == OZ] == [
+            (waiting["id"], te.WAITLISTED),
+        ]
+        view = reopen(client, show, receipt)
+        assert view["receipt"] == receipt and view["withdrawals"] == [disposition(first)]
+        assert reopen(client, other, other_receipt) == {"receipt": other_receipt, "withdrawals": []}
+        assert impact(client, other)["shared_allocations"] == [
+            {"allocation_id": other_receipt["id"], "version": 1, "label": "Other hauling"},
+        ]
+
+    assert db[ALLOCATIONS].find_one({**scope, "id": receipt["id"]}) == stored
+    for row in roster:
+        if row["rider_id"] != OZ:
+            assert db[te.ENTRIES].find_one({**scope, "id": row["id"]}) == row
+    assert collection_rows(db, DOWNSTREAM) == downstream
+
+
 @pytest.mark.parametrize("change", ["dates", "partial-roster", "competing-approval"])
 def test_stale_shared_allocation_cannot_approve(client, db, winter_show, change):
     body = preview_body()
