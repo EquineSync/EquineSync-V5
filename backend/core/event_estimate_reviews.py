@@ -20,6 +20,7 @@ PARTIES = "event_estimate_designations"
 SHARES = "event_estimate_shares"
 COMMANDS = "event_estimate_commands"
 PUBLIC = ("estimate_version", "state", "lines", "total_cents", "shared_at", "responded_at")
+RETRY_GUIDANCE = "Check the current assignment before retrying the same action."
 
 
 def enabled():
@@ -36,7 +37,7 @@ async def transaction(db, run):
     except DuplicateKeyError:
         changed()
     except PyMongoError:
-        raise HTTPException(503, "Check the current assignment before retrying the same action.") from None
+        raise HTTPException(503, RETRY_GUIDANCE) from None
 
 
 async def indexes(db):
@@ -352,7 +353,10 @@ async def command(db, user, op, body, *, identity=None, event=None, rider=None):
     rid = te.request_id_of(body.get("request_id"))
     request = {"barn_id": resolve_barn_id(user), "actor": uid, "request": rid}
     payload = te._digest([op, identity, event, rider, body])
-    await indexes(db)
+    try:
+        await indexes(db)
+    except PyMongoError:
+        raise HTTPException(503, RETRY_GUIDANCE) from None
 
     async def apply(store):
         receipt = await store[COMMANDS].find_one(request)
