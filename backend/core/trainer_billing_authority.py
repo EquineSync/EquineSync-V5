@@ -91,7 +91,7 @@ async def require_action(db, user, program_id, action):
     return row
 
 
-async def subject(db, user, payer_id, kind, subject_id):
+async def subject(db, user, payer_id, kind, subject_id, *, fence_guardian=False):
     await br.require_adult(db, user, payer_id)
     collection = {'horse': 'horses', 'rider': 'riders', 'student': 'student_profiles'}[kind]
     row = await db[collection].find_one(barn_filter(user, {'id': subject_id}), {'_id': 0})
@@ -106,9 +106,14 @@ async def subject(db, user, payer_id, kind, subject_id):
         elif not await adult_on_every_record(db, row):
             raise HTTPException(409, 'A minor or unknown-age rider needs a verified student and guardian link')
     if student and minor_status_for_student(student) != 'adult':
-        links = await load_verified_guardian_linked_students(db, barn_id=resolve_barn_id(user), guardian_user_id=payer_id)
-        if not any(link.get('student', {}).get('id') == student['id'] for link in links):
+        links = await load_verified_guardian_linked_students(db, barn_id=resolve_barn_id(user),
+            guardian_user_id=payer_id, include_link_mongo_id=fence_guardian)
+        match = next((link for link in links if link['student']['id'] == student['id']), None)
+        if not match:
             raise HTTPException(409, 'The minor beneficiary requires a current verified guardian payer')
+        if fence_guardian:
+            from core.student_contact_authority import fence
+            await fence(db, 'guardian_links', match['guardian_link'])
     return row
 
 
@@ -116,6 +121,14 @@ def version_at(agreement, on):
     accepted = [v for v in agreement.get('versions', []) if v.get('status') == 'accepted' and v['effective_from'] <= on]
     selected = max(accepted, key=lambda v: (v['effective_from'], v['version'])) if accepted else None
     return selected if selected and (not selected.get('effective_through') or on <= selected['effective_through']) else None
+
+
+def current_terms(agreement):
+    """Select the governing terms before any version is removed for disclosure."""
+    try:
+        return version_at(agreement, date.today().isoformat())
+    except (KeyError, TypeError):
+        raise HTTPException(409, 'The current agreement terms need review') from None
 
 
 async def resolve_binding(db, user, record, *, action, service_from, service_through=None):
@@ -164,14 +177,12 @@ def request_key(user, request_id):
     return hashlib.sha256(f"{resolve_barn_id(user)}:{user['id']}:{request_id}".encode()).hexdigest()
 
 
-async def receipt(db, user, request_id, *, operation=None):
+async def receipt(db, user, request_id, *, operation='create_binding'):
     await require_trainer(db, user)
     row = await db[RECEIPTS].find_one({'_id': request_key(user, request_id), 'barn_id': resolve_barn_id(user),
         'actor_id': user['id']}, {'_id': 0, 'payload_hash': 0})
-    if not row:
+    if not row or row.get('operation', 'create_binding') != operation:
         raise HTTPException(404, 'Agreement request receipt not found')
-    if operation and operation != row.get('operation', 'create_binding'):
-        raise HTTPException(409, 'This request was used for another agreement action')
     if row.get('operation') == 'withdraw_proposal':
         from core.trainer_agreement_changes import recorded_withdrawal, reviewed_target
         agreement, version = await reviewed_target(db, user, row['agreement_id'], row['version'])
@@ -321,7 +332,8 @@ async def workspace(db, user):
     for delegation in delegated:
         try:
             resolved = await require_action(db, user, delegation['program_id'], 'read_issuer')
-            if not any(p['id'] == resolved['id'] for p in accessible): accessible.append(resolved)
+            if not any(p['id'] == resolved['id'] for p in accessible):
+                accessible.append({k: v for k, v in resolved.items() if k != 'authority_command'})
         except HTTPException: continue
     rows = await db[AGREEMENTS].find(barn_filter(user, {'$or': [{'program_id': {'$in': [p['id'] for p in accessible]}},
         {'versions.payer_user_id': user['id']}]}), {'_id': 0, 'versions.withdrawal_request_key': 0}).to_list(length=None)
@@ -352,9 +364,14 @@ async def workspace(db, user):
             if (trainer_agreement_changes.available() and user.get('role') == 'trainer'
                     and row.get('trainer_user_id') == prog['trainer_user_id'] == user['id']
                     and trainer_agreement_changes.may_offer(versions, user['id'])):
-                item['can_withdraw_proposal'] = True
-                current = version_at(item, date.today().isoformat())
-                item['current_version'] = current['version'] if current else None
+                try:
+                    current = current_terms(row)
+                except HTTPException:
+                    pass  # The authorized history is still readable without a reliable comparison.
+                else:
+                    if current is None or current in versions:
+                        item['can_withdraw_proposal'] = True
+                        item['current_version'] = current['version'] if current else None
             visible.append(item)
     rows = visible
     candidates = await br.adult_members(db, user) if user.get('role') == 'trainer' else []
@@ -389,17 +406,21 @@ async def can_discover_workspace(db, user):
             await require_action(db, user, grant['program_id'], 'read_issuer')
             return True
         except HTTPException: continue
+    from core.trainer_agreement_changes import recorded_withdrawal
     rows = await db[AGREEMENTS].find(barn_filter(user, {'status': 'active',
-        'versions': {'$elemMatch': {'payer_user_id': user['id'], 'status': {'$in': ['pending', 'accepted']}}}}),
-        {'_id': 0, 'program_id': 1, 'versions': 1}).to_list(length=None)
+        'versions': {'$elemMatch': {'payer_user_id': user['id'], 'status': {'$in': ['pending', 'accepted', 'withdrawn']}}}}),
+        {'_id': 0, 'program_id': 1, 'trainer_user_id': 1, 'versions': 1}).to_list(length=None)
     for row in rows:
         try:
-            await program(db, user, row['program_id'])
+            prog = await program(db, user, row['program_id'])
         except HTTPException:
             continue
         for version in row['versions']:
-            if version['payer_user_id'] != user['id'] or version['status'] not in {'pending', 'accepted'}:
+            if version['payer_user_id'] != user['id']:
                 continue
+            if version['status'] not in {'pending', 'accepted'}:
+                if row.get('trainer_user_id') != prog['trainer_user_id'] or not recorded_withdrawal(row, version):
+                    continue
             try:
                 beneficiary = version['beneficiary']
                 await subject(db, user, user['id'], beneficiary['kind'], beneficiary['id'])

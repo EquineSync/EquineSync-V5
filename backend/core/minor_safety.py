@@ -1123,6 +1123,7 @@ async def load_verified_guardian_linked_students(
     guardian_user_id: Any,
     status: str = GUARDIAN_LINK_ACTIVE,
     authority_as_of: Optional[datetime] = None,
+    include_link_mongo_id: bool = False,
 ) -> list[Dict[str, Any]]:
     """Resolve students linked to a Guardian without treating all legacy links as local.
 
@@ -1131,6 +1132,7 @@ async def load_verified_guardian_linked_students(
     that the link belongs to the active barn and matching canonical student.
     With authority_as_of, read until 100 distinct students qualify or the
     cursor ends. An invalid or duplicate link does not use a student's place.
+    A transactional writer may request the exact matched link's Mongo ID for a write fence.
     """
     active_barn = str(barn_id or "").strip()
     guardian_id = str(guardian_user_id or "").strip()
@@ -1146,7 +1148,7 @@ async def load_verified_guardian_linked_students(
                 {"barn_id": {"$exists": False}},
             ],
         },
-        {"_id": 0},
+        None if include_link_mongo_id else {"_id": 0},
     )
     candidates = _first_guardian_links(cursor) if authority_as_of is None else cursor
     linked: list[Dict[str, Any]] = []

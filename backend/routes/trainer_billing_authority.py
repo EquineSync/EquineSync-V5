@@ -107,7 +107,7 @@ def build_router(*, db, get_current_user):
 
     @router.get('/receipts/{request_id}')
     async def receipt(request_id: str, response: Response, user=Depends(get_current_user),
-                      operation: Optional[Literal['create_binding', 'withdraw_proposal']] = None):
+                      operation: Literal['create_binding', 'withdraw_proposal'] = 'create_binding'):
         response.headers['Cache-Control'] = 'no-store'
         return await tba.receipt(db, user, request_id, operation=operation)
 

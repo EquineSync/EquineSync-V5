@@ -35,6 +35,7 @@ function Workspace({ user, barnId }) {
   const [checks, setChecks] = useState({});
   const [pendingCreate, setPending] = useState(null);
   const [withdrawal, setWithdrawal] = useState(null);
+  const [unconfirmed, setUnconfirmed] = useState({});
   const [data, setData] = useState(null);
   const [legacy, setLegacy] = useState(null);
   const [error, setError] = useState("");
@@ -49,7 +50,7 @@ function Workspace({ user, barnId }) {
   useEffect(() => { live.current = true; return () => { live.current = false; generation.current += 1; }; }, []);
   const current = useCallback((g) => live.current && generation.current === g, []);
   const canReview = user?.role === "trainer";
-  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setWithdrawal(null); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setError(""); setBusy(false); return true; };
+  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setWithdrawal(null); setUnconfirmed({}); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setError(""); setBusy(false); return true; };
   useEffect(() => registerRecoveryLifecycle({ seal: async () => lock() }), []); // payer views need the same private-display lock
 
   const value = useMemo(() => ({ form, pendingCreate }), [form, pendingCreate]);
@@ -66,18 +67,11 @@ function Workspace({ user, barnId }) {
     const g = generation.current;
     let active = true;
     setData(null); setLegacy(null); setChecks({});
-    setWithdrawal((choice) => choice?.phase === "review" ? null : choice);
+    setWithdrawal(null);
     api.get("/billing/trainer-bindings", requestContext).then(({ data: result }) => {
       if (!Array.isArray(result?.agreements) || !Array.isArray(result?.programs)) throw new Error("Invalid agreement response");
       if (active && current(g)) {
         setData(result);
-        setWithdrawal((choice) => {
-          if (choice?.phase !== "refresh") return choice;
-          const row = result.agreements.find((item) => item.id === choice.agreementId);
-          const stillPending = row?.can_withdraw_proposal && row.revision === choice.revision
-            && row.versions.some((v) => v.version === choice.version && v.status === "pending");
-          return stillPending ? { ...choice, phase: "review" } : null;
-        });
         if (new URLSearchParams(location.search).get("legacyProgram") && canReview) loadLegacy();
       }
     }).catch((e) => { if (active && current(g)) setError(detail(e, "Agreements could not be loaded.")); });
@@ -139,11 +133,11 @@ function Workspace({ user, barnId }) {
     finally { if (current(g)) { busyRef.current = false; setBusy(false); } }
   }
 
-  async function finishWithdrawal() {
-    if (!withdrawal || locked || busyRef.current) return;
+  async function finishWithdrawal(command, checkReceipt = false) {
+    if (!command || locked || busyRef.current) return;
     const g = generation.current;
-    const { agreementId, revision, version, requestId, phase } = withdrawal;
-    const checkReceipt = phase === "receipt";
+    const { agreementId, revision, version, requestId } = command;
+    const key = `${agreementId}:${version}`;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -157,25 +151,28 @@ function Workspace({ user, barnId }) {
           || (checkReceipt && receipt.request_id !== requestId)) {
         throw new Error("Unconfirmed withdrawal receipt");
       }
-      setWithdrawal(null);
+      setUnconfirmed((attempts) => {
+        const remaining = { ...attempts };
+        delete remaining[key];
+        return remaining;
+      });
       setReload((n) => n + 1);
     } catch (e) {
       if (!current(g)) return;
       const status = e?.response?.status;
-      if (checkReceipt && status === 404) {
-        setWithdrawal({ ...withdrawal, phase: "refresh" });
-        setReload((n) => n + 1);
-        setError("No saved withdrawal was found. Review the reloaded agreement before choosing again.");
-      } else if (!checkReceipt && [403, 404, 409, 422].includes(status)) {
-        setWithdrawal(null);
-        setReload((n) => n + 1);
+      if (!checkReceipt && [403, 404, 409, 422].includes(status)) {
         setError(detail(e, "Review the current proposal before choosing again."));
       } else {
-        setWithdrawal({ ...withdrawal, phase: "receipt" });
-        setError("Withdrawal is unconfirmed. Check the saved withdrawal and reload the agreement to see its current status.");
+        // Keep only the command identity while this workspace is open. A refused read
+        // cannot establish whether the write committed.
+        setUnconfirmed((attempts) => ({ ...attempts, [key]: { ...command, reviewAfterReload: checkReceipt && status === 404 } }));
+        setError(checkReceipt ? "Withdrawal is unconfirmed. Its receipt is unavailable."
+          : "Withdrawal is unconfirmed. Check the saved withdrawal in the agreement.");
       }
+      setData(null);
+      setReload((n) => n + 1);
     } finally {
-      if (current(g)) { busyRef.current = false; setBusy(false); }
+      if (current(g)) { setWithdrawal(null); busyRef.current = false; setBusy(false); }
     }
   }
 
@@ -188,7 +185,6 @@ function Workspace({ user, barnId }) {
     <p className="my-3" role="note">Recording or accepting terms does not issue an invoice, collect payment, activate scheduled billing or grant access to earlier invoices. Program financial actions below require their own review and confirmation.</p>
     {error && <p role="alert" className="my-3">{error}</p>}
     <button className="btn-secondary my-2" disabled={busy} onClick={() => { setError(""); setReload((n) => n + 1); }}>Reload agreements</button>
-    {withdrawal?.phase === "receipt" && <button className="btn-secondary" disabled={busy} onClick={finishWithdrawal}>Check saved withdrawal</button>}
     {!data && !error && <p role="status">Loading agreements…</p>}
     {canReview && data && <>
       <RecoveryStatus recovery={recovery} />
@@ -221,9 +217,11 @@ function Workspace({ user, barnId }) {
         <h3>{row.program_name} · {row.status}</h3>
         {row.versions.map((v) => {
           const key = `${row.id}:${v.version}`;
+          const attempt = unconfirmed[key];
           const canWithdraw = canReview && row.can_withdraw_proposal === true
             && v.status === "pending" && v.reviewed_by === user.id;
-          const reviewing = withdrawal?.agreementId === row.id && withdrawal.version === v.version && withdrawal.phase === "review";
+          const canReviewAgain = attempt?.reviewAfterReload && attempt.revision === row.revision;
+          const reviewing = withdrawal?.agreementId === row.id && withdrawal.version === v.version;
           return <div key={v.version} className="border-t mt-3 pt-3">
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
             {row.current_version === v.version && <p>Terms in effect today</p>}
@@ -235,14 +233,17 @@ function Workspace({ user, barnId }) {
                 <button disabled={busy || !checks[key]} onClick={() => respond(row, v, false)} className="btn-secondary">Decline</button>
               </div>
             </>}
-            {canWithdraw && (reviewing ? <div className="mt-3">
+            {attempt && canReview && v.reviewed_by === user.id && <button className="btn-secondary" disabled={busy}
+              onClick={() => finishWithdrawal(attempt, true)}>Check saved withdrawal</button>}
+            {canWithdraw && (!attempt || canReviewAgain) && (reviewing ? <div className="mt-3">
               <p>Withdraw proposed version {v.version} of {row.program_name}? The accepted terms shown above keep their recorded dates, price and allowance.</p>
               {row.current_version === null && <p>No accepted version is in effect today.</p>}
-              <button className="btn-primary" disabled={busy} onClick={finishWithdrawal}>Confirm withdrawal</button>
+              <button className="btn-primary" disabled={busy} onClick={() => finishWithdrawal(withdrawal)}>Confirm withdrawal</button>
               <button className="btn-secondary" disabled={busy} onClick={() => setWithdrawal(null)}>Keep proposal</button>
             </div> : <button className="btn-secondary" disabled={busy || Boolean(withdrawal)} onClick={() => {
               setError("");
-              setWithdrawal({ phase: "review", agreementId: row.id, revision: row.revision, version: v.version, requestId: newRequestId() });
+              setWithdrawal({ agreementId: row.id, revision: row.revision, version: v.version,
+                requestId: attempt?.requestId ?? newRequestId() });
             }}>Withdraw proposal</button>)}
           </div>;
         })}
