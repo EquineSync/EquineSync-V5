@@ -1033,33 +1033,44 @@ function sameTitleReviews(audience, days) {
   render(<EventEstimateReviews />);
 }
 
-test.each(["nominator", "nominee"])("a %s can identify and act on the later of two same-title Show parties", async audience => {
-  const laterChoice = "/training-events/opaque-event-1/estimate/opaque-rider/designations";
-  answers[laterChoice + "/choices"] = nominationChoices([{ display_name: "Ada", choice_id: "opaque-choice" }], true);
-  api.post.mockResolvedValueOnce({ data: { id: "opaque-assignment-1", status: audience === "nominee" ? "active" : "pending", version: 3 } });
-  await act(async () => { sameTitleReviews(audience, ["2027-03-06", "2027-03-20"]); });
-  const action = audience === "nominee" ? /accept/i : /manag.*nominat|nominate/i;
-  const buttons = screen.queryAllByRole("button", { name: action }).filter(actionable);
-  expect(buttons).toHaveLength(2);
-  const days = [/\b0?6\b/, /\b20\b/];
-  const controls = days.map(day => {
-    const matching = buttons.filter(b => {
-      const card = b.closest("section, article, li") || b;
-      return day.test(card.textContent) && day.test(computeAccessibleName(b) + " " + computeAccessibleDescription(b));
-    });
-    expect(matching).toHaveLength(1);
-    expect(matching[0]).toBeVisible();
-    return matching[0];
+const showDates = ["2027-03-06", "2027-03-20"];
+const datedShowCases = ["nominator", "nominee"].flatMap(audience => showDates.map(date => [audience, date]));
+test.each(datedShowCases)("a %s identifies the same-title Show on %s and acts on that party", async (audience, selectedDate) => {
+  const selected = showDates.indexOf(selectedDate);
+  const nominationPath = i => `/training-events/opaque-event-${i}/estimate/opaque-rider/designations`;
+  showDates.forEach((_, i) => {
+    answers[nominationPath(i) + "/choices"] = nominationChoices([{ display_name: "Ada", choice_id: "opaque-choice-" + i }], true);
   });
-  expect(controls[0]).not.toBe(controls[1]);
+  api.post.mockResolvedValueOnce({ data: { id: "opaque-assignment-" + selected,
+    status: audience === "nominee" ? "active" : "pending", version: 3 } });
+  await act(async () => { sameTitleReviews(audience, showDates); });
+  const action = audience === "nominee" ? "Accept planning review" : "Manage nomination";
+  expect(screen.getAllByRole("button", { name: action })).toHaveLength(2);
+  const controls = showDates.map((date, i) => {
+    const title = "TC Barn · Show · Ada · " + date;
+    const heading = screen.getByRole("heading", { level: 2, name: title });
+    expect(heading).toBeVisible();
+    expect(heading).toHaveTextContent(title);
+    const card = heading.closest("section");
+    expect(card).toBeInTheDocument();
+    const button = within(card).getByRole("button", { name: action });
+    expect(button.closest("section")).toBe(card);
+    expect(button).toBeVisible();
+    expect(button).toBeEnabled();
+    const describedDates = computeAccessibleDescription(button).match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+    expect(describedDates).toContain(date);
+    expect(describedDates).not.toContain(showDates[1 - i]);
+    return { card, button };
+  });
+  expect(controls[0].card).not.toBe(controls[1].card);
   expectPublicControlLabels(screen.getByRole("main"));
-  fireEvent.click(controls[1]);
+  fireEvent.click(controls[selected].button);
   if (audience === "nominator") {
-    fireEvent.click(await screen.findByRole("button", { name: /nominate.*(Ada|myself)/i }));
+    fireEvent.click(await within(controls[selected].card).findByRole("button", { name: /nominate.*(Ada|myself)/i }));
   }
   const expected = audience === "nominee"
-    ? [personalReviews + "/opaque-assignment-1/accept", { version: 3, accept: true, request_id: expect.any(String) }]
-    : [laterChoice, { choice_id: "opaque-choice", request_id: expect.any(String) }];
+    ? [personalReviews + "/opaque-assignment-" + selected + "/accept", { version: 3, accept: true, request_id: expect.any(String) }]
+    : [nominationPath(selected), { choice_id: "opaque-choice-" + selected, request_id: expect.any(String) }];
   await waitFor(() => expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([expected]));
 });
 

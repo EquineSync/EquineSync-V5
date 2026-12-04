@@ -494,6 +494,114 @@ def test_adult_resolver_checks_each_corroborating_record(client, isolated_app_da
         assert refusal.value.status_code == 404
 
 
+def supporting_student(db, *, direct):
+    """The existing ordinary account has no age of its own. Only this student supplies it."""
+    uid = "other_tc"
+    sid = "sp_direct_support" if direct else "sp_rider_support"
+    student = {"id": sid, "barn_id": BARN, "minor_status": "adult", "birthdate": "1985-02-04"}
+    if direct:
+        student["linked_user_id"] = uid
+    else:
+        db.riders.insert_one({"id": "r_support", "barn_id": BARN, "user_id": uid, "student_profile_id": sid})
+    db.student_profiles.insert_one(student)
+    return sid
+
+
+def record_other_profile_owner(db, sid):
+    # The account-side pointer is itself a claim, including before the
+    # student has a linked_user_id. This fixture account never makes a request.
+    db.users.insert_one({"id": "fixture-profile-owner", "barn_id": BARN, "role": "rider",
+                         "role_status": "active", "account_status": "active", "student_profile_id": sid,
+                         "birthdate": "1985-02-04", "minor_status": "adult", "email": "fixture-profile-owner@example.test"})
+
+
+def resolve_supporting_adult(client):
+    from core.db import db as app_store
+    from core.event_estimate_authority import Authority
+
+    # Each check models a new eligibility operation with its own source cache.
+    return client.portal.call(Authority(app_store, BARN).adult, "other_tc")
+
+
+@pytest.mark.parametrize("path,reciprocal,conflict", [
+    pytest.param("direct", False, True, id="direct-other-owner"),
+    pytest.param("indirect", False, True, id="rider-linked-other-owner"),
+    pytest.param("direct", True, True, id="reciprocal-and-other-owner"),
+    pytest.param("both", False, True, id="second-contributing-student-has-other-owner"),
+    pytest.param("direct", True, False, id="unique-reciprocal-owner"),
+])
+def test_adult_resolver_checks_reverse_student_ownership(client, db, path, reciprocal, conflict):
+    if path == "both":
+        supporting_student(db, direct=True)
+    sid = supporting_student(db, direct=path == "direct")
+    if reciprocal:
+        db.users.update_one({"id": "other_tc"}, {"$set": {"student_profile_id": sid}})
+    person, _ = resolve_supporting_adult(client)
+    assert person["id"] == "other_tc"
+    if conflict:
+        record_other_profile_owner(db, sid)
+        with pytest.raises(HTTPException) as refusal:
+            resolve_supporting_adult(client)
+        assert refusal.value.status_code == 404
+
+
+@pytest.mark.parametrize("operation", ["candidate-lookup", "pending-acceptance", "accepted-review"])
+def test_personal_estimate_rechecks_supporting_student_owner(client, show, db, monkeypatch, operation):
+    from core import event_estimate_reviews as reviews
+
+    # Exercise the personal assignment with an empty estimate.
+    ok(set_items(client, show, rid="empty-review-fixture", items=[]))
+    sid = supporting_student(db, direct=False)
+    path = nomination_path(show, "r_adult")
+    address = {"email": "other_tc@example.test"}
+    candidate = ok(client.post(path + "/lookup", headers=h("ada_tc"), json=address))
+    assert set(candidate) == {"display_name", "choice_id"} and candidate["choice_id"]
+    if operation != "candidate-lookup":
+        row = ok(client.post(path, headers=h("ada_tc"), json={
+            "request_id": "offer-planning-assignment", "choice_id": candidate["choice_id"]}))
+        assert row["status"] == "pending"
+        personal = f"{ASSIGNMENTS}/{row['id']}"
+        if operation == "accepted-review":
+            accept(client, db, row, "other_tc", "Ada")
+            assert client.get(personal + "/review", headers=h("other_tc")).status_code == 200
+
+    record_other_profile_owner(db, sid)
+    # Stop on an unfixed resolver, before sending any negative API request.
+    with pytest.raises(HTTPException) as refusal:
+        resolve_supporting_adult(client)
+    assert refusal.value.status_code == 404
+
+    # Also stop at the route's authority boundary if a fresh API check would
+    # disagree with preflight. An assertion here aborts the transaction.
+    adult = reviews.Authority.adult
+    candidate_refusals = []
+
+    async def observe_candidate(authority, uid):
+        if uid != "other_tc":
+            return await adult(authority, uid)
+        try:
+            await adult(authority, uid)
+        except HTTPException as exc:
+            candidate_refusals.append(exc.status_code)
+            raise
+        pytest.fail("The conflicting profile passed the route's candidate validation")
+
+    monkeypatch.setattr(reviews.Authority, "adult", observe_candidate)
+    if operation == "candidate-lookup":
+        result = client.post(path + "/lookup", headers=h("ada_tc"), json=address)
+    elif operation == "pending-acceptance":
+        result = client.post(personal + "/accept", headers=h("other_tc"), json={
+            "request_id": "accept-planning-assignment", "version": row["version"], "accept": True})
+    else:
+        result = client.get(personal + "/review", headers=h("other_tc"))
+    assert result.status_code == 404
+    assert set(candidate_refusals) == {404}
+    scope = {"barn_id": BARN, "event_id": show["id"], "rider_id": "r_adult"}
+    assert db[reviews.SHARES].count_documents(scope) == 0
+    if operation == "pending-acceptance":
+        assert db[reviews.PARTIES].count_documents({**scope, "status": "pending", "version": row["version"]}) == 1
+
+
 @pytest.mark.parametrize("names", [("Lee", "Lee"), (" Lee  Ray ", "lee ray"), ("", "   ")],
                          ids=["same-name", "normalized-name", "privacy-fallback"])
 def test_guardian_choices_withhold_indistinguishable_payers(client, show, db, monkeypatch, names):
