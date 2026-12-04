@@ -147,6 +147,7 @@ class _Probe:
     def __init__(self, flag, tick_raises, decision_sweep=None):
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
+        self.estimate_index_calls = []
         self.job_failures = []
         self.timer, self.db, self.original_store = _Timer(), _Database(), _Database()
         self.client_closed = False
@@ -328,13 +329,18 @@ class _Probe:
 
 
 @asynccontextmanager
-async def _running(flag=_MISSING, *, tick_raises=False, decision_sweep=None):
+async def _running(flag=_MISSING, *, tick_raises=False, decision_sweep=None,
+                   training_features=None, finance_features=None):
     # Only these existing module identities are relevant; no global import patch.
-    names = ("core.audit", "core.lifespan", "core.db", "core.dunning")
+    names = ("core.audit", "core.lifespan", "core.db", "core.dunning", "core.event_estimate_reviews")
     modules_before = {name: sys.modules.get(name) for name in names}
     env_before, path_before, sleep_before = dict(os.environ), list(sys.path), asyncio.sleep
     probe = _Probe(flag, tick_raises, decision_sweep)
     try:
+        if training_features is not None:
+            probe.env["TRAINING_FEATURES"] = training_features
+        if finance_features is not None:
+            probe.env["FINANCE_FEATURES"] = finance_features
         await probe.startup()
         yield probe
     finally:
@@ -361,6 +367,23 @@ def test_missing_flag_disables_dunning_before_real_startup():
             assert probe.timer.delays == []
             assert probe.tick_calls == []
         assert probe.client_closed
+    _run(scenario())
+
+
+@pytest.mark.parametrize("training,finance,expected_calls", [
+    pytest.param(None, None, 0, id="default-off"),
+    pytest.param("events", None, 0, id="training-only"),
+    pytest.param(None, "estimate_review", 0, id="finance-only"),
+    pytest.param("events", "estimate_review", 1, id="both-enabled"),
+])
+def test_private_startup_gates_estimate_review_indexes(training, finance, expected_calls):
+    async def scenario():
+        async with _running(training_features=training, finance_features=finance) as probe:
+            assert probe.estimate_index_calls == [probe.db] * expected_calls
+            assert ("horse_provider_assignments", "create_index") in probe.db.operations
+            assert probe.index_results.count(("horse_ledger", True)) == 1
+            assert probe.tasks == []
+        assert probe.client_closed and not probe.original_store.operations
     _run(scenario())
 
 

@@ -1,5 +1,6 @@
 """FF-36-R001. In-process party nominations and versioned planning responses."""
 from datetime import datetime, timezone
+import re
 
 import pytest
 from fastapi import HTTPException
@@ -390,6 +391,60 @@ def accepted_personal_review(client, show, db, monkeypatch):
     assert ok(client.get(ASSIGNMENTS + "/subjects", headers=h("sam_tc")))["items"] == []
     assert client.get(f"{ROOT}/{show['id']}", headers=h("sam_tc")).status_code == 403
     return row, path, version
+
+
+def test_answered_party_estimate_records_have_no_horse_reference(client, show, db, accepted_personal_review):
+    from core import event_estimate_reviews as reviews, training_events as te
+
+    row, path, version = accepted_personal_review
+    scope = {"barn_id": BARN, "event_id": show["id"], "rider_id": "r_adult"}
+    entries = list(db[te.ENTRIES].find({**scope, "state": te.ENTERED, "active": True}))
+    entered_horses = {entry["horse_id"] for entry in entries}
+    assert entered_horses == {"h1", "h2"}
+    source = estimate(client, show, "ada_tc")["parties"]["r_adult"]
+    stalls = [line for line in source["lines"] if line["basis"] == "per_horse"]
+    assert sorted((line["inputs"]["horse_id"], line["cents"]) for line in stalls) == [("h1", 4500), ("h2", 4500)]
+
+    first = read_review(client, path, "sam_tc")["current"]
+    answer = respond(client, db, path, "sam_tc", version, first, "reviewed_for_planning", "review-stall-estimate")
+    designation, = db[reviews.PARTIES].find({})
+    share, = db[reviews.SHARES].find({})
+    receipts = list(db[reviews.COMMANDS].find({}))
+    assert designation["_id"] == row["id"] == share["designation"]
+    assert {k: designation[k] for k in scope} == scope
+    assert set(designation["entry_ids"]) == {entry["id"] for entry in entries}
+    assert designation["payer"] == share["payer"] == "sam_tc"
+    assert designation["current"] == share["estimate_version"] == answer["estimate_version"]
+    assert share["version"] == version and share["state"] == "reviewed_for_planning"
+    assert share["responded_at"] == answer["responded_at"] and share["lines"] == public_lines(source)
+    assert sorted(r["operation"] for r in receipts) == ["accept", "nominate", "respond"]
+    for receipt in receipts:
+        assert receipt["designation"] == row["id"] and receipt["resolved_payer"] == "sam_tc"
+        assert re.fullmatch(r"[0-9a-f]{64}", receipt["payload"])
+        if receipt["operation"] == "respond":
+            assert receipt["estimate_version"] == share["estimate_version"]
+        else:
+            assert receipt["result"]["id"] == row["id"]
+
+    horse_ids = set(db.horses.distinct("id", {"barn_id": BARN}))
+    assert entered_horses <= horse_ids
+
+    def check_references(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                assert not key.endswith(("horse_id", "horse_ids", "horse_key"))
+                check_references(key)
+                check_references(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_references(child)
+        elif isinstance(value, str):
+            # Check standalone ids and parts of composite keys or paths. Fee
+            # methods such as "per horse" and opaque version digests are valid.
+            assert horse_ids.isdisjoint(re.findall(r"[A-Za-z0-9]+", value))
+
+    for document in (designation, share, *receipts):
+        check_references(document)
 
 
 @pytest.mark.parametrize("source,restore", [
