@@ -523,7 +523,7 @@ def renewal_settings_app(monkeypatch, manager_review):
 
     monkeypatch.setattr(audit, "record", ignore_audit)
 
-    def build(db, actors):
+    def build(db, actors, *, include_recovery=False):
         async def current_user(request: Request):
             actor = dict(actors[request.headers["X-Test-Actor"]])
             await apply_active_barn(db, actor, request.headers.get(HEADER))
@@ -540,6 +540,10 @@ def renewal_settings_app(monkeypatch, manager_review):
             new_id=lambda: uuid.uuid4().hex,
         ), prefix="/api")
         app.include_router(paperwork_review.build_router(db=db, get_current_user=current_user), prefix="/api")
+        if include_recovery:
+            from routes import input_recovery
+
+            app.include_router(input_recovery.build_router(db=db, get_current_user=current_user), prefix="/api")
         return httpx.ASGITransport(app=app, raise_app_exceptions=False)
 
     return build
@@ -767,6 +771,55 @@ def test_paperwork_renewal_off_refuses_new_saves_and_preserves_policy_and_receip
             assert await reviewed_waiver(client, "rider-1") == before
             key = editor_commands.identity(actor, "paperwork_renewal", "save", disabled["request_id"])
             assert await db[editor_commands.COLLECTION].find_one(key) is None
+
+    on_mongo(scenario)
+
+
+def test_paused_paperwork_draft_discovery_and_original_receipt(on_mongo, renewal_settings_app, monkeypatch):
+    import json
+
+    from core import editor_commands, input_recovery
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("COMMS_FEATURES", "paperwork_renewal")
+    monkeypatch.setenv("INPUT_RECOVERY_ENABLED", "true")
+    monkeypatch.setenv("INPUT_RECOVERY_ACTIVE_KEY_ID", "test-v1")
+    monkeypatch.setenv("INPUT_RECOVERY_KEYRING_JSON", json.dumps({"test-v1": input_recovery.b64(bytes(range(32)))}))
+    monkeypatch.setenv("INPUT_RECOVERY_RETENTION_POLICY_ID", "test-only-not-production-authority")
+
+    async def scenario(db):
+        actor = {"id": "manager", "role": "barn_manager", "barn_id": "barn"}
+        await db.barns.insert_one({"id": "barn", "name": "Synthetic Barn", "status": "active", "profile_in_barns": True})
+        transport = renewal_settings_app(db, {"manager": actor}, include_recovery=True)
+        transport.raise_app_exceptions = True
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-Test-Actor": "manager"}) as client:
+            draft_context = {"adapter": "paperwork_renewal", "subject_id": "barn", "record_id": None,
+                             "source_version": "everyday-editor:v1"}
+            opened = await client.post("/api/recovery-drafts/open", json=draft_context)
+            assert opened.status_code == 200
+            draft = opened.json()
+            assert (draft["revision"], draft["snapshot"]) == (0, None)
+
+            command = renewal_command("paused-discovery-renewal-save", await renewal_source(client), 730)
+            saved = await client.post(RENEWAL_SAVE, json=command)
+            assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+            monkeypatch.delenv("COMMS_FEATURES")
+
+            catalogue = await client.get("/api/recovery-drafts/catalogue")
+            assert catalogue.status_code == 200 and catalogue.json()["items"] == []
+            receipt = await client.get(f'{RENEWAL_SAVE}/{command["request_id"]}')
+            assert receipt.status_code == 200 and receipt.json() == saved.json(), receipt.text
+            discovery = await client.get("/api/recovery-drafts", params={"adapter": "paperwork_renewal", "subject_id": "barn"})
+            assert discovery.status_code == 200
+            assert discovery.json() == {"drafts": [{
+                "draft_id": draft["draft_id"], "subject_id": "barn", "record_id": None,
+                "source_version": "everyday-editor:v1",
+            }], "has_more": False, "next_after": None}
+            rows = db[editor_commands.COLLECTION]
+            assert await rows.count_documents({"actor_id": actor["id"], "barn_id": "barn", "adapter": "paperwork_renewal"}) == 1
+            assert await db.barns.find_one({"id": "barn", "paperwork_renewal_days": 730})
+            assert await db[input_recovery.COLLECTION].count_documents({"user_id": actor["id"], "barn_id": "barn"}) == 1
+            assert await db[input_recovery.COLLECTION].find_one({"draft_id": draft["draft_id"], "revision": 0, "snapshot": None})
 
     on_mongo(scenario)
 
