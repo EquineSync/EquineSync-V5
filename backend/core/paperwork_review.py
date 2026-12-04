@@ -14,12 +14,25 @@ follow-up is a person's choice through the existing document request flow.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION, DOCUMENT_TEMPLATES_COLLECTION
+from core.document_workflows import (
+    ACKNOWLEDGEMENT_DOCUMENT_TYPES, DOCUMENT_REQUESTS_COLLECTION, DOCUMENT_TEMPLATES_COLLECTION,
+)
 from core.minor_safety import MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN, normalize_minor_status
+from core.paperwork_renewal import DEFAULT_DAYS, saved_days
 
 NOT_DECIDED = ("acceptance", "eligibility", "signature", "amendment", "waiver", "legal_interpretation")
 PENDING = {"draft", "sent", "viewed"}
 ENDED = {"declined", "voided", "expired"}
+ROLE_REQUIRED_AGREEMENTS = {
+    "lesson_program_agreement",
+    "boarding_facility_services_agreement",
+    "trainer_service_provider_agreement",
+}
+BARN_RENEWAL_TYPES = {
+    "general_liability_waiver",
+    "minor_participant_liability_waiver",
+    *ACKNOWLEDGEMENT_DOCUMENT_TYPES,
+}
 
 
 def _parse(value: Any) -> Optional[datetime]:
@@ -61,7 +74,7 @@ def _status(row: Dict[str, Any]) -> str:
 
 
 def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
-          minor_status: str, now: datetime) -> Dict[str, Any]:
+          minor_status: str, now: datetime, *, barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
     """A match, a gap, or unsettled when the records cannot decide."""
     shown = max(current, key=lambda t: str(t.get("created_at") or ""))
     version = int(shown.get("version") or 1)
@@ -85,18 +98,30 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
         if row.get("provider_completion_evidence") == "callback_only":
             # FF-30-R006: DocuSign said completed; no certificate or hash was checked.
             item["uncertain"].append("completion_evidence_callback_only")
-        days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
-        done_at = _parse(row.get("provider_status_changed_at") or row.get("updated_at"))
         expires = _parse(row.get("expires_at"))
         if expires and expires <= now:
             # A request's own expires_at is set by its creator with no stated
             # meaning (signing deadline or validity), so it cannot decide.
             item["uncertain"].append("request_expiry_date_passed_meaning_unsettled")
-        if days:
-            if done_at is None:
-                item["uncertain"].append("completion_time_unknown_expiry_unsettled")
-            elif done_at + timedelta(days=days) <= now:
-                return {**item, "finding": "gap", "reason": "completed_request_older_than_template_term"}
+        if item["document_type"] in ROLE_REQUIRED_AGREEMENTS:
+            item["uncertain"].append("agreement_term_not_recorded")
+            item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+        else:
+            days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
+            expiry_reason = "completed_request_older_than_template_term"
+            if item["document_type"] in BARN_RENEWAL_TYPES:
+                if barn_renewal_days:
+                    days = barn_renewal_days
+                    expiry_reason = "completed_request_older_than_barn_renewal_interval"
+                elif days <= 0:
+                    days = DEFAULT_DAYS
+                    expiry_reason = "completed_request_older_than_yearly_default"
+            if days:
+                done_at = _parse(row.get("provider_status_changed_at") or row.get("updated_at"))
+                if done_at is None:
+                    item["uncertain"].append("completion_time_unknown_expiry_unsettled")
+                elif (now - done_at).days >= days:
+                    return {**item, "finding": "gap", "reason": expiry_reason}
         return {**item, "finding": "match", "reason": "completed_on_current_version"}
     if completed:
         known = [versions.get(r.get("template_id")) for r in completed]
@@ -133,6 +158,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     current = _current_versions([t for t in templates if t.get("status") == "active"])
     required = {key: rows for key, rows in current.items()
                 if any(set(roles) & set(t.get("required_for_roles") or []) for t in rows)}
+    renewal_days = await saved_days(db, barn_id) if BARN_RENEWAL_TYPES.intersection(required) else None
     # A minor's paperwork may name their student profile instead of their login.
     subjects = [{"subject_user_id": subject_user_id}]
     if (subject or {}).get("student_profile_id"):
@@ -143,7 +169,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     items = []
     for key in sorted(required):
         mine = [r for r in requests if r.get("document_type") == key]
-        items.append(match(required[key], mine, versions, minor_status, now))
+        items.append(match(required[key], mine, versions, minor_status, now, barn_renewal_days=renewal_days))
     uncertain = []
     if minor_status == MINOR_STATUS_UNKNOWN:
         uncertain.append("age_unknown")
