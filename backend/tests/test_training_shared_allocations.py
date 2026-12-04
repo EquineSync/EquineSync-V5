@@ -1,0 +1,489 @@
+"""FF-36-R002 through the assembled Training API, plus one pure terms comparison."""
+from copy import deepcopy
+from datetime import datetime
+
+import pytest
+
+from core import training_events as te
+from core.auth import create_token
+from test_training_event_costs import BARN, ROOT, code, db, estimate, h, ok, on, set_items
+
+ADA, OZ, TIA = "r_adult", "r_other", "r_teen"
+START, END = "2026-12-04", "2026-12-05"
+FLAG = "shared_expense_split"
+LINE = "winter-show-hauling"
+ALLOCATIONS = "training_event_shared_allocations"
+# These are the existing expense, invoice, payment, credit and messaging stores.
+DOWNSTREAM = (
+    "expenses", "invoices", "payments", "payment_transactions", "payment_profiles",
+    "barn_credit_wallets", "barn_credit_entries", "trainer_credit_wallets", "trainer_credit_entries",
+    "messages", "group_messages", "notifications", "event_estimate_designations",
+    "event_estimate_shares", "event_estimate_commands",
+)
+CASES = {
+    "days": (
+        {ADA: {"start_date": START, "end_date": END}, OZ: {"start_date": END, "end_date": END}},
+        {ADA: 6668, OZ: 3333}, [ADA],
+    ),
+    "fixed": ({ADA: {"cents": 5500}, OZ: {"cents": 4501}}, {ADA: 5500, OZ: 4501}, []),
+    "percentages": (
+        {ADA: {"basis_points": 2500}, OZ: {"basis_points": 7500}},
+        {ADA: 2501, OZ: 7500}, [ADA],
+    ),
+}
+
+
+@pytest.fixture
+def winter_show(client, db, on, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", FLAG)
+    event = ok(client.post(ROOT, headers=h(), json={
+        "request_id": "split-show", "title": "Winter Show", "start_date": START, "end_date": END,
+        "divisions": [{"name": "Open", "capacity": 2, "waitlist": True}, {"name": "Second"}],
+    }))
+    path = f"{ROOT}/{event['id']}"
+    opened = ok(client.post(path + "/status", headers=h(), json={
+        "request_id": "split-open", "version": event["version"], "status": "open",
+    }))
+    db.guardian_workflow_consents.insert_one({
+        "id": "split-signup", "barn_id": BARN, "student_profile_id": "sp_teen_tc",
+        "guardian_user_id": "guardian_tc", "workflow": "event_signup",
+        "scope_reference": f"training_event:{event['id']}", "policy_version": "event-signup-v1",
+        "status": "granted", "effective_at": "2026-01-01T00:00:00+00:00", "expires_at": None, "revoked_at": None,
+    })
+    # Oz enters first. The remaining cent still goes to the first stable rider ID.
+    for seq, (rider, horse, division) in enumerate(((OZ, None, 0), (ADA, "h1", 0), (ADA, "h2", 1), (TIA, "h3", 0))):
+        ok(client.post(path + "/entries", headers=h(), json={
+            "request_id": f"split-entry-{seq}", "intent": "enter", "rider_id": rider, "horse_id": horse,
+            "division_id": opened["divisions"][division]["id"],
+        }))
+    roster = active_entries(db, event)
+    assert sorted((row["rider_id"], row["state"]) for row in roster) == [
+        (ADA, te.ENTERED), (ADA, te.ENTERED), (OZ, te.ENTERED), (TIA, te.WAITLISTED),
+    ]
+    ok(set_items(client, event, items=[{"kind": "hauling", "amount_cents": 10001, "basis": "shared"}]))
+    return event
+
+
+def active_entries(db, event):
+    return list(db[te.ENTRIES].find({"barn_id": BARN, "event_id": event["id"], "active": True}))
+
+
+def collection_rows(db, names):
+    return {name: list(db[name].find({}).sort("_id", 1)) for name in names}
+
+
+def database_rows(db):
+    names = [name for name in db.list_collection_names() if not name.startswith("system.")]
+    return {name: rows for name, rows in collection_rows(db, names).items() if rows}
+
+
+def allocation_path(event):
+    return f"{ROOT}/{event['id']}/shared-allocations"
+
+
+def preview_body(method="days", *, inputs=None, prior=None):
+    return {
+        "line_id": LINE, "label": "Shared hauling", "currency": "USD", "total_cents": 10001,
+        "method": method, "inputs": deepcopy(CASES[method][0] if inputs is None else inputs),
+        "prior_allocation_id": prior,
+    }
+
+
+def preview(client, event, body):
+    return ok(client.post(allocation_path(event) + "/preview", headers=h(), json=body))
+
+
+def approval_body(body, shown, request_id):
+    return {**body, "preview_version": shown["preview_version"], "request_id": request_id}
+
+
+def approve(client, event, body):
+    return client.post(allocation_path(event) + "/approve", headers=h(), json=body)
+
+
+def reopen(client, event, receipt):
+    return ok(client.get(f"{allocation_path(event)}/{receipt['id']}", headers=h()))
+
+
+def assert_split(shown, body, cents, remainder, roster):
+    assert {key: shown[key] for key in body} == body
+    assert shown["rounding_rule"] == ("exact_cents" if body["method"] == "fixed" else "floor_then_rider_id")
+    assert shown["remainder_recipients"] == remainder
+    assert sum(row["cents"] for row in shown["rows"]) == shown["total_cents"] == sum(cents.values())
+    assert len(shown["rows"]) == len(cents)
+    assert {row["rider_id"]: row["cents"] for row in shown["rows"]} == cents
+    for row in shown["rows"]:
+        assert sorted((entry["id"], entry["version"]) for entry in row["entries"]) == sorted(
+            (entry["id"], entry["version"]) for entry in roster
+            if entry["state"] == te.ENTERED and entry["rider_id"] == row["rider_id"]
+        )
+
+
+def impact(client, event, entry=None):
+    params = {"entry_id": entry["id"]} if entry else {}
+    return ok(client.get(f"{ROOT}/{event['id']}/withdrawal-preview", headers=h(), params=params))
+
+
+def withdraw(client, event, entry):
+    shown = impact(client, event, entry)
+    assert shown["affected"][0]["entry_id"] == entry["id"]
+    return ok(client.post(f"{ROOT}/{event['id']}/entries/{entry['id']}/withdraw", headers=h(), json={
+        "request_id": f"split-withdraw-{entry['id']}", "version": entry["version"], "reason": "Cannot attend",
+        "preview_version": shown["preview_version"],
+    }))
+
+
+def test_tc_winter_show_previews_all_methods_with_exact_cents_and_no_writes(client, db, winter_show):
+    roster = active_entries(db, winter_show)
+    ordinary = estimate(client, winter_show)
+    assert set(ordinary["parties"]) == {ADA, OZ}
+    before = database_rows(db)
+
+    for method, (inputs, cents, recipients) in CASES.items():
+        body = preview_body(method)
+        shown = preview(client, winter_show, body)
+        assert isinstance(shown["preview_version"], str) and shown["preview_version"]
+        assert_split(shown, body, cents, recipients, roster)
+        # A different client render/input order must not change the calculation or preview identity.
+        reversed_body = preview_body(method, inputs=dict(reversed(list(inputs.items()))))
+        again = preview(client, winter_show, reversed_body)
+        assert_split(again, body, cents, recipients, roster)
+        assert again["preview_version"] == shown["preview_version"]
+
+    zero = preview_body("percentages", inputs={ADA: {"basis_points": 0}, OZ: {"basis_points": 10000}})
+    assert_split(preview(client, winter_show, zero), zero, {ADA: 0, OZ: 10001}, [], roster)
+    # Two civil dates, including both endpoints, yield a 2:1 ratio even for a one-day visit.
+    assert estimate(client, winter_show) == ordinary
+    assert database_rows(db) == before
+
+    db.riders.update_one({"barn_id": BARN, "id": ADA}, {"$set": {"full_name": "Zoe"}})
+    db.riders.update_one({"barn_id": BARN, "id": OZ}, {"$set": {"full_name": "Aaron"}})
+    visible = ok(client.get(f"{ROOT}/{winter_show['id']}", headers=h()))
+    assert {row["rider_id"]: row["rider_name"] for row in visible["entries"] if row["state"] == te.ENTERED} == {
+        ADA: "Zoe", OZ: "Aaron",
+    }
+    before = database_rows(db)
+    body = preview_body()
+    assert_split(preview(client, winter_show, body), body, CASES["days"][1], [ADA], roster)
+    assert database_rows(db) == before
+
+    # Put a zero-weight rider first while two positive parties leave a cent.
+    # This catches a rounder that distributes to all rider IDs, including zero.
+    curious = "r_curious"
+    ok(client.post(f"{ROOT}/{winter_show['id']}/entries", headers=h(), json={
+        "request_id": "split-zero-weight-control", "intent": "enter", "rider_id": curious,
+        "horse_id": "h4", "division_id": winter_show["divisions"][1]["id"],
+    }))
+    body = preview_body("percentages", inputs={
+        ADA: {"basis_points": 0}, OZ: {"basis_points": 6667}, curious: {"basis_points": 3333},
+    })
+    before = database_rows(db)
+    assert_split(preview(client, winter_show, body), body, {ADA: 0, curious: 3334, OZ: 6667},
+                 [curious], active_entries(db, winter_show))
+    assert database_rows(db) == before
+
+
+def test_tc_approval_retry_impact_and_withdrawals_preserve_v1_then_link_v2(client, db, winter_show):
+    roster = active_entries(db, winter_show)
+    ordinary = estimate(client, winter_show)
+    before = collection_rows(db, DOWNSTREAM)
+    assert impact(client, winter_show)["downstream"]["shared_costs"] == "not_recorded_in_equinesync"
+
+    body = preview_body()
+    command = approval_body(body, preview(client, winter_show, body), "split-approve-v1")
+    alternative = preview_body("fixed")
+    mismatched_retry = approval_body(alternative, preview(client, winter_show, alternative), command["request_id"])
+    assert mismatched_retry["preview_version"] != command["preview_version"]
+    receipt = ok(approve(client, winter_show, command))
+    assert receipt["version"] == 1 and receipt["event_id"] == winter_show["id"]
+    assert receipt["approved_by_user_id"] == "trainer_tc" and receipt["request_id"] == command["request_id"]
+    stamp = datetime.fromisoformat(receipt["approved_at"])
+    assert stamp.utcoffset() is not None
+    assert_split(receipt, body, CASES["days"][1], [ADA], roster)
+    stored_v1 = db[ALLOCATIONS].find_one({"barn_id": BARN, "event_id": winter_show["id"], "id": receipt["id"]})
+    assert stored_v1 is not None and stored_v1["version"] == 1
+    for key in ("line_id", "method", "total_cents", "inputs", "rows", "rounding_rule",
+                "remainder_recipients", "approved_by_user_id", "approved_at", "request_id"):
+        assert stored_v1[key] == receipt[key]
+    committed = database_rows(db)
+    assert reopen(client, winter_show, receipt) == {"receipt": receipt, "withdrawals": []}
+    assert ok(approve(client, winter_show, command)) == receipt
+    refused = approve(client, winter_show, mismatched_retry)
+    assert refused.status_code == 409 and code(refused) == "request_id_reused"
+    assert reopen(client, winter_show, receipt) == {"receipt": receipt, "withdrawals": []}
+    assert database_rows(db) == committed
+    estimate_after_approval = estimate(client, winter_show)
+    assert {key: estimate_after_approval[key] for key in ordinary if key != "shared_allocations"} == {
+        key: value for key, value in ordinary.items() if key != "shared_allocations"
+    }
+    assert {"id": receipt["id"], "version": 1, "label": body["label"]} in estimate_after_approval["shared_allocations"]
+
+    ada = next(row for row in roster if row["rider_id"] == ADA)
+    oz = next(row for row in roster if row["rider_id"] == OZ)
+    shown_impact = impact(client, winter_show, oz)
+    assert shown_impact["downstream"]["shared_costs"] != "not_recorded_in_equinesync"
+    assert (receipt["id"], 1) in {
+        (item["allocation_id"], item["version"]) for item in shown_impact["shared_allocations"]
+    }
+    withdraw(client, winter_show, ada)
+    assert reopen(client, winter_show, receipt) == {"receipt": receipt, "withdrawals": []}
+    assert sum(row["rider_id"] == ADA and row["state"] == te.ENTERED for row in active_entries(db, winter_show)) == 1
+    withdraw(client, winter_show, oz)
+    source = db[te.ENTRIES].find_one({"id": oz["id"], "event_id": winter_show["id"], "barn_id": BARN})
+    assert source["state"] == te.WITHDRAWN and not source["active"]
+
+    withdrawn = database_rows(db)
+    view = reopen(client, winter_show, receipt)
+    assert database_rows(db) == withdrawn
+    assert view["receipt"] == receipt
+    disposition, = view["withdrawals"]
+    assert {key: disposition[key] for key in ("rider_id", "approved_cents", "status", "entry_id", "entry_version")} == {
+        "rider_id": OZ, "approved_cents": 3333, "status": "unresolved", "entry_id": oz["id"],
+        "entry_version": source["version"],
+    }
+    # The fixture has a real signup consent. It does not cover the hauling line.
+    assert disposition.get("accepted_term") is None
+    assert estimate(client, winter_show)["parties"][ADA]["total_cents"] == 10001
+
+    revised = preview_body("fixed", inputs={ADA: {"cents": 10001}}, prior=receipt["id"])
+    v2 = ok(approve(client, winter_show, approval_body(
+        revised, preview(client, winter_show, revised), "split-approve-v2")))
+    assert v2["version"] == 2 and v2["id"] != receipt["id"] and v2["line_id"] == receipt["line_id"]
+    assert_split(v2, revised, {ADA: 10001}, [], active_entries(db, winter_show))
+    after = database_rows(db)
+    assert reopen(client, winter_show, v2) == {"receipt": v2, "withdrawals": []}
+    assert reopen(client, winter_show, receipt) == view
+    assert ok(approve(client, winter_show, command)) == receipt
+    assert database_rows(db) == after
+    assert db[ALLOCATIONS].find_one({"_id": stored_v1["_id"]}) == stored_v1
+    assert db[ALLOCATIONS].count_documents({"barn_id": BARN, "event_id": winter_show["id"], "line_id": LINE}) == 2
+    assert collection_rows(db, DOWNSTREAM) == before
+
+
+@pytest.mark.parametrize("change", ["dates", "partial-roster", "competing-approval"])
+def test_stale_shared_allocation_cannot_approve(client, db, winter_show, change):
+    body = preview_body()
+    displayed = preview(client, winter_show, body)
+    command = approval_body(body, displayed, "split-losing-approval")
+    if change == "dates":
+        event = ok(client.get(f"{ROOT}/{winter_show['id']}", headers=h()))
+        updated = ok(client.patch(f"{ROOT}/{winter_show['id']}", headers=h(), json={
+            "request_id": "split-date-change", "version": event["version"], "end_date": "2026-12-06",
+        }))
+        assert updated["end_date"] != event["end_date"]
+    elif change == "partial-roster":
+        # Same rider IDs and cents, different contributing entry IDs/versions.
+        ada = next(row for row in active_entries(db, winter_show) if row["rider_id"] == ADA)
+        withdraw(client, winter_show, ada)
+    else:
+        competing = preview_body("fixed")
+        alternative = preview(client, winter_show, competing)
+        winner = ok(approve(client, winter_show, approval_body(competing, alternative, "split-winning-approval")))
+        assert winner["version"] == 1 and winner["line_id"] == body["line_id"]
+    assert displayed["preview_version"]
+    before = database_rows(db)
+    assert approve(client, winter_show, command).status_code == 409
+    assert database_rows(db) == before
+
+
+def test_invalid_shared_allocation_inputs_and_forged_terms_never_approve(client, db, winter_show):
+    valid = preview_body()
+    shown = preview(client, winter_show, valid)
+    before = database_rows(db)
+    invalid = [
+        preview_body(inputs={ADA: CASES["days"][0][ADA]}),
+        preview_body(inputs={**CASES["days"][0], TIA: {"start_date": START, "end_date": END}}),
+        preview_body(inputs={**CASES["days"][0], OZ: {"start_date": END, "end_date": START}}),
+        preview_body(inputs={**CASES["days"][0], OZ: {"start_date": START, "end_date": "2026-12-06"}}),
+        preview_body("fixed", inputs={ADA: {"cents": -1}, OZ: {"cents": 10002}}),
+        preview_body("fixed", inputs={ADA: {"cents": 5500}, OZ: {"cents": 4500}}),
+        preview_body("percentages", inputs={ADA: {"basis_points": -1}, OZ: {"basis_points": 10001}}),
+        preview_body("percentages", inputs={ADA: {"basis_points": 0}, OZ: {"basis_points": 0}}),
+        preview_body("percentages", inputs={ADA: {"basis_points": 2500}, OZ: {"basis_points": 7499}}),
+        {**valid, "accepted_term": {"disposition": "retained", "version": 1}},
+    ]
+    for index, body in enumerate(invalid):
+        assert client.post(allocation_path(winter_show) + "/preview", headers=h(), json=body).status_code == 422
+        command = approval_body(body, shown, f"split-invalid-{index}")
+        assert approve(client, winter_show, command).status_code in {409, 422}
+    # A different, valid split also cannot be saved with the displayed days fingerprint.
+    changed = approval_body(preview_body("fixed"), shown, "split-changed-method")
+    assert approve(client, winter_show, changed).status_code == 409
+    assert database_rows(db) == before
+
+
+def test_shared_allocation_is_scoped_to_event_authority_and_both_switches(client, db, winter_show, monkeypatch):
+    event_path = f"{ROOT}/{winter_show['id']}"
+    path = allocation_path(winter_show)
+    ordinary = estimate(client, winter_show, "adult_tc")
+    assert set(ordinary["parties"]) == {ADA}
+    assert client.get(f"{event_path}/withdrawal-preview", headers=h("adult_tc")).status_code == 403
+    assert client.get("/api/feature-modules/expenses", headers=h()).status_code == 403
+    assert estimate(client, winter_show).get("can_preview_shared_allocation") is True
+    assert not ordinary.get("can_preview_shared_allocation")
+
+    body = preview_body()
+    shown = preview(client, winter_show, body)
+    command = approval_body(body, shown, "split-gates")
+    receipt = ok(approve(client, winter_show, command))
+    read = f"{path}/{receipt['id']}"
+    db.barns.insert_one({"id": "split_other_barn", "name": "Other barn", "status": "active"})
+    db.users.insert_one({"id": "outside_trainer", "barn_id": "split_other_barn", "role": "trainer",
+                         "email": "outside_trainer@example.test", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    outside = {"Authorization": f"Bearer {create_token('outside_trainer', 'trainer', 'split_other_barn')}"}
+    assert client.get(event_path, headers=outside).status_code == 404
+
+    def assert_denied(headers, allowed):
+        assert client.post(path + "/preview", headers=headers, json=body).status_code in allowed
+        assert client.post(path + "/approve", headers=headers, json=command).status_code in allowed
+        assert client.get(read, headers=headers).status_code in allowed
+
+    before = database_rows(db)
+    assert_denied(h("adult_tc"), {403, 404})
+    assert_denied(outside, {404})
+    assert client.get(f"{event_path}/withdrawal-preview", headers=outside).status_code == 404
+    assert client.get("/api/feature-modules/expenses", headers=h()).status_code == 403
+    monkeypatch.setenv("FINANCE_FEATURES", "estimate_review")
+    assert not estimate(client, winter_show).get("can_preview_shared_allocation")
+    assert_denied(h(), {404})
+    assert impact(client, winter_show)["downstream"]["shared_costs"] == "not_recorded_in_equinesync"
+    monkeypatch.setenv("FINANCE_FEATURES", FLAG)
+    monkeypatch.delenv("TRAINING_FEATURES")
+    assert_denied(h(), {404})
+    assert client.get(event_path, headers=h()).status_code == 404
+    assert database_rows(db) == before
+
+
+def test_same_barn_manager_can_edit_training_but_only_trainer_can_use_shared_allocations(client, db, winter_show):
+    manager_id = "split_tc_manager"
+    db.users.insert_one({
+        "id": manager_id, "email": "split_tc_manager@example.test", "full_name": "TC Manager", "barn_id": BARN,
+        "role": "barn_manager", "email_verified": True, "account_status": "active", "role_status": "active",
+    })
+    manager = {"Authorization": f"Bearer {create_token(manager_id, 'barn_manager', BARN)}"}
+    event_path = f"{ROOT}/{winter_show['id']}"
+    event = ok(client.get(event_path, headers=manager))
+    assert event["can_manage"] is True
+    changed = ok(client.patch(event_path, headers=manager, json={
+        "request_id": "split-manager-ordinary-edit", "version": event["version"], "notes": "Ordinary event update",
+    }))
+    assert changed["version"] == event["version"] + 1
+    assert ok(client.get(event_path + "/withdrawal-preview", headers=manager))["scope"] == "event"
+    assert not ok(client.get(event_path + "/estimate", headers=manager)).get("can_preview_shared_allocation")
+
+    guest_id, home_barn = "split_guest_trainer", "split_guest_home"
+    db.barns.insert_one({"id": home_barn, "name": "Guest home barn", "status": "active"})
+    db.users.insert_one({
+        "id": guest_id, "email": "split_guest_trainer@example.test", "full_name": "Guest Trainer",
+        "role": "barn_manager", "barn_id": home_barn, "email_verified": True,
+        "account_status": "active", "role_status": "active",
+    })
+    db.account_memberships.insert_one({
+        "id": "split_guest_membership", "compatibility_key": f"invite:{BARN}:{guest_id}:trainer",
+        "user_id": guest_id, "source": "invite", "account_type": "facility", "account_id": BARN,
+        "barn_id": BARN, "role": "trainer", "membership_status": "active", "role_status": "active",
+        "is_primary": False,
+    })
+    home = {"Authorization": f"Bearer {create_token(guest_id, 'barn_manager', home_barn)}"}
+    active = {**home, "X-Active-Barn": BARN}
+    home_actor = ok(client.get("/api/auth/me", headers=home))
+    active_actor = ok(client.get("/api/auth/me", headers=active))
+    assert (home_actor["barn_id"], home_actor["role"]) == (home_barn, "barn_manager")
+    assert (active_actor["barn_id"], active_actor["role"]) == (BARN, "trainer")
+    assert client.get(event_path, headers=home).status_code == 404
+    active_event = ok(client.get(event_path, headers=active))
+    assert (active_event["id"], active_event["can_manage"]) == (winter_show["id"], True)
+
+    assert estimate(client, winter_show).get("can_preview_shared_allocation") is True
+    assert ok(client.get(event_path + "/estimate", headers=active)).get("can_preview_shared_allocation") is True
+
+    path = allocation_path(winter_show)
+    body = preview_body()
+    guest_preview = ok(client.post(path + "/preview", headers=active, json=body))
+    assert_split(guest_preview, body, CASES["days"][1], [ADA], active_entries(db, winter_show))
+    shown = preview(client, winter_show, body)
+    command = approval_body(body, shown, "split-trainer-only")
+    receipt = ok(approve(client, winter_show, command))
+    assert receipt["approved_by_user_id"] == "trainer_tc"
+    assert reopen(client, winter_show, receipt)["receipt"] == receipt
+    assert ok(client.get(f"{path}/{receipt['id']}", headers=active))["receipt"] == receipt
+    before = database_rows(db)
+    assert client.post(path + "/preview", headers=manager, json=body).status_code in {403, 404}
+    assert client.post(path + "/approve", headers=manager, json=command).status_code in {403, 404}
+    assert client.get(f"{path}/{receipt['id']}", headers=manager).status_code in {403, 404}
+    assert database_rows(db) == before
+
+
+def test_switch_off_preserves_ordinary_training_estimate_and_withdrawal_preview(client, db, winter_show, monkeypatch):
+    monkeypatch.delenv("FINANCE_FEATURES")
+    ordinary = estimate(client, winter_show)
+    assert not ordinary.get("can_preview_shared_allocation") and not ordinary.get("shared_allocations")
+    assert {rider: row["total_cents"] for rider, row in ordinary["parties"].items()} == {ADA: 5001, OZ: 5000}
+    oz = next(row for row in active_entries(db, winter_show) if row["rider_id"] == OZ)
+    shown = impact(client, winter_show, oz)
+    assert [row["entry_id"] for row in shown["affected"]] == [oz["id"]]
+    assert shown["downstream"]["shared_costs"] == "not_recorded_in_equinesync"
+    assert not shown.get("shared_allocations")
+    assert client.post(allocation_path(winter_show) + "/preview", headers=h(), json=preview_body()).status_code == 404
+
+
+@pytest.fixture
+def synthetic_terms():
+    scope = {"barn_id": BARN, "event_id": "winter", "line_id": LINE, "rider_id": OZ, "allocation_version": 1}
+    withdrawn_at = "2026-12-05T16:00:00+00:00"
+    evidence = {**scope, "id": "accepted-hauling-oz-v1", "term_version": 3, "accepted_by_user_id": "other_tc",
+                "accepted_at": "2026-12-04T16:00:00+00:00", "content_digest": "synthetic-immutable-hauling-term",
+                "status": "accepted", "disposition": "retained"}
+    return scope, withdrawn_at, evidence
+
+
+def test_synthetic_accepted_term_matches_only_its_exact_line_party_version_and_time(synthetic_terms):
+    # Imported at test execution so this pre-feature checkpoint remains collectable.
+    # The comparison takes server-supplied evidence. No endpoint accepts this record.
+    from core.training_shared_allocations import matching_withdrawal_term
+
+    scope, withdrawn_at, evidence = synthetic_terms
+    for outcome in ("retained", "released"):
+        accepted = {**evidence, "disposition": outcome}
+        assert matching_withdrawal_term(scope, withdrawn_at=withdrawn_at, evidence=accepted) == accepted
+    for mismatch in (
+        None, {"barn_id": "another"}, {"event_id": "another"}, {"line_id": "duty-work-fee"}, {"rider_id": ADA},
+        {"allocation_version": 2}, {"accepted_at": withdrawn_at}, {"accepted_at": "2026-12-05T11:00:00-05:00"},
+        {"accepted_at": "2026-12-05T17:00:00+00:00"},
+        {"status": "outdated"}, {"status": "disputed"},
+    ):
+        row = None if mismatch is None else {**evidence, **mismatch}
+        assert matching_withdrawal_term(scope, withdrawn_at=withdrawn_at, evidence=row) is None
+
+
+@pytest.mark.parametrize("outcome", ["retained", "released"])
+def test_synthetic_qualified_term_readback_keeps_original_split(synthetic_terms, outcome):
+    # Use the same pure readback projection as the scoped GET. The evidence
+    # belongs to this fixture only and is never submitted to the application.
+    from core.training_shared_allocations import allocation_readback
+
+    scope, withdrawn_at, evidence = synthetic_terms
+    term = {**evidence, "disposition": outcome}
+    receipt = {
+        **preview_body(), "id": "winter-v1", "barn_id": BARN, "event_id": scope["event_id"], "version": 1,
+        "approved_at": "2026-12-04T12:00:00+00:00", "approved_by_user_id": "trainer_tc",
+        "rounding_rule": "floor_then_rider_id", "remainder_recipients": [ADA],
+        "rows": [
+            {"rider_id": ADA, "cents": 6668, "entries": [{"id": "ada-1", "version": 1}, {"id": "ada-2", "version": 1}]},
+            {"rider_id": OZ, "cents": 3333, "entries": [{"id": "oz-1", "version": 1}]},
+        ],
+    }
+    withdrawal = {"rider_id": OZ, "entry_id": "oz-1", "entry_version": 2, "withdrawn_at": withdrawn_at}
+    original, supplied = deepcopy(receipt), deepcopy(term)
+
+    readback = allocation_readback(receipt, [withdrawal], accepted_terms=(term,))
+
+    assert {row["rider_id"]: row["cents"] for row in readback["receipt"]["rows"]} == {ADA: 6668, OZ: 3333}
+    assert readback["receipt"]["version"] == 1 and readback["receipt"]["total_cents"] == 10001
+    row, = readback["withdrawals"]
+    assert (row["rider_id"], row["approved_cents"], row["status"]) == (OZ, 3333, outcome)
+    assert {key: row["accepted_term"][key] for key in ("id", "term_version", "accepted_at")} == {
+        key: supplied[key] for key in ("id", "term_version", "accepted_at")
+    }
+    assert receipt == original and term == supplied
