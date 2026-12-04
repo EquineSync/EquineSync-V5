@@ -400,7 +400,7 @@ describe("paperwork renewal recovery lifecycle", () => {
     expect(retained).toHaveLength(1);
     expect(retained[0]).toMatchObject({ draft_id: binding.draft_id, expected_revision: 0, acknowledged: false });
     expect(await decryptDraft(await importDraftKey(rawKey), binding, retained[0])).toEqual(
-      state(540, { request_id: submitted.request_id, action: "save", state: "unknown" }),
+      state("540", { request_id: submitted.request_id, action: "save", state: "unknown" }),
     );
     expect(snapshot).toBeNull();
     first.unmount();
