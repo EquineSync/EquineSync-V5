@@ -22,6 +22,9 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
+from pymongo.errors import PyMongoError
+
 DOWNSTREAM = {
     "transport": "not_recorded_in_equinesync",
     "shared_costs": "not_recorded_in_equinesync",
@@ -80,7 +83,13 @@ async def scoped_preview(db, user, event, *, entry=None, entries=None, session):
                                    "waiting": waiting, "other_requests": others, "admitted_automatically": 0})
         result["preview_version"] = _digest([result["preview_version"], fingerprint])
     if allocations.available(user):
-        await allocations.current_trainer(db, user, session)
+        try:
+            await allocations.current_trainer(db, user, session)
+        except PyMongoError:
+            # Confirmation writes rely on the driver's transaction retry handling.
+            if session.in_transaction:
+                raise
+            raise HTTPException(503, "Withdrawal impact is temporarily unavailable. Please retry.") from None
         if entry is None:
             saved = await allocations.summaries(db, event, session=session)
         else:

@@ -13,7 +13,6 @@ from core.student_contact_authority import Store
 from core.tenancy import resolve_barn_id
 
 ALLOCATIONS = "training_event_shared_allocations"
-ROSTER_LIMIT = 5000
 DRAFT = {"line_id", "label", "currency", "total_cents", "method", "inputs", "prior_allocation_id"}
 PUBLIC = {"_id": 0, "command_digest": 0}
 TERM_SCOPE = {"barn_id", "event_id", "line_id", "rider_id", "allocation_version"}
@@ -67,11 +66,9 @@ async def summaries(db, event, *, session=None):
 
 
 async def cost_surface(db, event, entries):
-    # The ordinary cost projection is capped. Never give its truncated roster to a new split.
+    # The estimate reader includes one extra entered row when this editor is available.
     parties = None
-    if len(entries) < ROSTER_LIMIT or not await db[te.ENTRIES].find(
-        {**scope(event), "active": True, "state": te.ENTERED}, {"_id": 1}
-    ).skip(ROSTER_LIMIT).to_list(1):
+    if len(entries) <= costs.ROSTER_LIMIT:
         groups = {}
         for entry in entries:
             groups.setdefault(entry["rider_id"], []).append(entry["id"])
@@ -143,8 +140,8 @@ async def displayed(db, person, event, body, session, *, expected=None):
     entries = await db[te.ENTRIES].find(
         {**scope(event), "active": True, "state": te.ENTERED},
         {"_id": 0, "id": 1, "version": 1, "rider_id": 1}, session=session,
-    ).limit(ROSTER_LIMIT + 1).to_list(ROSTER_LIMIT + 1)
-    if len(entries) > ROSTER_LIMIT:
+    ).limit(costs.ROSTER_LIMIT + 1).to_list(costs.ROSTER_LIMIT + 1)
+    if len(entries) > costs.ROSTER_LIMIT:
         raise te._changed("roster_too_large", "The entered roster exceeds 5,000 entries. A complete split is unavailable.")
     groups = {}
     for entry in sorted(entries, key=lambda e: e["id"]):

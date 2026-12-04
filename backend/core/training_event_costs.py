@@ -33,6 +33,7 @@ COSTS = "training_event_costs"
 KINDS = ("coaching", "hauling", "stalls", "preparation", "other")
 BASES = ("per_rider", "per_horse", "shared")
 MAX_ITEMS, MAX_CENTS = 30, 10_000_000
+ROSTER_LIMIT = 5000
 LABEL = "Estimate only: not an invoice, a charge or a promised price."
 
 
@@ -128,10 +129,10 @@ async def _record(db, event, **options) -> Dict[str, Any]:
     return found or {"event_id": event["id"], "barn_id": event["barn_id"], "version": 0, "items": [], "budgets": {}}
 
 
-async def _entries(db, event):
+async def _entries(db, event, limit):
     te = _te()
     query = {"event_id": event["id"], "barn_id": event["barn_id"], "active": True, "state": te.ENTERED}
-    return await db[te.ENTRIES].find(query, {"_id": 0}).to_list(5000)
+    return await db[te.ENTRIES].find(query, {"_id": 0}).limit(limit).to_list(limit)
 
 
 async def adult_payer_riders(db, user, event_id: str) -> List[str]:
@@ -151,6 +152,8 @@ async def adult_payer_riders(db, user, event_id: str) -> List[str]:
 
 
 async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
+    from core import finance_features, training_shared_allocations as allocations
+
     te = _te()
     te._require_participant_read(user)
     event = await te._event(db, user, te._id(event_id, "event_id"))
@@ -158,20 +161,21 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     if event["status"] == te.DRAFT and not staff:
         raise HTTPException(404, "Event not found")
     record = await _record(db, event)
-    entries = await _entries(db, event)
+    show_allocations = staff and allocations.available(user)
+    roster = await _entries(db, event, ROSTER_LIMIT + 1 if show_allocations else ROSTER_LIMIT)
+    # Only the editor needs the overflow sentinel. The ordinary estimate uses its original roster.
+    entries = roster[:ROSTER_LIMIT]
     estimates = party_estimates(record["items"], entries)
     # The figures depend on the inputs and on who is entered, so the estimate's
     # own version covers both; ``version`` is the stored record's write version.
     basis = estimate_version(record, entries)
     base = {"event_id": event["id"], "version": record["version"], "estimate_version": basis, "label": LABEL}
-    from core import finance_features
     if finance_features.enabled(finance_features.ESTIMATE_REVIEW):
         from core.event_estimate_reviews import nomination_parties
         base["nomination_parties"] = await nomination_parties(db, user, event["id"], estimates.keys())
     if staff:
-        from core import training_shared_allocations as allocations
-        if allocations.available(user):
-            base.update(await allocations.cost_surface(db, event, entries))
+        if show_allocations:
+            base.update(await allocations.cost_surface(db, event, roster))
         return {**base, "items": record["items"], "parties": estimates,
                 "shared_budgets": {rid: b["max_cents"] for rid, b in (record.get("budgets") or {}).items() if b.get("share_with_trainer")}}
     mine = await adult_payer_riders(db, user, event["id"])
