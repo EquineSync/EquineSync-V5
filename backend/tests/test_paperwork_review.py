@@ -728,7 +728,70 @@ def test_paperwork_renewal_persists_concurrent_save_outcome(on_mongo, renewal_se
             expected = "pending" if write_unknown else "rejected"
             assert (receipt["state"], replay_receipt["state"]) == (expected, expected), lost.text
             if not write_unknown:
-                assert replay_receipt.get("rejection_code")
+                assert receipt["rejection_code"] == replay_receipt["rejection_code"] == "module_action_not_applied"
+                assert replay_receipt["request_id"] == losing["request_id"]
+                assert replay_receipt["requires_source_review"] is True
+                assert "result" not in replay_receipt and "rejection_code" not in won.json()
+                assert lost.status_code == 200, lost.text
+                assert lost.json() == replay_receipt
+
+    on_mongo(scenario)
+
+
+def test_paperwork_renewal_recovers_receipt_after_committed_write_loses_acknowledgement(
+    on_mongo, renewal_settings_app, monkeypatch,
+):
+    from pymongo.errors import AutoReconnect
+
+    from core import editor_commands, paperwork_renewal
+
+    monkeypatch.setenv("COMMS_FEATURES", "paperwork_renewal")
+
+    async def scenario(db):
+        actor = {"id": "manager", "role": "barn_manager", "barn_id": "barn"}
+        await db.barns.insert_one({"id": "barn", "name": "Synthetic Barn", "paperwork_renewal_days": 365})
+        transport = renewal_settings_app(db, {"manager": actor})
+        collection_type = type(db.barns)
+        update_one = collection_type.update_one
+        matches = []
+
+        async def lose_acknowledgement(collection, query, update, *args, **kwargs):
+            result = await update_one(collection, query, update, *args, **kwargs)
+            if collection.full_name == db.barns.full_name and paperwork_renewal.COMMAND_FIELD in update.get("$set", {}):
+                assert result.acknowledged and result.matched_count == 1
+                matches.append(result.matched_count)
+                raise AutoReconnect("Synthetic interruption after the real barn update")
+            return result
+
+        monkeypatch.setattr(collection_type, "update_one", lose_acknowledgement)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-Test-Actor": "manager"}) as client:
+            command = renewal_command("renewal-save-lost-ack", await renewal_source(client), 730)
+            identity = editor_commands.identity(actor, "paperwork_renewal", "save", command["request_id"])
+            interrupted = await client.post(RENEWAL_SAVE, json=command)
+            assert interrupted.status_code == 500, interrupted.text
+
+            stored = await db.barns.find_one({"id": "barn"})
+            assert stored["paperwork_renewal_days"] == 730
+            marker = stored[paperwork_renewal.COMMAND_FIELD]
+            assert marker["_id"] == identity["_id"]
+            assert marker["result"] == {"ok": True, "status": "saved", "source_version": await renewal_source(client)}
+            receipts = db[editor_commands.COLLECTION]
+            claimed = await receipts.find_one(identity)
+            assert claimed["state"] == "pending" and "result" not in claimed
+            assert await db.paperwork_renewal_editor_effects.find_one({"_id": identity["_id"]}) is None
+
+            receipt = await client.get(f'{RENEWAL_SAVE}/{command["request_id"]}')
+            replay = await client.post(RENEWAL_SAVE, json=command)
+            assert receipt.status_code == replay.status_code == 200
+            assert receipt.json() == replay.json() == {
+                "state": "completed", "request_id": command["request_id"], "adapter": "paperwork_renewal",
+                "action": "save", "result": marker["result"],
+            }
+            saved = await receipts.find_one(identity)
+            assert (saved["state"], saved["result"]) == ("completed", marker["result"])
+            assert await receipts.count_documents({"barn_id": "barn", "adapter": "paperwork_renewal"}) == 1
+            assert matches == [1]
+            assert await db.barns.find_one({"id": "barn"}) == stored
 
     on_mongo(scenario)
 
