@@ -98,6 +98,7 @@ function QuickAddEditor({
     if (!open) {
       appliedInitialRef.current = null;
       setEdited(false);
+      setError(null);
       return undefined;
     }
     // Skip if these initialValues (by value) were already applied during this open cycle.
@@ -332,15 +333,17 @@ function QuickAddEditor({
           </div>
 
           </fieldset>
-          {error && (
-            <div
-              data-testid={`${prefix}-error`}
-              className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-[12.5px] leading-relaxed"
-            >
-              <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
+          <div role="alert">
+            {error && (
+              <div
+                data-testid={`${prefix}-error`}
+                className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-[12.5px] leading-relaxed"
+              >
+                <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+          </div>
 
           {/* Soft, informational notes computed from the current form
               state. Used for scheduling-conflict awareness — never

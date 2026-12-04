@@ -11,6 +11,7 @@ import builtins
 from contextlib import asynccontextmanager
 from copy import deepcopy
 import importlib.util
+import logging
 import os
 from pathlib import Path
 import sys
@@ -41,6 +42,8 @@ _OTHER_LOOPS = (
     "DISABLE_PROVIDER_DORMANCY", "DISABLE_PACKAGE_CREDIT_EXPIRY", "DISABLE_PAYMENT_RECOVERY", "DISABLE_HORSE_MERGE_SWEEP",
     "DISABLE_C73_OWNER_NOTICE", "DISABLE_LESSON_NOTICE_RETRY", "DISABLE_GROUP_WAITLIST_RETRY", "DISABLE_SALE_ARRIVAL_SWEEP",
     "DISABLE_RIDER_HEALTH_PURGE_RETRY", "DISABLE_HANDOVER_NOTICE_RETRY", "DISABLE_DELETION_REMOVAL_RETRY",
+    "DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES",
+    "DISABLE_SAFEGUARDING_DECISION_RETRY",
 )
 
 
@@ -141,13 +144,17 @@ class _Timer:
 
 
 class _Probe:
-    def __init__(self, flag, tick_raises, *, core_modules=None):
+    def __init__(self, flag, tick_raises, decision_sweep=None, *, core_modules=None):
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
         self.job_failures = []
         self.timer, self.db, self.original_store = _Timer(), _Database(), _Database()
         self.client_closed = False
         self.env = {name: "true" for name in _OTHER_LOOPS}
+        self.expected_loop = "_dunning_loop"
+        if decision_sweep is not None:
+            self.env["DISABLE_SAFEGUARDING_DECISION_RETRY"] = "false"
+            self.expected_loop = "_safeguarding_decision_retry_loop"
         if flag is not _MISSING:
             self.env["DISABLE_DUNNING_TICK"] = flag
         # The real helper runs before the real startup handler sees this mapping.
@@ -217,11 +224,14 @@ class _Probe:
                                identity_duplicates=SimpleNamespace(
                                    ensure_indexes=ensure("identity_duplicates")),
                                agreement_texts=SimpleNamespace(
-                                   ensure_indexes=ensure("agreement_texts")))
+                                   ensure_indexes=ensure("agreement_texts")),
+                               # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
+                               lesson_allowance=SimpleNamespace(
+                                   at_startup=ensure("lesson_allowance")))
         if core_modules:
             vars(core).update(core_modules)
         imports = {
-            "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
+            "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task, gather=asyncio.gather),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,
             "core.audit": self.audit,
             "core.db": SimpleNamespace(db=self.db, client=SimpleNamespace(close=close_client)),
@@ -248,6 +258,8 @@ class _Probe:
             "core.ai_workflow_cleanup": SimpleNamespace(enabled=lambda: False, consume=forbidden),
             "core.dunning": SimpleNamespace(run_dunning_tick=tick),
         }
+        if decision_sweep is not None:
+            imports["core.safeguarding"] = SimpleNamespace(sweep_decision_effects=decision_sweep)
         for module, attribute in (
             ("auth_security", "ensure_refresh_indexes"),
             ("core.auth_tokens", "ensure_auth_token_indexes"),
@@ -263,7 +275,7 @@ class _Probe:
         self.lifecycle.register_lifecycle(self.app, send_nudges=forbidden)
 
     def create_task(self, coroutine):
-        if coroutine.cr_code.co_name != "_dunning_loop" or self.tasks:
+        if coroutine.cr_code.co_name != self.expected_loop or self.tasks:
             coroutine.close()
             self.unexpected.append("Unexpected or duplicate background task")
             raise AssertionError(self.unexpected[-1])
@@ -279,6 +291,7 @@ class _Probe:
         assert not self.errors, "Startup swallowed a synthetic-dependency failure"
         assert self.index_results and all(ok for _, ok in self.index_results)
         assert "runtime.started" in self.dependency_calls
+        assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):
@@ -301,7 +314,7 @@ class _Probe:
             failures.append(exc)
         finally:
             try:
-                for handler in self.app.router.on_shutdown:
+                for handler in (() if self.client_closed else self.app.router.on_shutdown):
                     try:
                         await handler()
                     except BaseException as exc:
@@ -317,12 +330,12 @@ class _Probe:
 
 
 @asynccontextmanager
-async def _running(flag=_MISSING, *, tick_raises=False):
+async def _running(flag=_MISSING, *, tick_raises=False, decision_sweep=None):
     # Only these existing module identities are relevant; no global import patch.
     names = ("core.audit", "core.lifespan", "core.db", "core.dunning")
     modules_before = {name: sys.modules.get(name) for name in names}
     env_before, path_before, sleep_before = dict(os.environ), list(sys.path), asyncio.sleep
-    probe = _Probe(flag, tick_raises)
+    probe = _Probe(flag, tick_raises, decision_sweep)
     try:
         await probe.startup()
         yield probe
@@ -350,6 +363,42 @@ def test_missing_flag_disables_dunning_before_real_startup():
             assert probe.timer.delays == []
             assert probe.tick_calls == []
         assert probe.client_closed
+    _run(scenario())
+
+
+@pytest.mark.parametrize("outcome", ["complete", "pending_failure", "exception"])
+def test_safeguarding_loop_reports_only_the_job_failure(outcome, caplog):
+    private = "Synthetic protected report text"
+    calls = []
+
+    async def sweep(database):
+        calls.append(database)
+        if outcome == "exception":
+            raise ValueError(private)
+        return {"checked": 1, "failed": int(outcome == "pending_failure")}
+
+    async def scenario():
+        async with _running(decision_sweep=sweep) as probe:
+            probe.lifecycle.logger = logging.getLogger("test.safeguarding.recovery")
+            with caplog.at_level(logging.DEBUG, logger=probe.lifecycle.logger.name):
+                assert len(probe.tasks) == 1
+                assert await probe.timer.next_delay() > 0
+                assert calls == []
+                probe.timer.release_initial.set()
+                assert await probe.timer.next_delay() > 0
+                assert calls == [probe.db] and probe.tick_calls == []
+                assert probe.job_failures == ([] if outcome == "complete" else ["safeguarding_decision_retry"])
+                records = [record for record in caplog.records if record.name == probe.lifecycle.logger.name]
+                if outcome == "exception":
+                    assert any(record.levelno >= logging.ERROR for record in records)
+                assert all(record.exc_info is None for record in records)
+                assert private not in caplog.text
+            task, = probe.tasks
+            assert not task.done()
+            shutdown, = probe.app.router.on_shutdown
+            await shutdown()
+            assert task.cancelled() and probe.client_closed
+
     _run(scenario())
 
 

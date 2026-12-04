@@ -29,7 +29,12 @@ const open = () => render(<MemoryRouter initialEntries={["/dashboard/trainer"]}>
 const search = value => fireEvent.change(screen.getByTestId("global-search"), { target: { value } });
 const tick = async (ms = 180) => { await act(async () => { jest.advanceTimersByTime(ms); }); };
 const horse = (id, name) => ({ id, name });
-const routes = ["/horses", "/owners", "/riders"];
+// R004-2 (lead, 22 Nov 2026, RQ5): a trainer searches horses, the day's work and documents; /owners and /riders
+// refuse a trainer, so neither is read. Each read's own empty shape.
+const EMPTY = { "/horses": [], "/tasks/today": { groups: {} },
+  "/feature-modules/health-documents": { records: [] }, "/feature-modules/forms-signatures": { records: [] } };
+const empty = path => (path in EMPTY ? EMPTY[path] : []);
+const routes = Object.keys(EMPTY);
 const deferred = () => {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -39,7 +44,7 @@ const realSetTimeout = window.setTimeout;
 beforeEach(() => {
   jest.useFakeTimers("modern");
   jest.resetAllMocks();
-  api.get.mockResolvedValue({ data: [] });
+  api.get.mockImplementation(path => Promise.resolve({ data: empty(path) }));
 });
 afterEach(() => {
   try {
@@ -54,7 +59,7 @@ afterEach(() => {
 });
 
 test("A1-U01 old entity is removed immediately and Enter cannot select it for a new query", async () => {
-  api.get.mockImplementation(path => Promise.resolve({ data: path === "/horses" ? [horse("d", "Daisy"), horse("m", "Maple")] : [] }));
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/horses" ? [horse("d", "Daisy"), horse("m", "Maple")] : empty(path) }));
   open(); search("Daisy"); await tick();
   expect(screen.getByRole("button", { name: /Daisy/ })).toBeInTheDocument();
   search("Maple");
@@ -71,7 +76,7 @@ test("A1-U01 old entity is removed immediately and Enter cannot select it for a 
 test.each(["resolve", "reject"])("A1-U02 late old-query %s cannot replace new results or status", async outcome => {
   const old = deferred(); let batches = 0;
   api.get.mockImplementation(path => {
-    if (path !== "/horses") return Promise.resolve({ data: [] });
+    if (path !== "/horses") return Promise.resolve({ data: empty(path) });
     return ++batches === 1 ? old.promise : Promise.resolve({ data: [horse("m", "Maple")] });
   });
   open(); search("Daisy"); await tick(); search("Maple"); await tick();
@@ -84,7 +89,7 @@ test.each(["resolve", "reject"])("A1-U02 late old-query %s cannot replace new re
 test("A1-U03 repeated query uses the latest generation, not an earlier matching query", async () => {
   const old = deferred(); let batches = 0;
   api.get.mockImplementation(path => {
-    if (path !== "/horses") return Promise.resolve({ data: [] });
+    if (path !== "/horses") return Promise.resolve({ data: empty(path) });
     batches += 1;
     return batches === 1 ? old.promise : Promise.resolve({ data: [horse("new", batches === 2 ? "Maple" : "Daisy current")] });
   });
@@ -114,7 +119,7 @@ test.each(["short", "escape", "unmount"])("A1-U03 %s fences an already dispatche
   else view.unmount();
   await act(async () => { pending.resolve({ data: [horse("old", "Daisy old")] }); });
   expect(screen.queryByTestId("global-search-results")).not.toBeInTheDocument();
-  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(api.get).toHaveBeenCalledTimes(routes.length);
 });
 
 test.each([null, {}, undefined, "", 0])("A1-U04 malformed collection %p is unavailable, never true empty", async data => {
@@ -124,7 +129,7 @@ test.each([null, {}, undefined, "", 0])("A1-U04 malformed collection %p is unava
   expect(screen.queryByTestId("global-search-empty")).not.toBeInTheDocument();
 });
 
-test("A1-U05 three valid empty arrays show true no-matches after settlement", async () => {
+test("A1-U05 every read answering validly empty shows true no-matches after settlement", async () => {
   open(); search("zzzz");
   expect(screen.queryByTestId("global-search-empty")).not.toBeInTheDocument();
   await tick();
@@ -150,7 +155,7 @@ test.each(["loading", "failure"])("A1-U07 current authorized page stays selectab
   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
 });
 
-test("A1-U08 debounce is exactly 180ms and sends only the existing three one-argument GETs", async () => {
+test("A1-U08 debounce is exactly 180ms and sends only the role's own one-argument GETs", async () => {
   open(); search("zz"); await tick(179);
   expect(api.get).not.toHaveBeenCalled();
   await tick(1);
@@ -158,15 +163,15 @@ test("A1-U08 debounce is exactly 180ms and sends only the existing three one-arg
   expect(screen.getByTestId("global-search-empty")).toBeInTheDocument();
 });
 
-test("A1-U09 whitespace/case normalization and six-entity result limit are preserved", async () => {
-  api.get.mockImplementation(path => Promise.resolve({ data: path === "/horses" ? Array.from({ length: 8 }, (_, i) => horse(String(i), `Daisy ${i}`)) : [] }));
+test("A1-U09 whitespace/case normalization is preserved, with 3 horses at most (R004-2, RQ4)", async () => {
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/horses" ? Array.from({ length: 8 }, (_, i) => horse(String(i), `Daisy ${i}`)) : empty(path) }));
   open(); search("  DAISY  "); await tick();
-  expect(screen.getAllByTestId("global-search-result-horse")).toHaveLength(6);
+  expect(screen.getAllByTestId("global-search-result-horse")).toHaveLength(3);
   expect(screen.getAllByTestId("global-search-result-horse")[0]).toHaveTextContent("Daisy 0");
 });
 
 test.each(["click", "Enter"])("A1-U10 input change followed immediately by %s cannot select the previous entity", async action => {
-  api.get.mockImplementation(path => Promise.resolve({ data: path === "/horses" ? [horse("d", "Daisy"), horse("m", "Maple")] : [] }));
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/horses" ? [horse("d", "Daisy"), horse("m", "Maple")] : empty(path) }));
   open(); search("Daisy"); await tick();
   const previous = screen.getByRole("button", { name: /Daisy/ });
   const input = screen.getByTestId("global-search");

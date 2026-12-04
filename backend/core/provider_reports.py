@@ -69,7 +69,7 @@ INVOICE_COLUMNS = ("id", "status", "horse_name", "horse_id", "owner_id", "subtot
                    "tax_amount", "total", "due_date", "created_at", "paid_at", "payee_kind", "billed_by")
 VISIT_COLUMNS = ("id", "horse_name", "horse_id", "category", "title", "visit_date", "follow_up_due", "created_at")
 CARE_COLUMNS = ("id", "horse_id", "type", "title", "date", "vet_name", "farrier_name", "follow_up_due",
-                "next_visit_due", "shoes_on")
+                "next_visit_due", "shoes_on", "correction_state")   # FF-06-R008-A: the label, never the history
 HORSE_COLUMNS = ("id", "name", "barn_id", "breed", "age", "sex", "status", "discipline", "allergies")
 GRANT_COLUMNS = ("id", "horse_id", "barn_id", "category", "status", "last_service_date", "next_due_date",
                  "interval_days", "is_primary_for_horse")
@@ -202,8 +202,12 @@ async def build_family_sheets(db, user: Dict[str, Any], family_key: str,
         await add("Visit notes", "provider_visit_notes", await grant_note_filter(db, grants) if grants else None,
             "created_at", VISIT_COLUMNS, safe_visit, fam.date_field, lambda raw: raw.get("provider_user_id") == uid)
     elif fam.key == "care":
+        from core.clinical_corrections import NOT_ON_THE_WRONG_HORSE   # FF-06-R008-A condition 1
         for title, collection in [("Vet records", "vet_records"), ("Farrier records", "farrier_history")]:
-            await add(title, collection, grant_care_filter(grants) if grants else None, "date", CARE_COLUMNS, safe_care, fam.date_field)
+            query = grant_care_filter(grants) if grants else None
+            if query is not None and collection == "vet_records":
+                query = {**query, **NOT_ON_THE_WRONG_HORSE}
+            await add(title, collection, query, "date", CARE_COLUMNS, safe_care, fam.date_field)
     elif fam.key == "horses":
         await add("Horses", "horses", grant_horse_filter(grants) if grants else None, "name", HORSE_COLUMNS,
             lambda raw: safe_horse(redact_for_grants(raw, grants)), None)

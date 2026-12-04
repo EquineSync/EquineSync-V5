@@ -4,9 +4,9 @@ Every route answers 404 unless ``TRAINING_FEATURES`` names ``programs``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from core import audit, handover_notices, training_features
 from core import training_program_work as work
@@ -153,6 +153,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await _audit("training_work.planned", user, request, "training_enrollment", enrollment_id, {"dates": view["created_dates"]})
         return view
 
+    @router.get("/training-work/planning-options")
+    async def planning_options(cursor: str = "", limit: int = Query(50, ge=1, le=200), user=Depends(get_current_user)):
+        _on()
+        return await work.planning_options(db, user, cursor, limit)
+
+    @router.get("/training-work/{work_id}/performer-options")
+    async def performer_options(work_id: str, cursor: str = "", limit: int = Query(50, ge=1, le=200),
+                                user=Depends(get_current_user)):
+        _on()
+        return await work.performer_options(db, user, work_id, cursor, limit)
+
     @router.get("/training-work/queue")
     async def work_queue(date: str, user=Depends(get_current_user)):
         _on()
@@ -185,6 +196,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _work_step("training_work.corrected", work.correct, work_id, request, body, user)
 
     # FF-13-R006/R007/R009: owner updates, truthful delivery, goal links.
+    @router.get("/horses/{horse_id}/training-update-options")
+    async def update_options(horse_id: str, date: Optional[str] = None, user=Depends(get_current_user)):
+        _on()
+        return await updates.update_options(db, user, horse_id, date)
+
     @router.get("/training-work/{work_id}/owner-update/preview")
     async def update_preview(work_id: str, user=Depends(get_current_user)):
         _on()
@@ -216,9 +232,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             logging.getLogger(__name__).exception("training owner update email event failed for update=%s", update_id)
 
     @router.get("/horses/{horse_id}/training-updates")
-    async def horse_updates(horse_id: str, user=Depends(get_current_user)):
+    async def horse_updates(horse_id: str, user=Depends(get_current_user), view: Optional[Literal["family"]] = None):
         _on()
-        return await updates.owner_updates(db, user, horse_id)
+        return await updates.owner_updates(db, user, horse_id, family=view == "family")
 
     @router.post("/training-work/{work_id}/goals")
     async def link_goals(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -226,7 +242,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     # FF-13-R002: a horse's week side by side, with no workload verdict.
     @router.get("/horses/{horse_id}/training-week")
-    async def horse_week(horse_id: str, week_of: str, user=Depends(get_current_user)):
+    async def horse_week(horse_id: str, week_of: str | None = None, user=Depends(get_current_user)):
         _on()
         return await program_week.week(db, user, horse_id, week_of)
 

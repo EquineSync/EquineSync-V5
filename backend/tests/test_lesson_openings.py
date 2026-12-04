@@ -156,14 +156,43 @@ def test_changing_notice_or_horizon_never_cancels_a_standing_time(client, db):
     assert len(find(client)["times"]) == 3  # still held weekly, though new families would see nothing
 
 
+@pytest.mark.parametrize("edit,end_on_last_day", [
+    ({"horizon_days": 21}, False),
+    ({"notice_hours": 36}, False),
+    ({"horizon_days": 21, "notice_hours": 36}, False),
+    ({"horizon_days": 21, "notice_hours": 36}, True),
+], ids=["horizon", "notice", "both", "hold-ended-on-last-day"])
+def test_offer_window_can_change_on_a_held_opening_with_a_last_day(client, db, edit, end_on_last_day):
+    last_day = DAY3 + timedelta(weeks=4)
+    held = ok(commit(client, ok(opening(client, valid_to=last_day.isoformat()))))
+    if end_on_last_day:
+        held = ok(end(client, held["commitments"][0], last_day))
+    commitment = db.lesson_standing_commitments.find_one({"opening_id": held["id"]})
+    assert commitment["ends_on"] == (last_day.isoformat() if end_on_last_day else None)
+
+    ok(change(client, held, "lo-offer-window", **edit))
+
+    saved, = ok(client.get("/api/lesson-openings", headers=h()))["openings"]
+    assert saved["horizon_days"] == edit.get("horizon_days", 28)
+    assert saved["notice_hours"] == edit.get("notice_hours", 24)
+    assert saved["valid_to"] == last_day.isoformat()
+    assert saved["commitments"] == held["commitments"]
+    assert db.lesson_standing_commitments.find_one({"opening_id": held["id"]}) == commitment
+
+
 # Built when the test runs (not at collection), so a run that crosses midnight still asks for a real change.
 @pytest.mark.parametrize("body", [lambda: {"weekday": (WEEKDAY + 1) % 7}, lambda: {"start": "11:00"}, lambda: {"duration_min": 60},
                                   lambda: {"status": "archived"}, lambda: {"audience": {"kind": "riders", "rider_ids": ["r_b"]}},
                                   lambda: {"valid_to": (TODAY + timedelta(weeks=8)).isoformat()},
-                                  lambda: {"valid_from": (TODAY + timedelta(days=2)).isoformat()}])
-def test_what_a_commitment_relies_on_cannot_change_under_it(client, db, body):
-    made = ok(commit(client, ok(opening(client)), starts=TODAY + timedelta(days=1)))
-    assert code(change(client, made, "lo-chg-2", **body())) == "opening_has_commitments"
+                                  lambda: {"valid_from": (TODAY + timedelta(days=2)).isoformat()},
+                                  lambda: {"valid_to": (DAY3 + timedelta(weeks=1)).isoformat(), "horizon_days": 21}],
+                         ids=["day", "time", "length", "archive", "audience", "last-day", "first-day", "last-day-and-horizon"])
+@pytest.mark.parametrize("has_last_day", [False, True], ids=["no-last-day", "with-last-day"])
+def test_what_a_commitment_relies_on_cannot_change_under_it(client, db, body, has_last_day):
+    last_day = (DAY3 + timedelta(weeks=4)).isoformat() if has_last_day else None
+    made = ok(commit(client, ok(opening(client, valid_to=last_day)), starts=TODAY + timedelta(days=1)))
+    response = change(client, made, "lo-chg-2", **body())
+    assert response.status_code == 409 and code(response) == "opening_has_commitments"
 
 
 def test_moving_the_start_date_earlier_is_harmless_and_allowed(client, db):

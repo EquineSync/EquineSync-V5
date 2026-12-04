@@ -73,6 +73,7 @@ from notifications import (
 from routes.notification_reads import build_router as build_notification_reads_router
 from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
 from routes.broadcasts import build_router as build_broadcasts_router
+from routes.message_summary import build_router as build_message_summary_router
 from routes.public_leads import build_router as build_public_leads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
@@ -173,6 +174,7 @@ from routes.provider_practices import build_router as build_provider_practices_r
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
+from routes.provider_booking_requests import build_router as build_provider_booking_requests_router
 from routes.provider_visit_requests import build_router as build_provider_visit_requests_router
 from routes.provider_service_plans import build_router as build_provider_service_plans_router
 from routes.provider_referrals import build_router as build_provider_referrals_router
@@ -370,6 +372,13 @@ api_router.include_router(build_horse_moves_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PAYWALL_DEPS)
+
+# FF-06-R008-B: the owner side asks for a clinical correction, behind HLC_FEATURES=clinical_corrections.
+from routes.clinical_correction_requests import build_router as build_clinical_correction_requests_router  # noqa: E402
+api_router.include_router(build_clinical_correction_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
 from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
@@ -654,6 +663,11 @@ api_router.include_router(
 )
 api_router.include_router(
     build_broadcasts_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-01-R003 (R003-3): the operating center's messages to you not yet acknowledged.
+api_router.include_router(
+    build_message_summary_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 
@@ -1162,6 +1176,14 @@ api_router.include_router(build_provider_directory_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-27-R009 — booking requests from the directory, first part (core/provider_booking_requests.py): opt-in,
+# request, decline, expiry and lapse; availability unknown and nothing granted or booked. Behind
+# PROVIDER_FEATURES=directory_bookings together with directory (every route is 404 while either is off).
+api_router.include_router(build_provider_booking_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-26-R003 — service-visit requests with preferred timing and a response deadline
 # (core/provider_visit_requests.py), behind PROVIDER_FEATURES=visit_requests (404 while off).
 api_router.include_router(build_provider_visit_requests_router(
@@ -1303,9 +1325,10 @@ api_router.include_router(build_admin_billing_router(
 
 # Platform-admin refund/void/credit authority (FD-OPS-024, platform tier) —
 # routes/admin_billing_actions.py. Deliberately a separate router/file from
-# routes/admin_billing.py: that one is read-only observability gated by the
-# barn-scoped `admin:access` capability; this one moves real money and is
-# gated by the platform-role system instead (see that module's docstring).
+# routes/admin_billing.py: that one is read-only observability gated by a
+# platform role and, while IDENTITY_FEATURES=platform_role_matrix is off, the
+# barn-scoped `admin:access` capability too; this one moves real money and is
+# gated by the platform-role system alone (see that module's docstring).
 api_router.include_router(build_admin_billing_actions_router(
     db=db,
     get_current_user=get_current_user,

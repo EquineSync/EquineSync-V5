@@ -6,7 +6,7 @@ alert triggers, audit diffs, Stripe IDs, or staff notes.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,6 +18,7 @@ from core.account_context import (
     is_individual_owner_context,
     resolve_active_context,
 )
+from core.barn_clock import barn_zone, local_day_bounds
 from core import privileged_session
 from core.permissions import PLATFORM_ROLES
 
@@ -44,13 +45,6 @@ def _now_utc() -> datetime:
 
 def _clean(value: Any) -> str:
     return str(value or "").strip().lower()
-
-
-def _today_bounds(now: Optional[datetime] = None) -> tuple[str, str]:
-    current = now or _now_utc()
-    start = current.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
-    return start.isoformat(), end.isoformat()
 
 
 async def _count(collection, query: Dict[str, Any]) -> int:
@@ -245,7 +239,12 @@ async def _build_facility_cards(
     tenant_id: str,
     effective_role: Optional[str] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    today_start, today_end = _today_bounds()
+    # FF-01-R003 (the lead, #1749, 28 Nov 2026): the work card's day is the barn's own day, the day GET /tasks/today
+    # serves (the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in US Central the
+    # UTC day turned over at 6 pm: that evening's work dropped out of the card and tomorrow morning's came in.
+    zone = await barn_zone(db, barn_id)
+    day_start, day_end = local_day_bounds(_now_utc(), zone)
+    today_start, today_end = day_start.isoformat(), day_end.isoformat()
     role = _clean(effective_role or user.get("role"))
     manager_visible = role in MANAGER_ROLES
     staff_visible = manager_visible or role in STAFF_ROLES

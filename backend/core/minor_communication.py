@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import html
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
@@ -151,11 +153,36 @@ async def _find_one(collection: Any, filt: Dict[str, Any], projection: Optional[
     return dict(row) if row else None
 
 
+_age_fence = ContextVar("minor_recipient_age_fence", default=None)
+
+
+@contextmanager
+def fence_recipient_age_sources(store, fence):
+    """Order a transactional inbox write with the positive records selected by the age resolver."""
+    token = _age_fence.set((store, fence))
+    try:
+        yield
+    finally:
+        _age_fence.reset(token)
+
+
+async def _age_source(db, collection, query):
+    coll = db[collection] if collection == STUDENT_PROFILE_COLLECTION else getattr(db, collection, None)
+    bound = _age_fence.get()
+    if bound is None or bound[0] is not db or coll is None:
+        return await _find_one(coll, query)
+    row = await coll.find_one(query, {"password_hash": 0})
+    if row is not None:
+        await bound[1](db, collection, row)
+        return {key: value for key, value in row.items() if key != "_id"}
+    return None
+
+
 async def _student_from_profile_id(db: Any, *, barn_id: str, student_id: Any) -> Optional[Dict[str, Any]]:
     sid = str(student_id or "").strip()
     if not sid:
         return None
-    return await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": sid, "barn_id": barn_id}, {"_id": 0})
+    return await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": sid, "barn_id": barn_id})
 
 
 async def _student_from_rider_row(db: Any, *, barn_id: str, rider: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -451,12 +478,11 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
     user, profile or rider anywhere is an adult by the 6 Sep account rule
     and is not listed.
     """
-    users = getattr(db, "users", None)
-    user_row = await _find_one(users, {"id": user_id}, {"_id": 0}) if users is not None else None
+    user_row = await _age_source(db, "users", {"id": user_id})
     if user_row and (user_row.get("minor_status") or user_row.get("birthdate")):
         linked = None
         if user_row.get("student_profile_id"):
-            linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+            linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(user_row["student_profile_id"])})
         # FF-04-R008: an age the account holds for itself (a rider may record
         # their own) never hides a minor the barn has recorded elsewhere.
         recorded = await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
@@ -474,7 +500,7 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
         student["birthdate"] = student.get("birthdate") or user_row.get("birthdate")
         return student
     if user_row and user_row.get("student_profile_id"):
-        linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+        linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(user_row["student_profile_id"])})
         if linked:
             return linked
     recorded = await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
@@ -490,12 +516,11 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
 async def _recorded_student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
     """A student profile or rider row the barn keeps that names this user."""
     for field in _STUDENT_USER_FIELDS:
-        student = await _find_one(db[STUDENT_PROFILE_COLLECTION], {field: user_id}, {"_id": 0})
+        student = await _age_source(db, STUDENT_PROFILE_COLLECTION, {field: user_id})
         if student:
             return student
-    riders = getattr(db, "riders", None)
     for field in _RIDER_USER_FIELDS:
-        rider = await _find_one(riders, {field: user_id}, {"_id": 0})
+        rider = await _age_source(db, "riders", {field: user_id})
         if rider:
             return await _student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)
     return None

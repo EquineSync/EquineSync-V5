@@ -68,6 +68,13 @@ OUT_OF_SCOPE = {
     ("POST", "/api/riders"): "Rider record (Identity), not a care action",
     ("PUT", "/api/riders/{rider_id}/age"): "Rider record (Identity), not a care action",
     ("PUT", "/api/riders/{rider_id}/account"): "Rider record (Identity), not a care action",
+    ("PUT", "/api/rider-profile-links/{rider_id}"): "Rider-to-student identity link and guardian notices (Facilities, #1751)",
+    # FF-06-R008-A (HLC): corrects or marks a vet record or injury the barn already entered, keeping every earlier
+    # version; mounted with the care routes, answering 404 unless HLC_FEATURES includes clinical_corrections.
+    ("POST", "/api/vet-records/{record_id}/correction"): "Clinical correction (HLC, FF-06-R008), not a new care action",
+    ("POST", "/api/vet-records/{record_id}/marking"): "Clinical marking (HLC, FF-06-R008), not a new care action",
+    ("POST", "/api/injuries/{record_id}/correction"): "Clinical correction (HLC, FF-06-R008), not a new care action",
+    ("POST", "/api/injuries/{record_id}/marking"): "Clinical marking (HLC, FF-06-R008), not a new care action",
 }
 FAMILIES_UNDER_R011 = ("FF-08", "FF-09", "FF-10", "FF-11")
 

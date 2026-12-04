@@ -5,6 +5,7 @@ import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
 import FeedTaskInstructions from "../components/FeedTaskInstructions";
 import useFeedInstructionReview from "../hooks/useFeedInstructionReview";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 
 const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
@@ -62,7 +63,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
 };
 
 export default function Feed() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, instructionReviewCheck } =
     useEngineTasksToday(["feed"]);
   const buckets = bucketByTimeOfDay(tasks);
   // Returned status is a record, not proof of the amount fed or a full outcome.
@@ -87,6 +88,7 @@ export default function Feed() {
           </StatusPill>
         }
       />
+      <HeldInstructionsCheck reviews={instructionReviewCheck} />
 
       {loading && tasks.length === 0 ? (
         <div className="py-16 text-center text-equine-inkMuted text-[13px]">Loading today's rations…</div>

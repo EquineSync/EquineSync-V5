@@ -77,13 +77,17 @@ def clean_segments(value: Any, required: bool) -> List[Dict[str, Any]]:
     return out
 
 
-async def _performer(db, user, value: Any) -> str:
+async def _performer_members(db, user, only=None):
+    from core.barn_members import members
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     from core.tenancy import resolve_barn_id
+    return await members(db, resolve_barn_id(user), STAFF_ASSIGNMENT_TARGET_ROLES, only=only)
+
+
+async def _performer(db, user, value: Any) -> str:
     if not isinstance(value, str) or not value:
         raise HTTPException(422, "Name who actually did the work.")
-    from core.barn_members import members  # call time: harnesses stub core modules
-    if value not in await members(db, resolve_barn_id(user), STAFF_ASSIGNMENT_TARGET_ROLES, only=[value]):
+    if value not in await _performer_members(db, user, only=[value]):
         raise HTTPException(422, "The performer must be a current staff member of this barn.")
     return value
 
@@ -116,9 +120,37 @@ def work_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return view
 
 
-async def _work(db, user, work_id: str) -> Dict[str, Any]:
+async def _settled_work_views(db, user, rows):
+    """Resolve display names only for staff IDs already recorded on this authorized dated read."""
+    from core.barn_members import member_rows
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    from core.tenancy import resolve_barn_id
+
+    views = [work_view(row) for row in rows]
+    completed = [view for view in views if view["state"] == COMPLETED and isinstance(view["completion"], dict)]
+    fields = {"performer_name": "performer_user_id", "recorder_name": "recorded_by_user_id"}
+    actor_ids = {
+        actor_id for view in completed for field in fields.values()
+        if isinstance(actor_id := view["completion"].get(field), str) and actor_id
+    }
+    names = {}
+    if actor_ids:
+        people = await member_rows(db, resolve_barn_id(user), STAFF_ASSIGNMENT_TARGET_ROLES, actor_ids,
+                                   {"_id": 0, "id": 1, "full_name": 1})
+        names = {person["id"]: name.strip() for person in people
+                 if isinstance(name := person.get("full_name"), str) and name.strip()}
+    for view in completed:
+        view["staff_attribution"] = {
+            label: names.get(actor_id) if isinstance(actor_id := view["completion"].get(field), str) else None
+            for label, field in fields.items()
+        }
+    return views
+
+
+async def _work(db, user, work_id: str, *, scope=None) -> Dict[str, Any]:
     from core.tenancy import barn_filter
-    row = await db[WORK].find_one(barn_filter(user, {"id": _te()._id(work_id, "work_id")}), {"_id": 0})
+    query = barn_filter(user, {**(scope or {}), "id": _te()._id(work_id, "work_id")})
+    row = await db[WORK].find_one(query, {"_id": 0})
     if not row:
         raise HTTPException(404, "Work not found")
     return row
@@ -131,6 +163,32 @@ async def _accepted_enrollment(db, user, enrollment_id: str) -> Dict[str, Any]:
     if enrollment["state"] not in (tp.ACCEPTED, tp.ENDED) or (enrollment["state"] == tp.ENDED and enrollment.get("ended_from_state") != tp.ACCEPTED):
         raise _te()._changed("not_accepted", "Work is planned only for an enrollment the owner accepted.")
     return enrollment
+
+
+def _option_page(rows, limit):
+    return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+
+async def planning_options(db, user, cursor: str, limit: int) -> Dict[str, Any]:
+    """Enrollment periods the caller can plan, on horses available through the ordinary picker."""
+    from core.horse_scope import NOT_MERGED, account_horse_read_filter
+    from core.tenancy import barn_filter
+    tp = _tp()
+    tp._require_program_actor(user)
+    scope = {} if tp._manages(user) else {"trainer_user_id": user["id"]}
+    query = barn_filter(user, {**scope, "id": {"$gt": cursor}, "$or": [
+        {"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED},
+    ]})
+    horses = await account_horse_read_filter(db, user, extra=NOT_MERGED)
+    rows = await db[tp.ENROLLMENTS].aggregate([
+        {"$match": query}, {"$sort": {"id": 1}},
+        {"$lookup": {"from": "horses", "localField": "horse_id", "foreignField": "id", "as": "horse",
+                     "pipeline": [{"$match": horses}, {"$project": {"_id": 0, "name": 1}}]}},
+        {"$unwind": "$horse"}, {"$limit": limit + 1},
+        {"$project": {"_id": 0, "id": 1, "horse_id": 1, "horse_name": {"$ifNull": ["$horse.name", "$horse_id"]},
+                      "label": "$terms.name", "effective_from": 1, "effective_to": {"$ifNull": ["$effective_to", None]}}},
+    ]).to_list(limit + 1)
+    return _option_page(rows, limit)
 
 
 async def plan_work(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -231,7 +289,7 @@ async def queue(db, user, day: str) -> Dict[str, Any]:
             "open": [{**work_view(r), "carried_from_earlier_day": r["date"] < day} for r in current],
             # Planned before the enrollment ended: record an exception for each; it is never marked missed.
             "outside_enrollment": [work_view(r) for r in lapsed],
-            "settled_for_this_day": [work_view(r) for r in settled],
+            "settled_for_this_day": await _settled_work_views(db, user, settled),
             "truncated": truncated,
             "note": "Work stays open until someone records an outcome; time passing never marks it missed."}
 
@@ -257,19 +315,69 @@ async def _step(db, user, work_id: str, body: Dict[str, Any], op: str, change) -
     return work_view(await _work(db, user, work_id))
 
 
+async def _require_completable(db, user, row):
+    te = _te()
+    if row["state"] != OPEN:
+        raise te._changed("not_open", "This work already has an outcome.")
+    enrollment = await _tp()._enrollment(db, user, row["enrollment_id"])
+    if not _in_period(enrollment, row["date"]):
+        raise te._changed("outside_enrollment", "The enrollment ended before this date; record an exception instead.")
+    if row["date"] > await _barn_today(db, row["barn_id"]):
+        raise te._changed("not_yet", "This work's date has not come yet, so there is no actual work to record.")
+
+
+async def _performer_candidates(db, barn_id: str, after: str, size: int) -> List[str]:
+    """Next ordered IDs to check for this barn. A candidate membership does not establish its role."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ACTIVE, SOURCE_USERS_MIRROR
+    from core.barn_members import MEMBERSHIPS, _home_query, placed_at
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+
+    roles = {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}
+    guests = await db[MEMBERSHIPS].find({
+        **placed_at(barn_id), "account_type": "facility", "membership_status": MEMBERSHIP_STATUS_ACTIVE,
+        "source": {"$ne": SOURCE_USERS_MIRROR}, "role": roles, "user_id": {"$gt": after},
+    }, {"_id": 0, "user_id": 1}).sort("user_id", 1).limit(size).to_list(size)
+
+    # More guest IDs may follow the last one seen. Even when duplicates fill this
+    # batch, neither the home scan nor the continuation may jump over those IDs.
+    home_ids = {"$gt": after}
+    if len(guests) == size:
+        home_ids["$lte"] = guests[-1]["user_id"]
+    home = await db.users.find({**_home_query(barn_id), "role": roles, "id": home_ids},
+                               {"_id": 0, "id": 1}).sort("id", 1).limit(size).to_list(size)
+    return sorted({r["id"] for r in home} | {r["user_id"] for r in guests})[:size]
+
+
+async def performer_options(db, user, work_id: str, cursor: str, limit: int) -> Dict[str, Any]:
+    from core.barn_members import member_rows
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    from core.tenancy import resolve_barn_id
+
+    tp = _tp()
+    tp._require_program_actor(user)
+    scope = {} if tp._manages(user) else {"trainer_user_id": user["id"]}
+    row = await _work(db, user, work_id, scope=scope)
+    await _require_completable(db, user, row)
+    barn_id = resolve_barn_id(user)
+    size = max(32, limit + 1)
+    rows = []
+    while len(rows) <= limit:
+        ids = await _performer_candidates(db, barn_id, cursor, size)
+        if not ids:
+            break
+        current = await member_rows(db, barn_id, STAFF_ASSIGNMENT_TARGET_ROLES, ids, {"_id": 0, "id": 1, "full_name": 1})
+        rows.extend(sorted(current, key=lambda person: person["id"]))
+        cursor = ids[-1]
+    return _option_page([{"id": r["id"], "full_name": r.get("full_name") or r["id"]} for r in rows], limit)
+
+
 async def complete(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     te = _te()
     segments = clean_segments(body.get("segments"), required=True)
     notes = te._text(body.get("notes"), "notes", 4000)
 
     async def change(row):
-        if row["state"] != OPEN:
-            raise te._changed("not_open", "This work already has an outcome.")
-        enrollment = await _tp()._enrollment(db, user, row["enrollment_id"])
-        if not _in_period(enrollment, row["date"]):
-            raise te._changed("outside_enrollment", "The enrollment ended before this date; record an exception instead.")
-        if row["date"] > await _barn_today(db, row["barn_id"]):
-            raise te._changed("not_yet", "This work's date has not come yet, so there is no actual work to record.")
+        await _require_completable(db, user, row)
         performer = await _performer(db, user, body.get("performer_user_id"))
         return {"$set": {"state": COMPLETED, "completion": {
             "performer_user_id": performer, "segments": segments, "notes": notes, "notes_pending": notes is None,

@@ -137,6 +137,20 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
+    # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
+    # FINANCE_FEATURES=provider_checkout_lookup).
+    # Not in the Founder's D-08 classification, so listed here; each route is already fail-closed for its
+    # writes (audit.required_action: no intent row, no write). Its reads of Stripe and its refusals come
+    # before the intent and write nothing.
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),
+    # FF-33-R001, Q33 on #1670: the settle step for a checkout either lookup bound, behind that lookup's switch.
+    # A refused precondition or an unreadable initial Stripe record precedes the audit intent. A succeeded PaymentIntent
+    # needs a readable latest charge. Once the step has usable evidence, it records its intent and outcome.
+    # The final destination/charge read occurs inside that action. A refund, dispute or unreadable final charge
+    # records a refused outcome and leaves the invoice, fee and claim unchanged.
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     ("GET", "/api/admin/billing/barn-platform-fee"),
     ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
@@ -204,6 +218,10 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("GET", "/api/admin/provider-credentials"),
     ("GET", "/api/admin/provider-credentials/{credential_id}"),
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
+    # Q24-3 (the lead, 15 Nov 2026): a super admin reopens a final decline. It is on the D-03 step-up inventory
+    # (access_change; the lead's ruling, 24 Nov 2026) and steps up in its handler too. Its audit row is the plain
+    # fail-open audit.record after the write.
+    ("POST", "/api/admin/provider-credentials/{credential_id}/reopen"),
     # routes/identity_duplicates.py (FF-02-R008), behind IDENTITY_FEATURES=duplicate_review.
     # Reads name candidate accounts; the decision records keep-separate or an alias
     # plan (no account is changed) and steps up in its handler. The D-02 role set

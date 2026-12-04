@@ -180,10 +180,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
     group_retry = None
     calendar_expiry = None
+    safeguarding_retry = None
 
     @app.on_event("startup")
     async def on_startup():
-        nonlocal group_retry, calendar_expiry
+        nonlocal group_retry, safeguarding_retry, calendar_expiry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -289,6 +290,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.safeguarding_reports.create_index([("student_profile_id", 1), ("status", 1)])
                 await db.safeguarding_reports.create_index("about_user_id")         # the unscoped case-party read
                 await db.safeguarding_reports.create_index("reported_by_user_id")
+                await db.safeguarding_decision_effects.create_index([("attempt_at", 1), ("_id", 1)])
                 runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
@@ -418,6 +420,17 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             runtime_state.mark_index_block("stripe_id_uniqueness", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
+
+        # FF-14-R002: agreement allowance uses (core/lesson_allowance): one use not returned per lesson, a backstop to
+        # the trainer's coverage fence, and the balance lookup by lesson date. Made here, never on a request, and only
+        # with allowance_counting on (off, startup is as on main). Its own step, outside the blocks above, so their
+        # failures can't skip it: its own failure is logged and costs the backstop and speed, never a start or a
+        # completion.
+        try:
+            from core import lesson_allowance
+            await lesson_allowance.at_startup(db)
+        except Exception:
+            logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
 
         # Phase HorseOps-1A — indexes for the 8 new Ledger collections.
         # Index creation MAY create empty collections in Mongo as a
@@ -598,6 +611,22 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
             except Exception:
                 logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
+            # #1746: the dashboard's lessons tile and the staff list of a day's lessons read one barn's starts in a
+            # window of dates. Not unique; created only if no index on those keys exists under any name
+            # (_ensure_index_on_keys), so one made by hand cannot stop it. Its own step: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.lessons, [("barn_id", 1), ("start_time", 1)])
+            except Exception:
+                logger.exception("lessons-by-barn index creation failed; the lessons tile and list stay correct, only slower")
+            # core/signed_copy_footing reads each shown lesson's substitution events by lesson (EVENTS_INDEX there), so
+            # the index is made here and a manager's first panel view never starts an index build (#1747, the lead,
+            # 28 Nov 2026). Its own step: a failure costs only speed, so it is logged and never stops a boot.
+            try:
+                await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
+            except Exception as exc:  # noqa: BLE001 - its type and code only: a message can name the database
+                code = getattr(exc, "code", None)
+                logger.warning("substitution-events index creation failed: %s%s; the panel's reads stay correct, only slower",
+                               type(exc).__name__, f" (code {code})" if code is not None else "")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
@@ -701,6 +730,25 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
 
+        # Founder Q24-2 (15 Nov 2026): a daily in-app notice to the people who decide provider credentials while any
+        # wait, with how many are overdue (core/provider_credential_queue_notices); a no-op unless PROVIDER_FEATURES
+        # names credentials.
+        async def _provider_credential_queue_notice_loop():
+            await asyncio.sleep(13 * 60)
+            while True:
+                try:
+                    from core.provider_credential_queue_notices import run_tick as credential_queue_tick
+                    outcome = await credential_queue_tick(db)
+                    if outcome.get("sent"):
+                        logger.info("Provider credential queue notices: %s", outcome)
+                except Exception:
+                    logger.exception("Provider credential queue notices failed")
+                    runtime_state.mark_job_failure("provider_credential_queue_notices")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_credential_queue_notice_loop())
+
         # Founder C81: a merge's record move finishes with nobody watching; a no-op unless HLC_FEATURES names it.
         async def _horse_merge_sweep_loop():
             while True:
@@ -790,6 +838,22 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("DISABLE_CALENDAR_LINK_EXPIRY", "").lower() not in ("1", "true", "yes"):
             calendar_expiry = asyncio.create_task(_calendar_link_expiry_loop())
+
+        async def _safeguarding_decision_retry_loop():
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    from core.safeguarding import sweep_decision_effects
+                    counts = await sweep_decision_effects(db)
+                    if counts["failed"]:
+                        runtime_state.mark_job_failure("safeguarding_decision_retry")
+                except Exception:
+                    # Driver exceptions can contain private document values.
+                    logger.error("Safeguarding decision recovery sweep failed")
+                    runtime_state.mark_job_failure("safeguarding_decision_retry")
+
+        if os.environ.get("DISABLE_SAFEGUARDING_DECISION_RETRY", "").lower() not in ("1", "true", "yes"):
+            safeguarding_retry = asyncio.create_task(_safeguarding_decision_retry_loop())
 
         async def _group_waitlist_booking_loop():
             from core import lesson_group_vacancies
@@ -889,6 +953,26 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
 
+        # FF-30-R006: a completed DocuSign agreement whose signed copy could not be checked and kept right after
+        # completion is tried again hourly (at most 50 a pass, five tries each). No-op unless the switch is on.
+        async def _docusign_signed_copy_retry_loop():
+            await asyncio.sleep(13 * 60)
+            while True:
+                try:
+                    from core import docusign_signed_copies
+                    counts = await docusign_signed_copies.retry_due(db)
+                    if counts.get("selected"):
+                        logger.info("DocuSign signed copy retry: %s", counts)
+                    if docusign_signed_copies.pass_failed(counts):  # a result or a follow-up that did not land
+                        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                except Exception:
+                    logger.exception("DocuSign signed copy retry failed")
+                    runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_DOCUSIGN_SIGNED_COPY_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_docusign_signed_copy_retry_loop())
+
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
         # connection that a deletion could not remove is finished on the next hourly pass.
         async def _deletion_removal_retry_loop():
@@ -897,7 +981,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 try:
                     from core.account_lifecycle import finish_removals_of_deleted_accounts
                     removal_counts = await finish_removals_of_deleted_accounts(db)
-                    if removal_counts.get("removed") or removal_counts.get("gmail_revoked"):
+                    if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
+                            or removal_counts.get("credentials_closed")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")
@@ -1380,6 +1465,10 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         if calendar_expiry is not None:
             calendar_expiry.cancel()
             await asyncio.gather(calendar_expiry, return_exceptions=True)
+
+        if safeguarding_retry is not None:
+            safeguarding_retry.cancel()
+            await asyncio.gather(safeguarding_retry, return_exceptions=True)
         if group_retry is not None:
             group_retry.cancel()
             await asyncio.gather(group_retry, return_exceptions=True)

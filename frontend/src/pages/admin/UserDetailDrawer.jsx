@@ -52,13 +52,17 @@ function UserDetailBody({
   }, [open, userId,capture,requestConfig,locked]);
 
   const u = detail?.user;
+  // FF-42-R001 H2: approve / reject / suspend / reactivate follow the detail's `capabilities.users_write`, which
+  // follows the server's own gate (IDENTITY_FEATURES=platform_role_matrix) and arrives with the record; a detail from
+  // an older server without it keeps the role rule below.
+  const usersWrite = typeof detail?.capabilities?.users_write === "boolean" ? detail.capabilities.users_write : null;
   const actorPlatformRole = String((actor?.platform_role || "")).toLowerCase();
   const targetIsSelf = u && actor && u.id === actor.id;
   const targetIsSuperAdmin = u && String((u.platform_role || "")).toLowerCase() === "super_admin";
 
   // Mutation visibility: matches the backend role matrix exactly.
   const canFullMutate =
-    ["super_admin", "platform_admin"].includes(actorPlatformRole) &&
+    (usersWrite ?? ["super_admin", "platform_admin"].includes(actorPlatformRole)) &&
     !targetIsSelf &&
     !(actorPlatformRole !== "super_admin" && targetIsSuperAdmin);
   const canRequestInfo =

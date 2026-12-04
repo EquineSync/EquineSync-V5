@@ -11,6 +11,7 @@ import FamilyGroupParticipants from "../components/FamilyGroupParticipants";
 import { groupName, isGroupLabel } from "../lib/groupLessonNames";
 import LessonCancel from "../components/LessonCancel";
 import LessonMove from "../components/LessonMove";
+import { riderProfilePath } from "../lib/riderProfiles";
 import { barnTime } from "../lib/barnTime";
 import { purchaseExpiry } from "../lib/packageExpiry";
 
@@ -97,6 +98,8 @@ function MyLessonsWorkspace() {
             return <section key={rider.id} className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label={`${rider.name} lessons`}>
               <h2 className="font-display text-2xl text-equine-ink" tabIndex={-1}
                 ref={node => { if (node) scheduleHeadings.current.set(rider.id, node); else scheduleHeadings.current.delete(rider.id); }}>{rider.name}</h2>
+              {data.practice_available === true && <Link className="underline" to={riderProfilePath(rider.id)}
+                aria-label={`Rider profile for ${rider.name}`}>Rider profile</Link>}
               <h3 className="font-semibold mt-5 mb-3">Schedule</h3>
               {schedule.length === 0 ? <p>No lessons are currently available for this rider.</p> : <ul className="space-y-3">
                 {schedule.map(({ lesson, booking }) => {

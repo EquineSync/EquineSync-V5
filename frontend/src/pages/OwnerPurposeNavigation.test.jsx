@@ -43,6 +43,9 @@ test("health purpose delivers known health and existing documents, without unrel
   expect(screen.getByText('0',{exact:true})).toBeInTheDocument();
   expect(screen.getByText('No',{exact:true})).toBeInTheDocument();
   expect(screen.getByText('Existing horse documents')).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'Refresh health' }));
+  await screen.findByRole('button', { name: 'Refresh health' });
+  expect(api.get.mock.calls.some(([url]) => url === '/horses/horse/training-updates')).toBe(false);
   expect(screen.queryByText(/Shared transitions/)).not.toBeInTheDocument();
   expect(screen.queryByTestId('owner-request-ask-button')).not.toBeInTheDocument();
 });
@@ -81,16 +84,44 @@ test('training delivers only the returned shared projection and known riding fie
   expect(screen.getByRole('link',{name:'View full horse care'})).toHaveAttribute('href','/owner/horses/horse?from=training');
   expect(api.post).not.toHaveBeenCalled();
 });
+function mockTrainingSummary(summary) {
+  api.get.mockImplementation(async (path, config) => {
+    if (path === '/horse-ledger/horse/owner-summary') return summary();
+    if (path === '/horses/horse/training-updates' && config?.params?.view === 'family') {
+      return { data: { horse_id: 'horse', items: [] } };
+    }
+    if (path === '/horse-stays/capabilities') return { data: { available: false } };
+    throw new Error(`Unexpected read ${path}`);
+  });
+}
+
 test('training loading, returned empty and failure remain distinct',async()=>{
-  let finish;api.get.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const emptyLogs = 'No shared training logs, lesson summaries or plan summaries were returned for this horse.';
+  let finish;
+  const summary = jest.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce({ response: { status: 503 } })
+    .mockResolvedValueOnce({ data: data() })
+    .mockRejectedValueOnce({ response: { status: 403 } });
+  mockTrainingSummary(summary);
   const view=render(detail('training'));
   expect(screen.getByTestId('owner-care-loading')).toBeInTheDocument();
-  expect(screen.queryByText(/No shared training/)).not.toBeInTheDocument();
+  expect(screen.queryByText(emptyLogs)).not.toBeInTheDocument();
   await act(async()=>finish({data:{...data(),training_summary:{}}}));
-  expect(screen.getByText(/No shared training updates/)).toBeInTheDocument();
-  view.unmount();api.get.mockRejectedValue(new Error('unavailable'));
-  render(detail('training'));expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
-  expect(screen.queryByText(/No shared training updates/)).not.toBeInTheDocument();
+  expect(screen.getByText(emptyLogs)).toBeInTheDocument();
+  expect(await screen.findByText('No training program updates have been shared here.')).toBeInTheDocument();
+  view.unmount();
+  render(detail('training'));
+  expect(await screen.findByRole('alert')).toHaveTextContent("This horse's care could not be loaded.");
+  expect(screen.queryByText(emptyLogs)).toBeNull();
+  expect(screen.queryByText('No training program updates have been shared here.')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/Shared transitions/)).toBeVisible();
+  expect(await screen.findByText('No training program updates have been shared here.')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh training notes' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
+  expect(screen.queryByText(/Shared transitions/)).toBeNull();
+  expect(screen.queryByText('No training program updates have been shared here.')).toBeNull();
+  expect(screen.queryByText(emptyLogs)).not.toBeInTheDocument();
   expect(screen.queryByText('All clear',{exact:true})).not.toBeInTheDocument();
 });
 test('current-purpose retry reads the same exact authorized horse',async()=>{
@@ -102,10 +133,12 @@ test('current-purpose retry reads the same exact authorized horse',async()=>{
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
 });
 test('a later denial wins over an earlier successful purpose refresh',async()=>{
+  let oldRead;
+  mockTrainingSummary(jest.fn().mockResolvedValueOnce({ data: data() })
+    .mockImplementationOnce(() => new Promise(resolve => { oldRead = resolve; }))
+    .mockRejectedValueOnce({ response: { status: 404 } }));
   render(detail('training'));await screen.findByText(/Shared transitions/);
-  let oldRead;api.get.mockImplementationOnce(()=>new Promise(resolve=>{oldRead=resolve;}));
   fireEvent.click(screen.getByRole('button',{name:'Refresh training notes'}));
-  api.get.mockRejectedValueOnce({response:{status:404}});
   await act(async()=>window.dispatchEvent(new Event('focus')));
   expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
   await act(async()=>oldRead({data:data()}));
@@ -173,5 +206,7 @@ test('changing the selected horse hides previous health data until the new horse
   api.get.mockImplementation(()=>new Promise(()=>{}));fireEvent.click(screen.getByRole('button',{name:'Select another horse'}));
   expect(screen.queryByText('Recorded health fact')).not.toBeInTheDocument();
   expect(screen.getByTestId('owner-care-loading')).toBeInTheDocument();
-  expect(api.get).toHaveBeenLastCalledWith('/horse-ledger/other/owner-summary',expect.objectContaining({_expectedUser:'owner',_expectedBarn:'barn'}));
+  // The newest care read is the new horse's (other reads, such as its correction requests, may follow it).
+  const summaries=api.get.mock.calls.filter(([url])=>String(url).endsWith('/owner-summary'));
+  expect(summaries[summaries.length-1]).toEqual(['/horse-ledger/other/owner-summary',expect.objectContaining({_expectedUser:'owner',_expectedBarn:'barn'})]);
 });

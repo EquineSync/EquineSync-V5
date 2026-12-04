@@ -257,3 +257,26 @@ def test_each_revision_keeps_the_notice_in_force_when_it_was_published(client, d
     assert second["revision"] == 2 and second["delivery"]["notice"] == "per_reader_choice"
     stored = {r["revision"]: r["delivery"]["notice"] for r in isolated_app_database.training_owner_updates.find({})}
     assert stored == {1: "not_sent", 2: "per_reader_choice"}
+
+
+def test_staff_preview_and_preview_changed_identify_the_reaccepted_decision(client, done):
+    original = ok(preview(client, done))
+    path = f"/api/training-work/{done['id']}"
+    # The manager corrects only the notes, so the suggested brief has the same words.
+    corrected = ok(client.post(path + "/correction", headers=h("manager_pu"), json={
+        "request_id": "second-operator-notes", "version": done["version"], "field": "notes",
+        "reason": "Clarify the session notes", "value": "Updated private notes."}))
+    updated = ok(client.post(path + "/brief-update", headers=h("manager_pu"), json={
+        "request_id": "second-operator-accept", "version": corrected["version"], "decision": "accept"}))
+    decision = updated["completion"]["brief_update"]
+    assert decision["decided_by_user_id"] == "manager_pu"
+    assert decision["decided_at"] != done["completion"]["brief_update"]["decided_at"]
+    fresh = ok(preview(client, done))
+    conflict = publish(client, done, original["preview_version"])
+    assert conflict.status_code == 409 and code(conflict) == "preview_changed"
+    current = conflict.json()["detail"]["current"]
+    assert original["text"] == fresh["text"] == current["text"]
+    assert original["preview_version"] != fresh["preview_version"] == current["preview_version"]
+    assert fresh.get("brief_decided_at") == decision["decided_at"]
+    assert current.get("brief_decided_at") == decision["decided_at"]
+    assert original.get("brief_decided_at") == done["completion"]["brief_update"]["decided_at"]

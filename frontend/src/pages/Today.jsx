@@ -33,7 +33,40 @@ import DayPlanCard from "../components/DayPlanCard";
 import ShiftChangesCard from "../components/ShiftChangesCard";
 import RehabReviewItems from "../components/RehabReviewItems";
 import DocumentReviewQueue from "../components/DocumentReviewQueue";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
+import ReadProblem from "../components/ReadProblem";
+import SignInAgain from "../components/SignInAgain";
+import WidgetBoundary from "../components/WidgetBoundary";
+import { readFailure } from "../lib/readFailure";
+
+// FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
+// groups, each (where given) a list of task records with their own ids; and the horses, a list of records.
+const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+// The fields the task card shows: its title and role as text; its category and status as keys (never one every object
+// inherits, such as "__proto__"), each or absent.
+const isText = (value) => value == null || typeof value === "string";
+const isKey = (value) => value == null || (typeof value === "string" && !(value in Object.prototype));
+const isIdList = (value) => value == null || (Array.isArray(value) && value.every((id) => typeof id === "string"));
+const isTask = (task) => isRecord(task) && typeof task.id === "string" && task.id.length > 0
+  && isText(task.title) && isText(task.assignee_role) && isText(task.scheduled_at) && isKey(task.category) && isKey(task.status)
+  && isIdList(task.linked_horse_ids);
+const readableDay = (day) => isRecord(day) && isRecord(day.groups)
+  && GROUP_ORDER.every((key) => day.groups[key] === undefined
+    || (Array.isArray(day.groups[key]) && day.groups[key].every(isTask)));
+// The horses: a list of records, possibly empty. Null or anything else is unreadable, never an empty barn.
+const readableHorses = (rows) => Array.isArray(rows) && rows.every(isRecord);
+// One read's answer, checked as it arrives: an answer in a shape this page cannot read is a failed read at once.
+const readAs = (request, readable, problem) => request.then((response) => {
+  if (!readable(response?.data)) throw new Error(problem);
+  return response.data;
+});
+// How much of the display a failed read ends: a failed read keeps the tasks, a refusal removes them, and an ended
+// sign-in removes them and asks for a new one. Of two reads' failures, the one that ends more is the one said.
+const FINALITY = { failed: 0, refused: 1, signedOut: 2 };
+// While the held-instruction check could not run, a completion is sent but not called settled (the server holds).
+const UNCHECKED_ONE = "Sent. Held instructions couldn't be checked, so this may still be refused.";
+const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these may still be refused.";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -53,6 +86,17 @@ export default function Today() {
   const [bulkMode, setBulkMode] = useState(false);
   const [selected, setSelected] = useState(new Set());
   const [loading, setLoading] = useState(true);
+  // FF-01-R006 (R006-1b): the task read that did not answer: "failed" or "refused" (lib/readFailure), else null.
+  const [readFailed, setReadFailed] = useState(null);
+  // FF-01-R006 (R006-1c-4): the read failure shown, as it is set, so a read's later failure can tell what its first one
+  // replaced. Every change of `readFailed` goes through `showFailure`.
+  const failureShown = useRef(null);
+  const [cardsHidden, setCardsHidden] = useState(false);
+  const showFailure = useCallback((kind, keepCardState = false) => {
+    failureShown.current = kind;
+    setReadFailed(kind);
+    if (!keepCardState) setCardsHidden(kind === "signedOut");
+  }, []);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
   const [optimistic, setOptimistic] = useState({});
@@ -61,7 +105,10 @@ export default function Today() {
   const submissions = useRef(new Set());
   const feedReviews = useRef(new Map());
   const [,setFeedReviewVersion] = useState(0);
-  const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
+  // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
+  // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
+  // so it can never end them.
+  const scope = useOperationalContext(() => { setData(null); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
@@ -76,32 +123,117 @@ export default function Today() {
     feedReviews.current.get(task.id)?.ready === true &&
     feedReviews.current.get(task.id)?.binding === feedInstructionBinding(task,scope.user,scope.barnId)
   );
+  // FF-01-R006 (R006-1b), the lead (24 Nov 2026): an answer that arrives is applied unless a newer answer has already
+  // been applied, so a server slower than the 60-second poll never leaves the page waiting for ever (main applies
+  // every answer). Reads are numbered as they start.
+  // - `shownSeq`: the newest read whose word on the tasks is shown: its answer, or their removal (refused, signed out).
+  // - `saidSeq`: the newest read whose result has been applied at all, an answer or a failure.
+  // So an older failure never marks a newer answer as out of date, and an older answer never returns tasks a newer
+  // read removed. An older answer that lands after a newer read merely failed is shown, marked as possibly out of date.
+  const readSeq = useRef(0);
+  const shownSeq = useRef(0);
+  const saidSeq = useRef(0);
+  // FF-01-R006 (R006-1c-4), the lead (28 Nov 2026): "C1: the 60-second poll skips while a read is out, Today only."
+  // Whether the newest read started is still out, the read the spinner waits for, and how many ticks have skipped it.
+  const newestOut = useRef(false);
+  const ticksSkipped = useRef(0);
   const reload = useCallback(async () => {
-    const current = capture(); if (!current()) return;
+    const scoped = capture(); if (!scoped()) return;
+    const mine = ++readSeq.current;
+    newestOut.current = true;
+    ticksSkipped.current = 0;
     setLoading(true);
+    // FF-01-R006 (R006-1b): a failed read keeps the tasks shown, marked as possibly out of date. A refused one removes
+    // them, and so does a 401, which means the sign-in has ended.
+    const said = (error) => {
+      if (!scoped()) return;
+      const kind = readFailure(error);
+      // A plain failure is said unless a newer read's result is already applied. A refusal or an ended sign-in
+      // removes the tasks unless a newer read's word on them is already shown: it is never lost behind a newer
+      // read that merely failed.
+      if (kind === "failed" ? mine < saidSeq.current : mine < shownSeq.current) return;
+      saidSeq.current = Math.max(saidSeq.current, mine);
+      // Removing the tasks is this read's word on them: an older answer never brings them back.
+      if (kind !== "failed") shownSeq.current = mine;
+      // Removing the tasks also ends bulk mode, so nothing can be sent for tasks no longer shown.
+      if (kind !== "failed") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
+      // Once the sign-in has ended, the line stays until a read shows the server accepted the session: an answer, or
+      // a 403, which it gives only after the sign-in check. A failed read says nothing about the sign-in, and nor
+      // does a 404, which a route that is not there gives before that check.
+      const accepted = error?.response?.status === 403;
+      const previous = failureShown.current;
+      // A failure or a 404 supplies no new authority to remount a card hidden by a previous read.
+      const keepCardState = kind === "failed" || error?.response?.status === 404;
+      showFailure(previous === "signedOut" && !accepted ? previous : kind, keepCardState);
+    };
+    const reads = [];
     try {
-      const [todayRes, horsesRes] = await Promise.all([
-        api.get("/tasks/today", requestConfig),
-        api.get("/horses", withMergedHorses(requestConfig)),
-      ]);
-      if (!current()) return;
-      setData(todayRes.data);
+      // Either read's failure, an unreadable answer included, is said as soon as it arrives: it never waits for the
+      // other read, which has no timeout of its own. Each read is kept as it starts, so its refusal is still heard
+      // if the other could not start.
+      reads.push(readAs(api.get("/tasks/today", requestConfig), readableDay, "Today's tasks answered in a shape this page cannot read"));
+      reads.push(readAs(api.get("/horses", withMergedHorses(requestConfig)), readableHorses, "The horses answered in a shape this page cannot read"));
+      const [day, horseRows] = await Promise.all(reads);
+      if (!scoped() || mine <= shownSeq.current) return;   // a newer answer, or the tasks' removal, is already shown
+      shownSeq.current = mine;
+      const newest = mine > saidSeq.current;   // no newer read has failed while this one was out
+      if (newest) saidSeq.current = mine;
+      // Both are read before either is kept, so tasks are never shown against another read's horses.
       const map = {};
-      (horsesRes.data || []).forEach((h) => { map[h.id] = h; });
+      horseRows.forEach((h) => { map[h.id] = h; });
+      setData(day);
       setHorses(map);
+      // A newer read that failed still stands: these tasks are shown, marked as possibly out of date.
+      showFailure(newest ? null : "failed");
       setLastSyncedAt(new Date());
     } catch (e) {
       console.error(e);
+      said(e);
+      // The other read's failure still wins when it arrives later and ends more: a refusal over a failed read, and an
+      // ended sign-in over either. So such a read always removes what it may not show, in the words true of it.
+      // FF-01-R006 (R006-1c-4), the lead's choice B on C4 (29 Nov 2026): "A 403 shows the server accepted the session,
+      // so "Sign in again" beside it is false; the refusal wins in both orders, as the 24 Nov rule reads, and a lone 404
+      // still says nothing about the session." So a later 403 is heard too while the sign-in line shows.
+      const first = FINALITY[readFailure(e)];
+      if (first < FINALITY.signedOut) {
+        const firstWasMissing = e?.response?.status === 404;
+        reads.forEach((read) => read.then(() => {
+          // A readable sibling confirms the session, even if it answered before the 404. It cannot supply the
+          // missing half of this reload or remount cards removed by the earlier 401.
+          if (firstWasMissing && scoped() && mine === shownSeq.current && failureShown.current === "signedOut") {
+            showFailure("refused", true);
+          }
+        }, (later) => {
+          const lifts = firstWasMissing && later?.response?.status === 403;
+          if (FINALITY[readFailure(later)] > first || lifts) said(later);
+        }));
+      }
     } finally {
-      if (current()) setLoading(false);
+      if (mine === readSeq.current) newestOut.current = false;
+      if (scoped() && mine === readSeq.current) setLoading(false);   // the newest read started is back
     }
-  }, [capture, requestConfig]);
+  }, [capture, requestConfig, showFailure]);
 
   useEffect(() => { reload(); }, [reload]);
 
+  // The answer the task list could not draw. While it is still the answer held, the list is out. Bulk mode ends, as
+  // on a refused refresh, so nothing is sent for tasks that are not shown. A failed refresh is then said by the
+  // boundary's own line, never as "this list may be out of date" with no list on screen.
+  const [undrawn, setUndrawn] = useState(null);
+  const listCaught = useCallback((answer) => { setSelected(new Set()); setBulkMode(false); setUndrawn(answer); }, []);
+  const listOut = Boolean(data) && undrawn === data;
+
   // Periodic light refresh — no jank.
+  // FF-01-R006 (R006-1c-4): the timer skips a tick while the newest read is out, so a server slower than the poll is not
+  // asked again before it answers, and the spinner ends with that answer. The lead's choice A on C1 (29 Nov 2026): "The
+  // skip exists to stop overlapping reads, not to stop refresh, so a hung read must not freeze Today: skip at most two
+  // ticks while the newest read is out, read again on the third." Only the timer waits: anything else that calls
+  // `reload`, a synced write among them, reads as before.
   useEffect(() => {
-    const id = setInterval(reload, 60_000);
+    const id = setInterval(() => {
+      if (newestOut.current && ticksSkipped.current < 2) { ticksSkipped.current += 1; return; }
+      reload();
+    }, 60_000);
     return () => clearInterval(id);
   }, [reload]);
 
@@ -180,7 +312,7 @@ export default function Today() {
       await enqueueComplete(task.id, { outcome: "done", ...options, ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
       if (!current()) return false;
       if (!["turnout_out", "turnout_in"].includes(task.category)) applyOptimistic(task.id, "completed");
-      toast.success(`${task.title}: completion saved for synchronization`, { duration: 2200 });
+      toast.success(`${task.title}: ${instructionReviews.unchecked ? UNCHECKED_ONE : "completion saved for synchronization"}`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The completion could not be saved. Keep this page open and try again."); return false; }
     finally { submissions.current.delete(task.id); }
@@ -230,7 +362,7 @@ export default function Today() {
       if (!current()) return;
       const turnoutIds = new Set(GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ["turnout_out", "turnout_in"].includes(task.category)).map(task => task.id));
       ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
-      toast.success(`${ids.length} completions saved for synchronization`, { duration: 2200 });
+      toast.success(`${ids.length} completions ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
       setSelected(new Set()); setBulkMode(false);
     } catch { if (current()) toast.error("The selected completions could not be saved. Your selection is still here."); }
     finally { ids.forEach(id => submissions.current.delete(id)); }
@@ -282,7 +414,7 @@ export default function Today() {
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <SyncHeaderBadge />
-            <LastSyncedBadge at={lastSyncedAt} onRefresh={reload} refreshing={loading} />
+            <LastSyncedBadge at={lastSyncedAt} onRefresh={reload} refreshing={loading} timezone={data?.timezone} />
           </div>
         }
       />
@@ -307,7 +439,8 @@ export default function Today() {
               !filter ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
             }`}
           >
-            All <span className="ml-1 opacity-70">{totalActionable}</span>
+            {/* FF-01-R006 (R006-1b): no count before the first answer, so never "All 0" for a day that was not read. */}
+            {grouped ? <>All <span className="ml-1 opacity-70">{totalActionable}</span></> : "All: Unavailable"}
           </button>
           {categoriesPresent.map((cat) => {
             const m = CATEGORY_META[cat] || CATEGORY_META.custom;
@@ -342,21 +475,51 @@ export default function Today() {
       </div>
 
       <PendingWrites kinds={["daily_check", "daily_check_amend", "incident", "medication_log"]} testid="today-pending-writes" />
-      <SyncConflictsCard />
-      {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
-      <ScheduleConflictsCard className="mb-6" />
-      <RehabReviewItems className="mb-6" />
-      <DocumentReviewQueue className="mb-6" />
+      {/* FF-01-R006 (R006-1b): each card says when it read, on the barn's clock: the zone this page's own read named. */}
+      {/* Each card in its own boundary: one that cannot draw its answer says so, and the others still render. */}
+      {/* These cards read once. A 401 removes them, and a 404 with a readable sibling can correct the sign-in
+          message while the cards stay off the page. */}
+      {!cardsHidden && (
+        <>
+          <WidgetBoundary name="SyncConflictsCard" what="Held writes" testid="sync-conflicts-boundary">
+            <SyncConflictsCard timezone={data?.timezone} />
+          </WidgetBoundary>
+          {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
+          <WidgetBoundary name="ScheduleConflictsCard" what="Schedule conflicts" testid="schedule-conflicts-boundary">
+            <ScheduleConflictsCard className="mb-6" timezone={data?.timezone} />
+          </WidgetBoundary>
+          <WidgetBoundary name="RehabReviewItems" what="Rehab sessions over their limits" testid="rehab-review-items-boundary">
+            <RehabReviewItems className="mb-6" timezone={data?.timezone} />
+          </WidgetBoundary>
+          <WidgetBoundary name="DocumentReviewQueue" what="Documents to review" testid="document-review-queue-boundary">
+            <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
+          </WidgetBoundary>
+        </>
+      )}
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
       <LegacyNotesReview />
+      {/* FF-01-R006 (R006-1b), the lead (23 Nov 2026): a held-instruction check that could not run is said, with Try
+          again. Completion still goes ahead: the server enforces the hold. */}
+      <HeldInstructionsCheck reviews={instructionReviews} />
+      {/* FF-01-R006 (R006-1b): a failed refresh keeps the tasks, marked; a failed or refused first read says so. */}
+      {data && readFailed === "failed" && !listOut && (
+        <ReadProblem kind="failed" stale what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
+      )}
 
-      {loading && !data ? (
+      {loading && !data && !readFailed ? (
         <div className="grid place-items-center py-24 text-equine-inkMuted text-[13px]">
           Composing today…
         </div>
+      ) : !data && readFailed === "signedOut" ? (
+        <SignInAgain testid="today-tasks" />
+      ) : !data && readFailed ? (
+        <ReadProblem kind={readFailed} what="Today's tasks" testid="today-tasks" onRetry={reload} retrying={loading} />
       ) : grouped ? (
-        <>
+        // FF-01-R006 (R006-1b): a task this list cannot draw shows the list's failed-read state, never a blank page.
+        // Try again reads the day again; the list comes back with a new answer, never the one that threw.
+        <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary"
+          onRetry={reload} retrying={loading} resetKey={data} onCaught={listCaught}>
           {GROUP_ORDER.map((k) => (
             <TodayGroup
               key={k}
@@ -381,7 +544,7 @@ export default function Today() {
               <div className="text-[12.5px] text-equine-inkMuted">Every horse, every task — handled.</div>
             </Empty>
           )}
-        </>
+        </WidgetBoundary>
       ) : null}
 
       {/* Bulk action bar */}
