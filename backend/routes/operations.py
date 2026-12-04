@@ -2249,10 +2249,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/calendar-import/trainer-options")
     async def calendar_trainer_options(user=Depends(get_current_user)):
-        from core import calendar_import
+        from core import calendar_import, calendar_import_authority as authority
         if not calendar_import.enabled():
             raise HTTPException(404, "Not found")
-        if barn_scope.role_of(user) not in calendar_import.IMPORTING_MANAGEMENT:
+        people = await authority.current_people(db, resolve_barn_id(user), [user.get("id")])
+        if authority.actor_role(user, people) not in calendar_import.IMPORTING_MANAGEMENT:
             raise HTTPException(403, "Only importing managers can choose a trainer.")
         trainers = await _assignable_trainers(db, user, None, {"_id": 0, "id": 1, "full_name": 1})
         options = [{"id": p["id"], "full_name": p.get("full_name") or p["id"]} for p in trainers]
@@ -2275,14 +2276,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # a time, so a refusal stops that row only. Each record keeps the calendar event's key, so a re-import skips it.
     @router.post("/calendar-import/commit", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def calendar_import_commit(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
-        from core import calendar_import
+        from core import calendar_import, calendar_import_authority as authority
         if not calendar_import.enabled():
             raise HTTPException(404, "Not found")
         if not isinstance(body, dict):
             raise HTTPException(422, "Send the calendar file's text as ics, and the rows to import.")
         plan = await calendar_import.commit_plan(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"),
                                                  choices=body.get("rows"))
-        return await _finish_calendar_import(plan, request, user)
+
+        async def guard(session):
+            await authority.require_importer(db, user, plan["trainer_id"], session=session)
+
+        return await _finish_calendar_import(plan, request, user, guard)
 
     async def _finish_calendar_import(plan, request, user, guard=None):
         from core import calendar_import
@@ -2320,6 +2325,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def _commit_calendar_rows(plan, results, request, user, guard=None) -> None:
         from pydantic import ValidationError
         from core import calendar_import, refusal_detail
+        from core.calendar_import_authority import ImportAuthorityChanged
         for action in plan["actions"]:
             key, kind, stamp = action["key"], action["kind"], action["stamp"]
             try:
@@ -2351,11 +2357,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         raise HTTPException(422, refusal_detail.detail(error.errors())) from None
                     doc = await _write_training(session_in, request, user, extra=stamp, calendar_guard=guard)
                     results.append({"key": key, "status": "created", "kind": kind, "id": doc["id"], "reasons": []})
+            except ImportAuthorityChanged:
+                raise
             except HTTPException as error:
-                if guard is not None:
-                    from core.calendar_link_connections import ConnectionAccessChanged
-                    if isinstance(error, ConnectionAccessChanged):
-                        raise  # a disconnected feed invalidates every remaining row
                 # A refusal particular to this row leaves the others eligible.
                 results.append({"key": key, "status": "refused", "kind": kind,
                                 "detail": calendar_import.refusal_for_import(error.detail), "reasons": []})

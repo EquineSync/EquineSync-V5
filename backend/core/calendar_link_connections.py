@@ -20,9 +20,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
-from core.barn_members import PERSON_PROJECTION, first_rows, person_is_current, placed_at
 from core.barn_scope import BARN_MANAGEMENT_ROLES
-from core.calendar_import import IMPORTING_MANAGEMENT
+from core.calendar_import_authority import (IMPORTING_MANAGEMENT, ImportAuthorityChanged, actor_role, current_people,
+                                            guard_schedule_write)
 from core.tenancy import resolve_barn_id
 from core.training_programs import TRAINER_ROLES
 
@@ -46,7 +46,7 @@ def _anniversary(at):
     return at.replace(year=year, day=min(at.day, calendar.monthrange(year, at.month)[1]))
 
 
-class ConnectionAccessChanged(HTTPException):
+class ConnectionAccessChanged(ImportAuthorityChanged):
     """Stops the import as a whole. After the schedule transaction aborts, check_revision performs cleanup."""
 
 
@@ -142,32 +142,6 @@ def _version(row):
     return {"_id": row["_id"], "id": row["id"], "revision": row["revision"]}
 
 
-async def _people(db, barn_id, ids, session=None):
-    """Same current-account and first active membership rules as barn_members, inside a row's transaction too."""
-    people = {}
-    guests = {}
-    ids = sorted({uid for uid in ids if isinstance(uid, str) and uid})
-    rows = await db.users.find({"id": {"$in": ids}}, {**PERSON_PROJECTION, "full_name": 1},
-                               session=session).sort("_id", 1).to_list(None)
-    seen = set()
-    for row in rows:
-        uid = row["id"]
-        if uid in seen:
-            continue
-        seen.add(uid)
-        if not person_is_current(row):
-            continue
-        if resolve_barn_id(row) == barn_id:
-            people[uid] = row
-        else:
-            guests[uid] = row
-    if guests:
-        for uid, membership in (await first_rows(db, barn_id, guests, session=session)).items():
-            if membership.get("role"):
-                people[uid] = {**guests[uid], "role": membership["role"]}
-    return people
-
-
 def _can_supply(role, supplier, target):
     return role in IMPORTING_MANAGEMENT or (role == "trainer" and supplier == target)
 
@@ -198,7 +172,8 @@ async def _current(db, user, cid, *, supplier_only=False, revision=None, session
     row = await db[COLLECTION].find_one({**_scope(barn), "id": cid}, session=session)
     if not row:
         raise _not_found()
-    people = await _people(db, barn, [actor, row["supplier_user_id"], row["trainer_user_id"]], session)
+    people = await current_people(db, barn, [actor, row["supplier_user_id"], row["trainer_user_id"]], session,
+                                  include_names=True)
     if not _valid(row, people):
         # A deletion in a refused transaction would roll back; the route checks again after the abort.
         if session is None:
@@ -228,7 +203,8 @@ async def list_connections(db, user):
     barn = resolve_barn_id(user)
     actor = user.get("id")
     rows = await _barn_rows(db, barn)
-    people = await _people(db, barn, [actor, *(r[k] for r in rows for k in ("supplier_user_id", "trainer_user_id"))])
+    people = await current_people(db, barn, [actor, *(r[k] for r in rows for k in ("supplier_user_id", "trainer_user_id"))],
+                                  include_names=True)
     visible = []
     for row in rows:
         if not _valid(row, people):
@@ -245,7 +221,7 @@ async def list_connections(db, user):
 async def create_connection(db, user, trainer_user_id, url):
     barn = resolve_barn_id(user)
     supplier = user.get("id")
-    people = await _people(db, barn, [supplier, trainer_user_id])
+    people = await current_people(db, barn, [supplier, trainer_user_id], include_names=True)
     role = people.get(supplier, {}).get("role")
     target = supplier if role == "trainer" and trainer_user_id in (None, "") else trainer_user_id
     if not _can_supply(role, supplier, target):
@@ -323,27 +299,13 @@ async def guard_write(db, user, connection_id, revision, *, session):
     if session is None or not session.in_transaction:
         raise RuntimeError("The calendar write guard requires the schedule row transaction.")
     row, people = await _current(db, user, connection_id, supplier_only=True, revision=revision, session=session)
-    # Take actual write locks. Role changes/deletions write the same users/membership documents. Mongo
-    # retries a caller on conflict, re-reading its current authority before a schedule row can commit.
-    # Include inactive facility rows: reactivating an earlier row can change the first effective role.
+    if actor_role(user, people) is None:
+        raise _forbidden()
     touch = {"$set": {"_calendar_link_write_guard": secrets.token_hex(12)}}
     guarded = await db[COLLECTION].update_one(_version(row), touch, session=session)
     if not guarded.matched_count:
         raise _changed()
-    ids = sorted({row["supplier_user_id"], row["trainer_user_id"]})
-    await _lock_authority(db.users, {"id": {"$in": ids}}, touch, session)
-    guests = [uid for uid in ids if resolve_barn_id(people[uid]) != row["barn_id"]]
-    if guests:
-        await _lock_authority(db.account_memberships, {"user_id": {"$in": guests}, "account_type": "facility",
-                                                       **placed_at(row["barn_id"])}, touch, session)
-
-
-async def _lock_authority(collection, query, touch, session):
-    # Mongo holds a write lock through transaction end. Remove the temporary marker in the same transaction
-    # so ordinary account and membership records never reveal a calendar import.
-    await collection.update_many(query, touch, session=session)
-    await collection.update_many({**query, **touch["$set"]}, {"$unset": {"_calendar_link_write_guard": ""}},
-                                 session=session)
+    await guard_schedule_write(db, row["barn_id"], people, row["trainer_user_id"], session)
 
 
 async def rotate_envelopes(db):
@@ -351,7 +313,7 @@ async def rotate_envelopes(db):
     active, keys = _keys()
     counts = {"rotated": 0, "unreadable": 0, "superseded": 0}
     async for row in db[COLLECTION].find({"envelope.key_id": {"$ne": active}}):
-        people = await _people(db, row["barn_id"], [row["supplier_user_id"], row["trainer_user_id"]])
+        people = await current_people(db, row["barn_id"], [row["supplier_user_id"], row["trainer_user_id"]])
         if not _valid(row, people):
             await db[COLLECTION].delete_one(_version(row))
             continue

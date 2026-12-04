@@ -33,9 +33,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
+from core.calendar_import_authority import IMPORTING_MANAGEMENT, require_importer as _importer
+
 logger = logging.getLogger("equinesync.calendar_import")
 
-IMPORTING_MANAGEMENT = frozenset({"admin", "barn_manager"})   # hold training:write (core/permissions), as trainers do
 MAX_TEXT = 5_000_000          # characters of calendar text read
 MAX_EVENTS = 2000             # events read; the rest are reported, not read
 MAX_LINE = 20_000             # an unfolded line longer than this is unreadable
@@ -316,7 +317,8 @@ def _norm(text: str) -> str:
 
 def _words(text: str) -> str:
     """Letters and digits only, lower case, single-spaced and padded, so " name " finds whole words."""
-    return f" {_norm(re.sub(r'[^0-9A-Za-z]+', ' ', text or ''))} "
+    words = _norm(re.sub(r"[^0-9A-Za-z]+", " ", text or ""))
+    return f" {words} " if words else ""
 
 
 def _names_in(hay: str, people: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -349,11 +351,18 @@ def _pick(people: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
     return [{"id": p["id"], "name": p.get(key)} for p in people]
 
 
+def _has_option(row, name_field):
+    # The picker trims labels and IDs. JavaScript also treats a byte-order mark as whitespace.
+    return all(isinstance(row.get(key), str) and re.search(r"[^\s\ufeff]", row[key]) for key in ("id", name_field))
+
+
 async def _context(db, barn_id: str, trainer_id: str, viewer_id: Optional[str]) -> Dict[str, Any]:
     from core import horse_ledger_grants as hlg
     from core import training_programs as tp
+    from core.rider_access import is_live_record
     riders = await db.riders.find({"barn_id": barn_id, "deleted": {"$ne": True}},
-                                  {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
+                                  {"_id": 0, "id": 1, "full_name": 1, "deleted_at": 1, "archived_at": 1,
+                                   "status": 1}).to_list(None)
     # Horses still in work here: not archived, deleted, inactive or merged into another profile (as care_views reads),
     # and never one whose owner removed this trainer, or the person importing, from it (FD-27): its name isn't theirs
     # to see or match.
@@ -362,40 +371,13 @@ async def _context(db, barn_id: str, trainer_id: str, viewer_id: Optional[str]) 
                                    "status": {"$nin": ["deleted", "inactive", "archived"]},
                                    "lifecycle_state": {"$ne": "merged"}},
                                   {"_id": 0, "id": 1, "name": 1, **hlg.FENCE_FIELDS}).to_list(None)
-    horses = [{"id": h.get("id"), "name": h.get("name")} for h in horses
-              if not any(hlg.is_removed_custodian({"id": person}, h) for person in fenced)]
+    horses = [{"id": h["id"], "name": h["name"], "match": _words(h["name"])} for h in horses
+              if _has_option(h, "name") and not any(hlg.is_removed_custodian({"id": person}, h) for person in fenced)]
+    riders = [{"id": r["id"], "full_name": r["full_name"], "match": _words(r["full_name"]),
+               "first": _words(r["full_name"].split(" ")[0])} for r in riders
+              if is_live_record(r) and _has_option(r, "full_name")]
     barn = await tp._barn_doc(db, barn_id) or {}
-    riders = [{**r, "match": _words(r["full_name"]).strip() and _words(r["full_name"]),
-               "first": _words((r["full_name"] or "").split(" ")[0])} for r in riders if r.get("id") and r.get("full_name")]
-    horses = [{**h, "match": _words(h["name"]).strip() and _words(h["name"])} for h in horses if h.get("id") and h.get("name")]
-    for person in riders:
-        if not person["first"].strip():
-            person["first"] = ""
     return {"riders": riders, "horses": horses, "barn": barn}
-
-
-async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str, str]:
-    """(barn id, the trainer whose calendar this is). A trainer imports their own; barn management names a current
-    trainer here (founder: "trainers and management")."""
-    from core import barn_scope
-    from core import training_programs as tp
-    from core.barn_members import members  # call time: harnesses stub core modules
-    from core.tenancy import resolve_barn_id
-    barn_id = resolve_barn_id(user)
-    role = barn_scope.role_of(user)
-    if role == "trainer":
-        if trainer_user_id not in (None, "", user.get("id")):
-            raise HTTPException(403, "A trainer imports only their own calendar.")
-        return barn_id, user["id"]
-    # Management who book lessons and log training (admin, barn manager): a barn owner, who has neither, can't import
-    # what they couldn't then create.
-    if barn_scope.role_of(user) not in IMPORTING_MANAGEMENT:
-        raise HTTPException(403, "Only trainers and barn managers can import a calendar.")
-    if not isinstance(trainer_user_id, str) or not trainer_user_id:
-        raise HTTPException(422, "Choose whose calendar this is: a trainer at this barn.")
-    if trainer_user_id not in await members(db, barn_id, tp.TRAINER_ROLES, only=[trainer_user_id]):
-        raise HTTPException(422, "Choose a current trainer at this barn.")
-    return barn_id, trainer_user_id
 
 
 def trainers_records(trainer_id: str) -> List[Dict[str, str]]:

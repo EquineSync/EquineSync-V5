@@ -66,6 +66,35 @@ def test_management_imports_for_the_trainer_whose_calendar_it_is(client, db):
     assert db.lessons.find_one({"id": result["id"]})["trainer_id"] == "trainer_two"
 
 
+@pytest.mark.parametrize("kind,person,change,expected", [
+    ("lesson", "manager_cal", {"account_status": "closed"}, 403),
+    ("training", "trainer_two", {"role": "barn_manager"}, 422),
+])
+def test_file_write_rechecks_authority_if_it_changes_during_the_row_transaction(client, db, monkeypatch,
+                                                                                 kind, person, change, expected):
+    from core import schedule_fences
+
+    text = cal(ev("session", "Lesson Ada Lovelace", LESSON_ADA) if kind == "lesson" else
+               ev("session", "Schooling Apple", past_stamp(3)))
+    acting = {"user": "manager_cal", "trainer_user_id": "trainer_two"}
+    key = key_of(client, text, **acting)
+    bump = schedule_fences.bump_subject_fences
+    changed = False
+
+    async def change_after_snapshot(database, user, subjects, session):
+        nonlocal changed
+        await bump(database, user, subjects, session)
+        if not changed:
+            result = await database.users.update_one({"id": person}, {"$set": change})
+            assert result.modified_count == 1
+            changed = True
+
+    monkeypatch.setattr(schedule_fences, "bump_subject_fences", change_after_snapshot)
+    response = commit(client, text, [{"key": key}], **acting)
+    assert changed and response.status_code == expected, response.text
+    assert db.lessons.count_documents({}) == db.training.count_documents({}) == 0
+
+
 def test_the_importer_picks_a_rider_or_horse_the_preview_couldnt(client, db):
     text = cal(ev("u1", "Private lesson", LESSON_ADA), ev("p1", "Schooling", past_stamp(3)))
     got = {r["uid"]: r["key"] for r in rows(client, text)}
