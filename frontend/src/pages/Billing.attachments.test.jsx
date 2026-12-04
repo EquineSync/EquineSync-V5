@@ -149,7 +149,7 @@ test("unknown creation checks the same receipt despite unavailable files, withou
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test.each(["network", "unknown409"])("an unresolved %s send retains the exact reviewed hash and command identity on an explicit receipt retry", async (kind) => {
+test.each(["network", "unknown409"])("an unresolved %s send retains the exact reviewed hash and command identity on an explicit original Send retry", async (kind) => {
   invoices = [draft]; mount(); await openSaved();
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
   api.post.mockRejectedValueOnce(kind === "network" ? new Error("response lost") : { response: { status: 409, data: { detail: "Still processing" } } });
@@ -158,7 +158,7 @@ test.each(["network", "unknown409"])("an unresolved %s send retains the exact re
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
   const sentBody = api.post.mock.calls[0][1];
   const reviewReads = api.get.mock.calls.filter(([url]) => url.endsWith("attachment-review")).length;
-  await userEvent.click(screen.getByTestId("send-invoice-1"));
+  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(sentBody);
   expect(sentBody.attachment_review_hash).toBe("b".repeat(64));

@@ -206,7 +206,7 @@ test("send response loss preserves the saved invoice and reuses the same command
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("invoice is saved")));
   expect(screen.queryByTestId("new-invoice-form")).not.toBeInTheDocument();
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner-1"));
-  await userEvent.click(screen.getByTestId("send-inv-retry"));
+  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalled());
   const sends = api.post.mock.calls.filter(([url]) => url.endsWith("/send"));
   expect(sends).toHaveLength(2);

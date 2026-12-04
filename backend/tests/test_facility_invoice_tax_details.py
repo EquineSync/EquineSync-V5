@@ -1336,9 +1336,9 @@ def round4_notice_snapshot(db):
 
 
 @pytest.mark.parametrize("bell", ["matching", "missing", "id", "barn_id", "user_id",
-                                 "event_id", "invoice_notice_attempt", "guardian-copy", "complete"])
+                                 "event_id", "invoice_notice_attempt", "guardian-copy", "complete", "later-current"])
 def test_round4_interrupted_send_recovers_only_exact_payer_bell(billing, monkeypatch, bell):
-    """Matching interrupted bell is intended red. All other cases are controls."""
+    """Round 4 receipt assertions precede the new round 5 staff refresh assertions."""
     from core import invoice_notices
     from routes import billing as routes
 
@@ -1381,20 +1381,46 @@ def test_round4_interrupted_send_recovers_only_exact_payer_bell(billing, monkeyp
     elif bell in fields:
         db.notifications.update_one({"_id": expected["_id"]}, {"$set": {bell: "tc-different"}})
 
+    current_request = command["request_id"]
+    send_count = 1
+    if bell == "later-current":
+        current_request = "tc-bell-later-send"
+        notify.side_effect = RuntimeError("Synthetic interruption before later notification")
+        with monkeypatch.context() as isolated:
+            isolated.setattr(client._transport, "raise_server_exceptions", False)
+            assert client.post(url, headers=issuer, json={"request_id": current_request}).status_code == 500
+        send_count = 2
+        assert db.invoices.find_one({"id": attempt["invoice_id"]})["last_delivery"]["request_id"] == current_request
+
     before = round4_notice_snapshot(db)
     receipt = ok(client.post(url, headers=issuer, json=command))
     assert receipt["id"] == attempt["invoice_id"] and receipt["tax_details"] == tax_display()
     assert round4_notice_snapshot(db) == before
-    notify.assert_awaited_once()
+    assert notify.await_count == send_count
     mail.assert_not_awaited()
     if bell == "complete":
         assert receipt == original
-    elif bell == "matching":
+    elif bell in {"matching", "later-current"}:
         assert receipt["delivery"]["inbox"] is True
         assert receipt["delivery"]["in_app"] == {"status": "created", "notification_id": expected["id"]}
     else:
         assert receipt["delivery"]["inbox"] is False
         assert receipt["delivery"]["in_app"]["status"] in {"pending", "unknown"}
+
+    row = next(row for row in ok(client.get(INVOICES, headers=issuer)) if row["id"] == attempt["invoice_id"])
+    assert row["last_delivery"]["request_id"] == current_request
+    assert row["tax_details"] == receipt["tax_details"]
+    assert round4_notice_snapshot(db) == before
+    assert notify.await_count == send_count
+    mail.assert_not_awaited()
+    if bell in {"matching", "complete"}:
+        assert row["last_delivery"]["in_app"] == {"status": "created", "notification_id": expected["id"]}
+        assert row["last_delivery"]["inbox"] is True
+        assert not row["last_delivery"].get("inbox_reconciliation_available")
+        assert row["delivery_state"] != "viewed"
+    else:
+        assert row["last_delivery"]["in_app"]["status"] in {"pending", "unknown"}
+        assert row["last_delivery"]["inbox"] is False
 
 
 def test_round4_later_deliberate_send_stays_current(billing, monkeypatch):
@@ -1489,3 +1515,73 @@ def test_round4_paid_invoice_original_receipt_with_unknown_delivery(billing, mon
     assert not before["notifications"]
     assert round4_notice_snapshot(db) == before
     notify.assert_awaited_once()
+
+
+def test_round5_missing_receipt_check_allows_deliberate_original_send(billing):
+    """Ordinary control. A missing lookup leaves the reviewed draft eligible for Send."""
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    url, command = round4_send(client, issuer, request_id="tc-deliberate-retry-draft")
+    check = {"headers": issuer, "params": {"receipt_only": "true"}, "json": command}
+    before = round4_notice_snapshot(db)
+    missing = client.post(url, **check)
+    assert missing.status_code == 409
+    assert missing.json()["detail"] == "The original Send receipt is unavailable for this invoice."
+    assert round4_notice_snapshot(db) == before
+    notify.assert_not_awaited()
+
+    issued = ok(client.post(url, headers=issuer, json=command))
+    assert (issued["status"], issued["tax_details"]) == ("open", tax_display())
+    after = round4_notice_snapshot(db)
+    [attempt] = after["invoice_send_attempts"]
+    assert attempt["request_id"] == command["request_id"]
+    assert ok(client.post(url, **check)) == issued
+    assert ok(client.post(url, headers=issuer, json=command)) == issued
+    assert round4_notice_snapshot(db) == after
+    notify.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", ["availability", "post-fix-only-cap-and-linked-owner"])
+def test_round5_owner_portal_retains_eligible_issued_invoice_beyond_first_candidates(billing, case):
+    """Only positive availability runs before repair. Explicit exclusions run post-fix."""
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    assignment = accepted_responsibility(client, headers)
+    url, command = assigned_issue(client, issuer, assignment, "send")
+    issued = ok(client.post(url, headers=issuer, json=command))
+    assert (issued["status"], issued["tax_details"]) == ("open", tax_display())
+    due = date.fromisoformat(issued["due_date"])
+    # Same payer and scope, with distinct due dates that sort ahead of the issued bill.
+    db.invoices.insert_many([
+        {"id": f"tc-overflow-draft-{i}", "barn_id": BARN, "owner_id": "payer", "status": "draft",
+         "payer_assignment_id": assignment["id"], "payer_assignment_version": assignment["version"],
+         "billing_agreement_id": assignment["source_reference"], "horse_id": assignment["horse_id"],
+         "issue_date": ISSUE, "due_date": (due + timedelta(days=i + 1)).isoformat(), "total": 100}
+        for i in range(105)
+    ])
+    if case == "post-fix-only-cap-and-linked-owner":
+        db.owners.insert_one({"id": "tc-overflow-linked-owner", "user_id": "payer", "barn_id": BARN})
+        legacy = {"barn_id": BARN, "status": "open", "issue_date": ISSUE, "total": 30}
+        db.invoices.insert_many([
+            {**legacy, "id": f"tc-overflow-eligible-{i}", "owner_id": "payer",
+             "due_date": (due + timedelta(days=i + 1)).isoformat()} for i in range(98)
+        ] + [
+            {**legacy, "id": "tc-overflow-linked", "owner_id": "tc-overflow-linked-owner",
+             "due_date": (due - timedelta(days=1)).isoformat()},
+            {**legacy, "id": "tc-overflow-below-cap", "owner_id": "payer",
+             "due_date": (due - timedelta(days=2)).isoformat()},
+        ])
+
+    before = round4_notice_snapshot(db)
+    invoices = ok(client.get("/api/owner-portal/billing", headers=headers["payer"]))["invoices"]
+    assert round4_notice_snapshot(db) == before
+    notify.assert_awaited_once()
+    assert issued["id"] in {row["id"] for row in invoices}, "The payer's own issued invoice falls below the candidate page"
+    current = next(row for row in invoices if row["id"] == issued["id"])
+    assert current["tax_details"] == tax_display()
+    if case == "post-fix-only-cap-and-linked-owner":
+        assert [row["id"] for row in invoices] == [
+            *(f"tc-overflow-eligible-{i}" for i in reversed(range(98))), issued["id"], "tc-overflow-linked",
+        ]

@@ -92,7 +92,7 @@ test("lost send acknowledgement retains its reviewed token despite a later timez
   await waitFor(()=>expect(toast.error).toHaveBeenCalled());const first=api.post.mock.calls[0][1];
   currentBasis=basis({basis_version:"b".repeat(64),issuer_timezone:"America/Denver"});
   const reads=api.get.mock.calls.filter(([p])=>p==="/billing/aging-basis").length;
-  await userEvent.click(screen.getByTestId("send-aging"));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(first);expect(api.get.mock.calls.filter(([p])=>p==="/billing/aging-basis")).toHaveLength(reads);
 });
 
