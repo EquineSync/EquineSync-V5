@@ -83,7 +83,7 @@ test("the owner portal shop explains shared lesson credits for the rider and tra
   const shop = within(screen.getByTestId("trainer-packages-shop"));
   await shop.findByText("Four lessons");
   expect(shop.getByText(
-    "One credit is used each time a lesson with that trainer is completed for the rider. " +
+    "When a package covers a lesson, one credit is used when that rider’s lesson with the trainer is completed. " +
     "A rider's credits are shared: any of them can be used for the rider's lessons with that trainer, whoever bought them.",
     { exact: false },
   )).toBeVisible();

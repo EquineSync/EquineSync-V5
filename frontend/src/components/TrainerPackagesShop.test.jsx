@@ -225,7 +225,7 @@ test("account credit with trainers is listed when the API offers it, and absent 
 test("the lesson packages page explains shared lesson credits once in its subtitle", async () => {
   render(<LessonPackages />);
   await screen.findByText("Ten lessons");
-  const rule = "One credit is used each time a lesson with that trainer is completed for the rider. " +
+  const rule = "When a package covers a lesson, one credit is used when that rider’s lesson with the trainer is completed. " +
     "A rider's credits are shared: any of them can be used for the rider's lessons with that trainer, whoever bought them.";
   const heading = screen.getByRole("heading", { level: 1, name: "Lesson packages" });
   expect(within(heading.parentElement).getByText(rule, { exact: false })).toBeVisible();
