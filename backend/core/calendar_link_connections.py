@@ -146,10 +146,10 @@ def _can_supply(role, supplier, target):
     return role in IMPORTING_MANAGEMENT or (role == "trainer" and supplier == target)
 
 
-def _valid(row, people, *, target_roles=SCHEDULE_TRAINER_ROLES):
+def _valid(row, people):
     supplier, target = row["supplier_user_id"], row["trainer_user_id"]
     return (_can_supply(people.get(supplier, {}).get("role"), supplier, target)
-            and people.get(target, {}).get("role") in target_roles)
+            and people.get(target, {}).get("role") in SCHEDULE_TRAINER_ROLES)
 
 
 def _visible(row, actor, people):
@@ -310,13 +310,11 @@ async def guard_write(db, user, connection_id, revision, *, session):
 
 async def rotate_envelopes(db):
     """Operator maintenance. Keep old keys until all unreadable/superseded rows and backup recovery are checked."""
-    from core.training_programs import TRAINER_ROLES
     active, keys = _keys()
     counts = {"rotated": 0, "unreadable": 0, "superseded": 0}
     async for row in db[COLLECTION].find({"envelope.key_id": {"$ne": active}}):
         people = await current_people(db, row["barn_id"], [row["supplier_user_id"], row["trainer_user_id"]])
-        # Preserve the rotation retention rule for legacy credentials. Use is checked separately.
-        if not _valid(row, people, target_roles=TRAINER_ROLES):
+        if not _valid(row, people):
             await db[COLLECTION].delete_one(_version(row))
             continue
         try:

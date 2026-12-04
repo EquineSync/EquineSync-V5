@@ -20,16 +20,15 @@ function errorWords(error, action) {
   if (code === "calendar_link_unreadable") return "This saved link could not be read. Replace it or disconnect it.";
   if (action === "commit" && status === 409) return "The calendar or connection changed. Preview again and select the events to import.";
   if (action === "commit") return "The import could not be confirmed. Check the schedule, then preview again.";
-  if (status === 422 && action === "save") return "Enter a private HTTPS calendar link and choose a current trainer.";
+  if (status === 422 && (action === "save" || action === "replace")) return "Enter a private HTTPS calendar link and choose a current trainer.";
   if (action === "preview") return "The calendar could not be read. Retry the preview, replace the link, or disconnect it.";
   if (action === "disconnect") return "The disconnect could not be confirmed. Check the connection and try again.";
   return "The link could not be saved. Check the calendar address and try again.";
 }
 
-function LinkForm({ replacement = false, trainers, disabled, onSave }) {
+function LinkForm({ replacement = false, trainers, target, onTargetChange, disabled, onSave }) {
   const input = useRef(null);
   const [filled, setFilled] = useState(false);
-  const [target, setTarget] = useState("");
   const save = event => {
     event.preventDefault();
     if (!filled || disabled || (trainers && !trainers.some(trainer => trainer.id === target))) return;
@@ -39,7 +38,7 @@ function LinkForm({ replacement = false, trainers, disabled, onSave }) {
     if (url) onSave(url, target);
   };
   return <form onSubmit={save} autoComplete="off" className="mt-3 space-y-2">
-    {trainers && <CalendarTrainerSelect label="Trainer for this calendar" people={trainers} value={target} onChange={setTarget} />}
+    {trainers && <CalendarTrainerSelect label="Trainer for this calendar" people={trainers} value={target} onChange={onTargetChange} />}
     <label className="block text-sm">{replacement ? "Replacement calendar link" : "Private calendar link"}
       <input className="input mt-1" type="password" ref={input} autoComplete="off" spellCheck={false} autoCapitalize="none"
         onChange={e => setFilled(Boolean(e.target.value.trim()))} />
@@ -50,12 +49,13 @@ function LinkForm({ replacement = false, trainers, disabled, onSave }) {
   </form>;
 }
 
-export default function CalendarLinks({ scope, user, trainers, staff, onImported, onMutationPending }) {
+export default function CalendarLinks({ scope, user, trainers, staff, onImported, onMutationPending, onTargetRefused, onUnconfirmed }) {
   const { capture, requestConfig } = scope;
   const [listing, setListing] = useState(null);
   const [checkingList, setCheckingList] = useState(false);
   const [retryList, setRetryList] = useState(false);
   const [action, setAction] = useState(null);
+  const [newTarget, setNewTarget] = useState("");
   const [preview, setPreview] = useState(null);
   const [notice, setNotice] = useState("");
   const [outcome, setOutcome] = useState(null);
@@ -92,8 +92,8 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
     const current = capture();
     if (!current() || sending.current) return;
     sending.current = true;
-    const changesConnection = kind === "save" || kind === "disconnect";
-    if (changesConnection) onMutationPending?.(true);
+    const writes = kind !== "preview";
+    if (writes) onMutationPending?.(true);
     setBusy(true);
     setOutcome(null);
     setPreview(null);
@@ -102,7 +102,17 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
       const { data } = await call();
       if (current()) done(data);
     } catch (error) {
-      if (current()) setNotice(errorWords(error, kind));
+      if (current()) {
+        if (kind === "commit") onUnconfirmed?.();
+        if (kind === "save" && trainers && error?.response?.status === 422 &&
+            error.response.data?.detail?.code === "calendar_link_invalid_target") {
+          setNewTarget("");
+          onTargetRefused?.();
+          setNotice("Choose a current trainer and enter the private link again.");
+        } else {
+          setNotice(errorWords(error, kind));
+        }
+      }
     } finally {
       if (current()) {
         if (kind === "commit") onImported?.();
@@ -110,13 +120,13 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
         if (current()) {
           sending.current = false;
           setBusy(false);
-          if (changesConnection) onMutationPending?.(false);
+          if (writes) onMutationPending?.(false);
         }
       }
     }
   };
   const chooseAction = (kind, id) => { setAction({ kind, id }); setOutcome(null); setPreview(null); setNotice(""); };
-  const save = (url, target, id) => run("save",
+  const save = (url, target, id) => run(id ? "replace" : "save",
     () => id ? api.put(linkPath(id), { url }, requestConfig)
       : api.post(CONNECTIONS, { trainer_user_id: target || user.id, url }, requestConfig),
     data => { setAction({ kind: "saved", id: data?.id || id }); setNotice(SAVED); });
@@ -134,7 +144,11 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
     if (preview?.id !== id || !rows.length) return;
     const receipt = preview.data.receipt;
     run("commit", () => api.post(linkPath(id) + "/commit", { receipt, rows }, requestConfig), data => {
-      if (!Array.isArray(data?.results)) { setNotice("Check the schedule, then preview again to confirm the result."); return; }
+      if (!Array.isArray(data?.results)) {
+        onUnconfirmed?.();
+        setNotice("Check the schedule, then preview again to confirm the result.");
+        return;
+      }
       setOutcome({ id, ...summarizeImport(preview.data, data.results) });
     });
   };
@@ -143,7 +157,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
     if (!retryList) return null;
     return <section aria-label="Private calendar links">
       {notice && <p role="status">{notice}</p>}
-      {outcome && <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>}
+      {outcome && !checkingList && <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>}
       <p className="text-sm mb-2">The connection list could not be refreshed.</p>
       <button type="button" disabled={busy || checkingList} className="btn-secondary" onClick={refresh}>Retry connection list</button>
     </section>;
@@ -152,7 +166,8 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
   const showDetails = !checkingList && !busy;
   return <section aria-label="Private calendar links">
       <fieldset disabled={busy} className="min-w-0">
-        {listing.can_supply && <LinkForm trainers={trainers} disabled={busy} onSave={(url, target) => save(url, target)} />}
+        {listing.can_supply && <LinkForm trainers={trainers} target={newTarget} onTargetChange={setNewTarget}
+          disabled={busy} onSave={(url, target) => save(url, target)} />}
         {!listing.can_supply && listing.connections.length === 0 && <p className="text-sm">No saved calendar links.</p>}
         {listing.connections.map(connection => {
           const id = connection.id;

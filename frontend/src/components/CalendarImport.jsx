@@ -23,7 +23,7 @@ async function trainerOptions(requestConfig) {
   return { trainers: [], trainerListFailed: true };
 }
 
-function CalendarFile({ scope, user, trainers, onImported }) {
+function CalendarFile({ scope, user, trainers, onImported, onMutationPending, onTargetRefused, onUnconfirmed }) {
   const [file, setFile] = useState(null);
   const [target, setTarget] = useState("");
   const [review, setReview] = useState(null);
@@ -40,6 +40,7 @@ function CalendarFile({ scope, user, trainers, onImported }) {
     const current = scope.capture();
     const turn = ++generation.current;
     const active = () => current() && turn === generation.current;
+    if (rows) onMutationPending(true);
     setBusy(true); setMessage(""); setOutcome(null);
     setReview(null);
     try {
@@ -50,19 +51,32 @@ function CalendarFile({ scope, user, trainers, onImported }) {
       const body = { ics, trainer_user_id: trainer, ...(rows ? { rows } : {}) };
       const { data } = await api.post(url, body, scope.requestConfig);
       if (!active()) return;
-      if (rows && Array.isArray(data?.results)) {
-        setOutcome(summarizeImport(review.data, data.results));
-      } else if (!rows && Array.isArray(data?.rows)) {
+      if (rows) {
+        if (Array.isArray(data?.results)) setOutcome(summarizeImport(review.data, data.results));
+        else onUnconfirmed();
+      } else if (Array.isArray(data?.rows)) {
         setReview({ ics, data });
       } else {
         setMessage("The result could not be confirmed. Check the schedule and preview the file again.");
       }
-    } catch {
-      if (active()) setMessage(rows ? "The import could not be confirmed. Check the schedule and preview the file again."
-        : "The file could not be previewed. Choose an iCalendar (.ics) file and try again.");
+    } catch (error) {
+      if (!active()) return;
+      if (rows) {
+        onUnconfirmed();
+      } else if (trainers && error?.response?.status === 422 &&
+                 error.response.data?.detail === "Choose a current trainer at this barn.") {
+        setTarget("");
+        setMessage("Choose a current trainer and preview the file again.");
+        onTargetRefused();
+      } else {
+        setMessage("The file could not be previewed. Choose an iCalendar (.ics) file and try again.");
+      }
     } finally {
       // A later row can fail after earlier rows were saved. Refresh only in the same workspace.
-      if (rows && current()) onImported?.();
+      if (rows && current()) {
+        onMutationPending(false);
+        onImported?.();
+      }
       if (active()) setBusy(false);
     }
   };
@@ -95,7 +109,8 @@ export default function CalendarImport(props) {
   const { capture, requestConfig } = props.scope;
   const [offered, setOffered] = useState(null);
   const [source, setSource] = useState("file");
-  const [changingLink, setChangingLink] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   useEffect(() => {
     const current = capture();
     async function discover() {
@@ -110,7 +125,7 @@ export default function CalendarImport(props) {
   }, [capture, requestConfig]);
   const retryTrainers = async () => {
     const current = capture();
-    setOffered(last => ({ ...last, trainerListFailed: false }));
+    setOffered(last => ({ ...last, trainers: [], trainerListFailed: false }));
     const options = await trainerOptions(requestConfig);
     if (current()) setOffered(last => ({ ...last, ...options }));
   };
@@ -119,23 +134,26 @@ export default function CalendarImport(props) {
   const link = offered.private_links === true;
   if (!file && !link) return null;
   const showFile = file && (!link || source === "file");
-  const trainers = offered.trainers;
+  const Source = showFile ? CalendarFile : CalendarLinks;
 
   return <section className="sentry-block mb-6" aria-label="Calendar import" data-sentry-block>
     <Card hover={false}>
       <h2 className="font-display text-2xl mb-3">Import calendar</h2>
       {file && link && <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Calendar source">
-        <button type="button" className={showFile ? "btn-primary" : "btn-secondary"} aria-pressed={showFile} disabled={changingLink}
+        <button type="button" className={showFile ? "btn-primary" : "btn-secondary"} aria-pressed={showFile} disabled={writing}
           onClick={() => setSource("file")}>File</button>
-        <button type="button" className={!showFile ? "btn-primary" : "btn-secondary"} aria-pressed={!showFile} disabled={changingLink}
+        <button type="button" className={!showFile ? "btn-primary" : "btn-secondary"} aria-pressed={!showFile} disabled={writing}
           onClick={() => setSource("link")}>Private link</button>
       </div>}
       {offered.trainerListFailed && <div className="mb-3">
         <p role="status" className="text-sm">The trainer list could not be loaded.</p>
         <button type="button" className="btn-secondary" onClick={retryTrainers}>Retry trainer list</button>
       </div>}
-      {showFile ? <CalendarFile {...props} trainers={trainers} />
-        : <CalendarLinks {...props} trainers={trainers} onMutationPending={setChangingLink} />}
+      {unconfirmed && <p role="status" className="mb-3 text-sm">
+        An import could not be confirmed. Some rows may have been saved. Check Lessons and Training Log before importing again.
+      </p>}
+      <Source {...props} trainers={offered.trainers} onMutationPending={setWriting}
+        onTargetRefused={retryTrainers} onUnconfirmed={() => setUnconfirmed(true)} />
     </Card>
   </section>;
 }

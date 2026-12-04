@@ -11,17 +11,23 @@ const resultWords = {
 };
 
 export function summarizeImport(preview, results) {
-  const titles = new Map(preview.rows.map(row => [row.key, row.title || "Untitled event"]));
+  const reviewed = new Map(preview.rows.map(row => [row.key, { title: row.title || "Untitled event", start: row.start }]));
   return {
     created: results.filter(row => row.status === "created").length,
-    rows: results.map(row => ({ title: titles.get(row.key) || "Event", status: resultWords[row.status] || "Not imported" })),
+    rows: results.map(row => ({ ...(reviewed.get(row.key) || { title: "Event" }), status: resultWords[row.status] || "Not imported" })),
   };
+}
+
+function CalendarTime({ start, zone }) {
+  return <time dateTime={start}>{start.replace("T", " ").replace(/([+-]\d\d:\d\d)$/, " UTC$1")}{zone && ` ${zone}`}</time>;
 }
 
 export function ImportResults({ outcome }) {
   return <div className="mt-2 text-sm">
     <p role="status">{outcome.created} imported. {outcome.rows.length - outcome.created} not imported.</p>
-    <ul aria-label="Import results">{outcome.rows.map((row, i) => <li key={i}>{row.title} · {row.status}</li>)}</ul>
+    <ul aria-label="Import results">{outcome.rows.map((row, i) => <li key={i}>
+      {row.title} · {row.status}{row.start && <> · <CalendarTime start={row.start} /></>}
+    </li>)}</ul>
   </div>;
 }
 
@@ -34,7 +40,7 @@ const labelKey = label => label.normalize("NFC").toLowerCase();
 function pickerOptions(people) {
   const counts = new Map();
   const options = people.map(person => {
-    const name = (person.full_name || person.name || person.id).trim().replace(/\s+/g, " ");
+    const name = (person.full_name || person.name || "").trim().replace(/\s+/g, " ") || person.id;
     const key = labelKey(name);
     counts.set(key, (counts.get(key) || 0) + 1);
     return { id: person.id, name, label: name };
@@ -149,7 +155,7 @@ export default function CalendarImportPreview({ preview, busy, onConfirm, source
         return <li key={page * PER_PAGE + i} className="rounded-lg border border-equine-cloud p-3 space-y-2">
           <div className="font-medium">{title}</div>
           <div className="text-sm text-equine-inkMuted">{KINDS[row.kind] || "Event"} · {STATUSES[row.status] || "Unavailable"}
-            {row.start && <> · <time dateTime={row.start}>{row.start.replace("T", " ").replace(/([+-]\d\d:\d\d)$/, " UTC$1")} {preview.barn_timezone}</time></>}
+            {row.start && <> · <CalendarTime start={row.start} zone={preview.barn_timezone} /></>}
           </div>
           {row.reasons?.map((reason, j) => <p key={j} className="text-sm">{reason}</p>)}
           {editable && <>
