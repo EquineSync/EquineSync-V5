@@ -21,6 +21,7 @@ import pytest
 from fastapi import FastAPI
 
 import conftest as suite_config
+from core import finance_features, training_features
 
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -218,7 +219,17 @@ class _Probe:
                 raise ValueError("synthetic dunning failure")
             return {"stats": {"scanned": 0, "advanced": 0}}
 
+        def estimate_review_enabled():
+            return (training_features.enabled(training_features.EVENTS, env=self.env)
+                    and finance_features.enabled(finance_features.ESTIMATE_REVIEW, env=self.env))
+
+        async def estimate_review_indexes(database):
+            assert database is self.db
+            self.estimate_index_calls.append(database)
+
         core = SimpleNamespace(audit=self.audit, runtime_state=runtime,
+                               event_estimate_reviews=SimpleNamespace(
+                                   enabled=estimate_review_enabled, indexes=estimate_review_indexes),
                                fcm_push=SimpleNamespace(fcm_configured=lambda: False),
                                horse_ledger_grants=SimpleNamespace(
                                    ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")),
