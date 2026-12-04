@@ -5,7 +5,7 @@ Only provider creation/lookup, signed-copy HTTP and private storage use the
 existing substitutes. The outbound PDF is real; the returned "signed copy"
 adds a fictional PDF comment to those bytes. Signer metadata and certificate
 evidence come from the synthetic provider. Separate completion controls use
-a different readable edition or a printed date at the second signing position.
+a different readable edition, a printed date, or specimen marks and dates for both positions.
 Review also reads an unaccepted offer created as a separate ordinary draft.
 """
 import asyncio
@@ -49,6 +49,7 @@ COMPLETED_AT = "2025-10-01T15:00:00Z"
 COMMS = "docusign_send,signature_webhook_gate"
 COMMS_WITH_TERMS = f"{COMMS},boarding_agreement_terms"
 TERM_CAPABILITY = "boarding_agreement_terms_enabled"
+REAL_LOOKUP = envelopes.find_envelopes
 
 
 @pytest.fixture
@@ -65,7 +66,7 @@ def ordinary_boarding(mongo_url, _require_mongo, monkeypatch, ds):
     # Use synthetic boundaries even if copy checking starts sooner than expected.
     provider, store = wire(monkeypatch, CopyProvider(status=503))
 
-    def run(scenario, *, terms=False):
+    def run(scenario, *, terms=False, actor=None):
         monkeypatch.setenv("COMMS_FEATURES", COMMS_WITH_TERMS if terms else COMMS)
 
         async def go():
@@ -85,7 +86,7 @@ def ordinary_boarding(mongo_url, _require_mongo, monkeypatch, ds):
                 app.state.quick_add_db = db
 
                 def current_user():
-                    return MANAGER
+                    return actor if actor is not None else MANAGER
 
                 app.include_router(document_signatures.build_router(
                     db=db, get_current_user=current_user, include_webhook=False), prefix="/api")
@@ -119,11 +120,11 @@ async def save_text(api, template_id, text, prior_version):
     }), 201)
 
 
-async def create_request(api, template_id, term=None):
+async def create_request(api, template_id, term=None, *, countersigner=COUNTERSIGNER["id"]):
     action = term["effective_from"] if term else "undated"
     row = response_json(await api.post(REQUESTS, json={
         "template_id": template_id, "subject_user_id": OWNER,
-        "facility_countersigner_user_id": COUNTERSIGNER["id"],
+        "facility_countersigner_user_id": countersigner,
         **({"boarding_term": term} if term else {}),
     }, headers={"X-Editor-Request-ID": "fictional-boarding-" + action}))
     assert row["status"] == "draft" and row["minor_status"] == "adult"
@@ -712,7 +713,24 @@ def test_issued_attempt_can_be_reconciled_after_signers_change_roles(ordinary_bo
     ordinary_boarding(scenario, terms=True)
 
 
-def test_empty_lookup_issues_the_current_wording_to_the_eligible_named_pair(ordinary_boarding, ds):
+def lookup_http(monkeypatch, response):
+    """Leave the real shared lookup and JSON parsing in place."""
+    import requests
+
+    monkeypatch.setattr(envelopes, "find_envelopes", REAL_LOOKUP)
+    monkeypatch.setattr(envelopes, "_session", lambda env: {"base": "https://demo.docusign.net/restapi/v2.1/accounts/test",
+                                                          "auth": "Bearer specimen"})
+
+    def get(url, *, headers, timeout, params):
+        assert url.endswith("/accounts/test/envelopes")
+        reply = requests.Response()
+        reply.status_code, reply._content = 200, response
+        return reply
+
+    monkeypatch.setattr(requests, "get", get)
+
+
+def test_empty_lookup_issues_the_current_wording_to_the_eligible_named_pair(ordinary_boarding, ds, monkeypatch):
     async def scenario(db, api, template_id, _version, _provider, _store):
         rid = await create_request(api, template_id, TERM)
         ds.create_result = RuntimeError("Fictional send outcome unknown")
@@ -721,12 +739,254 @@ def test_empty_lookup_issues_the_current_wording_to_the_eligible_named_pair(ordi
             "docusign_send.claimed_at": (SENT_AT - timedelta(minutes=11)).isoformat(),
         }})
         current = await save_text(api, template_id, REVISED_TEXT, 1)
-        ds.create_result = None  # the ordinary lookup returns an empty list
+        ds.create_result = None
+        lookup_http(monkeypatch, b'{"resultSetSize":"0","totalSetSize":"0","envelopes":[]}')
         response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
         sent = (await stored(db, rid))["docusign_send"]
-        assert ds.lookups == [rid] and len(ds.created) == 2 and not sent["adopted_earlier_envelope"]
+        assert len(ds.created) == 2 and not sent["adopted_earlier_envelope"]
         assert sent["sent"]["text"]["version_id"] == current["id"]
         assert [s["user_id"] for s in sent["sent"]["signers"]] == [OWNER, COUNTERSIGNER["id"]]
         assert "labeled lead rope" in " ".join(pdf_text(ds.created[-1]).split())
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("reply", [
+    pytest.param(b"temporarily unavailable", id="unreadable"),
+    pytest.param(b'{"resultSetSize":"1","totalSetSize":"1"}', id="missing-results"),
+])
+def test_inconclusive_provider_lookup_keeps_the_original_attempt(ordinary_boarding, ds, monkeypatch, reply):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        ds.create_result = RuntimeError("Fictional create response lost")
+        response_json(await send(api, rid), 502)
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
+        ds.create_result = None
+        lookup_http(monkeypatch, reply)
+        response_json(await send(api, rid), 502)
+        row = await stored(db, rid)
+        assert len(ds.created) == 1 and row["provider_envelope_id"] is None
+        assert original in row["docusign_send"]["uncertain"]
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("observed_callback", [True, False], ids=["callback-before-attachment", "lookup-only"])
+def test_adopted_completion_keeps_the_actual_evidence_source(ordinary_boarding, ds, monkeypatch, observed_callback):
+    async def scenario(db, api, template_id, _version, provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        ds.create_result = RuntimeError("Fictional create response lost")
+        response_json(await send(api, rid), 502)
+        [body] = ds.created
+        envelope_id = "fictional-completed-envelope"
+        at = datetime.fromisoformat(COMPLETED_AT.replace("Z", "+00:00"))
+        monkeypatch.setattr(envelopes, "_now", lambda: at)
+        monkeypatch.setattr("routes.document_signatures._now_iso", at.isoformat)
+        if observed_callback:
+            unmatched = await completed_callback(api, envelope_id)
+            assert unmatched["matched"] is False and unmatched["quarantined"] is True
+        provider_completion(provider, rid, envelope_id, body, both_signed=False)
+        lookup = {"resultSetSize": "1", "totalSetSize": "1", "envelopes": [{
+            "envelopeId": envelope_id, "status": "completed", "createdDateTime": SENT_AT.isoformat(),
+            "statusChangedDateTime": COMPLETED_AT, "customFields": body["customFields"],
+        }]}
+        lookup_http(monkeypatch, json.dumps(lookup).encode())
+        ds.create_result = None
+        response_json(await send(api, rid))
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},docusign_signed_copies")
+        await copies.retry_due(db, now=at + timedelta(minutes=1))
+        row = await stored(db, rid)
+        assert row["provider_envelope_id"] == envelope_id and row["local_status"] == "completed"
+        assert row["docusign_send"]["adopted_earlier_envelope"] is True and len(ds.created) == 1
+        assert row["signed_copy"]["reason"] == "envelope_signer_not_completed"
+        assert (row.get("provider_completion_evidence") == "callback_only") is observed_callback
+        item = await review_on(api, monkeypatch, "2026-12-04")
+        assert ("completion_evidence_callback_only" in item["uncertain"]) is observed_callback
+        assert item["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
+        assert item.get("agreement_term") is None and row.get("accepted_boarding_term") is None
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_recovery_confirmation_uses_the_unnamed_original_countersigner(ordinary_boarding, ds, monkeypatch):
+    actor = dict(MANAGER)
+
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM, countersigner=None)
+        ds.create_result = RuntimeError("Fictional create response lost")
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}), 502)
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
+        actor.update(COUNTERSIGNER)
+        [listed] = response_json(await api.get(REQUESTS))["requests"]
+        confirmation = listed["boarding_offer"]
+        assert confirmation["countersigner_name"] == MANAGER["full_name"]
+        assert all(confirmation[key] == value for key, value in TERM.items())
+        assert original["attempt_id"] not in json.dumps(confirmation)
+        ds.existing = [{"envelope_id": "fictional-original-envelope", "attempt_id": original["attempt_id"],
+                        "status": "sent", "created": SENT_AT.isoformat()}]
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
+        assert len(ds.created) == 1 and (await stored(db, rid))["docusign_send"]["sent"] == original["contents"]
+
+    ordinary_boarding(scenario, terms=True, actor=actor)
+
+
+@pytest.mark.parametrize("missing", ["same-recipient-label", "unreadable-offer"])
+def test_fresh_issue_needs_usable_term_proof(ordinary_boarding, ds, monkeypatch, missing):
+    from core import boarding_agreement_terms as boarding
+
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        if missing == "same-recipient-label":
+            await db.users.update_one({"id": COUNTERSIGNER["id"]},
+                                      {"$set": {"full_name": "Fictional Adult Owner"}})
+        else:
+            monkeypatch.setattr(boarding, "document_appearance", lambda *args, **kwargs: None)
+        response = await send(api, rid)
+        assert response.status_code in {409, 422}, response.text
+        assert ds.created == [] and (await stored(db, rid))["local_status"] == "draft"
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def specimen_completion(body):
+    """Print fictional specimen marks at the four positions sent to DocuSign."""
+    import pymupdf
+
+    with pymupdf.open(stream=document_bytes(body), filetype="pdf") as pdf:
+        for recipient in body["recipients"]["signers"]:
+            for tab_type, label in (("signHereTabs", f'SPECIMEN {recipient["routingOrder"]}'),
+                                    ("dateSignedTabs", "Oct 1, 2025")):
+                [tab] = recipient["tabs"][tab_type]
+                [(page_number, box)] = [(page.number, hit) for page in pdf
+                                        for hit in page.search_for(tab["anchorString"])]
+                page = pdf[page_number]
+                page.insert_text((box.x0 + 2, box.y1), label, fontsize=8,
+                                 fontname="heit" if tab_type == "signHereTabs" else "helv")
+                assert any(abs(mark.x0 - box.x0) < 4 and abs(mark.y1 - box.y1) < 6
+                           for mark in page.search_for(label))
+        return pdf.tobytes()
+
+
+@pytest.mark.parametrize("temporary", ["docusign_busy", "boarding_proof_unavailable"], ids=["busy", "transient"])
+def test_optional_proof_retries_after_copy_is_readable(ordinary_boarding, ds, monkeypatch, temporary):
+    async def scenario(db, api, template_id, _version, provider, store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await send(api, rid))
+        envelope_id = (await stored(db, rid))["provider_envelope_id"]
+        [body] = ds.created
+        provider_completion(provider, rid, envelope_id, body)
+        provider.document = specimen_completion(body)
+        from core import boarding_agreement_terms as boarding
+
+        dispatch = copies._within
+        interrupted = []
+
+        async def temporarily_unavailable(code, call, *args, **kwargs):
+            if call is boarding.execution_matches and not interrupted:
+                interrupted.append(temporary)
+                raise copies.Transient(temporary)
+            return await dispatch(code, call, *args, **kwargs)
+
+        async def fetch(key):
+            return private_parts[key]
+
+        private_parts = {}
+        keep = store.put_private
+
+        async def put_private(key, data, content_type):
+            saved = await keep(key, data, content_type)
+            private_parts[saved] = data
+            return saved
+
+        monkeypatch.setattr(store, "put_private", put_private)
+        monkeypatch.setattr(store, "fetch", fetch)
+        monkeypatch.setattr(copies, "_within", temporarily_unavailable)
+        at = datetime(2025, 10, 1, 15, 1, tzinfo=timezone.utc)
+        monkeypatch.setattr(copies, "_now", lambda now=None: now or at)
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},docusign_signed_copies")
+        await completed_callback(api, envelope_id)
+        await copies.drain()
+        held = await stored(db, rid)
+        assert interrupted == [temporary] and held.get("accepted_boarding_term") is None
+        assert held["provider_completion_evidence"] == "signed_copy_verified"
+        copy = held["signed_copy"]
+        signed_receipt = held[receipts.RECEIPTS_FIELD]["signed"]
+
+        async def readable():
+            for part, expected in (("document", provider.document), ("certificate", provider.certificate)):
+                response = await api.get(f"{REQUESTS}/{rid}/signed-copy", params={"part": part})
+                assert response.status_code == 200 and response.content == expected
+
+        await readable()
+        review = await review_on(api, monkeypatch, "2026-12-04")
+        assert review["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
+        due = at + timedelta(days=1)
+        await copies.retry_due(db, now=due)
+        settled = await stored(db, rid)
+        fact = settled["accepted_boarding_term"]
+        assert {key: fact[key] for key in TERM} == TERM and fact["document_sha256"] == copy["document_sha256"]
+        await copies.retry_due(db, now=due + timedelta(hours=1))
+        again = await stored(db, rid)
+        assert again["accepted_boarding_term"] == fact and again[receipts.RECEIPTS_FIELD]["signed"] == signed_receipt
+        assert again["signed_copy"] == copy and len(store.puts) == 2
+        assert (await review_on(api, monkeypatch, "2026-12-04"))["agreement_term"]["request_id"] == rid
+        await readable()
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("case", ["first-active-boarding", "superseded-dated-agreement", "historical-current"])
+def test_review_resolves_eligible_boarding_templates(ordinary_boarding, ds, monkeypatch, case):
+    from core.document_workflows import build_template_contract
+
+    async def scenario(db, api, template_id, _version, provider, _store):
+        older_offer = case != "first-active-boarding"
+        if older_offer:
+            first = await create_request(api, template_id, TERM)
+            response_json(await send(api, first))
+            envelope_id = (await stored(db, first))["provider_envelope_id"]
+            provider_completion(provider, first, envelope_id, ds.created[-1])
+            monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},docusign_signed_copies")
+            await completed_callback(api, envelope_id)
+            await copies.drain()
+            assert (await stored(db, first)).get("accepted_boarding_term")
+        else:
+            # The shared fixture's initial template is inactive in this case.
+            await db.document_templates.update_one({"id": template_id}, {"$set": {"status": "draft"}})
+
+        if case != "historical-current":
+            # Ordinary unrelated registrations, bulk seeded to reach the
+            # inventory boundary without hundreds of unrelated API calls.
+            await db.document_templates.insert_many([
+                {**build_template_contract("media_photo_release", template_id=f"fictional-photo-{i}", barn_id=BARN),
+                 "created_at": (SENT_AT - timedelta(days=1)).isoformat(), "created_by_user_id": MANAGER["id"]}
+                for i in range(500)
+            ])
+        current = response_json(await api.post(f"{DOCUMENTS}/templates", json={
+            "document_type": DOCUMENT_TYPE, "version": 2 if older_offer else 1, "status": "active",
+        }, headers={"X-Editor-Request-ID": "fictional-current-boarding-template"}))
+        inventory = response_json(await api.get(f"{DOCUMENTS}/templates"))["templates"]
+        assert current["id"] in {row["id"] for row in inventory}
+        if case == "historical-current":
+            await save_text(api, current["id"], TEMPLATE_TEXT, 0)
+            historical = await create_request(api, current["id"])
+            response_json(await send(api, historical))
+            envelope_id = (await stored(db, historical))["provider_envelope_id"]
+            provider_completion(provider, historical, envelope_id, ds.created[-1])
+            await completed_callback(api, envelope_id)
+            await copies.drain()
+            legacy = await review_on(api, monkeypatch, "2026-12-04")
+            assert legacy["template"]["id"] == current["id"]
+            assert (legacy["finding"], legacy["reason"]) == ("match", "completed_on_current_version")
+            assert legacy.get("agreement_term") is None
+            assert legacy["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
+            assert any(s["id"] == historical and s["status"] == "completed" for s in legacy["sources"]
+                       if s["kind"] == "document_request")
+        else:
+            item = await review_on(api, monkeypatch, "2026-12-04")
+            assert item["template"]["id"] == current["id"] and item.get("agreement_term") is None
+            assert item["finding"] == "gap"
 
     ordinary_boarding(scenario, terms=True)
