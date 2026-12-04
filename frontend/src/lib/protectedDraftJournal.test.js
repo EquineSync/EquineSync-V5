@@ -10,7 +10,7 @@ const descriptor = { adapter: "ai_intake", subject_id: null, record_id: null, so
 const binding = { adapter: "ai_intake", barn_id: "barn-a", draft_id: "draft-a", record_id: null, schema_version: 1, source_version: null, subject_id: null, user_id: "user-a" };
 const rawKey = Buffer.alloc(32, 7).toString("base64");
 
-function fixture() {
+function fixture(accountBinding = binding) {
   const records = new Map();
   const journal = {
     list: jest.fn(async (id) => [...records.values()].filter((r) => r.draft_id === id).map(clone)),
@@ -27,7 +27,7 @@ function fixture() {
     removeDraft: jest.fn(async (id) => { for (const [key, r] of records) if (r.draft_id === id) records.delete(key); }),
   };
   const server = { revision: 0, snapshot: null, deleted: false, write_id: null };
-  const response = () => ({ data: { draft_id: binding.draft_id, binding: clone(binding), key_b64: rawKey, revision: server.revision, snapshot: clone(server.snapshot) } });
+  const response = () => ({ data: { draft_id: accountBinding.draft_id, binding: clone(accountBinding), key_b64: rawKey, revision: server.revision, snapshot: clone(server.snapshot) } });
   const api = {
     post: jest.fn(async () => response()), get: jest.fn(async () => response()),
     put: jest.fn(async (_url, body) => {
@@ -557,4 +557,48 @@ test("opt-in completion review cannot bypass a pending encrypted offline branch"
  const next = new ProtectedDraftSession({ api: f.api, journal: f.journal }); const result = await next.open(descriptor, "user-a", "barn-a", { reviewCompletion: true });
  expect(result).toEqual({ conflict: true }); expect(result).not.toHaveProperty("completionReviewed"); expect((await next.readConflicts()).some(c => c.value.sourceText === "offline unsent branch")).toBe(true);
  expect(f.api.delete).not.toHaveBeenCalled(); await next.seal(); await other.seal();
+});
+
+test("correcting a refused boarding owner edit restores the finished draft from the account", async () => {
+  const adapter = "quick_add_document_request";
+  const f = fixture({ ...binding, adapter });
+  const openRequest = (session) => session.open({ ...descriptor, adapter }, "user-a", "barn-a");
+  const template = { template_id: "fictional-boarding-template" };
+  const partialOwner = "fictional-adult-own";
+  const finished = { form: { ...template, subject_user_id: "fictional-adult-owner",
+    boarding_effective_from: "2025-10-01", boarding_effective_through: "2026-12-31" }, submission: null };
+  const realPut = f.api.put.getMockImplementation();
+  const refused = [];
+  f.api.put.mockImplementation(async (url, body) => {
+    const payload = await decryptDraft(f.session.key, f.session.binding, {
+      revision: body.expected_revision + 1, ...body,
+    });
+    // Model the registered adapter's definitive refusal for an unknown owner.
+    // The companion API case checks no account revision was committed.
+    if (payload.form.subject_user_id === partialOwner) {
+      refused.push(body.write_id);
+      throw { response: { status: 404, data: { detail: { code: "recovery_denied" } } } };
+    }
+    return realPut(url, body);
+  });
+
+  await openRequest(f.session);
+  await f.session.write({ form: template, submission: null });
+  await f.session.synchronize();
+  await f.session.write({ form: { ...template, subject_user_id: partialOwner }, submission: null });
+  await f.session.mirror();
+  expect(refused).toHaveLength(1);
+  expect(f.server.revision).toBe(1);
+  await f.session.write(finished);
+  const device = [...f.records.values()][0];
+  expect(await decryptDraft(f.session.key, f.session.binding, device)).toEqual(finished);
+  await f.session.synchronize();
+
+  // Reopen with a separate device journal and the same authorized account.
+  const reopened = new ProtectedDraftSession({ api: f.api, journal: fixture().journal });
+  expect((await openRequest(reopened)).value).toEqual(finished);
+  expect(f.server.revision).toBe(2);
+  expect(f.api.delete).not.toHaveBeenCalled();
+  await reopened.seal();
+  await f.session.seal();
 });
