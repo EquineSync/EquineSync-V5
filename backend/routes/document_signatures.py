@@ -1135,7 +1135,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
                                           changed_at=changed, now=_now_iso(),
                                           completion_account=account if completed else None)
             if completed:
-                # The sender may have attached the offer while this event was being
+                # The offer may have been attached while this event was being
                 # recorded. Process it normally if both sides are now visible.
                 doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
                     {**match_filter, "document_type": boarding_agreement_terms.DOCUMENT_TYPE,

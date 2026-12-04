@@ -448,7 +448,7 @@ async def gate_stored(db):
 def test_a_completed_event_through_the_gated_webhook_keeps_the_signed_copy(on_mongo, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "signature_webhook_gate,docusign_signed_copies")
     monkeypatch.setattr(copies, "_mode", lambda env=None: "sandbox")
-    docusign, store = wire(monkeypatch)
+    docusign, store = wire(monkeypatch, FakeDocuSign(envelope(envelopeId=gate_row()["provider_envelope_id"])))
 
     async def scenario(db, send, audits):
         await send(gate_event("delivered", "2026-10-27T11:00:00Z"))
@@ -607,7 +607,7 @@ def test_a_mark_that_failed_fails_the_webhook_so_docusign_resends_and_the_resend
     # Review at 23fae1cd: a swallowed failure would answer 200, so DocuSign would never resend and nothing would
     # record the copy for the retry to find.
     monkeypatch.setenv("COMMS_FEATURES", "signature_webhook_gate,docusign_signed_copies")
-    docusign, store = wire(monkeypatch)
+    docusign, store = wire(monkeypatch, FakeDocuSign(envelope(envelopeId=gate_row()["provider_envelope_id"])))
     real, failures = copies.mark_pending, []
 
     async def flaky(db, doc, *, now=None):
@@ -629,7 +629,7 @@ def test_a_mark_that_failed_fails_the_webhook_so_docusign_resends_and_the_resend
 
 def test_a_completed_event_replayed_through_the_webhook_checks_nothing_again(on_mongo, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "signature_webhook_gate,docusign_signed_copies")
-    docusign, store = wire(monkeypatch)
+    docusign, store = wire(monkeypatch, FakeDocuSign(envelope(envelopeId=gate_row()["provider_envelope_id"])))
 
     async def scenario(db, send, audits):
         await send(gate_event("completed", "2026-10-27T12:00:00Z"))
