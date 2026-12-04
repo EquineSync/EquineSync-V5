@@ -206,6 +206,13 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     return {**item, "finding": "gap", "reason": "no_request"}
 
 
+def boarding_request_matches_subject(row, *, subject_user_id, bound_student_profile_id):
+    named = row.get("subject_user_id")
+    if named not in (None, ""):
+        return named == subject_user_id
+    return bool(bound_student_profile_id and row.get("subject_student_profile_id") == bound_student_profile_id)
+
+
 async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
     """None when the subject is not a current member of this barn."""
     from core.account_memberships import MEMBERSHIP_COLLECTION, principal_is_current
@@ -230,9 +237,17 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
                 if any(set(roles) & set(t.get("required_for_roles") or []) for t in rows)}
     renewal_days = await saved_days(db, barn_id) if BARN_RENEWAL_TYPES.intersection(required) else None
     # A minor's paperwork may name their student profile instead of their login.
+    boarding_type = boarding_agreement_terms.DOCUMENT_TYPE
     subjects = [{"subject_user_id": subject_user_id}]
-    if (subject or {}).get("student_profile_id"):
-        subjects.append({"subject_student_profile_id": subject["student_profile_id"]})
+    bound_profile = None
+    profile_id = (subject or {}).get("student_profile_id")
+    if profile_id:
+        subjects.append({"subject_student_profile_id": profile_id, "document_type": {"$ne": boarding_type}})
+        if boarding_type in required:
+            bound_profile = await boarding_agreement_terms.bound_owner_profile(db, barn_id, subject_user_id, profile_id)
+            if bound_profile:
+                subjects.append({"document_type": boarding_type, "subject_user_id": {"$in": [None, ""]},
+                                 "subject_student_profile_id": bound_profile})
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
     scope = {"barn_id": barn_id, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
     requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(scope, {"_id": 0}).to_list(500)
@@ -244,7 +259,10 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
             from core.barn_clock import barn_zone
             clock = now.astimezone(await barn_zone(db, barn_id))
             if len(requests) == 500:
-                mine = await db[DOCUMENT_REQUESTS_COLLECTION].find({**scope, "document_type": key}, {"_id": 0}).to_list(None)
+                mine = await db[DOCUMENT_REQUESTS_COLLECTION].find(
+                    {**scope, "document_type": key}, {"_id": 0}).to_list(None)
+            mine = [r for r in mine if boarding_request_matches_subject(
+                r, subject_user_id=subject_user_id, bound_student_profile_id=bound_profile)]
         items.append(match(required[key], mine, versions, minor_status, clock, barn_renewal_days=renewal_days))
     uncertain = []
     if minor_status == MINOR_STATUS_UNKNOWN:

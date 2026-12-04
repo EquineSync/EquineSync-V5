@@ -1188,15 +1188,19 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     from core import input_recovery as recovery
+    from core.account_memberships import compatibility_membership_from_user, invite_membership_from_user
     from test_input_recovery import encrypted
 
     async def scenario(db, api, template_id, _version, _provider, _store):
         home = "fictional-home-barn"
         await db.users.update_one({"id": OWNER}, {"$set": {"barn_id": home}})
-        await db.account_memberships.insert_one(
-            {"user_id": OWNER, "barn_id": home, "role": "horse_owner", "membership_status": "active"})
-        if not member:
-            await db.account_memberships.delete_one({"user_id": OWNER, "barn_id": BARN})
+        owner = await db.users.find_one({"id": OWNER}, {"_id": 0})
+        await db.account_memberships.delete_one({"user_id": OWNER, "barn_id": BARN})
+        await db.account_memberships.insert_one(compatibility_membership_from_user(owner, generated_at=SENT_AT.isoformat()))
+        if member:
+            await db.account_memberships.insert_one(invite_membership_from_user(
+                owner, invite={"id": "fictional-boarding-invite", "role": "horse_owner"}, barn_id=BARN,
+                generated_at=SENT_AT.isoformat()))
 
         monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},owner_document_contexts")
         monkeypatch.setenv("APP_ENV", "test")
@@ -1242,3 +1246,56 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         assert (row["purpose"], row["due_at"]) == (form["purpose"], form["due_at"])
 
     ordinary_boarding(scenario, terms=True, recover_drafts=True)
+
+
+def test_attached_boarding_lookup_reports_completion_until_callback_is_observed(ordinary_boarding, ds, monkeypatch):
+    async def scenario(db, api, template_id, _version, provider, store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await api.post(f"{REQUESTS}/{rid}/docusign-send", json={}))
+        row = await stored(db, rid)
+        assert row["local_status"] == "sent"
+        eid = row["provider_envelope_id"]
+        [issued] = ds.created
+        provider_completion(provider, rid, eid, issued, both_signed=False)
+        at = datetime.fromisoformat(COMPLETED_AT.replace("Z", "+00:00"))
+        # Issuance is paused. The copy retry still checks offers already sent
+        # in this account when both the webhook and signed-copy gates are on.
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS},docusign_signed_copies")
+        await copies.retry_due(db, now=at)
+        found = await stored(db, rid)
+        assert found["local_status"] == "completed" and found["provider_completion_evidence"] == "provider_lookup_only"
+        assert provider.calls and all(path == f"/envelopes/{eid}" for path in provider.calls)
+        assert len(ds.created) == 1 and found.get("accepted_boarding_term") is None
+        review = await review_on(api, monkeypatch, "2026-12-04")
+        source = next(s for s in review["sources"] if s["id"] == rid)
+        assert source["provider_completion_evidence"] == "provider_lookup_only"
+        assert {"completion_evidence_provider_lookup_only", "agreement_term_not_recorded"} <= set(review["uncertain"])
+
+        await copies.retry_due(db, now=at + timedelta(hours=1))
+        checked = await stored(db, rid)
+        assert checked["signed_copy"]["reason"] == "envelope_signer_not_completed" and store.puts == []
+        await completed_callback(api, eid)
+        await copies.drain()
+        observed = await stored(db, rid)
+        assert observed["provider_completion_evidence"] == "callback_only" and observed.get("accepted_boarding_term") is None
+        review = await review_on(api, monkeypatch, "2026-12-04")
+        assert "completion_evidence_callback_only" in review["uncertain"]
+        assert "completion_evidence_provider_lookup_only" not in review["uncertain"]
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("typed_links", [
+    pytest.param({}, id="missing-backlink"),
+    pytest.param({"linked_user_id": OWNER, "rider_user_id": "fictional-unresolved-reference"}, id="conflicting-backlinks"),
+])
+def test_unresolved_profile_binding_supplies_no_historical_boarding_subject(ordinary_boarding, typed_links):
+    from core.boarding_agreement_terms import bound_owner_profile
+
+    async def scenario(db, _api, _template_id, _version, _provider, _store):
+        profile = "fictional-unresolved-boarding-profile"
+        await db.users.update_one({"id": OWNER}, {"$set": {"student_profile_id": profile}})
+        await db.student_profiles.insert_one({"id": profile, "barn_id": BARN, **typed_links})
+        assert await bound_owner_profile(db, BARN, OWNER, profile) is None
+
+    ordinary_boarding(scenario)

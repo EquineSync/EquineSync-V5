@@ -643,10 +643,19 @@ async def validate_subject_fields(db, user, row, payload):
         if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     if adapter == "quick_add_document_request":
+        from core import boarding_agreement_terms
         from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
-        for key, collection in (("template_id", DOCUMENT_TEMPLATES_COLLECTION), ("subject_student_profile_id", "student_profiles"),
-                                ("subject_user_id", "users"), ("facility_countersigner_user_id", "users")):
+        template = None
+        if form.get("template_id"):
+            template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
+            if not template:
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+        for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
+                                ("facility_countersigner_user_id", "users")):
             if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
+                if key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
+                        db, barn, form, template):
+                    continue
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
         if isinstance(guardians, str):

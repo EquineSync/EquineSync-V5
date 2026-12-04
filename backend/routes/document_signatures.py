@@ -1057,13 +1057,19 @@ def build_webhook_router(*, db=None) -> APIRouter:
                                           changed_at=webhook_gate.status_changed_at(payload), now=_now_iso(),
                                           completion_account=account if completed else None)
             if completed:
-                # Adoption may have attached the offer while this event was being
+                # The sender may have attached the offer while this event was being
                 # recorded. Process it normally if both sides are now visible.
                 doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
                     {**match_filter, "document_type": boarding_agreement_terms.DOCUMENT_TYPE,
                      "boarding_term": {"$type": "object"}, "docusign_send.sent.account_id": account}, {"_id": 0})
             if not doc:
                 return {"accepted": True, "matched": False, "quarantined": True}
+
+        if doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and doc.get("boarding_term"):
+            account = str(payload["data"]["accountId"]).strip()
+            if ((doc.get("docusign_send") or {}).get("sent") or {}).get("account_id") != account:
+                return {"accepted": True, "matched": False}
+            match_filter.update({"barn_id": doc["barn_id"], "docusign_send.sent.account_id": account})
 
         provider_status = docusign_webhook_status(payload)
         local_status = provider_status_to_local_status(provider_status)
@@ -1104,8 +1110,18 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "provider_event_at": changed_at or now,
             "updated_at": now,
         }
-        await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
-            {"id": doc["id"], **match_filter}, callback_update(doc, update))
+        scope = {"id": doc["id"], **match_filter}
+        guarded = (local_status in {"sent", "viewed"} and doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+                   and doc.get("boarding_term"))
+        # Decide at the write: the completion may have arrived since we read the request.
+        write_scope = {**scope, "local_status": {"$nin": sorted(webhook_gate.TERMINAL)}} if guarded else scope
+        result = await database[DOCUMENT_REQUESTS_COLLECTION].update_one(write_scope, callback_update(doc, update))
+        if guarded and not result.matched_count:
+            current = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(scope, {"_id": 0, "local_status": 1})
+            if current and current.get("local_status") in webhook_gate.TERMINAL:
+                return {"accepted": True, "matched": True, "status": current["local_status"],
+                        "outcome": webhook_gate.TERMINAL_CONFLICT}
+            raise HTTPException(status_code=409, detail="Document request changed; retry the event")
         doc.update(update)
         # FF-30-R012: a receipt of the envelope's text version for sent, viewed or signed.
         await agreement_text_receipts.record_receipt(

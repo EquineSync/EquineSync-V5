@@ -715,12 +715,77 @@ async def drain() -> None:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
 
 
+async def _reconcile_attached_boarding(db, *, env, now, limit):
+    """Use spare hourly copy-check capacity for issued offers still awaiting a completion event."""
+    from core import agreement_text_receipts as receipts
+    from core import boarding_agreement_terms as boarding
+    from core import docusign_envelopes as envelopes
+    from core import signature_webhook_gate as gate
+    from core.document_workflows import PROVIDER_DOCUSIGN, WORKFLOW_PROVIDER_SIGNATURE
+
+    mode = _mode(env)
+    account = (envelopes._env(env).get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+    if not account or mode not in (envelopes.MODE_SANDBOX, envelopes.MODE_LIVE):
+        return
+    requests = db[DOCUMENT_REQUESTS_COLLECTION]
+    next_check = "docusign_send.next_status_check_at"
+    scope = {"document_type": boarding.DOCUMENT_TYPE, "provider": PROVIDER_DOCUSIGN, "workflow_kind": WORKFLOW_PROVIDER_SIGNATURE,
+             "local_status": {"$in": ["sent", "viewed"]}, "provider_completion_evidence": None,
+             "guardian_envelope_of": {"$exists": False}, "docusign_send.state": "sent",
+             "docusign_send.sent.mode": mode, "docusign_send.sent.account_id": account,
+             "docusign_send.sent.boarding_term": {"$type": "object"},
+             "docusign_send.sent.attempt_id": {"$type": "string", "$ne": ""},
+             "provider_envelope_id": {"$type": "string", "$ne": ""}}
+    due = {"$or": [{next_check: None}, {next_check: {"$lte": _now(now).isoformat()}}]}
+    projection = {"_id": 0, "id": 1, "barn_id": 1, "provider_envelope_id": 1, "docusign_send.sent.attempt_id": 1,
+                  receipts.ENVELOPE_FIELD: 1, receipts.RECEIPTS_FIELD: 1}
+    rows = await requests.find({**scope, **due}, projection).sort(next_check, 1).to_list(limit)
+    session = None
+    for row in rows:
+        eid = row["provider_envelope_id"]
+        attempt = row["docusign_send"]["sent"]["attempt_id"]
+        key = {**scope, "id": row["id"], "barn_id": row["barn_id"], "provider_envelope_id": eid,
+               "docusign_send.sent.attempt_id": attempt}
+        at = _now(now)
+        later = (at + timedelta(hours=1)).isoformat()
+        claimed = await requests.update_one({**key, **due}, {"$set": {next_check: later}})
+        if not claimed.matched_count:
+            continue
+        fields = await gate.observed_completion(db, eid, account)
+        if not fields:
+            try:
+                if session is None:
+                    session = await _within("docusign_sign_in_failed", _session, env)
+                envelope = await _fetch_within(session, f"/envelopes/{eid}", params={"include": "custom_fields"})
+            except (Transient, Mismatch):
+                continue  # A failed status read cannot settle the request or consume a copy attempt.
+            if not isinstance(envelope, dict) or envelope.get("envelopeId") != eid or envelope.get("status") != "completed":
+                continue
+            custom = envelope.get("customFields")
+            values = custom.get("textCustomFields") if isinstance(custom, dict) else None
+            if not isinstance(values, list) or not all(isinstance(field, dict) for field in values):
+                continue
+            request_ids = [f.get("value") for f in values if f.get("name") == envelopes.REQUEST_ID_FIELD]
+            attempts = [f.get("value") for f in values if f.get("name") == envelopes.ATTEMPT_ID_FIELD]
+            if request_ids != [row["id"]] or attempts != [attempt]:
+                continue
+            fields = {"status": "completed", "local_status": "completed", "provider_status": "completed",
+                      "provider_completion_evidence": "provider_lookup_only"}
+
+        result = await requests.update_one({**key, next_check: later},
+                                           {"$set": {**fields, "updated_at": at.isoformat()}, "$unset": {next_check: ""}})
+        if result.matched_count:
+            await receipts.record_receipt(db, DOCUMENT_REQUESTS_COLLECTION, {**row, **fields},
+                                          local_status="completed", now=at.isoformat())
+
+
 async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optional[datetime] = None,
                     limit: int = RETRY_LIMIT) -> Dict[str, int]:
     """The hourly retry, at most ``limit`` a pass, in this order (review at c74c9382): pending copies whose time has
     come, oldest first; final copies whose follow-up has not run, past any backoff (F1b); then completed envelopes EquineSync sent that
     were never marked (a mark that failed with no event resent, and those completed before the switch went on), oldest
-    first. Reads nothing with the switch off. Says how many were selected, how many checks ran, how many results could
+    first. Spare capacity can reconcile attached dated boarding offers for the next copy sweep.
+    Reads nothing with the switch off. Says how many were selected, how many checks ran, how many results could
     not be recorded, how many waited for the next pass, and the states reached (CodeRabbit on #1668: a copy another
     check holds is selected, not checked)."""
     counts = {"selected": 0, "ran": 0, "unrecorded": 0, "deferred": 0, "followed_up": 0, "follow_up_failed": 0,
@@ -742,6 +807,7 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
                                       "provider_envelope_id": {"$nin": [None, ""]}, f"{FIELD}.state": {"$exists": False}},
                                      {"_id": 0}).sort("updated_at", 1).to_list(limit - len(rows))
     counts["selected"] = len(rows)
+    spare = limit - len(rows)
     for done, row in enumerate(rows, start=1):
         report: Dict[str, bool] = {}
         # Each check takes its own time (None in production), so a long pass never claims with a time already past.
@@ -756,6 +822,7 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
             # Its write may still hold one of the shared workers the store writes on: the rest wait for the next
             # pass rather than pile more up (review at 8a08740d), and the count says so (review at 460b6703).
             counts["deferred"] = len(rows) - done
+            spare = 0
             break
     # A verified copy has no remaining custody tries. Its optional term
     # work gets its own bounded pass even when the ordinary queue is full.
@@ -767,4 +834,6 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
         except Exception:
             logger.warning("boarding proof result could not be recorded for request %s", row["id"])
             counts["unrecorded"] += 1
+    if spare > 0:
+        await _reconcile_attached_boarding(db, env=env, now=now, limit=spare)
     return counts

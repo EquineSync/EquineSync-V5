@@ -707,7 +707,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                               "DocuSign did not confirm the envelope. Try again in ten minutes; it will not be sent twice.")
         found = {**created, "attempt_id": attempt_id}
     stamp = _now().isoformat()
-    adopted_boarding = prepare_boarding_issue is not None and found.get("attempt_id") != attempt_id
+    dated_boarding = prepare_boarding_issue is not None
     provider_status = found["status"] or "sent"
     local_status = provider_status_to_local_status(provider_status)
     text_ref = sent_contents.get("text")
@@ -724,14 +724,14 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     }
     if local_status == "provider_attention":
         update["provider_attention"] = True
-    recover_completion = adopted_boarding and local_status in {"draft", "sent", "viewed", "completed"}
+    recover_completion = dated_boarding and local_status in {"draft", "sent", "viewed", "completed"}
     observed = None
     if recover_completion:
         from core import signature_webhook_gate as gate
         observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"])
         if observed:
             update.update(observed)
-        elif local_status == "completed":
+        elif local_status == "completed" and update[f"{SEND_FIELD}.adopted_earlier_envelope"]:
             update["provider_completion_evidence"] = "provider_lookup_only"
     result = await db[collection].update_one(mine, {"$set": update})
     if result.matched_count != 1:
@@ -756,10 +756,10 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"])
         if observed:
             await db[collection].update_one(
-                {**here, "provider_envelope_id": found["envelope_id"],
+                {**here, "provider_envelope_id": found["envelope_id"], f"{SEND_FIELD}.sent.account_id": sent_contents["account_id"],
                  "local_status": {"$in": ["draft", "sent", "viewed", "completed"]},
                  "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}}, {"$set": observed})
     recorded = await db[collection].find_one(here, {"_id": 0})
-    receipt_status = recorded["local_status"] if adopted_boarding else local_status
+    receipt_status = recorded["local_status"] if dated_boarding else local_status
     await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
     return update

@@ -42,6 +42,42 @@ async def validate_offer(db, term, *, template, minor_status, subject_id):
         raise HTTPException(422, "Choose a current horse owner at this barn for a fixed-term boarding agreement.")
 
 
+async def bound_owner_profile(db, barn_id, owner_id, profile_id):
+    """Resolve the account's existing profile reference within this barn."""
+    from core.minor_communication import _STUDENT_USER_FIELDS
+
+    if not isinstance(profile_id, str) or not profile_id or not owner_id:
+        return None
+    profiles = await db.student_profiles.find({"barn_id": barn_id, "id": profile_id},
+                                              {field: 1 for field in _STUDENT_USER_FIELDS}).to_list(2)
+    if len(profiles) != 1:
+        return None
+    links = [profiles[0][field] for field in _STUDENT_USER_FIELDS if profiles[0].get(field) not in (None, "")]
+    if not links or any(link != owner_id for link in links):
+        return None
+    # A profile-only request has no explicit subject to disambiguate two
+    # accounts that both refer to the same profile.
+    accounts = await db.users.find({"student_profile_id": profile_id}, {"_id": 0, "id": 1}).to_list(2)
+    return profile_id if accounts == [{"id": owner_id}] else None
+
+
+async def eligible_guest_draft_owner(db, barn_id, form, template):
+    from core.facility_maintenance import barn_principal
+    from core.minor_communication import account_minor_status
+
+    owner = form.get("subject_user_id")
+    dates = (form.get("boarding_effective_from"), form.get("boarding_effective_through"))
+    if (template or {}).get("document_type") != DOCUMENT_TYPE or not any(isinstance(v, str) and v.strip() for v in dates):
+        return False
+    principal = await barn_principal(db, barn_id, owner)
+    if not principal or principal["role"] != "horse_owner":
+        return False
+    profile = form.get("subject_student_profile_id")
+    if profile and not await bound_owner_profile(db, barn_id, owner, profile):
+        return False
+    return await account_minor_status(db, barn_id=barn_id, user_id=owner) == "adult"
+
+
 def named_countersigner(row):
     """An adult boarding request stores its subject first, then its named manager."""
     ids = row.get("required_signer_user_ids") or []
