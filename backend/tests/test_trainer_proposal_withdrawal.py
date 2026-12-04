@@ -30,10 +30,19 @@ def respond(client, row, version, accept=True):
                        json={"version": version, "accept": accept, "confirmed": True})
 
 
+def reviewed_comparison(row):
+    # Orthogonal route tests exercise the advertised wire shape on both sides of the
+    # schema change. The comparison contract tests send fixed payloads independently.
+    from routes.trainer_billing_authority import WithdrawIn
+    if "comparison_version" in WithdrawIn.model_fields:
+        return {"comparison_version": row.get("current_version")}
+    return {}
+
+
 def withdraw(client, row, who=TRAINER, **changes):
     return client.post(f"{ROOT}/agreements/{row['id']}/withdraw", headers=h(who), json={
         "request_id": "withdraw-amendment-002", "revision": row["revision"], "version": 2,
-        "confirmed": True, **changes,
+        "confirmed": True, **reviewed_comparison(row), **changes,
     })
 
 

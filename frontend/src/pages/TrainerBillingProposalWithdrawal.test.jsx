@@ -38,7 +38,7 @@ function proposalWorkspace(status, canWithdraw) {
   const staff = mockUser.role === 'trainer';
   return {programs: staff ? [program] : [], payers: [], beneficiaries: [], can_operate: staff, can_review: staff, agreements: [{
     id: 'agreement', revision: status === 'pending' ? 3 : 4, program_id: 'program', program_name: 'Winter coaching',
-    status: 'active', can_withdraw_proposal: canWithdraw,
+    status: 'active', can_withdraw_proposal: canWithdraw, ...(canWithdraw ? {current_version: 1} : {}),
     versions: [reviewedVersion, {...reviewedAmendment, status}],
   }]};
 }
@@ -61,7 +61,7 @@ test('trainer reviews the two exact versions, confirms withdrawal and reloads th
   fireEvent.click(screen.getByRole('button', {name: /confirm withdrawal/i}));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings/agreements/agreement/withdraw',
-    expect.objectContaining({request_id: expect.any(String), revision: 3, version: 2, confirmed: true}),
+    expect.objectContaining({request_id: expect.any(String), revision: 3, version: 2, comparison_version: 1, confirmed: true}),
     expect.objectContaining({_expectedUser: 'trainer', _expectedBarn: 'barn'}));
   await waitFor(() => expect(screen.getByRole('article')).toHaveTextContent(/Version 2: withdrawn/i));
   expect(screen.getByRole('article')).toHaveTextContent(/Version 1: accepted/i);
@@ -138,5 +138,49 @@ test('a lost withdrawal response is reconciled with its original receipt and a f
   await waitFor(() => expect(screen.getByRole('article')).toHaveTextContent(/Version 2: withdrawn/i));
   expect(api.get).toHaveBeenCalledWith(`/billing/trainer-bindings/receipts/${command.request_id}`,
     expect.objectContaining({_expectedUser: 'trainer', _expectedBarn: 'barn'}));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test('the trainer sees which accepted renewal the pending amendment follows', async () => {
+  const data = proposalWorkspace('pending', true);
+  const row = data.agreements[0];
+  const renewal = {...reviewedAmendment, status: 'accepted', effective_from: '2099-02-01', effective_through: '2099-02-28',
+    reviewed_terms: 'The accepted renewal includes five lessons.'};
+  row.current_version = 2;
+  row.versions = [{...reviewedVersion, effective_through: null}, renewal, {...reviewedAmendment, version: 3, source_version: '3',
+    effective_from: '2099-03-01', effective_through: null, reviewed_terms: 'The proposed next agreement includes seven lessons.',
+    allowance_count: 7}];
+  api.get.mockResolvedValue({data});
+  render(page());
+  fireEvent.click(await screen.findByRole('button', {name: /^withdraw proposal$/i}));
+  const article = screen.getByRole('article');
+  expect(article).toHaveTextContent(renewal.reviewed_terms);
+  expect(article).toHaveTextContent(row.versions[2].reviewed_terms);
+  const displayedRenewal = screen.getByText(/^Version 2: accepted/i).parentElement;
+  expect(displayedRenewal).not.toHaveTextContent(/terms in effect today/i);
+  expect(article.textContent).toMatch(/(?:compar\w*|follow\w*|predecessor)[^.]*version 2|version 2[^.]*?(?:compar\w*|follow\w*|predecessor)/i);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test('a payer response conflict automatically reads the winning withdrawal without another submission', async () => {
+  mockUser = {...mockUser, id: 'payer', role: 'rider'};
+  const root = '/billing/trainer-bindings';
+  let conflict = false;
+  api.get.mockImplementation(async () => ({data: proposalWorkspace(conflict ? 'withdrawn' : 'pending', false)}));
+  api.post.mockImplementation(async () => {
+    conflict = true;
+    throw {response: {status: 409, data: {detail: 'This agreement version has already been answered'}}};
+  });
+  render(page());
+  await screen.findByRole('button', {name: 'Accept responsibility'});
+  fireEvent.click(screen.getByRole('checkbox', {name: /reviewed this exact version/i}));
+  fireEvent.click(screen.getByRole('button', {name: 'Accept responsibility'}));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledWith(root + '/agreements/agreement/respond',
+    {version: 2, accept: true, confirmed: true}, expect.objectContaining({_expectedUser: 'payer', _expectedBarn: 'barn'}));
+  await waitFor(() => expect(screen.queryByText(/Version 2: withdrawn/i)).not.toBeNull());
+  expect(screen.queryByRole('button', {name: 'Accept responsibility'})).toBeNull();
+  expect(screen.queryByRole('button', {name: 'Decline'})).toBeNull();
+  expect(api.get).toHaveBeenLastCalledWith(root, expect.objectContaining({_expectedUser: 'payer', _expectedBarn: 'barn'}));
   expect(api.post).toHaveBeenCalledTimes(1);
 });

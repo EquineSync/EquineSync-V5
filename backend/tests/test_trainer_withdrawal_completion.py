@@ -6,6 +6,7 @@ import pytest
 from core import trainer_billing_authority as tba
 from .test_ff14_r002_allowance_counting import ctx, ok
 from .test_trainer_billing_authority import frozen, terms
+from .test_trainer_proposal_withdrawal import reviewed_comparison
 
 
 @pytest.mark.parametrize("history", ["recorded", "unreadable-legacy"])
@@ -30,7 +31,8 @@ def test_completion_uses_only_remaining_accepted_coverage_after_withdrawal(ctx, 
     lesson = c.lesson("2026-06-16T10:00:00-05:00")
     original_package = c.db.trainer_package_purchases.find_one({"id": purchase})
     ok(c.call("POST", f"{root}/agreements/{agreement}/withdraw", {
-        "version": 2, "revision": proposed["revision"], "request_id": "coverage-withdraw-002", "confirmed": True}))
+        "version": 2, "revision": proposed["revision"], "request_id": "coverage-withdraw-002", "confirmed": True,
+        **reviewed_comparison(proposed)}))
     final, = ok(c.call("GET", root))["agreements"]
     accepted, withdrawn = final["versions"]
     assert accepted == first["versions"][0] and withdrawn["status"] == "withdrawn"
