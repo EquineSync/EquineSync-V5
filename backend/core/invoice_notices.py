@@ -24,6 +24,36 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def pending(request_id, sent_at):
+    return {'protocol': PROTOCOL, 'request_id': request_id, 'inbox': False, 'emails': 0,
+            'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'requested_at': sent_at}
+
+
+async def recover_inbox(db, attempt, delivery):
+    """Observe the addressed payer's bell after an interrupted channel acknowledgement."""
+    if delivery['in_app']['status'] not in {'pending', 'unknown', 'failed'}:
+        return delivery
+    document = attempt.get('notification')
+    recipient = attempt['binding'].get('owner_id')
+    if not isinstance(document, dict) or document.get('guardian_copy_for') is not None:
+        return delivery
+    if not isinstance(recipient, str) or not recipient:
+        return delivery
+    identifier = 'invoice-notice:' + attempt['_id']
+    expected = {'_id': identifier, 'id': identifier, 'barn_id': attempt['barn_id'],
+                'user_id': recipient, 'event_id': attempt['invoice_id'], 'invoice_notice_attempt': attempt['_id']}
+    if any(document.get(k) != v for k, v in expected.items()):
+        return delivery
+    fields = dict.fromkeys((*expected, 'guardian_copy_for'), 1)
+    stored = await db.notifications.find_one({'_id': identifier}, fields)
+    if not stored or stored.get('guardian_copy_for') is not None:
+        return delivery
+    if any(stored.get(k) != v for k, v in expected.items()):
+        return delivery
+    return {**delivery, 'inbox': True, 'in_app': {'status': 'created', 'notification_id': identifier},
+            'inbox_reconciliation_available': False}
+
+
 def projection(attempt):
     value = copy.deepcopy(attempt['delivery'])
     value.update(protocol=PROTOCOL, request_id=attempt['request_id'])
@@ -37,6 +67,8 @@ async def publish(db, attempt):
     # A delayed completion cannot overwrite a newer deliberate send's view.
     scope = {'id': attempt['invoice_id'], 'barn_id': attempt['barn_id'],
              'last_delivery.request_id': attempt['request_id']}
+    if 'sent_at' in attempt:
+        scope['sent_at'] = attempt['sent_at']
     if value['in_app']['status'] != 'created':
         scope['last_delivery.in_app.status'] = {'$ne': 'created'}
     await db.invoices.update_one(scope, {'$set': {'last_delivery': value}})
@@ -48,7 +80,7 @@ async def begin(db, invoice, actor, request_id, *, held_delivery=None):
     identifier = key(barn, invoice['id'], request_id)
     row = {'_id': identifier, 'invoice_id': invoice['id'], 'barn_id': barn,
            'request_id': request_id, 'actor_id': actor.get('id'), 'protocol': PROTOCOL,
-           'binding': {k: invoice.get(k) for k in BINDING}, 'status': 'processing',
+           'binding': {k: invoice.get(k) for k in BINDING}, 'sent_at': invoice.get('sent_at'), 'status': 'processing',
            'created_at': now(), 'delivery': {'inbox': False, 'emails': 0,
                'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'attempted_at': now()}}
     if held_delivery is not None:
@@ -63,14 +95,22 @@ async def begin(db, invoice, actor, request_id, *, held_delivery=None):
         if not prior or prior.get('binding') != row['binding']:
             raise HTTPException(409, 'Invoice notice identity needs review') from None
         return prior, False
-    scope = {'id': invoice['id'], 'barn_id': barn, **row['binding']}
-    if held_delivery is not None:
-        # A later deliberate Send may already have updated this invoice. Its
-        # current notice stays in place; this command still has its own hold.
-        scope['sent_at'] = invoice.get('sent_at')
+    binding = {'id': invoice['id'], 'barn_id': barn, **row['binding']}
+    scope = {**binding, 'sent_at': row['sent_at']}
+    if (invoice.get('last_delivery') or {}).get('request_id') == request_id:
+        scope['last_delivery.request_id'] = request_id
     result = await db.invoices.update_one(scope, {'$set': {'last_delivery': projection(row)}})
     if result.matched_count != 1 and held_delivery is None:
-        raise HTTPException(409, 'Invoice recipient changed before notification')
+        if not await db.invoices.find_one(binding, {'_id': 1}):
+            raise HTTPException(409, 'Invoice recipient changed before notification')
+        # This request lost its generation before dispatch. Preserve its own
+        # outcome without publishing over the later request or sending again.
+        row['delivery'].update(in_app={'status': 'held', 'reason': 'superseded_send'},
+                               email={'status': 'not_attempted'})
+        row.update(status='complete', completed_at=now(), original_delivery=projection(row))
+        await db.invoice_notice_attempts.update_one({'_id': identifier}, {'$set': {
+            k: row[k] for k in ('delivery', 'status', 'completed_at', 'original_delivery')}})
+        return row, False
     return row, True
 
 

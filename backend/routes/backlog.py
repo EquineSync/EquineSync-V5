@@ -3423,9 +3423,24 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         payment_profiles = await db.payment_profiles.find(payment_q, {"_id": 0}).sort("updated_at", -1).to_list(50)
         recurring_rules = await db.recurring_billing_rules.find(recurring_q, {"_id": 0}).sort("data.next_run_date", 1).to_list(100)
         from core.financial_evidence import payer_invoice, public_invoice
-        project = payer_invoice if role in ("horse_owner", "parent") else public_invoice
+        if role in ("horse_owner", "parent"):
+            from core.billing_responsibility import can_read_personal
+            from core.trainer_billing_authority import program_bound
+            visible = []
+            for row in invoices:
+                if row.get("status") == "draft" or program_bound(row):
+                    continue
+                assigned = row.get("payer_assignment_id") is not None or row.get("payer_assignment_version") is not None
+                if assigned and not row.get("payer_assignment_id"):
+                    continue
+                if (assigned or row.get("tax_details")) and not await can_read_personal(db, user, row):
+                    continue
+                # Historical unassigned invoices use the existing owner links above.
+                visible.append(payer_invoice(row))
+        else:
+            visible = [public_invoice(row) for row in invoices]
         return {
-            "invoices": [project(row) for row in invoices],
+            "invoices": visible,
             "payment_profiles": payment_profiles,
             "recurring_rules": recurring_rules,
             "payment_provider": "stripe_ready",

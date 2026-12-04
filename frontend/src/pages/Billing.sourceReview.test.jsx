@@ -496,7 +496,9 @@ test("round4 paid invoice checks only its retained original Send command", async
   expect(row.queryByRole("button", { name: /^send( again)?$|record payment/i })).not.toBeInTheDocument();
   const check = await row.findByRole("button", { name: /check.*(send|receipt|original|notification)/i });
   await userEvent.click(check);
-  await waitFor(() => expect(api.post.mock.calls).toEqual([["/invoices/source-review/send", original]]));
+  await waitFor(() => expect(api.post.mock.calls).toEqual([
+    ["/invoices/source-review/send", original, { params: { receipt_only: true } }],
+  ]));
   await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringMatching(/(notification|outcome).*(unavailable|unknown)/i)));
   expect(toast.success).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

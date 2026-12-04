@@ -1160,23 +1160,33 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if any(_finite_decimal(saved["amount"], "Line amount") != Decimal(str(line["amount"]))
                for saved, line in zip(lines, normalized)):
             facility_tax.hold()
-        payer = await store.users.find_one({"id": invoice.get("owner_id")}, {"full_name": 1, "email": 1}) or {}
-        name = (payer.get("full_name") or "").strip()
-        email = (payer.get("email") or "").strip()
-        if not email:
-            # Older accounts may only have a name. It identifies the reviewed
-            # payer only when the issuer's ordinary chooser can distinguish it.
-            def name_key(value):
-                return unicodedata.normalize("NFC", " ".join((value or "").split())).casefold()
+        with strict_membership_reads():
+            choices = await br.payer_choices(store, actor)
+        payer = next((row for row in choices if row["id"] == invoice.get("owner_id")), None)
+        if payer is None:
+            raise HTTPException(409, {"code": "invoice_responsibility_changed",
+                                      "message": "Review the current payer and billing responsibility before sending."})
+        def display_part(value):
+            if not isinstance(value, str):
+                return ""
+            # Match the Billing chooser's JavaScript trim and whitespace collapse.
+            spaced = "".join(" " if c in "\t\n\v\f\r\ufeff" or unicodedata.category(c).startswith("Z") else c
+                             for c in value)
+            return " ".join(word for word in spaced.split(" ") if word)
 
-            matches = set()
-            if name:
-                with strict_membership_reads():
-                    choices = await br.payer_choices(store, actor)
-                matches = {row["id"] for row in choices if name_key(row.get("full_name")) == name_key(name)}
-            if matches != {invoice.get("owner_id")}:
-                raise HTTPException(409, {"code": "invoice_payer_unidentifiable",
-                                          "message": "Payer identification unavailable. Review the selected payer before sending."})
+        def display_key(row):
+            # Compare the actual visible identity, including name-only and
+            # email-only labels. Several assignments can name the same adult.
+            label = " · ".join(filter(None, (display_part(row.get("full_name")), display_part(row.get("email")))))
+            normalized = unicodedata.normalize("NFC", label)
+            return unicodedata.normalize("NFC", normalized.upper())
+
+        identity = display_key(payer)
+        if not identity or any(row["id"] != payer["id"] and display_key(row) == identity for row in choices):
+            raise HTTPException(409, {"code": "invoice_payer_unidentifiable",
+                                      "message": "The displayed details cannot distinguish this payer. Review the eligible payer choices."})
+        name = display_part(payer.get("full_name"))
+        email = display_part(payer.get("email"))
         horse = await store.horses.find_one({"id": invoice["horse_id"], "barn_id": invoice["barn_id"]},
                                            {"name": 1}) if invoice.get("horse_id") else None
         terms = {"owner_name": name or None, "owner_email": email or None,
@@ -1221,7 +1231,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/invoices/{invoice_id}/send")
     async def send_invoice(invoice_id: str, request: Request, body: SendInvoiceIn = SendInvoiceIn(),
-                           user=Depends(get_current_user)):
+                           receipt_only: bool = False, user=Depends(get_current_user)):
         """Founder notes, 30 Sep 2026: Save draft and Send are separate acts.
         Sending a draft opens it; sending an open invoice again re-notifies."""
         billing_access.require_not_minor(user)
@@ -1232,6 +1242,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Invoice not found")
         governed = ((existing.get("status") == "draft" and invoice_aging.facility(existing) and facility_tax.enabled())
                     or body.tax_review_version is not None)
+        if receipt_only and not body.request_id:
+            raise HTTPException(422, "The original Send request id is required to check its receipt")
         if governed and not body.request_id:
             raise HTTPException(422, "A stable request id is required to issue this invoice")
         request_id = body.request_id or new_id()
@@ -1262,6 +1274,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 })
                 if notice and notice.get("binding") == {k: result.get(k) for k in invoice_notices.BINDING}:
                     delivery = notice.get("original_delivery") or invoice_notices.projection(notice)
+                    delivery = await invoice_notices.recover_inbox(store, notice, delivery)
                     rows = await invoice_email_delivery.bound_dispatches(store, notice)
                     if rows is not None:
                         delivery = invoice_email_delivery.recover_transport(delivery, notice, rows)
@@ -1284,6 +1297,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 await evidence.record_audit(db, existing, action="invoice.send_receipt_checked", user=user,
                     metadata={"request_id":request_id, "command_id":attempt_key}, outcome="receipt_check")
                 return None, await replay_attempt(db, previous)
+            if receipt_only or existing.get("status") == "paid":
+                raise HTTPException(409, "The original Send receipt is unavailable for this invoice.")
             tax_money, tax_proof = {}, None
             reviewed_invoice = existing
             if governed:
@@ -1335,6 +1350,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     raise
                 return None, await replay_attempt(db, await attempts.find_one({"_id": attempt_key}) or {})
             update = {**tax_money, "sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
+            if governed or existing.get("tax_details"):
+                # Reserve this Send's current notice pointer with the invoice
+                # write, including before either notifier starts its setup.
+                update["last_delivery"] = invoice_notices.pending(request_id, update["sent_at"])
             if governed:
                 update["items"] = reviewed_invoice["items"]
             if first_basis is not None:

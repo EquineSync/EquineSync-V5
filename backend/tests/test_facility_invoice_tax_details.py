@@ -1450,7 +1450,7 @@ def test_round4_later_deliberate_send_stays_current(billing, monkeypatch):
 
 
 def test_round4_paid_invoice_original_receipt_with_unknown_delivery(billing, monkeypatch):
-    """Expected positive control. Checking issuance leaves recorded payment untouched."""
+    """Post-source protocol control. Receipt-only checks leave the invoice untouched."""
     client, db, headers, notify = billing
     issuer = headers["active"]
     source(db)
@@ -1463,11 +1463,24 @@ def test_round4_paid_invoice_original_receipt_with_unknown_delivery(billing, mon
     scope = {"id": invoice_id, "barn_id": BARN}
     issued = db.invoices.find_one(scope)
     assert issued["status"] == "open"
+    # A stale paid screen could reach an open invoice. Use a missing command
+    # without a tax-review version so an ordinary Send would be eligible to resend.
+    open_state = round4_notice_snapshot(db)
+    missing = client.post(url, headers=issuer, params={"receipt_only": "true"},
+                          json={"request_id": "tc-missing-paid-receipt"})
+    assert missing.status_code == 409
+    assert missing.json()["detail"] == "The original Send receipt is unavailable for this invoice."
+    assert round4_notice_snapshot(db) == open_state
+    notify.assert_awaited_once()
+
     # Represent a payment recorded independently after issuance. No payment
     # action is part of the receipt request under test.
     db.invoices.update_one(scope, {"$set": {"status": "paid", "paid_via": "cash", "paid_at": issued["sent_at"]}})
     before = round4_notice_snapshot(db)
-    receipt = ok(client.post(url, headers=issuer, json=command))
+    receipt = ok(client.post(url, headers=issuer, params={"receipt_only": "true"}, json=command))
+    [attempt] = before["invoice_send_attempts"]
+    assert attempt["request_id"] == command["request_id"]
+    assert receipt == attempt["issued_response"]
     assert (receipt["id"], receipt["tax_details"], receipt[invoice_documents.REFERENCE]) == (
         invoice_id, tax_display(), issued[invoice_documents.REFERENCE],
     )

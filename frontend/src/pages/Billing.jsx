@@ -61,12 +61,17 @@ export const invoiceNoticeSummary = (delivery, evidence) => {
     failed: 'In-app notice failed.', held: 'In-app notice held by recipient rules.',
     guardian_copies: "In-app notice sent to the recipient's guardians.",
     unknown: 'In-app notice outcome unknown.' })[inboxState] || 'In-app notice outcome unknown.';
+  if (delivery.in_app?.reason === 'superseded_send') return 'A later Send superseded this notice before dispatch.';
   const email = delivery.email || {};
-  if (evidence?.protocol === 'invoice-email-delivery-v1' && evidence.request_id === delivery.request_id) {
+  if (evidence?.protocol === 'invoice-email-delivery-v1' && delivery.request_id && evidence.request_id === delivery.request_id) {
+    if (evidence.status === 'awaiting_receipt') return `${inbox} Email accepted by the provider; delivery is not confirmed.`;
     if (evidence.status === 'delivered') return `${inbox} Email delivered to the recipient mail server; this does not confirm the invoice was viewed.`;
     if (evidence.status === 'bounced') return `${inbox} Email bounced: the recipient mail server rejected it. The issued invoice is unchanged.`;
     if (evidence.status === 'conflicting') return `${inbox} Email delivery evidence conflicts and needs review. Do not send again automatically.`;
-    if (evidence.status === 'partial' && (evidence.delivered || evidence.bounced || evidence.conflicting)) return `${inbox} Email delivery: ${evidence.delivered || 0} delivered to a mail server, ${evidence.bounced || 0} bounced, ${evidence.conflicting || 0} conflicting; other recipients remain unconfirmed. This does not confirm an invoice view.`;
+    if (evidence.status === 'partial' && (evidence.delivered || evidence.bounced || evidence.conflicting || evidence.awaiting_receipt)) {
+      const awaiting = evidence.awaiting_receipt ? ` ${evidence.awaiting_receipt} accepted by the provider and awaiting delivery confirmation.` : "";
+      return `${inbox} Email delivery: ${evidence.delivered || 0} delivered to a mail server, ${evidence.bounced || 0} bounced, ${evidence.conflicting || 0} conflicting; other recipients remain unconfirmed.${awaiting} This does not confirm an invoice view.`;
+    }
   }
   if (email.status === "pending") return `${inbox} Email pending confirmation.`;
   if (email.status === "provider_accepted") return `${inbox} Email accepted by the provider; delivery is not confirmed.`;
@@ -121,7 +126,7 @@ export const deliveryTone = (inv) => {
   return statusTone(inv.status === "overdue" ? "open" : inv.status);
 };
 
-function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }) {
+function InvoiceRow({ inv, onSend, pendingRequest, sending, onChanged, focusRequest, onFocused }) {
   const [open, setOpen] = useState(false);
   const rowRef = useRef(null);
   useEffect(() => {
@@ -174,9 +179,9 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
         </button>
         <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
-        {sendable && (
+        {(sendable || (inv.status === "paid" && pendingRequest)) && (
           <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
-            {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
+            {sending ? "Working…" : pendingRequest ? "Check original Send receipt" : inv.sent_at ? "Send again" : "Send"}
           </button>
         )}
         {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
@@ -253,13 +258,13 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
       } else if (active) setTaxResult({ path: reviewPath, error: "Tax details are unavailable" });
     }).catch(err => {
       const unidentified = err?.response?.data?.detail?.code === "invoice_payer_unidentifiable";
-      if (active) setTaxResult({ path: reviewPath, error: unidentified ? "Payer identification unavailable. Review the selected payer." : "Tax details are unavailable" });
+      if (active) setTaxResult({ path: reviewPath, error: unidentified ? payerIdentificationHelp : "Tax details are unavailable" });
     });
     return () => { active = false; };
   }, [reviewPath, basisAttempt]);
   const tax = taxResult?.path === reviewPath ? taxResult : null;
   const terms = tax?.reviewed_invoice;
-  const payerLabel = [terms?.owner_name?.trim(), terms?.owner_email?.trim()].filter(Boolean).join(" · ");
+  const payerLabel = payerDisplay(terms?.owner_name, terms?.owner_email);
   const taxReady = !taxRequired || Boolean(payerLabel && tax?.tax_review_version && approvedTax === tax.tax_review_version);
   const recovery = useProtectedDraft({ adapter: "invoice_send_date", subjectId: inv.id, recordId: inv.id,
     sourceVersion: inv.updated_at || inv.sent_at || null, value: { due_date: dueDate },
@@ -406,6 +411,23 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
 // and due date, quick-add lines, Save draft and Send as separate acts.
 const emptyLine = (placeholder = false) => ({ id: sendRequestId(), description: "", quantity: "1", unit_amount: "", service_from: "", service_through: "", placeholder });
 const emptyInvoiceForm = () => ({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", service_from: "", service_through: "", notes: "" });
+const payerIdentificationHelp = "The displayed details cannot distinguish the payer. Review the eligible payer choices.";
+const payerDisplay = (name, email) => [name?.trim(), email?.trim()].filter(Boolean).join(" · ");
+
+function identifiableChoices(choices) {
+  const key = payer => payerDisplay(payer.full_name, payer.email).normalize("NFC").replace(/\s+/gu, " ").toUpperCase().normalize("NFC");
+  const accounts = new Map();
+  for (const payer of choices) {
+    const label = key(payer);
+    if (!accounts.has(label)) accounts.set(label, new Set());
+    accounts.get(label).add(payer.id);
+  }
+  return choices.filter(payer => {
+    const label = key(payer);
+    return label && accounts.get(label).size === 1;
+  });
+}
+
 const payerKey = (payer) => payer.payer_assignment_id || payer.id;
 const validPayerChoices = (data) => Array.isArray(data) && data.every((payer) =>
   payer && typeof payer.id === "string" && payer.id.trim() &&
@@ -417,7 +439,9 @@ const validPayerChoices = (data) => Array.isArray(data) && data.every((payer) =>
 export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, draftOnly = false, draftScope = null, onAccessDenied }) {
   const user = useAuth()?.user;
   const [open, setOpen] = useState(false);
-  const [payers, setPayers] = useState([]);
+  const [payerChoices, setPayerChoices] = useState([]);
+  const payers = useMemo(() => identifiableChoices(payerChoices), [payerChoices]);
+  const heldPayers = payerChoices.length > payers.length;
   const [payerStatus, setPayerStatus] = useState("idle");
   const [payerRetry, setPayerRetry] = useState(0);
   const [horses, setHorses] = useState([]);
@@ -454,7 +478,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
   useEffect(() => {
     let current = true;
     const scopeCurrent = captureDraft();
-    setPayers([]);
+    setPayerChoices([]);
     if (draftOnly) { setHorses([]); setQuickItems([]); }
     setPayerStatus(open ? "loading" : "idle");
     if (open) {
@@ -462,7 +486,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
         if (!current || !scopeCurrent()) return;
         const choices = draftOnly ? data?.payers : data;
         if (!validPayerChoices(choices) || (draftOnly && (!Array.isArray(data?.horses) || !Array.isArray(data?.quick_items)))) { setPayerStatus("error"); return; }
-        setPayers(choices);
+        setPayerChoices(choices);
         if (draftOnly) { setHorses(data.horses); setQuickItems(data.quick_items); }
         setPayerStatus("ready");
       }).catch((failure) => { if (current && scopeCurrent()) { setPayerStatus("error"); denyDraft(failure); } });
@@ -615,17 +639,18 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
             <label className={label} htmlFor="new-invoice-owner">Bill to</label>
             <select id="new-invoice-owner" value={selectedPayerKey} disabled={!payersAvailable} aria-busy={payerStatus === "loading"}
               aria-describedby="new-invoice-payer-status" onChange={(e) => choosePayer(e.target.value)} className={input} data-testid="new-invoice-owner">
-              <option value="">{payerStatus === "loading" ? "Loading eligible payers…" : payerStatus === "error" ? "Payer list unavailable" : payerStatus === "ready" && !payers.length ? "No eligible payers" : "Bill to…"}</option>
+              <option value="">{payerStatus === "loading" ? "Loading eligible payers…" : payerStatus === "error" ? "Payer list unavailable" : payerStatus === "ready" && !payerChoices.length ? "No eligible payers" : "Bill to…"}</option>
               {missingPayerSelection && <option value={selectedPayerKey} disabled>Saved payer selection (not currently available)</option>}
-              {payers.map((p) => <option key={payerKey(p)} value={payerKey(p)}>{p.full_name || p.email || "Unnamed payer"}{p.payer_assignment_id ? ` · ${p.reviewed_terms || "Designated payer"}` : ""}{p.email && p.full_name ? ` · ${p.email}` : ""}</option>)}
+              {payers.map((p) => <option key={payerKey(p)} value={payerKey(p)}>{payerDisplay(p.full_name, p.email)}{p.payer_assignment_id ? ` · ${p.reviewed_terms || "Designated payer"}` : ""}</option>)}
             </select>
             <div id="new-invoice-payer-status" className="mt-2 text-[12.5px] text-equine-inkMuted" role={payerStatus === "error" ? "alert" : "status"}>
               {payerStatus === "loading" && <p>Loading eligible payers. You can keep editing this invoice.</p>}
               {payerStatus === "error" && <p>Could not load eligible payers. Retry to check who can be billed. Your invoice inputs have not been changed.</p>}
-              {payerStatus === "ready" && !payers.length && <p>No eligible payers are available in this facility. Payers must meet adult billing eligibility requirements and have access to this facility. Horse owners and parents/guardians may be billed directly; other payers need an accepted billing responsibility. You can keep editing this invoice. Check the private draft status above before leaving this page.</p>}
+              {heldPayers && <p>Some payer choices lack distinguishing details or have the same label. Review their names and contact details, then retry the payer list.</p>}
+              {payerStatus === "ready" && !payerChoices.length && <p>No eligible payers are available in this facility. Payers must meet adult billing eligibility requirements and have access to this facility. Horse owners and parents/guardians may be billed directly; other payers need an accepted billing responsibility. You can keep editing this invoice. Check the private draft status above before leaving this page.</p>}
               {payersAvailable && missingPayerSelection && <p>The saved payer selection is not in the current eligible list. Choose an available payer before creating or sending the invoice. Your other invoice inputs have not been changed.</p>}
             </div>
-            {(payerStatus === "error" || (payerStatus === "ready" && !payers.length)) &&
+            {(payerStatus === "error" || (payerStatus === "ready" && (!payers.length || heldPayers))) &&
               <button type="button" className="text-[12.5px] underline min-h-[44px]" onClick={() => setPayerRetry((value) => value + 1)}>Retry payer list</button>}
           </div>
           <div className="md:col-span-2">
@@ -770,12 +795,12 @@ function BillingWorkspace({ user }) {
 
 
   const doSend = async (inv, issueDate, dueDate, attachmentReviewHash, agingBasisVersion, taxReviewVersion) => {
-    if (activeSends.current.has(inv.id)) return false;
+    const previousAttempt = sendAttempts.current[inv.id];
+    if (activeSends.current.has(inv.id) || (inv.status === "paid" && !previousAttempt?.request_id)) return false;
     activeSends.current.add(inv.id);
     setSending((prev) => ({ ...prev, [inv.id]: true }));
     // Retain the same command after a lost response; a later deliberate
     // Send again starts a new command only once a receipt was obtained.
-    const previousAttempt = sendAttempts.current[inv.id];
     let submitted = false;
     const body = previousAttempt || { request_id: sendRequestId(), ...(issueDate ? { issue_date: issueDate } : {}), ...(dueDate ? { due_date: dueDate } : {}),
       ...(attachmentReviewHash ? { attachment_review_hash: attachmentReviewHash } : {}),
@@ -786,7 +811,11 @@ function BillingWorkspace({ user }) {
     try {
       await sendRecovery.preserve({ attempts: { ...sendAttempts.current } });
       submitted = true;
-      const { data } = await api.post(`/invoices/${inv.id}/send`, body);
+      // A paid row can only check the receipt for its retained Send command.
+      const path = `/invoices/${inv.id}/send`;
+      const { data } = inv.status === "paid"
+        ? await api.post(path, body, { params: { receipt_only: true } })
+        : await api.post(path, body);
       delete sendAttempts.current[inv.id];
       showInvoiceSendOutcome(data, body.tax_review_version ? data.owner_name : inv.owner_name);
       return true;
@@ -798,14 +827,17 @@ function BillingWorkspace({ user }) {
       const payerChanged = err?.response?.status === 409 && ["invoice_responsibility_changed", "invoice_payer_unidentifiable"].includes(detail?.code);
       const denied = [400, 403, 404, 422].includes(err?.response?.status);
       // A denied receipt check cannot establish what happened to the earlier Send.
-      const definitiveDenial = denied && !(previousAttempt && body.tax_review_version);
+      const attachmentChanged = err?.response?.status === 422 && detail?.code === "invoice_attachment_review_required";
+      const checkingReceipt = previousAttempt && (body.tax_review_version || inv.status === "paid");
+      const definitiveDenial = attachmentChanged || (denied && !checkingReceipt);
       if ((!submitted && !previousAttempt) || definitiveDenial || rejected || agingChanged || taxChanged || payerChanged) delete sendAttempts.current[inv.id];
       toast.error(!submitted ? (err.message || "Private recovery is unavailable. No send was attempted.") :
+        payerChanged && detail.code === "invoice_payer_unidentifiable" ? payerIdentificationHelp :
         payerChanged ? "Review the current payer and billing responsibility, then reopen Send." :
         taxChanged ? "Review the facility tax settings, then reopen Send to review the current tax details." :
         agingChanged ? "The facility timezone changed before issuing. Open Send and review the current due date and timezone before sending again." :
         rejected ? "The invoice changed before sending. Review its current details and attachments before starting a new send." :
-        detail?.code === "invoice_attachment_review_required" ? "Review the current attachments and payer before sending this invoice." :
+        attachmentChanged ? "Review the current attachments and payer before sending this invoice." :
         typeof detail === "string" ? detail : "The invoice is saved, but its notification outcome is unknown. Retry Send on this invoice to check the same request.");
       return false;
     } finally {
@@ -819,6 +851,7 @@ function BillingWorkspace({ user }) {
     }
   };
   const send = (inv, attachmentReviewHash) => {
+    if (inv.status === "paid") return doSend(inv);
     if (!sendAttempts.current[inv.id] && inv.attachments?.length && !attachmentReviewHash) { setAttachmentReview(inv); return; }
     if (!sendAttempts.current[inv.id] && (inv.status === "draft" || !isInvoiceDate(inv.due_date))) { setPendingSend({ ...inv, attachment_review_hash: attachmentReviewHash }); return; }
     return doSend(inv, null, null, attachmentReviewHash);
@@ -849,7 +882,7 @@ function BillingWorkspace({ user }) {
       {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
       <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />
 
-      {Object.keys(sendDraft).length > 0 && <div className="mb-4 rounded-lg border border-equine-hairline p-3 text-sm" role="status">An invoice notification outcome needs confirmation. Use Send on that invoice to check its original request.
+      {Object.keys(sendDraft).length > 0 && <div className="mb-4 rounded-lg border border-equine-hairline p-3 text-sm" role="status">An invoice notification outcome needs confirmation. Use Check original Send receipt on that invoice.
         <RecoveryStatus recovery={sendRecovery} />
       </div>}
       <NewInvoiceForm onCreated={load} onSendInvoice={send} catalogVersion={catalogVersion} />
@@ -912,7 +945,7 @@ function BillingWorkspace({ user }) {
                 <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
                 <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
-              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onChanged={load} onSend={send} sending={sending[inv.id]} focusRequest={draftFocus?.id === inv.id ? draftFocus.request : null} onFocused={() => setDraftFocus(null)} />)}</div>}
+              {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onChanged={load} onSend={send} pendingRequest={sendDraft[inv.id]?.request_id} sending={sending[inv.id]} focusRequest={draftFocus?.id === inv.id ? draftFocus.request : null} onFocused={() => setDraftFocus(null)} />)}</div>}
             </div>
           );
         })}
