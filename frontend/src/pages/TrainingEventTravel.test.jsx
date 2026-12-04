@@ -709,3 +709,18 @@ test("FF-17-R004 a later departure retraction restores the current action withou
   expect(document.activeElement?.textContent).toBe("A recorded departure prevented your earlier change. Any unsaved form entries were cleared.");
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+test("adult rider confirms the privately addressed nominee on the party card", async () => {
+  answers[base + "/estimate"] = { ...estimates, nomination_parties: ["r1"] };
+  const path = base + "/estimate/r1/designations";
+  answers[path + "/choices"] = { items: [], can_address: true, own_nomination: false, status: "unassigned", version: 0 };
+  api.post.mockResolvedValueOnce({ data: { display_name: "Sam", choice_id: "selection" } })
+    .mockResolvedValueOnce({ data: { status: "pending", version: 1 } });
+  open("costs", false, { role: "rider" });
+  fireEvent.change(await screen.findByLabelText("Adult’s email"), { target: { value: "sam@example.test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Find adult" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Nominate Sam" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[0].slice(0, 2)).toEqual([path + "/lookup", { email: "sam@example.test" }]);
+  expect(api.post.mock.calls[1][1]).toEqual({ choice_id: "selection", request_id: expect.any(String) });
+});

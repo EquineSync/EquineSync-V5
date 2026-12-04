@@ -1,4 +1,6 @@
 """FF-36-R001. In-process party nominations and versioned planning responses."""
+from datetime import datetime
+
 import pytest
 
 from core.minor_safety import GUARDIAN_AUTHORITY_SCOPES, student_workflow_scope
@@ -51,9 +53,13 @@ def post_with_retry(client, db, path, actor, body):
     return first
 
 
-def nominate(client, db, show, rider, actor, name):
+def nominate(client, db, show, rider, actor, name, email=None):
     path = nomination_path(show, rider)
-    choices = ok(client.get(path + "/choices", headers=h(actor), params={"q": name}))["items"]
+    if email:
+        assert ok(client.get(path + "/choices", headers=h(actor), params={"q": name}))["items"] == []
+        choices = [ok(client.post(path + "/lookup", headers=h(actor), json={"email": email}))]
+    else:
+        choices = ok(client.get(path + "/choices", headers=h(actor), params={"q": name}))["items"]
     choice, = choices
     assert choice["display_name"] == name
     assert set(choice) == {"choice_id", "display_name"}
@@ -98,7 +104,7 @@ def read_review(client, path, actor):
     view = ok(client.get(path, headers=h(actor)))
     assert set(view) == {"current", "history"}
     for snapshot in [view["current"], *view["history"]]:
-        assert set(snapshot) == {"estimate_version", "state", "lines", "total_cents"}
+        assert set(snapshot) == {"estimate_version", "state", "lines", "total_cents", "shared_at", "responded_at"}
         assert isinstance(snapshot["estimate_version"], str) and snapshot["estimate_version"]
     return view
 
@@ -111,17 +117,20 @@ def response_body(version, snapshot, decision, request_id):
 def respond(client, db, path, actor, version, snapshot, decision, request_id):
     body = response_body(version, snapshot, decision, request_id)
     saved = post_with_retry(client, db, path, actor, body)
-    assert saved == {**snapshot, "state": decision}
+    stamp = datetime.fromisoformat(saved["responded_at"])
+    assert stamp.utcoffset() is not None and stamp >= datetime.fromisoformat(snapshot["shared_at"])
+    assert saved == {**snapshot, "state": decision, "responded_at": saved["responded_at"]}
     return saved
 
 
 def assert_shared(snapshot, party):
-    assert snapshot["state"] == "shared"
+    assert datetime.fromisoformat(snapshot["shared_at"]).utcoffset() is not None
+    assert snapshot["state"] == "shared" and snapshot["responded_at"] is None
     assert snapshot["total_cents"] == party["total_cents"]
     assert snapshot["lines"] == public_lines(party)
 
 
-def test_guardian_review_survives_oz_withdrawing(client, show, db, monkeypatch):
+def two_guardians(client, show, db, monkeypatch):
     # Lee has the guardian/payment facts as well as the original TC signup
     # consent. A second current guardian, Robin, nominates Lee for Tia.
     db.guardian_links.update_one({"id": "gl_tc"}, {"$set": {
@@ -137,6 +146,9 @@ def test_guardian_review_survives_oz_withdrawing(client, show, db, monkeypatch):
         ok(client.post(STUDENT + "/guardian-consents", headers=h(), json={
             "guardian_user_id": uid, "workflow": workflow, "scope_reference": scope, "policy_version": policy}))
 
+
+def test_guardian_review_survives_oz_withdrawing(client, show, db, monkeypatch):
+    two_guardians(client, show, db, monkeypatch)
     event_path = f"{ROOT}/{show['id']}"
     entries = ok(client.get(event_path, headers=h()))["entries"]
     original = estimate(client, show, "guardian_tc")
@@ -199,10 +211,8 @@ def test_self_nomination_and_common_cost_edit(client, show, db):
 
 
 def test_nominated_adult_has_a_private_assignment_entry_point(client, show, db, monkeypatch):
-    # A current adult facility member who owns Ada's show mount, with no
-    # training:read permission and no rider-account or guardian link to Ada.
+    # Sam is a current adult member with no ordinary relationship to Ada.
     add_adult(db, monkeypatch, "sam_tc", "barn_owner", "Sam")
-    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "sam_tc"}})
     db.users.update_one({"id": "teen_tc"}, {"$set": {"full_name": "Sam", "minor_status": "minor_13_to_17",
                                                       "student_profile_id": "sp_teen_tc"}})
     ok(budget(client, show, "ada_tc", "ada-budget", rider_id="r_adult", max_cents=61824))
@@ -214,7 +224,7 @@ def test_nominated_adult_has_a_private_assignment_entry_point(client, show, db, 
     assert before["ada_tc"]["my_budgets"]["r_adult"]["max_cents"] == 61824
     assert before["guardian_tc"]["my_budgets"]["r_teen"]["max_cents"] == 71938
     assert before["teen_tc"]["parties"] == {}
-    row = nominate(client, db, show, "r_adult", "ada_tc", "Sam")
+    row = nominate(client, db, show, "r_adult", "ada_tc", "Sam", email="sam_tc@example.test")
     # Ada can see her nomination. Only Sam's own acceptance can complete it.
     pending_path = f"{ASSIGNMENTS}/{row['id']}/accept"
     behalf = {"request_id": "ada-confirmation", "version": row["version"], "accept": True}
@@ -244,3 +254,27 @@ def test_finance_switch_defaults_off_with_events_on(client, show, monkeypatch):
     assert client.get(ASSIGNMENTS, headers=h("ada_tc")).status_code == 404
     assert list(estimate(client, show, "ada_tc")["parties"]) == ["r_adult"]
     assert estimate(client, show, "teen_tc")["parties"] == {}
+
+def test_guardian_conflict_requires_individual_recovery_and_new_acceptance(client, show, db, monkeypatch):
+    two_guardians(client, show, db, monkeypatch)
+    ok(client.post(STUDENT + "/guardian-consents", headers=h(), json={
+        "guardian_user_id": "robin_tc", "workflow": "payment",
+        "scope_reference": student_workflow_scope("sp_teen_tc", "payment"), "policy_version": "billing-payment-v1"}))
+    row = nominate(client, db, show, "r_teen", "robin_tc", "Lee")
+    path, old_version = accept(client, db, row, "guardian_tc", "Tia")
+    first = read_review(client, path, "guardian_tc")["current"]
+    base = nomination_path(show, "r_teen")
+    choice, = ok(client.get(base + "/choices", headers=h("guardian_tc"), params={"q": "Robin"}))["items"]
+    competing = ok(client.post(base, headers=h("guardian_tc"), json={
+        "choice_id": choice["choice_id"], "request_id": "lee-names-robin"}))
+    assert competing["status"] == "disputed"
+    assert client.get(path, headers=h("guardian_tc")).status_code in {404, 409}
+    body = response_body(old_version, first, "declined", "reply-during-conflict")
+    assert client.post(path, headers=h("guardian_tc"), json=body).status_code in {404, 409}
+    remaining = ok(client.post(base + "/withdraw", headers=h("guardian_tc"), json={
+        "version": competing["version"], "request_id": "withdraw-own-choice"}))
+    assert remaining["status"] == "pending" and remaining["version"] != old_version
+    path, new_version = accept(client, db, remaining, "guardian_tc", "Tia")
+    assert new_version != old_version
+    assert read_review(client, path, "guardian_tc")["history"] == []
+    assert client.post(path, headers=h("guardian_tc"), json=body).status_code == 409
