@@ -604,3 +604,62 @@ test("correcting a refused boarding owner edit restores the finished draft from 
   await reopened.seal();
   await f.session.seal();
 });
+
+test("boarding draft corrections preserve typed input and restore the completed account draft", async () => {
+  const adapter = "quick_add_document_request";
+  const f = fixture({ ...binding, adapter });
+  const openRequest = (session) => session.open({ ...descriptor, adapter }, "user-a", "barn-a");
+  const selection = { template_id: "fictional-boarding-template", subject_user_id: "fictional-adult-owner" };
+  const prefixes = [
+    { subject_user_id: "fictional-adult-own" },
+    { ...selection, facility_countersigner_user_id: "fictional-manag" },
+    { ...selection, subject_student_profile_id: "fictional-linked-profi" },
+  ];
+  const finished = { form: { ...selection, facility_countersigner_user_id: "fictional-manager",
+    subject_student_profile_id: "fictional-linked-profile", boarding_effective_from: "2025-10-01",
+    boarding_effective_through: "2026-12-31" }, submission: null };
+  const realPut = f.api.put.getMockImplementation();
+  const refused = [];
+  f.api.put.mockImplementation(async (url, body) => {
+    const { form } = await decryptDraft(f.session.key, f.session.binding, {
+      revision: body.expected_revision + 1, ...body,
+    });
+    if (prefixes.some((prefix) => Object.entries(prefix).every(([field, text]) => form[field] === text))) {
+      refused.push(body.write_id);
+      throw { response: { status: 422, data: { detail: {
+        code: "boarding_draft_input_invalid", message: "Check the boarding request input and try again.",
+      } } } };
+    }
+    return realPut(url, body);
+  });
+
+  await openRequest(f.session);
+  const edit = async (form) => {
+    const value = { form, submission: null };
+    await f.session.write(value);
+    await f.session.mirror();
+    const [local] = f.records.values();
+    expect(await decryptDraft(f.session.key, f.session.binding, local)).toEqual(value);
+  };
+  await edit(prefixes[0]);
+  expect(f.server.revision).toBe(0);
+  expect(f.server.snapshot).toBeNull();
+  await f.session.write({ form: selection, submission: null });
+  await f.session.synchronize();
+  const prior = clone(f.server);
+  expect(prior.revision).toBe(1);
+  for (const prefix of prefixes.slice(1)) {
+    await edit(prefix);
+    expect(f.server).toEqual(prior);
+  }
+  expect(refused).toHaveLength(3);
+  expect(new Set(refused).size).toBe(3);
+  await f.session.write(finished);
+  await f.session.synchronize();
+  const reopened = new ProtectedDraftSession({ api: f.api, journal: fixture().journal });
+  expect((await openRequest(reopened)).value).toEqual(finished);
+  expect(f.server.revision).toBe(2);
+  expect(f.api.delete).not.toHaveBeenCalled();
+  await reopened.seal();
+  await f.session.seal();
+});
