@@ -370,8 +370,29 @@ def test_named_withdrawal_beyond_active_page_reviews_complete_queue_and_saved_sp
                                    "status": "unresolved", "accepted_term": None}]
     committed = database_rows(db)
     ok(client.post(target_path, headers=h(), json=command))
+    replayed = database_rows(db)
+    prior_audit = committed.pop("audit_log", [])
+    replay_audit = replayed.pop("audit_log", [])
+    assert replayed == committed
+    assert replay_audit[:len(prior_audit)] == prior_audit
+    audit_delta = replay_audit[len(prior_audit):]
+    expected_audit = {
+        "action": "training_event.entry_withdrawn",
+        "barn_id": BARN,
+        "actor_user_id": "trainer_tc",
+        "actor_role": "trainer",
+        "resource_type": "training_event",
+        "resource_id": event["id"],
+        "outcome": "success",
+        "status_code": 200,
+        "metadata": {"entry_id": target["id"]},
+    }
+    assert [{key: row[key] for key in expected_audit} for row in audit_delta] == [expected_audit]
+
+    # Approval replay preserves the full database, including the withdrawal audit.
+    replayed["audit_log"] = replay_audit
     assert ok(approve(client, event, approval)) == receipt
-    assert database_rows(db) == committed
+    assert database_rows(db) == replayed
     assert collection_rows(db, DOWNSTREAM) == downstream
     assert entries.count_documents({**scope, "active": True, "state": te.WAITLISTED}) == 1
 
