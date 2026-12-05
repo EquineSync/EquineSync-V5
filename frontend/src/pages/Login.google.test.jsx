@@ -14,7 +14,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, sessi
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({
   login: mockLogin, loginWithGoogle: mockGoogleLogin, verifyMfa: mockVerifyMfa, user: null,
 }) }));
-jest.mock("../native/googleAccountSignIn", () => ({ signInWithGoogleOnIOS: jest.fn() }), { virtual: true });
+jest.mock("../native/googleAccountSignIn", () => ({ signInWithGoogleOnIOS: jest.fn() }));
 
 let credentialCallback;
 const renderLogin = () => render(<MemoryRouter><Login /></MemoryRouter>);

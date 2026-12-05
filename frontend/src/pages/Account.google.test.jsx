@@ -15,7 +15,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser })
 jest.mock("../components/SessionsCard", () => () => null);
 jest.mock("../components/MfaCard", () => () => null);
 jest.mock("../components/ReferralCard", () => () => null);
-jest.mock("../native/googleAccountSignIn", () => ({ signInWithGoogleOnIOS: jest.fn() }), { virtual: true });
+jest.mock("../native/googleAccountSignIn", () => ({ signInWithGoogleOnIOS: jest.fn() }));
 
 let callback;
 let linked;
