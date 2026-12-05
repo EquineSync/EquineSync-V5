@@ -30,6 +30,8 @@ import GrantedLedgerView from "./pages/GrantedLedgerView";
 import Riders from "./pages/Riders";
 import Owners from "./pages/Owners";
 import Lessons from "./pages/Lessons";
+import GoogleCalendarReturn from "./pages/GoogleCalendarReturn";
+import { CALLBACK_PATH } from "./lib/googleCalendarReturn";
 import Training from "./pages/Training";
 import Health from "./pages/Health";
 import Medications from "./pages/Medications";
@@ -335,6 +337,7 @@ function App() {
             <Route path="/enroll" element={<Enrollment />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
+            <Route path={CALLBACK_PATH} element={<GoogleCalendarReturn />} />
             <Route path="/login" element={<Login />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />

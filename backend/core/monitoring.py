@@ -72,7 +72,7 @@ _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_lead
 _NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document")
 
 
-_PRIVATE_OAUTH_PATHS = ("/api/calendar-import/", "/api/auth/google/")
+_PRIVATE_OAUTH_PATHS = ("/api/calendar-import/", "/api/calendar-sync/google/", "/api/auth/google/")
 
 
 def _private_oauth_request(event=None) -> bool:
