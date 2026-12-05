@@ -869,6 +869,122 @@ def test_manager_check_only_resolves_the_earlier_boarding_attempt(ordinary_board
     ordinary_boarding(scenario, terms=True)
 
 
+@pytest.mark.parametrize("after_check", ["stop-after-empty", "original-now-visible", "still-empty"])
+def test_empty_boarding_check_keeps_the_original_offer_until_confirmed_send(
+    ordinary_boarding, ds, monkeypatch, after_check
+):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        ds.create_result = RuntimeError("Fictional send response unavailable")
+        response_json(await api.post(path, json={}), 502)
+        [body] = ds.created
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
+
+        empty = b'{"envelopes":[],"resultSetSize":"0","totalSetSize":"0"}'
+        monkeypatch.setenv("COMMS_FEATURES", COMMS)
+        [paused] = response_json(await api.get(REQUESTS))["requests"]
+        assert paused["boarding_offer"]["fresh_offer"] is None
+        checked = []
+
+        def serve_lookup(payload):
+            lookup_http(monkeypatch, payload, request_id=rid)
+            lookup = envelopes.find_envelopes
+
+            def record_lookup(*args, **kwargs):
+                result = lookup(*args, **kwargs)
+                checked.append(result)
+                return result
+
+            monkeypatch.setattr(envelopes, "find_envelopes", record_lookup)
+
+        serve_lookup(empty)
+
+        def unexpected_create(*args, **kwargs):
+            pytest.fail("The check reached the local create adapter")
+
+        monkeypatch.setattr(envelopes, "create_envelope", unexpected_create)
+        detail = response_json(await api.post(path, json={"boarding_recovery_only": True}), 409)["detail"]
+        assert detail["code"] == "boarding_reconfirm_required"
+        assert checked == [[]]
+        row = await stored(db, rid)
+        assert not row.get("provider_envelope_id")
+        assert row["docusign_send"]["uncertain"] == [original]
+        assert len(ds.created) == 1
+        if after_check == "stop-after-empty":
+            return
+
+        monkeypatch.setenv("COMMS_FEATURES", COMMS_WITH_TERMS)
+        current = await save_text(api, template_id, REVISED_TEXT, 1)
+        [listed] = response_json(await api.get(REQUESTS))["requests"]
+        assert listed["id"] == rid
+        offer = listed["boarding_offer"]
+        fresh = offer["fresh_offer"] if offer.get("recovery") else offer
+        assert {field: fresh[field] for field in TERM} == TERM
+        assert fresh["countersigner_name"] == COUNTERSIGNER["full_name"]
+        mode = response_json(await api.get(f"{DOCUMENTS}/docusign-send/mode"))["mode"]
+
+        eid = "fictional-original-now-visible"
+        visible = after_check == "original-now-visible"
+        if visible:
+            serve_lookup(json.dumps({
+                "envelopes": [{"envelopeId": eid, "status": "sent", "customFields": body["customFields"]}],
+                "resultSetSize": "1", "totalSetSize": "1",
+            }).encode())
+        else:
+            # The local lookup reported empty both times. Only the deliberate
+            # second command may reach the synthetic create adapter.
+            ds.create_result = None
+            monkeypatch.setattr(envelopes, "create_envelope", ds.create)
+        response_json(await api.post(path, json={"boarding_confirmed_mode": mode}))
+        _, answer = checked
+        settled = await stored(db, rid)
+        if visible:
+            assert [entry["envelope_id"] for entry in answer] == [eid]
+            assert len(ds.created) == 1 and settled["provider_envelope_id"] == eid
+            assert settled["docusign_send"]["adopted_earlier_envelope"] is True
+            assert settled["docusign_send"]["sent"] == original["contents"]
+        else:
+            assert answer == [] and len(ds.created) == 2
+            assert settled["docusign_send"]["adopted_earlier_envelope"] is False
+            assert settled["docusign_send"]["sent"]["text"]["version_id"] == current["id"]
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_dated_boarding_mode_mismatch_refuses_before_fresh_issue(ordinary_boarding, ds, monkeypatch):
+    # Repaired-code acceptance only. A synthetic mismatch must stop before
+    # signer preparation or a provider operation.
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        assert response_json(await api.get(f"{DOCUMENTS}/docusign-send/mode"))["mode"] == "sandbox"
+
+        def unexpected_provider(*args, **kwargs):
+            pytest.fail("A declined mode confirmation reached a provider adapter")
+
+        async def unexpected_prepare(*args, **kwargs):
+            pytest.fail("A declined mode confirmation reached signer preparation")
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(envelopes, "create_envelope", unexpected_provider)
+            isolated.setattr(envelopes, "find_envelopes", unexpected_provider)
+            isolated.setattr("routes.docusign_sending.boarding_issue_signers", unexpected_prepare)
+            refused = response_json(await api.post(path, json={"boarding_confirmed_mode": "live"}), 409)
+            assert refused["detail"]["code"] == "boarding_mode_changed"
+
+        row = await stored(db, rid)
+        journal = row.get("docusign_send") or {}
+        assert not row.get("provider_envelope_id") and not journal.get("uncertain") and not journal.get("sent")
+        assert journal.get("state") != envelopes.CLAIMED
+        assert ds.created == [] and ds.lookups == []
+        response_json(await api.post(path, json={"boarding_confirmed_mode": "sandbox"}))
+        assert len(ds.created) == 1
+
+    ordinary_boarding(scenario, terms=True)
+
+
 def test_zero_total_lookup_can_omit_the_envelope_list(monkeypatch):
     lookup_http(monkeypatch, b'{"resultSetSize":"0","totalSetSize":"0"}')
     assert envelopes.find_envelopes({}, request_id="fictional-boarding-request", since=SENT_AT) == []

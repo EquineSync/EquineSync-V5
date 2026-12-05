@@ -377,6 +377,54 @@ test("refreshing an open boarding check requires the manager to reopen the curre
   expect(api.post).not.toHaveBeenCalled();
 });
 
+test.each(["live", "sandbox"])("boarding refresh asks for current recipients and confirms %s", async mode => {
+  const row = boardingSendRow("fictional-mode-refresh");
+  const refreshed = boardingSendRow(row.id, { countersigner_name: "Fictional Current Manager" });
+  const listPath = "/document-signatures/requests";
+  const modePath = "/document-signatures/docusign-send/mode";
+  const sendPath = `${listPath}/${row.id}/docusign-send`;
+  const send = { name: /Send for signature/ };
+  wireBoarding(true, [row]);
+  render(<FormsSignatures />);
+  fireEvent.click(await screen.findByRole("button", send));
+  expect(screen.getByRole("group", send)).toHaveTextContent("Fictional First Manager");
+  expect(screen.getByRole("group", send)).toHaveTextContent(/emails go to the test inbox/i);
+  expect(api.post).not.toHaveBeenCalled();
+
+  wireBoarding(true, [refreshed]);
+  const read = api.get.getMockImplementation();
+  let releaseMode;
+  api.get.mockImplementation(path => path === modePath
+    ? new Promise(resolve => {
+      releaseMode = () => resolve({ data: { mode, document_types: [row.document_type] } });
+    })
+    : read(path));
+  fireEvent.click(screen.getByTestId("forms-refresh"));
+  await waitFor(() => expect(releaseMode).toEqual(expect.any(Function)));
+  expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  const pending = screen.queryByRole("button", send);
+  if (pending) expect(pending).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+
+  await act(async () => { releaseMode(); });
+  await waitFor(() => expect(screen.getByRole("button", send)).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", send));
+  const panel = screen.getByRole("group", send);
+  expect(panel).toHaveTextContent("Fictional Adult Owner");
+  expect(panel).toHaveTextContent("Fictional Current Manager");
+  expect(panel).toHaveTextContent("2025-10-01");
+  expect(panel).toHaveTextContent("2026-12-31");
+  if (mode === "sandbox") {
+    expect(panel).toHaveTextContent(/emails go to the test inbox/i);
+  } else {
+    expect(panel).not.toHaveTextContent(/test inbox/i);
+    expect(panel).toHaveTextContent(/emails? (?:each|both|the) (?:named )?signers?|emails? .*people named/i);
+  }
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(within(panel).getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(sendPath, { boarding_confirmed_mode: mode }));
+});
+
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {
   const { form, template } = await openBoardingRequest(false);
   act(() => mockRestoreDraft({
