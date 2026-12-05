@@ -356,8 +356,11 @@ def test_a_care_plan_change_that_tells_the_owner_is_emailed_too(monkeypatch):
     async def check(db, as_, sent):
         await _choose(as_, "own1", "each")
         await db.horse_care_profiles.insert_one({"id": "hcp_1", "horse_id": "h1", "barn_id": "barn-a", "feeding": {"grain_feed_type": "Senior"}})
-        r = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json={
-            "sections": {"feeding": {"grain_feed_type": "Senior low-starch"}}, "reason": "Vet advised", "notify_owner": True})
+        change = {"sections": {"feeding": {"grain_feed_type": "Senior low-starch"}}, "reason": "Vet advised"}
+        shown = (await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes/owner-preview", json=change)).json()
+        r = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json={   # FF-11-R005: as the preview showed
+            **change, "notify_owner": True, "owner_copy": shown["body"], "owner_reviewed_version": shown["reviewed_version"],
+            "owner_audience_user_ids": shown["audience_user_ids"]})
         assert r.status_code == 200, r.text
         await N.drain_once(db)
         assert sent == [("own1", r.json()["owner_update_id"])]
