@@ -1012,7 +1012,7 @@ def test_owner_can_cancel_unsent_exchange_after_claim_is_persisted(client, pilot
 
     async def pause_at_claim(coll, where, change, *args, **kw):
         old = await claim(coll, where, change, *args, **kw)
-        if coll.name == sync.COLLECTION and where.get("status") == "pending" and "verifier" in change.get("$unset", {}):
+        if not claimed.is_set() and old and coll.name == sync.COLLECTION and where.get("status") == "pending" and "verifier" in change.get("$unset", {}):
             claimed.set()
             if lost_ack:
                 raise AutoReconnect("synthetic exchange claim committed without acknowledgement")
