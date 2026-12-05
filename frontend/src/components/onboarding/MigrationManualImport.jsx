@@ -1,6 +1,7 @@
 // FF-05-R005 (R005-B): the manual fallback from guided migration. A person who would rather load their records
 // themselves goes to the existing Bulk Import, which previews every row, lets them correct the CSV and preview again,
-// and imports only the ready rows they select. This is plain navigation: it reads nothing, sends nothing and asks for
+// keeps their CSV input privately for recovery, and creates official records only when they confirm the selected
+// ready rows. This is plain navigation: it reads nothing, sends nothing and asks for
 // no inbox permission. It goes through the router, so Setup's unsaved-input question still applies on the way out.
 import React from "react";
 import { Link } from "react-router-dom";
@@ -17,7 +18,7 @@ export default function MigrationManualImport() {
   const user = useAuth()?.user;
   if (!canAccessRole(user, BULK_IMPORT_ROLES)) return null;
   return <p data-testid="migration-manual-import">
-    Prefer to bring in records yourself, without the assistant? Bulk import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, correct the CSV and preview again, then import only the ready rows you select. Nothing is saved before that.{" "}
+    Prefer to bring in records yourself, without the assistant? Bulk import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, and correct the CSV and preview again as needed. Your CSV text and file are kept privately so the work can be recovered. Official records are created only when you confirm the selected ready rows.{" "}
     <Link className="underline" to={BULK_IMPORT_PATH}>Open bulk import</Link>
   </p>;
 }

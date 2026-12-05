@@ -1,6 +1,7 @@
 // FF-05-R005 (R005-B): the manual fallback from guided migration. The guide links to the existing Bulk Import
 // (/settings/import) for the people that route admits, so a person can load records as a CSV without the assistant:
-// choose the record type, preview every row, correct and preview again, and import only the ready rows they select.
+// choose the record type, preview every row, correct and preview again, and create official records only by confirming
+// the selected ready rows. Bulk Import keeps their CSV input privately for recovery before that, and the words say so.
 // The link is plain navigation. It reads nothing and sends nothing, and the inbox's own authorization stays at the
 // inbox's own Connect Gmail.
 import React from "react";
@@ -16,7 +17,7 @@ jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => null
 let mockUser = null;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => (mockUser ? { user: mockUser } : null) }));
 
-const WORDS = "Prefer to bring in records yourself, without the assistant? Bulk import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, correct the CSV and preview again, then import only the ready rows you select. Nothing is saved before that.";
+const WORDS = "Prefer to bring in records yourself, without the assistant? Bulk import loads a CSV of horses, owners, riders and other records: choose the record type, preview every row, and correct the CSV and preview again as needed. Your CSV text and file are kept privately so the work can be recovered. Official records are created only when you confirm the selected ready rows.";
 const OFF = { available: false, reason: "Gmail import is not switched on in this environment.", can_connect: true, connection: null };
 const ON = { available: true, reason: null, can_connect: true, connection: null, clients: { web: true, ios: false } };
 const serve = (caps) => api.get.mockImplementation(async (path) => ({ data: path === "/inbox/gmail/capabilities" ? caps : { workflows: [] } }));
