@@ -77,7 +77,7 @@ test("lavenderDeep foreground is reserved for the reviewed decorative icons", ()
       const source = fs.readFileSync(file, "utf8");
       if (!source.includes(accent)) continue;
 
-      const relative = path.relative(__dirname, file);
+      const relative = path.relative(__dirname, file).replace(/\\/g, "/");
       const report = line => violations.push(`${relative}:${line}`);
       if (file.endsWith(".css")) checkCss(source, report);
       else if (file.endsWith(".html")) checkHtml(source, report);
