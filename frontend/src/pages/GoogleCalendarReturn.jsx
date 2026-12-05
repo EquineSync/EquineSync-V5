@@ -15,8 +15,8 @@ function confirmed(data) {
   return data?.connection?.id && data.connection.status === "connected";
 }
 
-function finishReturn(user, barn, config, payload) {
-  if (!user?.id || user.role !== "trainer" || !barn) return Promise.resolve(UNSIGNED);
+function finishReturn(userId, role, barn, config, payload) {
+  if (!userId || role !== "trainer" || !barn) return Promise.resolve(UNSIGNED);
   if (!payload || payload.denied) return Promise.resolve(payload?.denied ? DENIED : UNCONFIRMED);
   return api.post("/calendar-sync/google/connect/complete", payload, config).then(
     ({data}) => confirmed(data) ? CONFIRMED : UNCONFIRMED,
@@ -44,18 +44,18 @@ export default function GoogleCalendarReturn() {
     if (loading && operation.current) operation.current.revalidating = true;
   }, [loading]);
   if (loading) return <main><p role="status">Checking your sign-in…</p></main>;
-  return <CompleteReturn key={scope} operation={operation} scope={scope} user={user} barn={barn} />;
+  return <CompleteReturn key={scope} operation={operation} scope={scope} userId={user?.id} role={user?.role} barn={barn} />;
 }
 
-function CompleteReturn({ user, barn, scope, operation }) {
+function CompleteReturn({ userId, role, barn, scope, operation }) {
   const [message, setMessage] = useState("Checking Calendar setup…");
   useEffect(() => {
     let here = true;
-    const config = { _expectedUser: user?.id, _expectedBarn: barn };
+    const config = { _expectedUser: userId, _expectedBarn: barn };
     if (operation.current?.scope !== scope) {
       const payload = takeGoogleCalendarReturn();
-      operation.current = {scope, userId: user?.id, submitted: Boolean(user?.id && user.role === "trainer" && barn && payload?.code),
-        promise: finishReturn(user, barn, config, payload)};
+      operation.current = {scope, userId, submitted: Boolean(userId && role === "trainer" && barn && payload?.code),
+        promise: finishReturn(userId, role, barn, config, payload)};
     }
     const attempt = operation.current;
     attempt.promise.then(async result => {
@@ -71,7 +71,7 @@ function CompleteReturn({ user, barn, scope, operation }) {
       if (here && operation.current === attempt) setMessage(result);
     });
     return () => { here = false; };
-  }, [scope, user?.id, user?.role, barn, operation]);
+  }, [scope, userId, role, barn, operation]);
   return <main className="p-6"><h1>Google Calendar</h1><p role="status">{message}</p>
     <a href="/lessons">Return to Lessons</a></main>;
 }
