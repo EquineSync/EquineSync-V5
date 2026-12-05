@@ -1461,16 +1461,20 @@ def test_current_invoice_read_agrees_with_interrupted_send_receipt(billing, monk
         assert row["last_delivery"]["email"]["status"] == "unknown"
 
 
-@pytest.mark.parametrize(("processing", "second_accepted", "binding"), [
-    pytest.param(False, True, "absent", id="accepted-copy-lag"),
-    pytest.param(False, False, "absent", id="unobserved"),
-    pytest.param(False, True, "matching", id="completed-matching-binding"),
-    pytest.param(False, True, "different", id="completed-different-binding"),
-    pytest.param(True, True, "absent", id="processing-accepted-copy-lag"),
-    pytest.param(True, False, "absent", id="processing-unobserved"),
+@pytest.mark.parametrize(("processing", "second_accepted", "binding", "terminal"), [
+    pytest.param(False, True, "absent", None, id="accepted-copy-lag"),
+    pytest.param(False, False, "absent", None, id="unobserved"),
+    pytest.param(False, True, "matching", None, id="completed-matching-binding"),
+    pytest.param(False, True, "different", None, id="completed-different-binding"),
+    pytest.param(True, True, "absent", None, id="processing-accepted-copy-lag"),
+    pytest.param(True, False, "absent", None, id="processing-unobserved"),
+    pytest.param(False, True, "absent", "different-delivery", id="completed-different-terminal-message"),
+    pytest.param(True, True, "absent", "different-delivery", id="processing-different-terminal-message"),
+    pytest.param(False, True, "absent", "matching-delivery", id="completed-matching-terminal-message"),
+    pytest.param(True, False, "absent", "unobserved-bounce", id="processing-terminal-without-acceptance"),
 ])
 def test_current_invoice_read_preserves_completed_recipient_outcomes(
-    billing, monkeypatch, processing, second_accepted, binding,
+    billing, monkeypatch, processing, second_accepted, binding, terminal,
 ):
     from core import invoice_email_delivery, invoice_notices
     from routes import billing as routes
@@ -1516,8 +1520,20 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(
     monkeypatch.setattr(routes, "mailer_send", transport)
     record = invoice_email_delivery.record_transport
     failed_copies = []
+    events = []
+    terminal_message = second_message if terminal == "matching-delivery" else "tc-terminal-provider-message"
+    terminal_kind = "bounced" if terminal == "unobserved-bounce" else "delivered"
 
     async def record_with_one_copy_failure(store, dispatch_id, outcome):
+        if terminal and outcome["user_id"] == secondary:
+            # The scoped provider event reached the prepared dispatch before the
+            # synchronous transport copy. Call the local writer directly.
+            events.append(await invoice_email_delivery.ingest(store, {
+                "_id": "tc-terminal-recipient-event", "event_type": f"email.{terminal_kind}",
+                "dispatch_id": dispatch_id, "provider_id": terminal_message,
+                "event_at": "2026-10-18T12:00:00Z", "body_sha256": "d" * 64,
+                "recipient_digest": invoice_email_delivery.digest_address(destinations[secondary]),
+            }))
         if binding != "matching" and outcome.get("provider_id") == second_message:
             failed_copies.append(dispatch_id)
             raise RuntimeError("Synthetic transport copy write failed before saving")
@@ -1573,6 +1589,9 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(
     assert {outcome["user_id"]: outcome["status"] for outcome in original_delivery["email"]["outcomes"]} == {
         "payer": "provider_accepted", secondary: second_status,
     }
+    if second_accepted:
+        saved_copy = next(outcome for outcome in original_delivery["email"]["outcomes"] if outcome["user_id"] == secondary)
+        assert saved_copy["provider_id"] == second_message
 
     dispatches = {row["recipient_user_id"]: row for row in db.invoice_email_dispatches.find(scope)}
     assert dispatches.keys() == destinations.keys()
@@ -1582,12 +1601,22 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(
         assert dispatch["recipient_digest"] == invoice_email_delivery.digest_address(address)
         assert dispatch["_id"] in attempt["email_dispatch_ids"]
         assert call.args[0] == address and call.kwargs["invoice_notice_dispatch"] == dispatch["_id"]
-        assert not dispatch.get("delivered_at") and not dispatch.get("bounced_at")
+        if terminal and recipient == secondary:
+            assert dispatch["provider_id"] == terminal_message
+            assert dispatch[f"{terminal_kind}_at"] == "2026-10-18T12:00:00Z"
+            assert not dispatch.get("correlation_held")
+        else:
+            assert not dispatch.get("delivered_at") and not dispatch.get("bounced_at")
+    if terminal:
+        assert events == [{"received": True, "status": "applied"}]
+        assert db.invoice_email_messages.find_one({"_id": terminal_message})["dispatch_id"] == dispatches[secondary]["_id"]
     assert dispatches["payer"]["transport_status"] == "provider_accepted"
     assert dispatches[secondary]["transport_status"] == ("pending" if second_accepted else "unknown")
     assert failed_copies == ([dispatches[secondary]["_id"]] if second_accepted else [])
     mapping = db.invoice_email_messages.find_one({"_id": second_message})
-    if binding == "absent":
+    if terminal == "matching-delivery":
+        assert mapping["dispatch_id"] == dispatches[secondary]["_id"]
+    elif binding == "absent":
         assert mapping is None
     else:
         assert mapping["dispatch_id"] == (other_dispatch if binding == "different" else dispatches[secondary]["_id"])
@@ -1636,7 +1665,7 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(
         assert notify.await_count == 1 and transport.await_count == 2
         candidates = (unopened, viewed)
 
-    accepted_count = 2 if second_accepted and binding != "different" else 1
+    accepted_count = 2 if second_accepted and binding != "different" and not terminal else 1
     for row in candidates:
         evidence = row["email_delivery"]
         assert evidence["request_id"] == command["request_id"]
@@ -1644,9 +1673,13 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(
             "protocol", "request_id", "status", "delivered", "bounced", "conflicting",
             "awaiting_receipt", "not_sent", "unknown", "held",
         }
-        assert (evidence["awaiting_receipt"], evidence["unknown"], evidence["conflicting"], evidence["delivered"]) == (
-            accepted_count, int(not second_accepted), int(binding == "different"), 0,
-        )
+        assert {key: evidence[key] for key in ("awaiting_receipt", "unknown", "conflicting", "delivered", "bounced")} == {
+            "awaiting_receipt": accepted_count,
+            "unknown": int(not second_accepted and not terminal),
+            "conflicting": int(binding == "different" or terminal == "different-delivery"),
+            "delivered": int(terminal == "matching-delivery"),
+            "bounced": int(terminal == "unobserved-bounce"),
+        }
 
 
 @pytest.mark.parametrize("bell", ["matching", "missing", "id", "barn_id", "user_id",
