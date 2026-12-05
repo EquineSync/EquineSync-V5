@@ -263,7 +263,7 @@ test("a platform-role change clears and reopens review for the same authorized m
   requestReview(subject);
   await screen.findByRole("heading", { name: "Boarding agreement" });
 
-  mockPlatformRole = "support";
+  mockPlatformRole = "support_admin";
   rerender(<FormsSignatures />);
   expect(screen.getByLabelText("Barn member user ID")).toHaveValue("");
   expect(screen.queryByRole("heading", { name: "Boarding agreement" })).not.toBeInTheDocument();
