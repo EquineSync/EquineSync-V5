@@ -197,6 +197,10 @@ def test_disconnect_while_provider_in_flight_never_attaches_late_result(client, 
             assert reached.wait(5)
             assert complete(client, q).status_code == 409
             assert remove(client, cid).json()["disconnected"]
+            if during == "/calendar/v3/calendars":
+                assert remove(client, cid).json()["disconnected"]
+                assert client.get(PATH + "/connection", headers=h()).json()["connection"]["status"] == "awaiting_calendar"
+                assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
             if during == "/token":
                 # The provider response is still in flight after the owner records a bounded unconfirmed cutoff.
                 from datetime import timedelta
@@ -212,6 +216,8 @@ def test_disconnect_while_provider_in_flight_never_attaches_late_result(client, 
     if during == "/calendar/v3/calendars":
         receipt = client.get(PATH + "/connection", headers=h()).json()["connection"]
         assert receipt["calendar_may_exist"] and receipt["status"] == "needs_disconnect"
+        assert pilot[sync.COLLECTION].find_one({"id": cid})["retained_calendar_id"] == "synthetic-calendar"
+        assert "synthetic-calendar" not in str(receipt)
         assert remove(client, cid).json()["disconnected"]
     assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
     assert calls.count("/revoke") == 1
@@ -685,3 +691,87 @@ def test_withdrawal_before_provider_dispatch_prevents_insert(client, pilot, monk
             resume.set()
         assert callback.result(timeout=5).status_code == 409
     assert calls == ["/token", "/revoke"]
+
+
+def test_recover_committed_revoke_claim_after_ack_and_readback_are_lost(client, pilot, monkeypatch):
+    from datetime import timedelta
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+    calls = pilot_provider(monkeypatch)
+    cid = complete(client, begin(client)).json()["connection"]["id"]
+    cls = type(app_db[sync.COLLECTION])
+    write, read = cls.update_one, cls.find_one
+
+    async def lost_claim(collection, query, change, *args, **kwargs):
+        result = await write(collection, query, change, *args, **kwargs)
+        if collection.name == sync.COLLECTION and change.get("$set", {}).get("revoke_attempt"):
+            raise AutoReconnect("synthetic committed claim acknowledgement lost")
+        return result
+
+    async def failed_readback(collection, query, *args, **kwargs):
+        if collection.name == sync.COLLECTION and query.get("revoke_attempt"):
+            raise AutoReconnect("synthetic ownership readback unavailable")
+        return await read(collection, query, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "update_one", lost_claim)
+        patch.setattr(cls, "find_one", failed_readback)
+        assert remove(client, cid).status_code == 503
+    assert calls.count("/revoke") == 0
+    assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+    later = sync._now() + timedelta(seconds=61)
+    monkeypatch.setattr(sync, "_now", lambda: later)
+    assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": True}
+    assert calls.count("/revoke") == 1
+
+
+@pytest.mark.parametrize("pause", ["before_dispatch", "inside_google"])
+def test_revoke_dispatch_fence_distinguishes_stale_claim_and_in_flight_call(client, pilot, monkeypatch, pause):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    from core.db import db as app_db
+    reached, resume = threading.Event(), threading.Event()
+    calls = []
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+
+    async def hold_first_claim(collection, query, change, *args, **kwargs):
+        result = await write(collection, query, change, *args, **kwargs)
+        if pause == "before_dispatch" and not reached.is_set() and change.get("$set", {}).get("revoke_attempt"):
+            reached.set()
+            assert await asyncio.to_thread(resume.wait, 8)
+        return result
+
+    async def provider(req):
+        path = req.url.path
+        calls.append(path)
+        if path == "/token":
+            return httpx.Response(200, json={"scope": sync.SCOPE, "access_token": "fixture-access",
+                                             "refresh_token": "fixture-refresh", "token_type": "Bearer"})
+        if path == "/revoke" and pause == "inside_google":
+            reached.set()
+            assert await asyncio.to_thread(resume.wait, 8)
+        return httpx.Response(200, json={"id": "fixture-calendar"})
+
+    monkeypatch.setattr(cls, "update_one", hold_first_claim)
+    monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
+    cid = complete(client, begin(client)).json()["connection"]["id"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(remove, client, cid)
+        try:
+            assert reached.wait(5)
+            later = sync._now() + timedelta(seconds=61)
+            monkeypatch.setattr(sync, "_now", lambda: later)
+            second = remove(client, cid)
+            if pause == "before_dispatch":
+                assert second.json()["revocation_confirmed"]
+                assert begin(client)["state"]
+            else:
+                assert not second.json()["revocation_confirmed"]
+                assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+        finally:
+            resume.set()
+        assert first.result(timeout=5).status_code in (200, 409)
+    assert calls.count("/revoke") == 1

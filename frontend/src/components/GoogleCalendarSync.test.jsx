@@ -117,12 +117,24 @@ test("canceling pending consent reports the unexchanged setup without a Google r
   expect(screen.queryByText(/could not be confirmed|check the app in your google account/i)).not.toBeInTheDocument();
 });
 
-test("a transient first read offers read-only retry, followed by fresh current actions", async () => {
-  api.get.mockRejectedValueOnce({response: {status: 503}}).mockResolvedValueOnce({data: {available: true, connection: null}});
-  render(<GoogleCalendarSync scope={scope} />);
-  const retry = await screen.findByRole("button", {name: "Check connection"});
-  expect(screen.queryByRole("button", {name: "Connect Google Calendar"})).not.toBeInTheDocument();
-  fireEvent.click(retry);
-  await screen.findByRole("button", {name: "Connect Google Calendar"});
-  expect(api.post).not.toHaveBeenCalled();
+test.each([
+  ["https://equine-sync-v5-git-main-equine-sync.vercel.app", true],
+  ["https://app.equine-sync.com", false],
+  ["https://other-preview.vercel.app", false],
+])("initial transient errors only offer recovery on staging (%s)", async (origin, staging) => {
+  const original = window.location;
+  delete window.location;
+  window.location = {...original, origin};
+  try {
+    api.get.mockRejectedValueOnce({response: {status: 503}}).mockResolvedValueOnce({data: {available: true, connection: null}});
+    const {container} = render(<GoogleCalendarSync scope={scope} />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+    if (staging) {
+      fireEvent.click(await screen.findByRole("button", {name: "Check connection"}));
+      await screen.findByRole("button", {name: "Connect Google Calendar"});
+    } else {
+      expect(container).toBeEmptyDOMElement();
+    }
+    expect(api.post).not.toHaveBeenCalled();
+  } finally { window.location = original; }
 });
