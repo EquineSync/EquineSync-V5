@@ -349,12 +349,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Publication preview (FF-11-R005) ----------------
 
-    @router.get("/owner-updates/{update_id}/publication-preview")
+    @router.get(
+        "/owner-updates/{update_id}/publication-preview",
+        dependencies=[Depends(require_capability("owner_update:publish", get_current_user))],
+    )
     async def publication_preview(update_id: str, user=Depends(get_current_user)):
         """What publishing or approving this update would send: the exact owner-facing copy, the version it is, and
-        the people who would read it (FF11-1). Shown before publishing, and sent back with it."""
-        if not (has_capability(user, "owner_update:publish") or has_capability(user, "owner_update:review")):
-            raise HTTPException(403, "Insufficient role to publish owner updates")
+        the people who would read it (FF11-1). Shown before publishing, and sent back with it. Approvers hold the
+        review capability by role, and every role that does also publishes."""
+        require(user, "owner_update:publish")
         doc = await db.owner_updates.find_one(barn_filter(user, {"id": update_id}), {"_id": 0})
         if not doc:
             raise HTTPException(404, "Owner update not found")
