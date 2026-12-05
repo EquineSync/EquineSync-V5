@@ -14,6 +14,7 @@ import uuid
 import os
 import json
 import logging
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -707,8 +708,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 body.subject_student_profile_id)
         # The subject's age is the server's reading, never the client's (lead, 3 Nov 2026): the named student
         # profile, else the recipient rules' reading of the subject account. body.minor_status is ignored.
-        student, minor_status = await _document_subject_age(database, user, body.subject_user_id,
-                                                            body.subject_student_profile_id)
+        dated_boarding = (body.boarding_term is not None
+                         and template["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE)
+        async with (refusal_writes_nothing() if dated_boarding else nullcontext()):
+            student, minor_status = await _document_subject_age(database, user, body.subject_user_id,
+                                                                body.subject_student_profile_id)
         signer_contract = signer_requirements_for_subject(
             template["document_type"],
             minor_status=minor_status,
@@ -1164,9 +1168,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
         local_status = provider_status_to_local_status(provider_status)
         # Both webhook modes record the same observations for an attached dated
         # offer. Provider copy work remains behind its existing two switches.
-        boarding_progress = dated and (local_status in {"draft", "sent", "viewed", "completed"}
-                                       or provider_status in webhook_gate.AUTORESPONDED_EVENTS)
-        if gated or boarding_progress:
+        ordered_boarding = dated and (local_status in {"draft", "sent", "viewed", "completed", "declined", "voided"}
+                                      or provider_status in webhook_gate.AUTORESPONDED_EVENTS)
+        if gated or ordered_boarding:
             result = await _ordered_webhook_update(request, doc, match_filter, payload, provider_status, local_status,
                                                    changed_at=changed_at, dated=dated, gated=gated)
             # FF-30-R006 F1: a completed envelope's signed copy and certificate are checked against DocuSign and kept

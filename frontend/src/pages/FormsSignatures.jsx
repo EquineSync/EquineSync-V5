@@ -5,7 +5,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
-import DocuSignSendAction, { SENDABLE_MODES, sendAction, copiesNotSent } from "../components/DocuSignSendAction";
+import DocuSignSendAction, { SENDABLE_MODES, sendActions, copiesNotSent } from "../components/DocuSignSendAction";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 import SignedCopyFooting from "../components/SignedCopyFooting";
 
@@ -66,13 +66,20 @@ export default function FormsSignatures() {
   const [savingId, setSavingId] = useState(null);
   const [providerReadiness, setProviderReadiness] = useState(null);
   // FF-30-R006: null while sending for signature is switched off here (the route answers 404).
-  const [sendMode, setSendMode] = useState(null);
-  const sendingOn = Boolean(sendMode && SENDABLE_MODES.includes(sendMode.mode));
-  // Counts successful loads of the request list: a send action that just sent stays gone until the next one.
+  const [modeRead, setModeRead] = useState(null);
   const [listVersion, setListVersion] = useState(0);
+  const sendMode = modeRead?.version === listVersion ? modeRead.data : null;
+  const sendingOn = SENDABLE_MODES.includes(sendMode?.mode);
+  // A pending command belongs to its request even if a refresh temporarily removes the row.
+  const [sendingRequests, setSendingRequests] = useState(() => new Set());
+  const setRequestSending = (id, pending) => setSendingRequests(previous => {
+    const next = new Set(previous);
+    if (pending) next.add(id);
+    else next.delete(id);
+    return next;
+  });
 
-  // Only the latest load is applied: an earlier one that finishes later (it started before a send) never puts older
-  // rows back, or moves listVersion on with them.
+  // Only the latest load can publish either the request list or its delivery mode.
   const latestLoad = useRef(0);
   const loadDocumentWorkflow = useCallback(async () => {
     const mine = ++latestLoad.current;
@@ -87,22 +94,24 @@ export default function FormsSignatures() {
       throw error;
     });
     try {
-      const [typesRes, templatesRes, requestsRes, modeRes] = await Promise.all([
+      const modeRequest = api.get("/document-signatures/docusign-send/mode").catch(() => null);
+      const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
         observeManagedRefusal(api.get("/document-signatures/templates")),
         observeManagedRefusal(api.get("/document-signatures/requests")),
-        // The optional mode route is unavailable when sending is off.
-        api.get("/document-signatures/docusign-send/mode").catch(() => null),
       ]);
       if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
-      setSendMode(modeRes?.data || null);
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setBoardingTermsOn(requestsRes.data.boarding_agreement_terms_enabled === true);
-      setListVersion((version) => version + 1);
+      setListVersion(mine);
       setDocumentSetup({ pending: false, failure: null });
+      // Forms and document setup can finish while the optional mode read is pending.
+      modeRequest.then(reply => {
+        if (mine === latestLoad.current) setModeRead({ version: mine, data: reply?.data || null });
+      });
     } catch {
       if (mine === latestLoad.current) {
         setDocumentSetup({ pending: false, failure: knownRefusal ? "refused" : "unavailable" });
@@ -299,7 +308,7 @@ export default function FormsSignatures() {
           ) : (
             <div className="space-y-3">
               {(allRequests ? requests : requests.slice(0, 5)).map((request) => {
-                const action = sendAction(request, sendMode, boardingTermsOn);
+                const actions = sendActions(request, sendMode, boardingTermsOn);
                 return <div key={request.id} id={`document-request-${request.id}`} tabIndex={-1} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -314,10 +323,9 @@ export default function FormsSignatures() {
                   </div>
                   <SignedCopyStatus doc={request} side="staff" />
                   <SignedCopyFooting doc={request} />
-                  {action && (
-                    <DocuSignSendAction request={request} action={action} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion}
-                      onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent} />
-                  )}
+                  <DocuSignSendAction request={request} actions={actions} mode={sendMode?.mode} boardingTermsOn={boardingTermsOn}
+                    sending={sendingRequests.has(request.id)} onSendingChange={setRequestSending} onSent={afterSend}
+                    listVersion={listVersion} onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent} />
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
                       {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `

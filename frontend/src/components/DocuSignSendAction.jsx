@@ -14,15 +14,18 @@ export function copiesNotSent(request) {
   return request.status === "sent" ? Number(request.guardian_copies?.not_sent) || 0 : 0;
 }
 
-export function sendAction(request, sendMode, boardingTermsOn) {
+const ACTION_LABELS = {
+  send: "Send for signature", check: "Check earlier envelope", remaining: "Send the remaining copies",
+};
+
+export function sendActions(request, sendMode, boardingTermsOn) {
   if (!SENDABLE_MODES.includes(sendMode?.mode) || request.workflow_kind !== "provider_signature"
-      || !sendMode.document_types?.includes(request.document_type)) return null;
-  if (copiesNotSent(request) > 0) return "remaining";
-  if (request.status !== "draft" || request.docusign_envelope_attached) return null;
+      || !sendMode.document_types?.includes(request.document_type)) return [];
+  if (copiesNotSent(request) > 0) return ["remaining"];
+  if (request.status !== "draft" || request.docusign_envelope_attached) return [];
   const offer = request.boarding_offer;
-  if (offer?.recovery && (!offer.fresh_offer || !boardingTermsOn)) return "check";
-  if (offer && !boardingTermsOn) return null;
-  return "send";
+  if (offer?.recovery) return boardingTermsOn && offer.fresh_offer ? ["check", "send"] : ["check"];
+  return offer && !boardingTermsOn ? [] : ["send"];
 }
 
 // As the route decides (docusign_envelopes.is_minor): anything but a recorded adult goes to the guardians. The
@@ -36,7 +39,7 @@ function boardingPlan(offer) {
     + `${offer.subject_name || "The owner"} signs first. ${offer.countersigner_name || "The facility manager"} countersigns for the barn.`;
 }
 
-function confirmText(request, checkOnly) {
+function confirmText(request, checkOnly, boardingTermsOn) {
   const countersigns = (request.signer_roles || []).includes("facility_countersigner");
   const missing = copiesNotSent(request);
   if (missing > 0) {
@@ -48,10 +51,11 @@ function confirmText(request, checkOnly) {
     const offer = request.boarding_offer;
     if (offer.recovery) {
       const earlier = offer.effective_from ? ` The earlier attempt used this plan. ${boardingPlan(offer)}` : "";
-      const fresh = !checkOnly
-        ? ` If a new send is needed, eligibility is checked again for this plan. ${boardingPlan(offer.fresh_offer)}`
-        : " New fixed-term sends are paused.";
-      return "DocuSign will be checked for an earlier envelope. If found, that envelope is kept." + earlier + fresh;
+      const lookup = "DocuSign will be checked for an earlier envelope. If found, that envelope is kept." + earlier;
+      if (checkOnly) {
+        return lookup + (boardingTermsOn ? " A new send requires a separate confirmation." : " New fixed-term sends are paused.");
+      }
+      return lookup + ` If a new send is needed, eligibility is checked again for this plan. ${boardingPlan(offer.fresh_offer)}`;
     }
     return boardingPlan(offer);
   }
@@ -108,37 +112,42 @@ function outcome(data, testMode) {
   return testMode ? "Sent in test mode, to the test inbox" : "Sent for signature";
 }
 
-export default function DocuSignSendAction({ request, action, mode, onSent, onUnconfirmed, listsCurrent = true, listVersion = 0 }) {
-  const [openedAt, setOpenedAt] = useState(null);
-  const [sending, setSending] = useState(false);
+export default function DocuSignSendAction({ request, actions, mode, boardingTermsOn, sending, onSendingChange,
+  onSent, onUnconfirmed, listsCurrent = true, listVersion = 0 }) {
+  const [confirmation, setConfirmation] = useState(null);
   const [error, setError] = useState(null);
   // Sent: nothing more to offer here until the list has been loaded again since (the version the send finished at),
   // so a stale row never offers it twice, and copies still missing can be sent once fresh counts are in.
   const [sentAt, setSentAt] = useState(null);
   const versionNow = useRef(listVersion);
   versionNow.current = listVersion;
-  const openButton = useRef(null);
+  const openButtons = useRef({});
   const panel = useRef(null);
-  const cancelled = useRef(false);
+  const cancelled = useRef(null);
   const testMode = mode === "sandbox";
   const choicesUnavailable = Boolean(request.boarding_offer) && !listsCurrent;
-  const confirming = openedAt !== null && (!request.boarding_offer || (listsCurrent && openedAt === listVersion));
+  const action = confirmation?.action;
+  const confirming = actions.includes(action)
+    && (!request.boarding_offer || (listsCurrent && confirmation.version === listVersion));
   const checkOnly = action === "check";
   const confirmLabel = checkOnly ? "Check earlier envelope" : "Send now";
   const progressLabel = checkOnly ? "Checking…" : "Sending…";
   const name = request.display_name || "this agreement";
-  const label = { remaining: "Send the remaining copies", check: "Check earlier envelope", send: "Send for signature" }[action];
 
   useEffect(() => {
     if (confirming) panel.current?.focus();
-    else if (cancelled.current) openButton.current?.focus();
+    else if (cancelled.current) {
+      openButtons.current[cancelled.current]?.focus();
+      cancelled.current = null;
+    }
   }, [confirming]);
 
-  const open = () => { setError(null); cancelled.current = false; setOpenedAt(listVersion); };
-  const cancel = () => { setError(null); cancelled.current = true; setOpenedAt(null); };
+  const open = choice => { setError(null); setConfirmation({ action: choice, version: listVersion }); };
+  const cancel = () => { setError(null); cancelled.current = action; setConfirmation(null); };
 
   const send = async () => {
-    setSending(true);
+    if (!confirming || sending || choicesUnavailable) return;
+    onSendingChange(request.id, true);
     setError(null);
     try {
       const command = {};
@@ -148,7 +157,7 @@ export default function DocuSignSendAction({ request, action, mode, onSent, onUn
       const linked = request.boarding_offer?.recovery || (request.boarding_offer && data?.status === "draft");
       toast.success(linked ? "Boarding envelope linked to this request" : outcome(data, testMode));
       setSentAt(versionNow.current);
-      setOpenedAt(null);
+      setConfirmation(null);
       if (onSent) onSent(request.id);
     } catch (err) {
       const message = refusalText(err, request, checkOnly);
@@ -159,27 +168,32 @@ export default function DocuSignSendAction({ request, action, mode, onSent, onUn
         setError(message);
       }
       if (needsBoardingRefresh(err, request)) {
-        setOpenedAt(null);
+        setConfirmation(null);
         onUnconfirmed();
       }
     } finally {
-      setSending(false);
+      onSendingChange(request.id, false);
     }
   };
 
-  if (sentAt !== null && sentAt === listVersion) return null;
+  if (!actions.length || sentAt === listVersion) return null;
 
   return (
     <div className="mt-3" data-testid={`docusign-send-${request.id}`}>
       {!confirming ? (
-        <button type="button" ref={openButton} onClick={open} disabled={sending || choicesUnavailable} aria-label={`${label}: ${name}`}
-          className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
-          <Send className="w-4 h-4" aria-hidden="true" /> {label}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {actions.map(choice => (
+            <button key={choice} type="button" ref={button => { openButtons.current[choice] = button; }}
+              onClick={() => open(choice)} disabled={sending || choicesUnavailable} aria-label={`${ACTION_LABELS[choice]}: ${name}`}
+              className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
+              <Send className="w-4 h-4" aria-hidden="true" /> {ACTION_LABELS[choice]}
+            </button>
+          ))}
+        </div>
       ) : (
-        <div ref={panel} tabIndex={-1} role="group" aria-label={`${label}: ${name}`}
+        <div ref={panel} tabIndex={-1} role="group" aria-label={`${ACTION_LABELS[action]}: ${name}`}
           className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
-          <div className="text-[13px] text-equine-ink">{confirmText(request, checkOnly)}</div>
+          <div className="text-[13px] text-equine-ink">{confirmText(request, checkOnly, boardingTermsOn)}</div>
           {request.boarding_offer && !checkOnly && mode === "live" && (
             <div className="text-[12.5px] text-equine-inkMuted">For a new send, DocuSign emails each named signer their signing link.</div>
           )}

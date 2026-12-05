@@ -119,7 +119,7 @@ def boarding_observation(payload):
     summary = (payload.get("data") or {}).get("envelopeSummary") or {}
     status = DOCUSIGN_ENVELOPE_EVENT_STATUS.get(event) or docusign_webhook_status(payload)
     if summary.get("status") and str(summary["status"]).strip().lower() != status:
-        if status == "completed":
+        if status in TERMINAL:
             return None, None
         return status, None
     return status, envelope_status_time(summary, status)
