@@ -110,6 +110,29 @@ def test_an_opt_out_that_lands_while_a_preferences_save_is_in_flight_stays_in_fo
     _scenario(check)
 
 
+def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch):
+    monkeypatch.delenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", raising=False)
+
+    async def check(db, real, api):
+        await _opted_in(real)
+        await real.notification_preferences.update_one(
+            {"user_id": USER["id"]}, {"$set": {"sms_enabled": False, "sms_consent_status": "opted_out"}})
+
+        async def member_replies_start():
+            r = await api.post("/api/notifications/sms/inbound",
+                               data={"From": PHONE, "Body": "START", "MessageSid": "SM-test"})
+            assert r.status_code == 200, r.text
+
+        db.notification_preferences.before_save = member_replies_start
+        r = await api.put("/api/notifications/preferences", json={"digest_enabled": False})
+        assert r.status_code == 200, r.text
+        assert db.notification_preferences.before_save is None
+        stored = await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
+        assert stored["digest_enabled"] is False
+        assert stored["sms_enabled"] is True and stored["sms_consent_status"] == "opted_in"
+    _scenario(check)
+
+
 def test_a_preferences_save_leaves_a_setting_changed_meanwhile_on_another_screen():
     async def check(db, real, api):
         await _opted_in(real)
