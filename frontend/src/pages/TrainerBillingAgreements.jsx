@@ -277,7 +277,13 @@ function AgreementTerms({ v }) {
   return <>
     <p>Agreement {v.source_reference} ({v.source_version})</p>
     <p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
-    {v.allowance_count > 0 && v.proration_method && <p>{partialAllowance[v.proration_method]}</p>}
+    {v.allowance_count > 0 && <>
+      <p>{v.allowance_period === "contract_term" && !v.effective_through
+        ? "This open-ended term keeps its full allowance even if a later version ends it early."
+        : partialAllowance[v.proration_method ?? "by_day"]}</p>
+      {v.version > 1 && ["weekly", "monthly"].includes(v.allowance_period) &&
+        <p>If this version starts during an existing {v.allowance_period} allowance, that allowance keeps its starting terms until it ends.</p>}
+    </>}
     <p>{v.pricing_disclosure?.quote ? `Regular payment price including the platform service fee: ${centsToMoney(v.pricing_disclosure.quote.buyer_price_cents)} per ${v.cadence.replaceAll("_", " ")}. A bank-transfer discount may be offered when available; final payment requires current readiness.` : "This version needs explicit service amount and fee-inclusive pricing review before it can authorize an invoice."}</p>
     <p>{v.effective_from}{v.effective_through ? ` through ${v.effective_through}` : " onward"}</p>
     <p className="whitespace-pre-wrap my-2">{v.reviewed_terms}</p>

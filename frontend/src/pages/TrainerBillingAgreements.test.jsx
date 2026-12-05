@@ -97,6 +97,23 @@ test('payer reviews exact price/allowance/source and explicitly accepts without 
   expect(mockPreserve).not.toHaveBeenCalled();
 });
 
+test.each([
+  [{}, 'Partial periods are counted by day, rounded up.'],
+  [{ version: 2, proration_method: 'custom', custom_count: 3 },
+    'If this version starts during an existing monthly allowance, that allowance keeps its starting terms until it ends.'],
+  [{ allowance_period: 'contract_term', proration_method: 'custom', custom_count: 3 },
+    'This open-ended term keeps its full allowance even if a later version ends it early.'],
+])('the payer sees the effective part-period rule for %o', async (terms, explanation) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const version = { ...saved, version: 1, status: 'pending', payer_user_id: 'payer',
+    allowance_period: 'monthly', allowance_count: 8, ...terms };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [version] },
+  ] } });
+  render(page());
+  expect(await screen.findByText(explanation)).toBeInTheDocument();
+});
+
 test('minor account has no agreement fetch or authoring surface', () => {
   mockUser = { ...mockUser, minor_status: 'minor_13_to_17' };
   render(page()); expect(screen.getByText('Billing is not available on this account.')).toBeInTheDocument();
