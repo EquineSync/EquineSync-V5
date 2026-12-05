@@ -187,5 +187,6 @@ export default function PaperworkReviewCard() {
   const { user } = useAuth() || {};
   const barn = useSyncExternalStore(subscribe, currentBarn);
   if (!user?.id || !ADMIN_ROLES.includes(user.role)) return null;
-  return <ReviewPanel key={JSON.stringify([user.id, barn || user.barn_id || user.primary_barn_id, user.role])} />;
+  const identity = [user.id, barn || user.barn_id || user.primary_barn_id, user.role, user.platform_role];
+  return <ReviewPanel key={JSON.stringify(identity)} />;
 }
