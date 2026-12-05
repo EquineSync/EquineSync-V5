@@ -1056,6 +1056,53 @@ def test_recovery_confirmation_uses_the_unnamed_original_countersigner(ordinary_
     ordinary_boarding(scenario, terms=True, actor=actor)
 
 
+@pytest.mark.parametrize("failure", ["lookup", "retry-sign-in", "fresh-sign-in"])
+def test_boarding_send_refusal_distinguishes_an_unconfirmed_earlier_send(ordinary_boarding, ds, monkeypatch, failure):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        import requests
+
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        original = None
+        if failure != "fresh-sign-in":
+            ds.create_result = RuntimeError("Fictional create response lost")
+            response_json(await api.post(path, json={}), 502)
+            [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+            monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
+        lookup_http(monkeypatch, b"Fictional unreadable lookup response", request_id=rid)
+        if failure != "lookup":
+            def refused_session(env):
+                raise envelopes.DocuSignSignInFailed("consent_required")
+
+            monkeypatch.setattr(envelopes, "_session", refused_session)
+        if failure == "fresh-sign-in":
+            monkeypatch.setattr(envelopes, "create_envelope", REAL_CREATE)
+
+        def unexpected_post(*args, **kwargs):
+            pytest.fail("A refused send reached the synthetic envelope POST boundary")
+
+        monkeypatch.setattr(requests, "post", unexpected_post)
+        if original:
+            monkeypatch.setattr(envelopes, "create_envelope", unexpected_post)
+        detail = response_json(await api.post(path, json={}), 502)["detail"]
+        row = await stored(db, rid)
+        assert not row.get("provider_envelope_id")
+        message = detail["message"].lower()
+        if original:
+            assert len(ds.created) == 1 and row["docusign_send"]["state"] == "unresolved"
+            assert row["docusign_send"]["uncertain"] == [original]
+            assert "nothing was sent" not in message
+            assert "earlier" in message and "confirm" in message
+        else:
+            assert ds.created == [] and row["docusign_send"]["state"] == "failed"
+            assert row["docusign_send"]["uncertain"] == []
+            assert "nothing was sent" in message
+        if failure != "lookup":
+            assert detail["docusign_error"] == "consent_required"
+
+    ordinary_boarding(scenario, terms=True)
+
+
 def test_boarding_recovery_confirmation_keeps_earlier_label_after_rename(ordinary_boarding, ds, monkeypatch):
     async def scenario(db, api, template_id, _version, _provider, _store):
         rid = await create_request(api, template_id, TERM)
@@ -1391,6 +1438,113 @@ def test_committed_boarding_send_succeeds_when_completion_read_is_interrupted(or
         assert settled[receipts.RECEIPTS_FIELD]["sent"] == sent
         assert settled[receipts.RECEIPTS_FIELD]["signed"]["version_id"] == version["id"]
         assert settled.get("accepted_boarding_term") is None and len(ds.created) == 1
+
+    ordinary_boarding(scenario, terms=True, raise_app_exceptions=False)
+
+
+@pytest.mark.parametrize("interruption", ["read", "apply"])
+def test_committed_completed_adoption_recovers_its_saved_callback(ordinary_boarding, ds, monkeypatch, interruption):
+    from pymongo.errors import AutoReconnect
+
+    from core import signature_webhook_gate as gate
+
+    async def scenario(db, api, template_id, version, provider, store):
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        ds.create_result = RuntimeError("Fictional create response lost")
+        response_json(await api.post(path, json={}), 502)
+        [body] = ds.created
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        assert (await save_text(api, template_id, REVISED_TEXT, 1))["id"] != version["id"]
+        eid = "fictional-completed-original-envelope"
+        at = datetime.fromisoformat(COMPLETED_AT.replace("Z", "+00:00"))
+        received = at + timedelta(minutes=2)
+        monkeypatch.setattr(envelopes, "_now", lambda: received + timedelta(minutes=1))
+        monkeypatch.setattr("routes.document_signatures._now_iso", received.isoformat)
+        lookup_http(monkeypatch, json.dumps({"envelopes": [{
+            "envelopeId": eid, "status": "completed", "statusChangedDateTime": COMPLETED_AT,
+            "customFields": body["customFields"],
+        }]}).encode(), request_id=rid)
+
+        def unexpected_create(*args, **kwargs):
+            pytest.fail("Adopting the completed envelope requested a new create")
+
+        monkeypatch.setattr(envelopes, "create_envelope", unexpected_create)
+
+        observed_completion = gate.observed_completion
+        account = original["contents"]["account_id"]
+        delivered = []
+        interrupted = []
+
+        async def read_observation(database, envelope_id, account_id, **kwargs):
+            observation = await observed_completion(database, envelope_id, account_id, **kwargs)
+            if (envelope_id, account_id) == (eid, account) and not delivered:
+                assert observation is None and not (await stored(db, rid)).get("provider_envelope_id")
+                callback = await completed_callback(api, eid)
+                assert callback["matched"] is False and callback["quarantined"] is True
+                delivered.append(callback)
+            elif observation and interruption == "read" and not interrupted:
+                assert (await stored(db, rid))["provider_envelope_id"] == eid
+                interrupted.append("read")
+                raise AutoReconnect("Fictional interruption reading the saved completion")
+            return observation
+
+        collection_type = type(db.document_requests)
+        update_one = collection_type.update_one
+
+        async def write_observation(collection, scope, update, *args, **kwargs):
+            if (interruption == "apply" and not interrupted and scope.get("id") == rid
+                    and scope.get("provider_envelope_id") == eid and isinstance(update, list)):
+                assert (await stored(db, rid))["provider_completion_evidence"] == "provider_lookup_only"
+                interrupted.append("apply")
+                raise AutoReconnect("Fictional interruption applying the saved completion")
+            return await update_one(collection, scope, update, *args, **kwargs)
+
+        monkeypatch.setattr(gate, "observed_completion", read_observation)
+        monkeypatch.setattr(collection_type, "update_one", write_observation)
+        response = await api.post(path, json={})
+        attached = await stored(db, rid)
+        assert interrupted == [interruption] and len(delivered) == 1 and len(ds.created) == 1
+        assert attached["local_status"] == "completed" and attached["provider_envelope_id"] == eid
+        assert attached["docusign_send"]["sent"] == original["contents"]
+        assert attached["provider_completion_evidence"] == "provider_lookup_only"
+        assert response_json(response)["status"] == "completed"
+
+        saved_observation = await observed_completion(db, eid, account, lookup_completed_at=COMPLETED_AT)
+        assert saved_observation["webhook_last_applied"]["at"] == received.isoformat()
+        assert not copies.enabled()
+        sign_ins = []
+        session = copies._session
+
+        def record_sign_in(env):
+            sign_ins.append(True)
+            return session(env)
+
+        monkeypatch.setattr(copies, "_session", record_sign_in)
+        due = received + timedelta(hours=1)
+        await copies.retry_due(db, now=due, limit=1)
+        settled = await stored(db, rid)
+        assert settled["provider_completion_evidence"] == "callback_only"
+        assert settled["local_status"] == "completed"
+        assert settled["webhook_last_applied"] == saved_observation["webhook_last_applied"]
+        assert settled["provider_envelope_id"] == eid and settled["docusign_send"]["sent"] == original["contents"]
+        signed = settled[receipts.RECEIPTS_FIELD]["signed"]
+        assert (signed["version_id"], signed["sha256"], signed["provider_status_changed_at"]) == (
+            version["id"], version["sha256"], COMPLETED_AT)
+        assert settled["docusign_send"]["receipt_envelopes"]["signed"] == eid
+        earlier_receipt = attached.get(receipts.RECEIPTS_FIELD, {}).get("signed")
+        if earlier_receipt:
+            assert signed == earlier_receipt
+        item = await review_on(api, monkeypatch, "2026-12-04")
+        source = next(source for source in item["sources"] if source["id"] == rid)
+        assert source["provider_completion_evidence"] == "callback_only"
+        assert item["uncertainty_messages"]["agreement_term_not_recorded"] == "Term not recorded."
+        await copies.retry_due(db, now=due + timedelta(hours=1), limit=1)
+        repeated = await stored(db, rid)
+        assert repeated[receipts.RECEIPTS_FIELD] == settled[receipts.RECEIPTS_FIELD]
+        assert repeated["webhook_last_applied"] == settled["webhook_last_applied"]
+        assert not repeated.get("accepted_boarding_term") and not repeated.get("signed_copy")
+        assert sign_ins == [] and provider.calls == [] and store.puts == [] and len(ds.created) == 1
 
     ordinary_boarding(scenario, terms=True, raise_app_exceptions=False)
 

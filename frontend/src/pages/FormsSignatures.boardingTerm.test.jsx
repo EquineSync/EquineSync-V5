@@ -164,6 +164,73 @@ test("retry confirmation distinguishes the earlier countersigner from a possible
   expect(confirmation).toHaveTextContent(/if a new send is needed.*Fictional Second Manager countersigns/i);
 });
 
+test("an unconfirmed boarding send refreshes the choices before the manager retries", async () => {
+  const id = "fictional-uncertain-boarding";
+  const listPath = "/document-signatures/requests";
+  const sendPath = `${listPath}/${id}/docusign-send`;
+  const term = { effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none",
+    subject_name: "Fictional Adult Owner", countersigner_name: "Fictional First Manager" };
+  const row = { id, display_name: "Fictional Boarding Agreement", document_type: "boarding_facility_services_agreement",
+    status: "draft", minor_status: "adult", workflow_kind: "provider_signature",
+    signer_roles: ["subject", "facility_countersigner"], boarding_offer: term };
+  const recovered = { ...row, boarding_offer: { ...term, recovery: true,
+    fresh_offer: { ...term, countersigner_name: "Fictional Renamed Manager" } } };
+  wireBoarding(true, [row]);
+  const initialRead = api.get.getMockImplementation();
+  let state = "initial";
+  let releaseRefresh;
+  // The real screen makes the list requests. This mock transport supplies the
+  // manager projection for each stage and holds the uncertainty refresh open.
+  api.get.mockImplementation(path => {
+    if (path !== listPath || state === "initial") return initialRead(path);
+    if (state === "sent") return Promise.resolve({ data: { requests: [{ ...row, status: "sent" }] } });
+    const reply = { data: { requests: [recovered], boarding_agreement_terms_enabled: true } };
+    if (state === "refreshed") return Promise.resolve(reply);
+    return new Promise(resolve => {
+      releaseRefresh = () => {
+        state = "refreshed";
+        resolve(reply);
+      };
+    });
+  });
+  api.post.mockImplementationOnce(async () => {
+    state = "uncertain";
+    const detail = { code: "docusign_outcome_unknown",
+      message: "DocuSign did not confirm the send. Try again in ten minutes to check for the earlier envelope." };
+    throw Object.assign(new Error(detail.message), { response: { status: 502, data: { detail } } });
+  }).mockImplementationOnce(async () => {
+    state = "sent";
+    return { data: { status: "sent", docusign_send: { state: "sent", mode: "sandbox" } } };
+  });
+  render(<FormsSignatures />);
+  const label = { name: /Send for signature/ };
+  fireEvent.click(await screen.findByRole("button", label));
+  const original = screen.getByRole("group", label);
+  expect(original).toHaveTextContent("Fictional First Manager countersigns");
+  expect(original).not.toHaveTextContent("Fictional Renamed Manager");
+  fireEvent.click(within(original).getByRole("button", { name: "Send now" }));
+
+  await waitFor(() => expect(releaseRefresh).toEqual(expect.any(Function)));
+  const pendingSend = screen.queryByRole("button", { name: "Send now" });
+  if (pendingSend) expect(pendingSend).toBeDisabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenNthCalledWith(1, sendPath, {});
+
+  await act(async () => { releaseRefresh(); });
+  if (!screen.queryByRole("group", label)) {
+    fireEvent.click(await screen.findByRole("button", label));
+  }
+  const retry = await screen.findByRole("group", label);
+  await waitFor(() => {
+    expect(retry).toHaveTextContent(/earlier attempt.*Fictional First Manager countersigns/i);
+    expect(retry).toHaveTextContent(/if a new send is needed.*Fictional Renamed Manager countersigns/i);
+  });
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(retry).getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post).toHaveBeenNthCalledWith(2, sendPath, {});
+});
+
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {
   const { form, template } = await openBoardingRequest(false);
   act(() => mockRestoreDraft({
