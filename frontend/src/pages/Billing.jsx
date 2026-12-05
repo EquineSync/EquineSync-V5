@@ -766,7 +766,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
           })}
           <div className="md:col-span-4 flex items-center justify-between gap-3 flex-wrap">
             <button type="button" onClick={() => setLines([...lines, emptyLine()])} className="text-[12.5px] text-equine-inkMuted underline" data-testid="new-invoice-add-line">Add a line</button>
-            <div className="text-[13px] text-equine-inkMuted" data-testid="new-invoice-subtotal">Subtotal {subtotal === null ? "—" : money(subtotal)} · the payer pays this plus the platform service fee</div>
+            <div className="text-[13px] text-equine-inkMuted" data-testid="new-invoice-subtotal">Line subtotal {subtotal === null ? "—" : money(subtotal)}</div>
           </div>
           <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes to the owner (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="new-invoice-notes" />
           </fieldset>
