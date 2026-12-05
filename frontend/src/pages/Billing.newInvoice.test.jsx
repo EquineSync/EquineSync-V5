@@ -229,7 +229,7 @@ test("quantity edits update a saved-item line and subtotal without changing its 
   await userEvent.click(screen.getByTestId("new-invoice-add-line"));
   await userEvent.type(screen.getByTestId("new-invoice-line-desc-1"), "Manual service");
   await userEvent.type(screen.getByTestId("new-invoice-line-amount-1"), "45");
-  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent("Subtotal $95");
+  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent(/^Line subtotal \$95$/);
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({ items: [
     { description: "Blanketing", quantity: 2, unit_amount: 25, catalog_item_id: "q1" },
@@ -468,7 +468,7 @@ test("restored raw partial decimals stay visible and editable until explicit inv
   const price = screen.getByTestId("new-invoice-line-amount-0");
   expect(quantity).toHaveValue("1."); expect(price).toHaveValue("12.");
   expect(quantity).toHaveAttribute("inputmode", "decimal"); expect(price).toHaveAttribute("inputmode", "decimal");
-  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent("Subtotal $12");
+  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent("Line subtotal $12");
   expect(api.post).not.toHaveBeenCalled();
   await userEvent.type(quantity, "5");
   expect(quantity).toHaveValue("1.5");
