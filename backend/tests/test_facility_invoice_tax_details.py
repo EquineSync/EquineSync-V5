@@ -1461,6 +1461,112 @@ def test_current_invoice_read_agrees_with_interrupted_send_receipt(billing, monk
         assert row["last_delivery"]["email"]["status"] == "unknown"
 
 
+@pytest.mark.parametrize("second_result", ["accepted-copy-lag", "unobserved"])
+def test_current_invoice_read_preserves_completed_recipient_outcomes(billing, monkeypatch, second_result):
+    from core import invoice_email_delivery
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    secondary = "tc-copy-recipient"
+    db.users.insert_one({
+        "id": secondary, "role": "parent", "barn_id": BARN, "minor_status": "adult",
+        "full_name": "Synthetic Copy Recipient", "email": "tc-copy@example.invalid", "email_verified": True,
+        "account_status": "active", "role_status": "active",
+    })
+    url, command = round4_send(client, issuer, request_id="tc-recipient-outcomes-draft")
+    invoice_id = url.split("/")[-2]
+    destinations = {"payer": "payer@example.invalid", secondary: "tc-copy@example.invalid"}
+
+    # Supply two distinct eligible synthetic destinations at the email resolver
+    # boundary. The invoice, payer authorization, inbox and Send writers stay real.
+    recipients = AsyncMock(return_value={"held": [], "deliveries": [
+        {"user_id": "payer", "address": destinations["payer"], "as": "recipient"},
+        {"user_id": secondary, "address": destinations[secondary], "as": "guardian_copy"},
+    ]})
+    monkeypatch.setattr(routes, "resolve_delivery_recipients", recipients)
+    notify.side_effect = notify.original_notifier
+    second_accepted = second_result == "accepted-copy-lag"
+    transport = AsyncMock(side_effect=[
+        {"status": "provider_accepted", "id": "tc-primary-provider-receipt"},
+        {"status": "provider_accepted", "id": "tc-copy-provider-receipt"} if second_accepted else {},
+    ])
+    monkeypatch.setattr(routes, "mailer_send", transport)
+    record = invoice_email_delivery.record_transport
+    failed_copies = []
+
+    async def record_with_one_copy_failure(store, dispatch_id, outcome):
+        if second_accepted and outcome.get("provider_id") == "tc-copy-provider-receipt":
+            failed_copies.append(dispatch_id)
+            raise RuntimeError("Synthetic transport copy write failed before saving")
+        await record(store, dispatch_id, outcome)
+
+    monkeypatch.setattr(invoice_email_delivery, "record_transport", record_with_one_copy_failure)
+    sent = ok(client.post(url, headers=issuer, json=command))
+    recipients.assert_awaited_once()
+    assert recipients.await_args.kwargs["channel"] == "email"
+    assert recipients.await_args.kwargs["recipient_user_ids"] == ["payer"]
+    scope = {"barn_id": BARN, "invoice_id": invoice_id, "request_id": command["request_id"]}
+    attempt = db.invoice_notice_attempts.find_one(scope)
+    assert attempt["status"] == "complete"
+    assert sent["delivery"] == attempt["original_delivery"]
+    assert sent["delivery"]["in_app"]["status"] == "created"
+    second_status = "provider_accepted" if second_accepted else "unknown"
+    assert {outcome["user_id"]: outcome["status"] for outcome in sent["delivery"]["email"]["outcomes"]} == {
+        "payer": "provider_accepted", secondary: second_status,
+    }
+
+    dispatches = {row["recipient_user_id"]: row for row in db.invoice_email_dispatches.find(scope)}
+    assert dispatches.keys() == destinations.keys()
+    for call, (recipient, address) in zip(transport.await_args_list, destinations.items(), strict=True):
+        dispatch = dispatches[recipient]
+        assert dispatch["notice_attempt_id"] == attempt["_id"]
+        assert dispatch["recipient_digest"] == invoice_email_delivery.digest_address(address)
+        assert dispatch["_id"] in attempt["email_dispatch_ids"]
+        assert call.args[0] == address and call.kwargs["invoice_notice_dispatch"] == dispatch["_id"]
+        assert not dispatch.get("delivered_at") and not dispatch.get("bounced_at")
+    assert dispatches["payer"]["transport_status"] == "provider_accepted"
+    assert dispatches[secondary]["transport_status"] == ("pending" if second_accepted else "unknown")
+    assert failed_copies == ([dispatches[secondary]["_id"]] if second_accepted else [])
+
+    def staff_invoice():
+        return next(row for row in ok(client.get(INVOICES, headers=issuer)) if row["id"] == invoice_id)
+
+    before = round4_notice_snapshot(db)
+    unopened = staff_invoice()
+    assert (unopened["status"], unopened.get("viewed_at"), unopened.get("paid_at")) == ("open", None, None)
+    if second_accepted:
+        assert unopened["delivery_state"] == "sent"
+    assert ok(client.post(url, headers=issuer, json=command, params={"receipt_only": "true"})) == sent
+    assert round4_notice_snapshot(db) == before
+    assert notify.await_count == 1 and transport.await_count == 2
+
+    # Follow the owner billing card: read the payer's own list, then record the view.
+    payer_row = next(row for row in ok(client.get("/api/billing/my-invoices", headers=headers["payer"]))
+                     if row["id"] == invoice_id)
+    assert payer_row["sent_at"] and not payer_row.get("viewed_at")
+    assert round4_notice_snapshot(db) == before
+    opened = ok(client.post(f"{INVOICES}/{invoice_id}/viewed", headers=headers["payer"]))
+    assert opened["id"] == invoice_id and opened["viewed_at"]
+    after_open = round4_notice_snapshot(db)
+    assert {key: rows for key, rows in after_open.items() if key != "invoices"} == {
+        key: rows for key, rows in before.items() if key != "invoices"
+    }
+    viewed = staff_invoice()
+    assert viewed["delivery_state"] == "viewed" and viewed["viewed_at"] == opened["viewed_at"]
+    assert ok(client.post(url, headers=issuer, json=command, params={"receipt_only": "true"})) == sent
+    assert round4_notice_snapshot(db) == after_open
+    assert notify.await_count == 1 and transport.await_count == 2
+
+    for row in (unopened, viewed):
+        evidence = row["email_delivery"]
+        assert evidence["request_id"] == command["request_id"]
+        assert (evidence["awaiting_receipt"], evidence["unknown"], evidence["delivered"]) == (
+            (2, 0, 0) if second_accepted else (1, 1, 0)
+        )
+
+
 @pytest.mark.parametrize("bell", ["matching", "missing", "id", "barn_id", "user_id",
                                  "event_id", "invoice_notice_attempt", "guardian-copy", "complete", "later-current"])
 def test_round4_interrupted_send_recovers_only_exact_payer_bell(billing, monkeypatch, bell):
