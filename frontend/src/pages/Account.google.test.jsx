@@ -7,6 +7,8 @@ import { api } from "../lib/api";
 let mockUser = { id: "one", role: "barn_manager" };
 let mockVersion = 1;
 jest.mock("../lib/api", () => ({
+  activeBarn: jest.requireActual("../lib/api").activeBarn,
+  subscribeAuthorityChanges: jest.requireActual("../lib/api").subscribeAuthorityChanges,
   api: { get: jest.fn(), post: jest.fn() },
   tokens: { getAccess: () => "test-token" },
   sessionIdentity: { version: () => mockVersion, get: () => ({ userId: mockUser.id }), credentialsCurrent: () => true },

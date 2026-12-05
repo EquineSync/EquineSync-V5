@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader } from "../components/Primitives";
@@ -10,7 +10,7 @@ import GoogleCalendarSync from "../components/GoogleCalendarSync";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { canAccessSubscriptionBilling, isPlatformAdmin } from "../lib/permissions";
 import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
-import { activeBarn } from "../lib/api";
+import { activeBarn, subscribeAuthorityChanges } from "../lib/api";
 
 function CalendarConnectionCleanup() {
   const scope = useOperationalContext();
@@ -19,7 +19,8 @@ function CalendarConnectionCleanup() {
 
 export default function Account() {
   const { user } = useAuth();
-  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  const barn = useSyncExternalStore(subscribeAuthorityChanges,
+    () => activeBarn.get() || user?.barn_id || user?.primary_barn_id);
   return (
     <div data-testid="account-page">
       <PageHeader eyebrow="Your account" title="Account" subtitle="Manage your sign-in and security." />

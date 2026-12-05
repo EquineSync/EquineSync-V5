@@ -8,6 +8,7 @@ const CONNECTION_MESSAGES = {
   pending: "Google consent is still pending. Cancel setup if you want to start again.",
   disconnecting: "Calendar sync stopped. You can retry disconnect to check Google’s revocation.",
   needs_disconnect: "Setup could not be confirmed. Disconnect before trying again.",
+  cleanup_unconfirmed: "Calendar sync stopped. Retry disconnect to ask Google to revoke the stored grant.",
 };
 
 function googleConsentUrl(value) {
@@ -38,7 +39,11 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
         setMustCheck(false);
       }
     }).catch(error => {
-      if (mounted && current() && [401, 403, 404].includes(error?.response?.status)) setStatus(null);
+      if (!mounted || !current()) return;
+      const refused = [401, 403, 404].includes(error?.response?.status);
+      setMustCheck(!refused);
+      if (refused) { setStatus(null); setMessage(""); }
+      else setStatus(previous => previous || {});
     });
     return () => { mounted = false; };
   }, [capture, requestConfig, readVersion]);
@@ -83,13 +88,13 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
     }
   };
 
-  if (!status || scope.locked || (!status.connection && !message && (cleanupOnly || !status.available))) return null;
+  if (!status || scope.locked || (!mustCheck && !status.connection && !message && (cleanupOnly || !status.available))) return null;
   const pendingConsent = status.connection?.status === "pending";
   return (
     <Card className="mb-6">
       <section aria-label="Google Calendar sync" className="space-y-2">
         <h2 className="font-semibold">Google Calendar sync</h2>
-        {mustCheck || status.connection?.status === "cleanup_unconfirmed" ||
+        {mustCheck || (status.connection?.status === "cleanup_unconfirmed" && !status.connection.can_retry_disconnect) ||
           (status.connection?.status === "disconnecting" && !status.connection.can_retry_disconnect) ? (
           <>
             <p>{status.connection?.status === "cleanup_unconfirmed"
@@ -101,7 +106,8 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
           </>
         ) : status.connection ? (
           <>
-            <p>{CONNECTION_MESSAGES[status.connection.status] || CONNECTION_MESSAGES.needs_disconnect}</p>
+            <p>{status.connection.calendar_may_exist ? "Google may have created a calendar. Check your Google calendars before clearing this setup." :
+              CONNECTION_MESSAGES[status.connection.status] || CONNECTION_MESSAGES.needs_disconnect}</p>
             {confirmDisconnect ? (
               <>
                 <p>{pendingConsent ? "Cancel this Google Calendar setup?" :

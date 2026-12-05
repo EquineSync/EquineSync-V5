@@ -217,7 +217,6 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
     # Safety is never blocked (lead ruling 2 Nov, founder may overrule): a safeguarding report, revoking or
     # restricting a guardian's link (not lifting a restriction), and staff clocking in and out.
-    ("DELETE", "/api/calendar-sync/google/connection"),  # the signed-in owner withdraws their existing grant
     ("POST", "/api/safeguarding/reports"),
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke"),
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict"),
