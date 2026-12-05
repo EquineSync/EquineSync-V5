@@ -501,3 +501,14 @@ def test_someone_no_longer_on_the_horse_reads_its_update_no_longer():
         assert (await as_("own").get(f"/api/owner-updates/{update['id']}")).status_code == 404
         assert (await as_("own").get("/api/owner-updates")).json() == []
     _scenario(check)
+
+
+def test_an_edit_that_keeps_the_copy_still_needs_a_fresh_review():
+    async def check(db, as_):
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert (await as_("tr_own").patch(f"/api/owner-updates/{draft['id']}", json={"kind": "wellness"})).status_code == 200
+        stale = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown))
+        assert stale.status_code == 409, stale.text   # same words, a different version: reviewed again first
+        assert (await db.owner_updates.find_one({"id": draft["id"]}))["status"] == "draft"
+    _scenario(check)
