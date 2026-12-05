@@ -257,6 +257,98 @@ test("an unavailable boarding refresh keeps the old confirmation closed until th
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+function boardingSendRow(id, offer = {}) {
+  return {
+    id, display_name: "Fictional Boarding Agreement", document_type: "boarding_facility_services_agreement",
+    status: "draft", minor_status: "adult", workflow_kind: "provider_signature",
+    signer_roles: ["subject", "facility_countersigner"],
+    boarding_offer: { effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none",
+      subject_name: "Fictional Adult Owner", countersigner_name: "Fictional First Manager", ...offer },
+  };
+}
+
+test("paused boarding shows a check-only action and asks before a fresh send", async () => {
+  const row = boardingSendRow("fictional-check-only", { recovery: true, fresh_offer: null });
+  const resumed = boardingSendRow(row.id, { countersigner_name: "Fictional Current Manager" });
+  const listPath = "/document-signatures/requests";
+  const sendPath = `${listPath}/${row.id}/docusign-send`;
+  wireBoarding(false, [row]);
+  render(<FormsSignatures />);
+  const opener = { name: /send for signature|check.*earlier|check.*docusign/i };
+  fireEvent.click(await screen.findByRole("button", opener));
+  const paused = within(document.getElementById(`document-request-${row.id}`)).getByRole("group");
+  expect(paused).toHaveTextContent(/new fixed.term sends are paused/i);
+  expect(paused).toHaveTextContent("Fictional First Manager");
+  const check = within(paused).getByRole("button", { name: /check/i });
+  expect(within(paused).queryByRole("button", { name: "Send now" })).toBeNull();
+
+  api.post.mockImplementationOnce(async () => {
+    wireBoarding(true, [resumed]);
+    const detail = { code: "boarding_reconfirm_required",
+      message: "No earlier envelope was found. Review the current plan before sending." };
+    throw Object.assign(new Error(detail.message), { response: { status: 409, data: { detail } } });
+  });
+  fireEvent.click(check);
+  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(1, sendPath, { boarding_recovery_only: true }));
+
+  const send = { name: /Send for signature/ };
+  fireEvent.click(await screen.findByRole("button", send));
+  const fresh = screen.getByRole("group", send);
+  expect(fresh).toHaveTextContent("Fictional Adult Owner");
+  expect(fresh).toHaveTextContent("Fictional Current Manager");
+  expect(fresh).toHaveTextContent("2025-10-01");
+  expect(fresh).toHaveTextContent("2026-12-31");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(fresh).getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, {}));
+});
+
+test("a boarding account-change refusal reloads this request before another deliberate send", async () => {
+  const row = boardingSendRow("fictional-account-change");
+  const recovered = boardingSendRow(row.id, { recovery: true, countersigner_name: "Fictional Earlier Manager",
+    fresh_offer: { ...row.boarding_offer, countersigner_name: "Fictional Current Manager" } });
+  const listPath = "/document-signatures/requests";
+  const sendPath = `${listPath}/${row.id}/docusign-send`;
+  wireBoarding(true, [row]);
+  render(<FormsSignatures />);
+  const send = { name: /Send for signature/ };
+  fireEvent.click(await screen.findByRole("button", send));
+  const original = screen.getByRole("group", send);
+  expect(original).toHaveTextContent("Fictional First Manager");
+  const readsBefore = api.get.mock.calls.filter(([path]) => path === listPath).length;
+
+  api.post.mockImplementationOnce(async () => {
+    wireBoarding(true, [recovered]);
+    const detail = { code: "boarding_attempt_account_changed",
+      message: "The earlier boarding envelope must be checked in its original account." };
+    throw Object.assign(new Error(detail.message), { response: { status: 409, data: { detail } } });
+  });
+  fireEvent.click(within(original).getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(api.get.mock.calls.filter(([path]) => path === listPath)).toHaveLength(readsBefore + 1));
+  await screen.findByText(/must be checked in its original account/i);
+  expect(screen.queryByRole("group", send)).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", send)).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", send));
+  const retry = screen.getByRole("group", send);
+  expect(retry).toHaveTextContent(/earlier attempt.*Fictional Earlier Manager countersigns/i);
+  expect(retry).toHaveTextContent(/if a new send is needed.*Fictional Current Manager countersigns/i);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(retry).getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, {}));
+});
+
+test("a provider-created boarding row offers no initial Send beside an unissued draft", async () => {
+  const draft = boardingSendRow("fictional-unissued");
+  const attached = { ...boardingSendRow("fictional-attached"), docusign_envelope_attached: true };
+  wireBoarding(true, [attached, draft]);
+  render(<FormsSignatures />);
+  const send = { name: /Send for signature/ };
+  const request = row => within(document.getElementById(`document-request-${row.id}`));
+  await waitFor(() => expect(request(draft).getByRole("button", send)).toBeEnabled());
+  expect(request(attached).getByText("draft")).toBeInTheDocument();
+  expect(request(attached).queryByRole("button", send)).toBeNull();
+});
+
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {
   const { form, template } = await openBoardingRequest(false);
   act(() => mockRestoreDraft({

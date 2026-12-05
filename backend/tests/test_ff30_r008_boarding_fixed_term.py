@@ -807,6 +807,68 @@ def test_empty_lookup_issues_the_current_wording_to_the_eligible_named_pair(ordi
     ordinary_boarding(scenario, terms=True)
 
 
+@pytest.mark.parametrize("lookup", ["empty-after-resume", "created-while-paused"])
+def test_manager_check_only_resolves_the_earlier_boarding_attempt(ordinary_boarding, ds, monkeypatch, lookup):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        ds.create_result = RuntimeError("Fictional send response unavailable")
+        response_json(await api.post(path, json={}), 502)
+        [body] = ds.created
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        monkeypatch.setenv("COMMS_FEATURES", COMMS)
+        [paused] = response_json(await api.get(REQUESTS))["requests"]
+        assert paused["id"] == rid and paused["boarding_offer"]["recovery"] is True
+        assert paused["boarding_offer"]["fresh_offer"] is None
+        monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
+
+        existing = lookup == "created-while-paused"
+        eid = "fictional-created-boarding-envelope"
+        matches = [{"envelopeId": eid, "status": "created", "customFields": body["customFields"]}] if existing else []
+        page = {"envelopes": matches, "resultSetSize": str(len(matches)), "totalSetSize": str(len(matches))}
+        lookup_http(monkeypatch, json.dumps(page).encode(), request_id=rid)
+        read_lookup = envelopes.find_envelopes
+        checked = []
+
+        def read(*args, **kwargs):
+            answer = read_lookup(*args, **kwargs)
+            checked.append(answer)
+            return answer
+
+        def unexpected_issue(*args, **kwargs):
+            pytest.fail("The manager approved only a lookup, but the command reached the local issuance boundary")
+
+        monkeypatch.setattr(envelopes, "find_envelopes", read)
+        monkeypatch.setattr(envelopes, "create_envelope", unexpected_issue)
+        if not existing:
+            monkeypatch.setenv("COMMS_FEATURES", COMMS_WITH_TERMS)
+        response = await api.post(path, json={"boarding_recovery_only": True})
+        [answer] = checked
+        row = await stored(db, rid)
+        [listed] = response_json(await api.get(REQUESTS))["requests"]
+        assert listed["id"] == rid and listed["status"] == "draft"
+        assert eid not in json.dumps(listed)
+        if existing:
+            assert [entry["envelope_id"] for entry in answer] == [eid]
+            assert response_json(response)["status"] == "draft"
+            assert row["provider_envelope_id"] == eid and row["docusign_send"]["sent"] == original["contents"]
+            assert row["docusign_send"]["adopted_earlier_envelope"] is True
+            repeated = response_json(await api.post(path, json={"boarding_recovery_only": True}), 409)
+            assert repeated["detail"]["code"] == "already_sent"
+            assert listed.get("docusign_envelope_attached") is True
+        else:
+            assert answer == [] and not row.get("provider_envelope_id")
+            assert row["boarding_term"] == TERM
+            assert response_json(response, 409)["detail"]["code"] == "boarding_reconfirm_required"
+            offer = listed["boarding_offer"]
+            current = offer["fresh_offer"] if offer.get("recovery") else offer
+            assert {field: current[field] for field in TERM} == TERM
+            assert current["countersigner_name"] == COUNTERSIGNER["full_name"]
+        assert len(checked) == len(ds.created) == 1
+
+    ordinary_boarding(scenario, terms=True)
+
+
 def test_zero_total_lookup_can_omit_the_envelope_list(monkeypatch):
     lookup_http(monkeypatch, b'{"resultSetSize":"0","totalSetSize":"0"}')
     assert envelopes.find_envelopes({}, request_id="fictional-boarding-request", since=SENT_AT) == []
