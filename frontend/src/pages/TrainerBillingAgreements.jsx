@@ -12,7 +12,8 @@ import { isMinorAccount } from "../lib/billingAccess";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { resolveDashboardPath } from "../lib/roleLanding";
 
-const fresh = () => ({ request_id: globalThis.crypto?.randomUUID?.() || `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}`, program_id: "", program_name: "", agreement_id: "", payer_user_id: "", subject: "", source_reference: "", source_version: "", reviewed_terms: "", price_amount: "", price_input_version: "currency-v1", currency: "USD", cadence: "monthly", allowance_count: "0", allowance_unit: "lessons", allowance_period: "not_included", effective_from: new Date().toISOString().slice(0, 10), effective_through: "" });
+const newRequestId = () => globalThis.crypto?.randomUUID?.() || `agreement-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const fresh = () => ({ request_id: newRequestId(), program_id: "", program_name: "", agreement_id: "", payer_user_id: "", subject: "", source_reference: "", source_version: "", reviewed_terms: "", price_amount: "", price_input_version: "currency-v1", currency: "USD", cadence: "monthly", allowance_count: "0", allowance_unit: "lessons", allowance_period: "not_included", effective_from: new Date().toISOString().slice(0, 10), effective_through: "" });
 export function restoreAgreementPrice(saved) {
   if (saved.price_input_version === "currency-v1") return { ...saved };
   const {price_cents, ...rest} = saved;
@@ -33,6 +34,8 @@ function Workspace({ user, barnId }) {
   const [confirmed, setConfirmed] = useState(false);
   const [checks, setChecks] = useState({});
   const [pendingCreate, setPending] = useState(null);
+  const [withdrawal, setWithdrawal] = useState(null);
+  const [unconfirmed, setUnconfirmed] = useState({});
   const [data, setData] = useState(null);
   const [legacy, setLegacy] = useState(null);
   const [error, setError] = useState("");
@@ -47,7 +50,7 @@ function Workspace({ user, barnId }) {
   useEffect(() => { live.current = true; return () => { live.current = false; generation.current += 1; }; }, []);
   const current = useCallback((g) => live.current && generation.current === g, []);
   const canReview = user?.role === "trainer";
-  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setError(""); setBusy(false); return true; };
+  const lock = () => { generation.current += 1; busyRef.current = false; setLocked(true); setWithdrawal(null); setUnconfirmed({}); setForm(fresh()); setPending(null); setConfirmed(false); setChecks({}); setData(null); setLegacy(null); setError(""); setBusy(false); return true; };
   useEffect(() => registerRecoveryLifecycle({ seal: async () => lock() }), []); // payer views need the same private-display lock
 
   const value = useMemo(() => ({ form, pendingCreate }), [form, pendingCreate]);
@@ -64,9 +67,13 @@ function Workspace({ user, barnId }) {
     const g = generation.current;
     let active = true;
     setData(null); setLegacy(null); setChecks({});
+    setWithdrawal(null);
     api.get("/billing/trainer-bindings", requestContext).then(({ data: result }) => {
       if (!Array.isArray(result?.agreements) || !Array.isArray(result?.programs)) throw new Error("Invalid agreement response");
-      if (active && current(g)) { setData(result); if (new URLSearchParams(location.search).get("legacyProgram") && canReview) loadLegacy(); }
+      if (active && current(g)) {
+        setData(result);
+        if (new URLSearchParams(location.search).get("legacyProgram") && canReview) loadLegacy();
+      }
     }).catch((e) => { if (active && current(g)) setError(detail(e, "Agreements could not be loaded.")); });
     return () => { active = false; };
   }, [reload, requestContext, location.search, canReview, loadLegacy, current]); // current context and legacy deep-link reload
@@ -88,7 +95,7 @@ function Workspace({ user, barnId }) {
     let sent = false;
     try {
       if (pendingCreate) {
-        const { data: receipt } = await api.get(`/billing/trainer-bindings/receipts/${encodeURIComponent(pendingCreate.request_id)}`, requestContext);
+        const { data: receipt } = await api.get(`/billing/trainer-bindings/receipts/${encodeURIComponent(pendingCreate.request_id)}`, { ...requestContext, params: { operation: "create_binding" } });
         if (!current(g)) return false;
         if (receipt.state === "complete") return finish(g);
         if (receipt.state === "rejected") { setPending(null); setConfirmed(false); setForm((f) => ({ ...f, request_id: fresh().request_id })); setError(receipt.reason || "This request had no effect. Review the current agreement before trying again."); return false; }
@@ -122,8 +129,61 @@ function Workspace({ user, barnId }) {
     try {
       await api.post(`/billing/trainer-bindings/agreements/${row.id}/respond`, { version: version.version, accept, confirmed: Boolean(checks[`${row.id}:${version.version}`]) }, requestContext);
       if (current(g)) setReload((n) => n + 1);
-    } catch (e) { if (current(g)) { setChecks({}); setError(detail(e, "The response could not be confirmed. Reload and review its current status.")); } }
+    } catch (e) {
+      if (current(g)) {
+        setChecks({});
+        setError(detail(e, "The response could not be confirmed. Reload and review its current status."));
+        if (e?.response?.status === 409) {
+          setData(null);
+          setReload((n) => n + 1);
+        }
+      }
+    }
     finally { if (current(g)) { busyRef.current = false; setBusy(false); } }
+  }
+
+  async function finishWithdrawal(command, checkReceipt = false) {
+    if (!command || locked || busyRef.current) return;
+    const g = generation.current;
+    const { agreementId, revision, version, comparisonVersion, requestId } = command;
+    const key = `${agreementId}:${version}`;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const { data: receipt } = checkReceipt
+        ? await api.get(`/billing/trainer-bindings/receipts/${encodeURIComponent(requestId)}`, { ...requestContext, params: { operation: "withdraw_proposal" } })
+        : await api.post(`/billing/trainer-bindings/agreements/${encodeURIComponent(agreementId)}/withdraw`,
+          { revision, version, comparison_version: comparisonVersion, request_id: requestId, confirmed: true }, requestContext);
+      if (!current(g)) return;
+      if (receipt?.state !== "complete" || receipt.agreement_id !== agreementId || receipt.version !== version
+          || receipt.comparison_version !== comparisonVersion
+          || (checkReceipt && receipt.request_id !== requestId)) {
+        throw new Error("Unconfirmed withdrawal receipt");
+      }
+      setUnconfirmed((attempts) => {
+        const remaining = { ...attempts };
+        delete remaining[key];
+        return remaining;
+      });
+      setReload((n) => n + 1);
+    } catch (e) {
+      if (!current(g)) return;
+      const status = e?.response?.status;
+      if (!checkReceipt && [403, 404, 409, 422].includes(status)) {
+        setError(detail(e, "Review the current proposal before choosing again."));
+      } else {
+        // Keep only the command identity while this workspace is open. A refused read
+        // cannot establish whether the write committed.
+        setUnconfirmed((attempts) => ({ ...attempts, [key]: { ...command, reviewAfterReload: checkReceipt && status === 404 } }));
+        setError(checkReceipt ? "Withdrawal is unconfirmed. Its receipt is unavailable."
+          : "Withdrawal is unconfirmed. Check the saved withdrawal in the agreement.");
+      }
+      setData(null);
+      setReload((n) => n + 1);
+    } finally {
+      if (current(g)) { setWithdrawal(null); busyRef.current = false; setBusy(false); }
+    }
   }
 
   if (locked) return <p>Protected agreement details are locked. Reopen this page after signing in again.</p>;
@@ -160,6 +220,72 @@ function Workspace({ user, barnId }) {
       {legacy && <div className="my-3"><p>{legacy.items.length} invoices on this page need source review. No automatic mapping or invoice changes were made.</p>{legacy.items.map((i) => <p key={i.invoice_id}>{i.invoice_id}: {i.reason}</p>)}<TrainerLegacyBinding workspace={data} items={legacy.items} onBound={()=>loadLegacy()}/>{legacy.next_after && <button className="btn-secondary" onClick={() => loadLegacy(legacy.next_after)}>Load more unresolved records</button>}</div>}
     </>}
     {data?.can_operate && <TrainerFinancialOperations workspace={data} />}
-    {data && <section><h2 className="font-display text-2xl mt-5">Recorded agreements</h2>{!data.agreements.length && <p>No agreements are available in this context.</p>}{data.agreements.map((row) => <article key={row.id} className="border rounded-xl p-4 my-3"><h3>{row.program_name} · {row.status}</h3>{row.versions.map((v) => { const key = `${row.id}:${v.version}`; return <div key={v.version} className="border-t mt-3 pt-3"><p>Version {v.version}: {v.status} · {v.beneficiary_name}</p><p>Agreement {v.source_reference} ({v.source_version})</p><p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p><p>{v.pricing_disclosure?.quote ? `Regular payment price including the platform service fee: ${centsToMoney(v.pricing_disclosure.quote.buyer_price_cents)} per ${v.cadence.replaceAll("_", " ")}. A bank-transfer discount may be offered when available; final payment requires current readiness.` : "This version needs explicit service amount and fee-inclusive pricing review before it can authorize an invoice."}</p><p>{v.effective_from}{v.effective_through ? ` through ${v.effective_through}` : " onward"}</p><p className="whitespace-pre-wrap my-2">{v.reviewed_terms}</p>{v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <><label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label><div className="flex gap-2 mt-2"><button disabled={busy || !checks[key] || !v.pricing_disclosure?.hash} onClick={() => respond(row, v, true)} className="btn-primary">Accept responsibility</button><button disabled={busy || !checks[key]} onClick={() => respond(row, v, false)} className="btn-secondary">Decline</button></div></>}</div>; })}</article>)}</section>}
+    {data && <section>
+      <h2 className="font-display text-2xl mt-5">Recorded agreements</h2>
+      {!data.agreements.length && <p>No agreements are available in this context.</p>}
+      {data.agreements.map((row) => <article key={row.id} className="border rounded-xl p-4 my-3">
+        <h3>{row.program_name} · {row.status}</h3>
+        {row.versions.map((v) => {
+          const key = `${row.id}:${v.version}`;
+          const attempt = unconfirmed[key];
+          const canWithdraw = canReview && row.can_withdraw_proposal === true
+            && v.status === "pending" && v.reviewed_by === user.id
+            && (row.current_version === null || row.versions.some((p) => p.status === "accepted"
+              && p.version === row.current_version && p.version < v.version));
+          const canReviewAgain = attempt?.reviewAfterReload && attempt.revision === row.revision
+            && attempt.comparisonVersion === row.current_version;
+          const reviewing = withdrawal?.agreementId === row.id && withdrawal.version === v.version;
+          return <div key={v.version} className="border-t mt-3 pt-3">
+            <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
+            {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
+            <AgreementTerms v={v} />
+            {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
+              <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
+              <div className="flex gap-2 mt-2">
+                <button disabled={busy || !checks[key] || !v.pricing_disclosure?.hash} onClick={() => respond(row, v, true)} className="btn-primary">Accept responsibility</button>
+                <button disabled={busy || !checks[key]} onClick={() => respond(row, v, false)} className="btn-secondary">Decline</button>
+              </div>
+            </>}
+            {attempt && canReview && v.reviewed_by === user.id && <button className="btn-secondary" disabled={busy}
+              onClick={() => finishWithdrawal(attempt, true)}>Check saved withdrawal</button>}
+            {canWithdraw && (!attempt || canReviewAgain) && (reviewing ? <div className="mt-3">
+              <p>Withdraw proposed version {v.version} of {row.program_name}? The accepted terms shown above keep their recorded dates, price and allowance.</p>
+              {row.current_version === null && <p>There is no earlier accepted version to compare.</p>}
+              <button className="btn-primary" disabled={busy} onClick={() => finishWithdrawal(withdrawal)}>Confirm withdrawal</button>
+              <button className="btn-secondary" disabled={busy} onClick={() => setWithdrawal(null)}>Keep proposal</button>
+            </div> : <button className="btn-secondary" disabled={busy || Boolean(withdrawal)} onClick={() => {
+              setError("");
+              setWithdrawal({ agreementId: row.id, revision: row.revision, version: v.version, comparisonVersion: row.current_version,
+                requestId: attempt?.requestId ?? newRequestId() });
+            }}>Withdraw proposal</button>)}
+          </div>;
+        })}
+      </article>)}
+    </section>}
   </main>;
+}
+
+function AgreementTerms({ v }) {
+  const partialAllowance = {
+    by_day: "Partial periods are counted by day, rounded up.",
+    by_week: v.allowance_period === "monthly"
+      ? "Each Monday–Sunday week in a partial month counts for one quarter of the monthly allowance. The total rounds up to a whole number, up to the monthly allowance."
+      : "Partial weeks are counted by day, rounded up.",
+    full: "Each partial period includes the full allowance.",
+    custom: `Each partial period includes ${v.custom_count} ${v.allowance_unit}.`,
+  };
+  return <>
+    <p>Agreement {v.source_reference} ({v.source_version})</p>
+    <p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
+    {v.allowance_count > 0 && <>
+      <p>{v.allowance_period === "contract_term" && !v.effective_through
+        ? "This open-ended term keeps its full allowance even if a later version ends it early."
+        : partialAllowance[v.proration_method ?? "by_day"]}</p>
+      {v.version > 1 && ["weekly", "monthly"].includes(v.allowance_period) &&
+        <p>If this version starts during an existing {v.allowance_period} allowance, that allowance keeps its starting terms until it ends.</p>}
+    </>}
+    <p>{v.pricing_disclosure?.quote ? `Regular payment price including the platform service fee: ${centsToMoney(v.pricing_disclosure.quote.buyer_price_cents)} per ${v.cadence.replaceAll("_", " ")}. A bank-transfer discount may be offered when available; final payment requires current readiness.` : "This version needs explicit service amount and fee-inclusive pricing review before it can authorize an invoice."}</p>
+    <p>{v.effective_from}{v.effective_through ? ` through ${v.effective_through}` : " onward"}</p>
+    <p className="whitespace-pre-wrap my-2">{v.reviewed_terms}</p>
+  </>;
 }

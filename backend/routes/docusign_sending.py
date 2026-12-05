@@ -32,6 +32,8 @@ from routes.document_signatures import DOCUMENT_MANAGER_ROLES
 class DocuSignSendIn(BaseModel):
     # Where the document type needs the barn's countersignature; the sender when omitted.
     facility_countersigner_user_id: Optional[str] = None
+    boarding_recovery_only: bool = False
+    boarding_confirmed_mode: Optional[str] = None
 
 
 def _refusal(refused) -> Dict[str, Any]:
@@ -39,6 +41,28 @@ def _refusal(refused) -> Dict[str, Any]:
     if refused.provider_error:
         detail["docusign_error"] = refused.provider_error
     return detail
+
+
+async def boarding_issue_signers(db, doc, user, barn_id, requested_counter):
+    """Current eligibility for a fresh fixed-term envelope, after any adoption lookup."""
+    from core import barn_members, boarding_agreement_terms
+    from routes.document_signatures import _document_subject_age
+
+    owner_id = doc.get("subject_user_id")
+    student, age = await _document_subject_age(db, user, owner_id, doc.get("subject_student_profile_id"))
+    if age != "adult" or not await barn_members.members(db, barn_id, ["horse_owner"], only=[owner_id]):
+        raise envelopes.SendRefused(422, "boarding_owner_unavailable",
+                                    "The fixed boarding offer requires a current adult owner at this barn.")
+    named = boarding_agreement_terms.named_countersigner(doc)
+    if named and requested_counter and named != requested_counter:
+        raise envelopes.SendRefused(422, "boarding_countersigner_changed",
+                                    "The facility countersigner must match the boarding request.")
+    counter_id = named or requested_counter or user["id"]
+    if not await barn_members.members(db, barn_id, envelopes.FACILITY_COUNTERSIGNER_ROLES, only=[counter_id]):
+        raise envelopes.SendRefused(422, "countersigner_not_barn_management",
+                                    "The barn's countersigner is one of this barn's managers.")
+    return await envelopes.resolve_signers(db, doc=doc, barn_id=barn_id, sender=user, student=student,
+                                           facility_countersigner_user_id=counter_id)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -77,40 +101,62 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "code": "not_a_docusign_agreement",
                 "message": "This document is an in-app acknowledgement, not a DocuSign agreement."})
         barn_id = resolve_barn_id(user)
-        template = await _load_template_or_404(db, user, doc["template_id"])
+
+        async def agreement_text():
+            template = await _load_template_or_404(db, user, doc["template_id"])
+            try:
+                text_row = await texts.latest(db, barn_id=barn_id, template_id=template["id"])
+            except texts.AgreementTextError:
+                raise HTTPException(status_code=409, detail={"code": "agreement_text_integrity_failed",
+                                                             "message": "The stored agreement text fails its check and cannot be sent."})
+            if not text_row:
+                raise HTTPException(status_code=422, detail={"code": "agreement_text_required",
+                                                             "message": "Store this agreement's text before sending it for signature."})
+            title = str(doc.get("display_name") or template.get("display_name") or "Agreement")
+            return title, text_row
+
+        async def prepare_boarding_issue():
+            pair = await boarding_issue_signers(db, doc, user, barn_id, body.facility_countersigner_user_id)
+            title, text_row = await agreement_text()
+            return title, text_row, pair
+
         try:
-            text_row = await texts.latest(db, barn_id=barn_id, template_id=template["id"])
-        except texts.AgreementTextError:
-            raise HTTPException(status_code=409, detail={"code": "agreement_text_integrity_failed",
-                                                         "message": "The stored agreement text fails its check and cannot be sent."})
-        if not text_row:
-            raise HTTPException(status_code=422, detail={"code": "agreement_text_required",
-                                                         "message": "Store this agreement's text before sending it for signature."})
-        student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
-        title = str(doc.get("display_name") or template.get("display_name") or "Agreement")
-        if envelopes.is_minor(doc, student):
-            return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode)
-        try:
-            signers = await envelopes.resolve_signers(
-                db, doc=doc, barn_id=barn_id, sender=user, student=student,
-                facility_countersigner_user_id=body.facility_countersigner_user_id)
-            written = await envelopes.send(
-                db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
-                text_row=text_row, signers=signers, send_mode=send_mode, extra_update={})
+            if doc.get("boarding_term") is not None:
+                if not body.boarding_recovery_only and body.boarding_confirmed_mode != send_mode:
+                    raise envelopes.SendRefused(409, "boarding_mode_changed",
+                                                "Review the current delivery mode and recipients before sending.")
+                written = await envelopes.send(db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, send_mode=send_mode,
+                                               prepare_boarding_issue=prepare_boarding_issue, extra_update={},
+                                               boarding_recovery_only=body.boarding_recovery_only)
+            else:
+                if body.boarding_recovery_only:
+                    raise envelopes.SendRefused(422, "not_a_boarding_offer",
+                                                "Checking an earlier boarding offer requires a fixed-term boarding request.")
+                title, text_row = await agreement_text()
+                student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
+                if envelopes.is_minor(doc, student):
+                    return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode)
+                signers = await envelopes.resolve_signers(
+                    db, doc=doc, barn_id=barn_id, sender=user, student=student,
+                    facility_countersigner_user_id=body.facility_countersigner_user_id)
+                written = await envelopes.send(
+                    db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
+                    text_row=text_row, signers=signers, send_mode=send_mode, extra_update={})
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
+        sent = doc.get(envelopes.SEND_FIELD) or {}
+        roles = [s["role"] for s in ((sent.get("sent") or {}).get("signers") or [])]
         await audit.record(action="document_request.docusign_sent", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
                            metadata={**audit_safe_document_metadata(doc), "docusign_mode": send_mode,
-                                     "signer_roles": [s["role"] for s in signers],
+                                     "signer_roles": roles,
                                      "adopted_earlier_envelope": bool(written.get(f"{envelopes.SEND_FIELD}.adopted_earlier_envelope"))},
                            _db=db)
         projected = project_document_record(doc, include_provider_refs=False)
-        sent = (doc.get(envelopes.SEND_FIELD) or {})
         projected["docusign_send"] = {"state": sent.get("state"), "mode": (sent.get("sent") or {}).get("mode"),
                                       "sent_at": sent.get("sent_at"),
-                                      "signer_roles": [s["role"] for s in ((sent.get("sent") or {}).get("signers") or [])]}
+                                      "signer_roles": roles}
         return projected
 
     async def _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode):

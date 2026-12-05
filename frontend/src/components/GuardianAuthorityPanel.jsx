@@ -5,6 +5,7 @@ import CareEditorStatus from "./CareEditorStatus";
 // manager narrows what a guardian may decide (by scope), marks the authority
 // disputed, or lifts a restriction, always with a reason and, where there is
 // one, the order's reference. The platform's guardian gate honours it at once.
+import { profileLabel } from "../lib/studentProfileLabel";
 import React, { useCallback, useEffect, useState } from "react";
 import { Scale } from "lucide-react";
 import { toast } from "sonner";
@@ -59,7 +60,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
       <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Guardians</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Scale className="w-5 h-5 text-equine-lilac" /> Guardian authority</h3>
       <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">When a court order, agreement or dispute limits what a guardian may decide, record it here with the reason. Lessons, messages, waivers and payments that need that authority are refused until it is lifted.</p>
-      <select disabled={editor.busy || editor.pending || editor.locked} value={studentId} onChange={(e) => onSelect(e.target.value)} data-testid="guardian-authority-student" className={`${input} mt-3`}><option value="">Choose a student…</option>{students.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}</select>
+      <select disabled={editor.busy || editor.pending || editor.locked} value={studentId} onChange={(e) => onSelect(e.target.value)} data-testid="guardian-authority-student" className={`${input} mt-3`}><option value="">Choose a student…</option>{students.map((s) => <option key={s.id} value={s.id}>{profileLabel(s)}</option>)}</select>
       {/* Founder answer 13 (9 Nov 2026): a child under 13 whose guardian is linked cannot sign in themselves. */}
       {studentId && loginState === "guardian_managed" && <div className="text-[13px] text-equine-ink mt-3" data-testid="guardian-authority-login-state">Login: managed by their guardian (signing in is turned off)</div>}
       {studentId && links.length === 0 && <div className="text-[13px] text-equine-inkMuted mt-3">No guardian relationships on file.</div>}

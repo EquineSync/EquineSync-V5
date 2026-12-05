@@ -5,7 +5,7 @@ Each entry is keyed ``METHOD path`` exactly as in
 matrix's target, before any D-04 delegation:
 
 - ``execute``: the platform roles that may run the route once P01-H enforces it.
-  For the 62 rows the matrix lists as changes, that is not today's gate;
+  For the 65 rows the matrix lists as changes, that is not today's gate;
 - ``apply``: where the matrix gives a route's apply step roles of its own (the
   retention run), the roles that may apply;
 - ``eligible``: the roles a later recorded D-04 delegation may add (ADM-031), as
@@ -40,8 +40,11 @@ Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
   own row (``core.admin_editor_commands.command_roles``), which records the same
   roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
   its source and receipt reads keep the adapter's roles, as their rows record.
-- ``ENFORCED`` is H1 and H2 together. Every other route keeps the gate it has
-  until H3.
+- H3 (``H3``): the 25 money-action, financial-repair, financial-policy-and-batch
+  and KYC-and-reminder rows, the same way. Each asks only for its ``execute``
+  set: a role the row records as ``eligible`` runs nothing, as above.
+- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 65 rows. A
+  route outside it keeps the gate it has, and may not ask ``roles``.
 """
 from __future__ import annotations
 
@@ -176,6 +179,11 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override": _a("SA"),
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup": _a("SA", eligible="PA BA"),
+    # FF-33-R001 PR 3, behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714).
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup": _a("SA", eligible="PA BA"),
+    # FF-33-R001, Q33 on #1670: the settle step for a checkout each lookup bound, behind that lookup's own switch.
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/kyc/reminders/run": _a("SA BA"),
     "GET /api/admin/billing/barn-platform-fee": _a("SA PA BA AUD", section="billing"),
@@ -261,8 +269,39 @@ H2 = frozenset({
     "POST /api/admin/retention/run",
 })
 
-# Every row the switch decides.
-ENFORCED = H1 | H2
+# H3: the companion document's money-action, financial-repair, financial-policy-and-batch and KYC-and-reminder
+# groups. A row's ``eligible`` roles (BA on the money actions; PA BA on eight repairs) run nothing: only ``execute``
+# is asked, until a recorded D-04 delegation exists (ADM-031).
+H3 = frozenset({
+    # Money actions (rule 3, F-PM-3)
+    "POST /api/admin/billing/subscriptions/{subscription_id}/refund",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/void",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/credit",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/void",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/refund",
+    "POST /api/admin/billing/operations/{operation_id}/reconcile",
+    # Financial repair (rule 4)
+    "POST /api/admin/billing/payouts/backfill", "POST /api/admin/billing/resync",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/resync",
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup",  # FF-33-R001 PR 3, born enforced
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33 on #1670: born enforced
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33: born enforced
+    "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
+    "POST /api/admin/provider-invoices/run",
+    "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
+    # Financial policy and batches (rules 5, 6)
+    "POST /api/admin/billing/dunning/tick", "PUT /api/admin/billing/providers/{user_id}/fee-tier",
+    "PUT /api/admin/billing/practices/{practice_id}/fee-tier", "PUT /api/admin/billing/barns/{barn_id}/platform-fee",
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override",
+    # KYC and reminders (rule 7)
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review", "POST /api/admin/billing/kyc/reminders/run",
+    "POST /api/admin/care-reminders/run",
+})
+
+# Every row the switch decides: all 65 of the change table's.
+ENFORCED = H1 | H2 | H3
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:

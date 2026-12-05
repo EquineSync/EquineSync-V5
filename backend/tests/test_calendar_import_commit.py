@@ -66,6 +66,35 @@ def test_management_imports_for_the_trainer_whose_calendar_it_is(client, db):
     assert db.lessons.find_one({"id": result["id"]})["trainer_id"] == "trainer_two"
 
 
+@pytest.mark.parametrize("kind,person,change,expected", [
+    ("lesson", "manager_cal", {"account_status": "closed"}, 403),
+    ("training", "trainer_two", {"role": "barn_manager"}, 422),
+])
+def test_file_write_rechecks_authority_if_it_changes_during_the_row_transaction(client, db, monkeypatch,
+                                                                                 kind, person, change, expected):
+    from core import schedule_fences
+
+    text = cal(ev("session", "Lesson Ada Lovelace", LESSON_ADA) if kind == "lesson" else
+               ev("session", "Schooling Apple", past_stamp(3)))
+    acting = {"user": "manager_cal", "trainer_user_id": "trainer_two"}
+    key = key_of(client, text, **acting)
+    bump = schedule_fences.bump_subject_fences
+    changed = False
+
+    async def change_after_snapshot(database, user, subjects, session):
+        nonlocal changed
+        await bump(database, user, subjects, session)
+        if not changed:
+            result = await database.users.update_one({"id": person}, {"$set": change})
+            assert result.modified_count == 1
+            changed = True
+
+    monkeypatch.setattr(schedule_fences, "bump_subject_fences", change_after_snapshot)
+    response = commit(client, text, [{"key": key}], **acting)
+    assert changed and response.status_code == expected, response.text
+    assert db.lessons.count_documents({}) == db.training.count_documents({}) == 0
+
+
 def test_the_importer_picks_a_rider_or_horse_the_preview_couldnt(client, db):
     text = cal(ev("u1", "Private lesson", LESSON_ADA), ev("p1", "Schooling", past_stamp(3)))
     got = {r["uid"]: r["key"] for r in rows(client, text)}
@@ -445,6 +474,43 @@ def test_an_imported_event_stays_already_here_whoever_is_picked(client, db):
     assert ok_commit(client, text, [{"key": key}])[key]["status"] == "created"
     assert ok_commit(client, text, [{"key": key, "rider_id": "r_bea"}])[key]["status"] == "already_here"
     assert db.lessons.count_documents({}) == 1
+
+
+@pytest.mark.parametrize("first_kind", ["lesson", "past_training"])
+def test_file_review_survives_an_already_stamped_event(client, db, first_kind):
+    first_event, match, override, collection = (
+        (ev("first", "Lesson Ada Lovelace", LESSON_ADA), {"rider_id": "r_ada", "horse_id": None},
+         {"rider_id": "r_bea"}, db.lessons)
+        if first_kind == "lesson" else
+        (ev("first", "Schooling Apple", past_stamp(3)), {"rider_id": None, "horse_id": "h_apple"},
+         {"horse_id": "h_berry"}, db.training)
+    )
+    text = cal(first_event, ev("remaining", "Lesson Bea Smith", "20990106T160000"))
+    first, remaining = rows(client, text)
+    reviewed = {"key": first["key"], "reviewed_match": {"start": first["start"], **match}}
+    assert ok_commit(client, text, [{**reviewed, **override}])[first["key"]]["status"] == "created"
+
+    # A deliberate override was written. The reviewed match is still the one inferred from the event.
+    results = ok_commit(client, text, [reviewed, {"key": remaining["key"]}])
+    assert results[first["key"]]["status"] == "already_here"
+    assert results[remaining["key"]]["status"] == "created"
+    assert collection.count_documents({"calendar_event_key": first["key"]}) == 1
+
+
+def test_file_review_of_a_stamped_event_still_rejects_a_changed_match(client, db):
+    text = cal(ev("first", "Lesson Ada Lovelace", LESSON_ADA),
+               ev("remaining", "Lesson Ada King", "20990106T160000"))
+    first, remaining = rows(client, text)
+    before = {"key": first["key"], "reviewed_match": {
+        "start": first["start"], "rider_id": "r_ada", "horse_id": None,
+    }}
+    assert ok_commit(client, text, [before])[first["key"]]["status"] == "created"
+    db.riders.update_one({"id": "r_ada"}, {"$set": {"full_name": "Former Rider"}})
+    db.riders.update_one({"id": "r_bea"}, {"$set": {"full_name": "Ada Lovelace"}})
+
+    response = commit(client, text, [before, {"key": remaining["key"]}])
+    assert response.status_code == 409
+    assert db.lessons.count_documents({"calendar_event_key": remaining["key"]}) == 0
 
 
 def test_a_cancelled_copy_sharing_an_id_is_held_with_the_other(client, db):

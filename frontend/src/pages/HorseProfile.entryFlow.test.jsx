@@ -81,3 +81,23 @@ test("Pat, staff at another barn, opens the same deep link and gets no horse and
 });
 // A person with no staff role at all (an unrelated owner, say) never reaches this page: App.js sends them to Forbidden,
 // which has a home link. Their deep link to an owner page is OwnerCareLedger.entry.test.jsx's refusal case.
+
+test("staff reach the horse's training week from its Training tab", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+  const days = Array.from({ length: 7 }, (_, i) => ({ date: `2026-11-${23 + i}`, sessions: [], review: null }));
+  api.get.mockImplementation(path => {
+    if (path === "/horses/h-1") return Promise.resolve({ data: HORSE });
+    if (path === "/rider-health/horses/h-1/ride-entries") return Promise.resolve({ data: { entries: [] } });
+    if (path === "/training/loggable-horses") return Promise.resolve({ data: { date: "2026-11-24" } });
+    if (path === "/horses/h-1/training-week") return Promise.resolve({ data: {
+      horse: { id: "h-1", name: "Bella" }, week_of: "2026-11-23", days, barn_timezone: "America/Chicago", limits: []
+    } });
+    return Promise.resolve({ data: [] });
+  });
+  app("/horses?q=bel", "mgr-1:barn_manager");
+  fireEvent.click(screen.getByText("Bella"));
+  fireEvent.click(await screen.findByTestId("tab-training"));
+  await screen.findByText("No training programs for this horse yet.");
+  expect(await screen.findByRole("heading", { name: "Training week" })).toBeVisible();
+  expect(screen.getByTestId("where")).toHaveTextContent("/horses/h-1?tab=training");
+});

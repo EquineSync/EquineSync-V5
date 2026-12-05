@@ -1,6 +1,7 @@
 """Binding of explicit care editor commands to existing domain handlers."""
 import hashlib
 import json
+from contextlib import contextmanager
 from fastapi import Depends, HTTPException, Response
 from core import recovery_care_editors as recovery
 from core.tenancy import resolve_barn_id
@@ -151,6 +152,16 @@ def register(router, db, get_current_user, name, action, execute, model=dict, pr
 from contextvars import ContextVar
 from pymongo.errors import DuplicateKeyError
 _guard = ContextVar('care_editor_source_guard', default=None)
+
+
+@contextmanager
+def postcommit_assessment_sources():
+    """The guardian command has committed. Its assessment follow-up fences the current source rows."""
+    token = _guard.set(None)
+    try:
+        yield
+    finally:
+        _guard.reset(token)
 
 
 def snapshot_filter(query, before, updates):

@@ -1,8 +1,11 @@
 """FF-13-R002: a horse's week side by side, flagged for review, with no workload verdict. Real app and MongoDB."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
+from core import training_programs as tp
 from core.auth import create_token
 
 BARN = "barn_wk"
@@ -23,6 +26,7 @@ def ok(response, status=200):
 @pytest.fixture
 def db(isolated_app_database, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2026, 11, 4, 18, tzinfo=timezone.utc))
     d = isolated_app_database
     d.barns.insert_many([{"id": BARN, "name": "WK", "status": "active", "timezone": "America/Chicago"},
                          {"id": "barn_wk_other", "name": "O", "status": "active"}])
@@ -30,7 +34,15 @@ def db(isolated_app_database, monkeypatch):
         d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
                             "barn_id": "barn_wk_other" if uid == "other_bm" else BARN, "email_verified": True,
                             "account_status": "active", "role_status": "active", "minor_status": "adult"})
-    d.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Apple"}, {"id": "h2", "barn_id": BARN, "name": "Berry"}])
+    d.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Apple", "owner_id": "owner_wk"},
+                          {"id": "h2", "barn_id": BARN, "name": "Berry"}])
+    for horse, trainer in [("h1", "trainer_wk"), ("h2", "trainer_wk"), ("h1", "trainer_2")]:
+        enrollment_id = f"enrollment-{horse}-{trainer}"
+        d.training_enrollments.insert_one({
+            "id": enrollment_id, "barn_id": BARN, "horse_id": horse, "trainer_user_id": trainer,
+            "program_id": f"program-{trainer}", "create_request_id": enrollment_id, "live_key": "live",
+            "state": "accepted", "effective_from": MON, "effective_to": "2026-11-08",
+        })
     d.training_program_work.insert_many([
         {"id": "w_mon", "barn_id": BARN, "horse_id": "h1", "date": "2026-11-02", "slot": 1, "planned_category": "ride", "state": "open",
          "trainer_user_id": "trainer_wk"},
@@ -71,9 +83,10 @@ def test_busy_days_are_flagged_for_a_person_and_nothing_is_judged(client, db):
 
 
 def test_who_may_read_the_week(client, db):
-    assert ok(week(client, user="manager_wk"))["horse"]["name"] == "Apple"
-    assert week(client, user="owner_wk").status_code == 403
-    assert week(client, user="groom_wk").status_code == 403
+    assert ok(week(client, user="owner_wk"))["horse"]["name"] == "Apple"
+    assert week(client, user="owner_wk", horse="h2").status_code == 404
+    assert week(client, user="manager_wk").status_code == 404
+    assert week(client, user="groom_wk").status_code == 404
     assert week(client, user="other_bm").status_code == 404
 
 
@@ -84,6 +97,7 @@ def test_the_week_must_start_on_a_monday_and_the_switch_hides_it(client, db, mon
     db.horses.update_one({"id": "h1"}, {"$set": {REMOVED_FIELD: ["trainer_wk"]}})
     assert week(client).status_code == 404
     monkeypatch.setenv("TRAINING_FEATURES", "events")
+    assert week(client, user="owner_wk").status_code == 404
     assert week(client, user="manager_wk").status_code == 404
 
 
@@ -93,7 +107,7 @@ def test_a_trainer_sees_another_trainers_session_only_as_present(client, db):
                            "horse_id": "h1", "start_time": "2026-11-07T15:00:00Z", "duration_min": 30})
     mine = {d["date"]: d["sessions"] for d in ok(week(client))["days"]}
     assert mine["2026-11-07"] == [{"kind": "other_trainer_session", "counts_toward_review": True}]
-    full = {d["date"]: d["sessions"] for d in ok(week(client, user="manager_wk"))["days"]}
+    full = {d["date"]: d["sessions"] for d in ok(week(client, user="trainer_2"))["days"]}
     assert full["2026-11-07"][0]["trainer_name"] == "Two"
 
 

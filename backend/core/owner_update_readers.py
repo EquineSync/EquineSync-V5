@@ -62,29 +62,36 @@ async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: 
     AI weekly summary (kind ``ai_week``) rebuilds its sources on context, prepare and every re-read, so its totals
     run above the number of distinct summaries."""
     cache: Dict[Tuple[Any, Any], bool] = {}
-    kept: List[Dict[str, Any]] = []
+    kept = []
     hidden = 0
     for doc in docs:
-        ok = doc.get(STAMP)
-        if ok is None:
-            key = (doc.get("barn_id"), doc.get(author_field))
-            if key not in cache:
-                try:
-                    cache[key] = await _eligible(db, key[0], key[1])
-                except Exception:  # noqa: BLE001 - fail closed: the update is hidden
-                    cache[key] = False
-            ok = cache[key]
-        if ok is True:
+        if await minor_may_read_update(db, doc, author_field, cache):
             kept.append(doc)
         else:
             hidden += 1
+    await record_hidden_updates(db, barn_id, kind, hidden, len(kept))
+    return kept
+
+
+async def minor_may_read_update(db, doc, author_field, cache):
+    ok = doc.get(STAMP)
+    if ok is None:
+        key = (doc.get("barn_id"), doc.get(author_field))
+        if key not in cache:
+            try:
+                cache[key] = await _eligible(db, key[0], key[1])
+            except Exception:  # noqa: BLE001 - an unknown sender decision withholds this update
+                cache[key] = False
+        ok = cache[key]
+    return ok is True
+
+
+async def record_hidden_updates(db, barn_id, kind, hidden, shown):
     if hidden:
         from core import audit
         await audit.record(action="minor_communication.owner_update_hidden", user=None, request=None, barn_id=barn_id,
                            resource_type="owner_update", resource_id=None,
-                           metadata={"kind": kind, "hidden": hidden, "shown": len(kept)}, _db=db)
-    return kept
-
+                           metadata={"kind": kind, "hidden": hidden, "shown": shown}, _db=db)
 
 
 async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author_field: str, care: bool) -> List[str]:

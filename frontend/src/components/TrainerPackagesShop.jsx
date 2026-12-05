@@ -160,6 +160,8 @@ export default function TrainerPackagesShop({ className = "" }) {
 
 export function purchaseLabel(s) {
   if (s.status === "pending" && s.payment_rail === "bank_transfer") return "awaiting bank transfer";
+  // #1775: a bank account that failed microdeposit verification was never debited, so nothing was returned.
+  if (s.status === "failed" && s.settlement_status === "verification_failed") return "bank account not verified";
   if (s.status === "failed") return "payment returned";
   return s.status;
 }

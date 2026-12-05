@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import pathlib
+from contextlib import asynccontextmanager, contextmanager
 
 import pytest
 
@@ -25,6 +27,25 @@ def test_test_defaults_do_not_overwrite_explicit_values():
     assert env["REACT_APP_BACKEND_URL"] == "https://staging.example.test"
     assert env["MONGO_URL"] == "mongodb://explicit.example.test:27017"
     assert env["APP_ENV"] == "test"
+
+
+def test_shared_client_starts_without_a_stripe_key_and_restores_the_test_setting(monkeypatch):
+    from fastapi import FastAPI
+
+    key = "sk_test_mock_only"
+    monkeypatch.setenv("STRIPE_API_KEY", key)
+    seen = []
+
+    @asynccontextmanager
+    async def lifespan(app):
+        seen.append(("startup", os.environ.get("STRIPE_API_KEY")))
+        yield
+        seen.append(("shutdown", os.environ.get("STRIPE_API_KEY")))
+
+    with contextmanager(conftest.app_client.__wrapped__)(FastAPI(lifespan=lifespan)):
+        assert seen == [("startup", "")]
+        assert os.environ["STRIPE_API_KEY"] == key
+    assert seen[-1] == ("shutdown", key)
 
 
 def test_production_config_fail_fast_remains_testable_with_isolated_env():
@@ -89,6 +110,7 @@ def test_ci_configuration_is_labeled_test_not_production():
 # Loops whose pass writes an audit row through a callee, which the AST scan
 # below cannot follow (review of #803, 31 Oct).
 AUDIT_WRITING_LOOPS_VIA_CALLEE = {
+    "_safeguarding_decision_retry_loop": "core/safeguarding.py sweep_decision_effects records outstanding decision audits",
     "_retention_loop": "core/retention.py run_retention_job: retention.dry_run_completed on every pass",
     "_community_help_escalation_loop": "core/community_help.py run_community_help_escalation_tick: "
                                        "community_help.alert.escalated for an old open alert",

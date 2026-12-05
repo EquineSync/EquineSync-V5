@@ -411,32 +411,60 @@ async def record_unbound(db, invoice: Dict[str, Any], row: Dict[str, Any], *,
     return await _in_transaction(db, apply)
 
 
-async def events_to_resend(db, session_id: str, *, before: str) -> List[Dict[str, Any]]:
+async def events_to_resend(db, session_id: str, *, before: str, collection: str = EVENTS) -> List[Dict[str, Any]]:
     """Deliveries for this session that reached us before the bind committed (`before`) and are not
     recorded as applied: failed ones could not match an attempt with no session, and one still being
     processed may have read the invoice before the bind. Resending one that turns out applied is
-    answered as a duplicate."""
-    rows = await db[EVENTS].find({"object_id": session_id, "processing_status": {"$in": ["failed", "processing"]},
-                                  "received_at": {"$lt": before}},
-                                 {"_id": 0, "id": 1, "type": 1, "processing_status": 1}).to_list(50)
+    answered as a duplicate. `collection` is the webhook ledger (provider invoices keep their own)."""
+    rows = await db[collection].find({"object_id": session_id, "processing_status": {"$in": ["failed", "processing"]},
+                                      "received_at": {"$lt": before}},
+                                     {"_id": 0, "id": 1, "type": 1, "processing_status": 1}).to_list(50)
     return [{"id": r.get("id"), "type": r.get("type"), "processing_status": r.get("processing_status")} for r in rows]
 
 
-async def note_audit(db, lookup_id: str, recorded: Optional[bool]) -> None:
+async def note_audit(db, lookup_id: str, recorded: Optional[bool], *, action: str = LEDGER_ACTION) -> None:
     """Keep on the row whether the audit outcome row was stored: required_action reports its loss
     on the handle and never raises, because the effect has already happened."""
-    await db.billing_actions.update_one({"lookup_id": lookup_id, "action": LEDGER_ACTION},
+    await db.billing_actions.update_one({"lookup_id": lookup_id, "action": action},
                                         {"$set": {"audit_outcome_recorded": recorded}})
 
 
 RESEND_LIMIT = (" Stripe resends an event from its Dashboard for 15 days after the event was created, and with "
-                "`stripe events resend` for 30; an older event cannot be resent, and the invoice then stays held.")
+                "`stripe events resend` for 30; an older event cannot be resent.")
+# What follows the limits where nothing else can finish the attempt: an expired session, whose release is not built
+# (FF-33-R001 PR 5). Where the session may be paid, the settle step follows instead (the review of the settle PR: an
+# answer never says both).
+STAYS_HELD = " The invoice then stays held."
+# And beside the settle step for a session not paid at the bind, what else it can have become (the second review of
+# the settle PR): an expiry or a returned bank transfer whose event can no longer be resent leaves the invoice held.
+UNPAID_PAST_LIMIT = " If it expired or was returned instead, and that event can no longer be resent, the invoice stays held."
+# A session complete but unpaid is a bank transfer: it settles or is returned, and cannot expire (the third review).
+RETURNED_PAST_LIMIT = " If it was returned instead, and that event can no longer be resent, the invoice stays held."
+
+# Q33 on #1670: a payment event that can no longer be resent is no longer a dead end; the checkout settle step settles
+# the invoice from Stripe's record of the payment (core/checkout_settle.py), behind the same switch as each lookup.
+SETTLE_STEP = (" If its payment event can no longer be resent, settle the invoice from Stripe's record of the payment "
+               "with the checkout settle step (FF-33-R001, Q33 on #1670).")
+
+# With the webhook record unreadable: the webhook answers 200 to a delivery it records as not applied, so Stripe shows it
+# delivered, and the operator resends this session's events whatever Stripe shows (CodeRabbit on #1714).
+UNREAD_RESEND = ("resend this session's events from Stripe, including any it shows as delivered: a delivery that "
+                 "reached us before the session was recorded was acknowledged but not applied, and one already applied "
+                 "is answered as a duplicate.")
+
+# Q33 for a session not paid at the bind, which may have been paid since (CodeRabbit on #1714): said as a possibility.
+SETTLE_STEP_IF_PAID = (" If Stripe now shows it as paid and its payment event can no longer be resent, settle the invoice "
+                       "from Stripe's record of the payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 
 UNCONFIRMED = ("The lookup could not confirm whether it recorded the session; nothing is recorded unless all of its "
                "writes were. Run the lookup again: if the session was recorded, it answers with the earlier lookup "
                "and any deliveries to resend, and binds nothing; if not, it looks up again.")
 
 UNRECORDED = ("The lookup's record could not be confirmed; the invoice was not changed. Run the lookup again.")
+
+# A server with the switch on but no Stripe key (CodeRabbit on #1714): nothing is looked up or written.
+STRIPE_NOT_CONFIGURED = ("Stripe is not configured on this server, so nothing was looked up; the invoice was not changed "
+                         "and stays held.")
 
 ALREADY_BOUND = "already_bound_by_lookup"
 
@@ -453,37 +481,84 @@ async def earlier_bind(db, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
          "verdict": BOUND}, {"_id": 0})
 
 
+# A lookup again is answered from the bind's row, whose statuses are the session's then, never Stripe's now
+# (CodeRabbit on #1714 and the seventh to tenth independent reviews). Each answer is three parts: what the webhook
+# record shows, what the session was at the bind and can have become since, and a resend where one can help.
+_AT_BIND = {
+    "paid": ("The session was paid when it was bound; its own webhooks finish the attempt.",
+             " If the invoice still shows this attempt held, resend its events from Stripe."),
+    "unknown": ("Its payment status was not recorded when it was bound, so it may already be paid; its own webhooks "
+                "finish the attempt.",
+                " If the invoice still shows this attempt held, resend its events from Stripe."),
+    # An open session may still be open, or have completed as a bank transfer since returned (the eleventh review).
+    "open": ("The session was open and unpaid when it was bound, so it may since have been paid or expired; its own "
+             "webhooks finish the attempt either way, as an expiry releases the invoice.",
+             " If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
+             "and the invoice still shows this attempt held, resend its events from Stripe."),
+    "complete": ("The session was complete but not yet paid when it was bound: a bank transfer, which "
+                 "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed marks "
+                 "returned.",
+                 " If it has settled or been returned and the invoice still shows this attempt held, resend its events "
+                 "from Stripe."),
+    "expired": ("The session had already expired unpaid when it was bound, so its expiry event releases the invoice.",
+                " If the invoice still shows this attempt held, resend that event from Stripe."),
+    None: ("The session was not paid when it was bound, so it may since have been paid or expired.",
+           " If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
+           "and the invoice still shows this attempt held, resend its events from Stripe."),
+}
+
+BANK_TRANSFER_PENDING = ("Stripe reports it complete but not yet paid: a bank transfer, which "
+                         "checkout.session.async_payment_succeeded settles or checkout.session.async_payment_failed "
+                         "marks returned.")
+
+
 def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
     """The 409 answer to a lookup of a checkout an earlier lookup bound: that lookup's row, and the
-    deliveries of the session's events received before now that are not recorded as applied."""
+    deliveries of the session's events received before now that are not recorded as applied. A session that
+    was paid when it was bound is answered as the bind was (Q33 on #1670). A row from before rows kept the
+    session's payment status is answered as one that may be paid, never as one still to be paid, unless its
+    session was open or expired then: neither was paid. An unpaid one is answered by its session's status then."""
+    status = row.get("session_status")
+    unknown = "session_payment_status" not in row and status not in {"open", "expired"}
+    paid = row.get("session_payment_status") == "paid"
+    then, advice = _AT_BIND["paid" if paid else "unknown" if unknown else status if status in _AT_BIND else None]
     if resend is None:
-        step = ("The webhook record could not be read, so deliveries of its events that may not have been applied "
-                "are not listed; check this session's events in Stripe and resend any that failed.")
+        record = ("The webhook record could not be read, so deliveries of its events that may not have been applied "
+                  "are not listed; " + UNREAD_RESEND)
     elif resend:
-        step = ("These deliveries of its events are not recorded as applied; resend them from Stripe (one already "
-                "applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
+        record = ("These deliveries of its events are not recorded as applied; resend them from Stripe (one already "
+                  "applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
     else:
-        step = ("No unapplied delivery of its events is on record here; its own webhooks finish the attempt. If the "
-                "invoice still shows this attempt held once the session is paid or expired, resend its events from "
-                "Stripe.")
+        record = "No unapplied delivery of its events is on record here."
     return {"code": ALREADY_BOUND,
             "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
                         "looked up again."),
             "action": row, "events_to_resend": resend,
-            "next_step": step + RESEND_LIMIT + resend_deadline(row.get("session_status"), row.get("session_expires_at"))}
+            "next_step": (record + " " + then + (advice if resend == [] else "") + RESEND_LIMIT
+                          # A status not kept is no proof of payment: a complete session may be a bank transfer
+                          # since returned (CodeRabbit on #1783).
+                          + (SETTLE_STEP if paid else SETTLE_STEP_IF_PAID
+                             + (RETURNED_PAST_LIMIT if status == "complete" else UNPAID_PAST_LIMIT)
+                             if status != "expired" else STAYS_HELD)
+                          + resend_deadline(status, row.get("session_expires_at")))}
 
 
 def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime) -> str:
+    """The next step a bind's answer gives, worded by what the session can still do (the tenth independent review
+    read every combination): a record that could not be read is never called empty, and a bank transfer still to
+    settle is named as one."""
     status = session.get("status")
     expires = session.get("expires_at")
+    bank_transfer = status == "complete" and session.get("payment_status") != "paid"
     unread, resend = resend is None, resend or []
     if resend:
-        text = (f"The session is recorded on the invoice. Stripe reports it {status}. These deliveries of its events "
+        reported = BANK_TRANSFER_PENDING if bank_transfer else f"Stripe reports it {status}."
+        text = (f"The session is recorded on the invoice. {reported} These deliveries of its events "
                 "reached us before it was recorded, so they may not have been applied; resend them from Stripe (one "
                 "already applied is answered as a duplicate): " + ", ".join(r["id"] for r in resend) + ".")
     elif status == "open" and isinstance(expires, int) and expires <= now.timestamp():
         text = ("The session is recorded on the invoice. Stripe still lists it open, but its expiry time has passed; "
-                "when Stripe sends its expiry event, the invoice is released.")
+                "unless it was completed first, Stripe expires it and its expiry event releases the invoice.")
     elif status == "open":
         when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
                 if isinstance(expires, int) else "its expiry time")
@@ -493,15 +568,28 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
                 "settles it through checkout.session.completed. A bank transfer completes unpaid and stays "
                 "processing until checkout.session.async_payment_succeeded settles it, or "
                 "checkout.session.async_payment_failed marks it returned.")
+    elif bank_transfer:
+        text = "The session is recorded on the invoice. " + BANK_TRANSFER_PENDING
+        if not unread:
+            text += (" No unapplied delivery of its events is on record here; if it has settled or been returned and "
+                     "the invoice still shows this attempt held, resend its events from Stripe.")
+    elif unread:
+        text = f"The session is recorded on the invoice. Stripe reports it {status}."
     else:
         text = (f"The session is recorded on the invoice. Stripe reports it {status}, and no unapplied delivery of its "
                 "events is on record here; if the invoice still shows this attempt held, resend its events from "
                 "Stripe.")
     if unread:
         text += (" The webhook record could not be read, so deliveries answered before the bind are not listed; "
-                 "check this session's events in Stripe and resend any that failed.")
-    if resend or unread or status != "open":  # the text asks for a resend
-        text += RESEND_LIMIT
+                 + UNREAD_RESEND)
+    asks = bool(resend or unread or status != "open")  # the text asks for a resend
+    if session.get("payment_status") == "paid":  # Q33 on #1670: the checkout settle step
+        settle = SETTLE_STEP
+    elif status != "expired" and asks:  # it may be paid yet (CodeRabbit on #1714), or expired or returned
+        settle = SETTLE_STEP_IF_PAID + (RETURNED_PAST_LIMIT if bank_transfer else UNPAID_PAST_LIMIT)
+    else:
+        settle = ""
+    text += (RESEND_LIMIT + (settle or STAYS_HELD)) if asks else settle
     return text + resend_deadline(status, expires)
 
 
