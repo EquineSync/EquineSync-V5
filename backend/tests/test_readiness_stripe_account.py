@@ -50,7 +50,7 @@ def test_billing_startup_incident_is_private_and_scoped(monkeypatch, caplog):
     for ok in (False, False, True, False):
         runtime_state.mark_index_block("billing_dedup", ok)
 
-    messages = [record.getMessage() for record in caplog.records if record.name == "core.runtime_state"]
+    messages = [record.getMessage() for record in caplog.records if record.name == "core.runtime_state.private_incident"]
     assert len(messages) == 2
     refs = set()
     for message in messages:

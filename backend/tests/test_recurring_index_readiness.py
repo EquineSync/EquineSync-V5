@@ -37,6 +37,21 @@ def check_startup(case):
     from core import lifespan
     from routes.system import build_router
 
+    from sentry_sdk import flush, init
+    from sentry_sdk.integrations.logging import LoggingIntegration
+    from sentry_sdk.transport import Transport
+
+    telemetry = []
+
+    class LocalTransport(Transport):
+        def capture_envelope(self, envelope):
+            telemetry.extend((item.type, item.get_bytes()) for item in envelope.items)
+
+    init(
+        dsn="http://synthetic@127.0.0.1/1", transport=LocalTransport,
+        default_integrations=False, integrations=[LoggingIntegration(capture_sentry_logs=True)],
+        enable_logs=True, send_client_reports=False,
+    )
     private_messages = []
 
     class Incidents(logging.Handler):
@@ -54,6 +69,13 @@ def check_startup(case):
             provider.assert_not_called()
         live = client.get("/api/health/live")
         assert live.status_code == 200 and live.json()["status"] == "alive"
+
+    # The later control event also exercises breadcrumbs from earlier records.
+    logging.getLogger("fixture_control").error("ordinary_monitoring_control")
+    flush()
+    for category in ("event", "log"):
+        assert any(kind == category and b"ordinary_monitoring_control" in data for kind, data in telemetry)
+    assert not any(b"incident_ref=" in data or b"render_service_log_operator" in data for _, data in telemetry)
 
     assert len(private_messages) == int(failed)
     for response in responses:

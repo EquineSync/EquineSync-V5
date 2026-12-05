@@ -113,7 +113,12 @@ def mark_index_block(name: str, ok: bool) -> None:
     if name == "billing_dedup" and first_failure:
         # Render scopes service logs to the deploy. The block and process start
         # match the existing public snapshot, including across repeated probes.
-        logging.getLogger(__name__).error(
+        from sentry_sdk.integrations.logging import ignore_logger, ignore_logger_for_sentry_logs
+
+        private_logger = logging.getLogger(__name__ + ".private_incident")
+        ignore_logger(private_logger.name)  # Events and breadcrumbs.
+        ignore_logger_for_sentry_logs(private_logger.name)
+        private_logger.error(
             "startup_index_failed block=%s process_started_at=%s incident_ref=%s "
             "operator_role=render_service_log_operator release_action=hold_promotion",
             name, _started_at_iso, uuid.uuid4().hex,
