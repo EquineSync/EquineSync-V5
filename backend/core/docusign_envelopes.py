@@ -68,6 +68,7 @@ SEND_TYPES = frozenset({
 FACILITY_COUNTERSIGNER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 
 SEND_FIELD = "docusign_send"
+ATTACHMENT_CHECKED = f"{SEND_FIELD}.attachment_observation_checked"
 CLAIMED, SENT, FAILED = "claimed", "sent", "failed"
 # An attempt that has not finished after this long is taken to have stopped;
 # the next attempt looks for its envelope before creating one.
@@ -86,12 +87,13 @@ class SendRefused(Exception):
         self.status, self.code, self.message, self.provider_error = status, code, message, provider_error
 
 
-def _sign_in_refusal(failure: "DocuSignSignInFailed") -> "SendRefused":
+def _sign_in_refusal(failure: "DocuSignSignInFailed", *, recovering_boarding=False) -> "SendRefused":
+    outcome = "The earlier send is still unconfirmed" if recovering_boarding else "Nothing was sent"
     if failure.code == "docusign_unreachable":
-        return SendRefused(502, "docusign_unreachable", "DocuSign could not be reached to sign in. Nothing was sent; try again later.",
+        return SendRefused(502, "docusign_unreachable", f"DocuSign could not be reached to sign in. {outcome}; try again later.",
                            provider_error=failure.code)
     return SendRefused(502, "docusign_sign_in_failed",
-                       f"DocuSign refused EquineSync's sign-in ({failure.code}). Nothing was sent.", provider_error=failure.code)
+                       f"DocuSign refused EquineSync's sign-in ({failure.code}). {outcome}.", provider_error=failure.code)
 
 
 class DocuSignSignInFailed(RuntimeError):
@@ -694,12 +696,13 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                         raise RuntimeError("docusign_envelope_lookup_incomplete")
         except DocuSignSignInFailed as failure:
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
-            raise _sign_in_refusal(failure)
+            raise _sign_in_refusal(failure, recovering_boarding=prepare_boarding_issue is not None)
         except Exception:  # noqa: BLE001 - without an answer, creating could make a second envelope
             # Release at once (the uncertain attempts stay recorded), so the next try looks again.
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
-            raise SendRefused(502, "docusign_unreachable",
-                              "DocuSign could not be checked for an earlier attempt. Nothing was sent; try again later.")
+            message = ("DocuSign could not confirm the earlier send. Try again later." if prepare_boarding_issue else
+                       "DocuSign could not be checked for an earlier attempt. Nothing was sent; try again later.")
+            raise SendRefused(502, "docusign_unreachable", message)
         if envelopes_found:
             found, extra = envelopes_found[0], [r["envelope_id"] for r in envelopes_found[1:]]
             sent_contents = by_attempt.get(found.get("attempt_id")) or {
@@ -764,7 +767,10 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     recover_completion = dated_boarding and local_status in {"draft", "sent", "viewed", "completed"}
     observed = None
     if recover_completion:
-        from core import signature_webhook_gate as gate
+        from core import comms_features, signature_webhook_gate as gate
+        from pymongo.errors import PyMongoError
+
+        gated = comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE, env)
         changed = found.get("status_changed_at")
         update.update(provider_status_changed_at=changed, provider_status_changed_basis=gate.CHANGED_AT_BASIS if changed else None)
         # An ID-only acknowledgement has no positive progress observation.
@@ -777,8 +783,13 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 update[f"{receipts.RECEIPTS_FIELD}.{local_status}"] = receipts.boarding_receipt(update, stamp, changed)
                 update[f"{receipts.RECEIPT_ENVELOPES}.{local_status}"] = found["envelope_id"]
         completed_at = changed if local_status == "completed" else None
-        observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
-                                                  lookup_completed_at=completed_at)
+        try:
+            observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
+                                                      lookup_completed_at=completed_at)
+        except PyMongoError:
+            logging.getLogger(__name__).warning("Boarding completion check deferred until envelope attachment")
+        if gated:
+            update[ATTACHMENT_CHECKED] = bool(observed)
         if observed:
             update.update(observed)
         elif local_status == "completed" and update[f"{SEND_FIELD}.adopted_earlier_envelope"]:
@@ -807,21 +818,22 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     if recover_completion and not observed:
         # Cover an event quarantined between the first read and attachment.
         # The webhook also rechecks attachment after its quarantine write.
-        from pymongo.errors import PyMongoError
         try:
             observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
                                                       lookup_completed_at=completed_at)
+            binding = {**here, "provider_envelope_id": found["envelope_id"],
+                       f"{SEND_FIELD}.sent.account_id": sent_contents["account_id"],
+                       f"{SEND_FIELD}.sent.attempt_id": sent_contents["attempt_id"],
+                       "local_status": {"$in": ["draft", "sent", "viewed", "completed"]},
+                       "provider_completion_evidence": update.get("provider_completion_evidence")}
+            if observed:
+                from core.docusign_signed_copies import recovered_completion_update
+                await db[collection].update_one(binding, recovered_completion_update(
+                    {**observed, ATTACHMENT_CHECKED: True}, found["envelope_id"], stamp, env=env))
+            elif gated:
+                await db[collection].update_one(binding, {"$set": {ATTACHMENT_CHECKED: True}})
         except PyMongoError:
-            # The attachment is committed. The observation remains available
-            # to the ordinary exact-envelope reconciliation pass.
-            logging.getLogger(__name__).warning("Boarding completion read deferred after envelope attachment")
-        if observed:
-            from core.docusign_signed_copies import recovered_completion_update
-            await db[collection].update_one(
-                {**here, "provider_envelope_id": found["envelope_id"], f"{SEND_FIELD}.sent.account_id": sent_contents["account_id"],
-                 "local_status": {"$in": ["draft", "sent", "viewed", "completed"]},
-                 "provider_completion_evidence": {"$in": [None, "provider_lookup_only"]}},
-                recovered_completion_update(observed, found["envelope_id"], stamp, env=env))
+            logging.getLogger(__name__).warning("Boarding completion check deferred after envelope attachment")
     recorded = await db[collection].find_one({**here, "provider_envelope_id": found["envelope_id"]}, {"_id": 0})
     receipt_status = recorded["local_status"] if dated_boarding else local_status
     await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)

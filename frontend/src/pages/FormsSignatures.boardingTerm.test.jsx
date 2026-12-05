@@ -231,6 +231,32 @@ test("an unconfirmed boarding send refreshes the choices before the manager retr
   expect(api.post).toHaveBeenNthCalledWith(2, sendPath, {});
 });
 
+test("an unavailable boarding refresh keeps the old confirmation closed until the request is read again", async () => {
+  const row = { id: "fictional-refresh-boarding", display_name: "Fictional Boarding Agreement",
+    status: "draft", minor_status: "adult", workflow_kind: "provider_signature",
+    document_type: "boarding_facility_services_agreement",
+    boarding_offer: { effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none",
+      subject_name: "Fictional Owner", countersigner_name: "Fictional Manager" } };
+  wireBoarding(true, [row]);
+  render(<FormsSignatures />);
+  const send = { name: /Send for signature/ };
+  fireEvent.click(await screen.findByRole("button", send));
+  const read = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path === "/document-signatures/requests"
+    ? Promise.reject(new Error("Fictional request list unavailable")) : read(path));
+  api.post.mockRejectedValueOnce(new Error("Fictional send response unavailable"));
+  fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+
+  await screen.findByText(/these lists couldn't be refreshed/i);
+  expect(screen.getByRole("button", send)).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  wireBoarding(true, [{ ...row, status: "sent" }]);
+  fireEvent.click(screen.getByTestId("forms-refresh"));
+  await waitFor(() => expect(screen.queryByRole("button", send)).toBeNull());
+  expect(document.getElementById(`document-request-${row.id}`)).toHaveTextContent("sent");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {
   const { form, template } = await openBoardingRequest(false);
   act(() => mockRestoreDraft({

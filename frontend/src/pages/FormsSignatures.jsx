@@ -314,7 +314,8 @@ export default function FormsSignatures() {
                   <SignedCopyStatus doc={request} side="staff" />
                   <SignedCopyFooting doc={request} />
                   {canSend(request, sendMode) && (
-                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion} />
+                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion}
+                      onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent} />
                   )}
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">

@@ -80,6 +80,16 @@ function refusalText(err, request) {
   return "Could not send this agreement. Refresh to see whether it went before trying again.";
 }
 
+function needsBoardingRefresh(err, request) {
+  if (!request.boarding_offer) return false;
+  const code = err?.response?.data?.detail?.code;
+  if (request.boarding_offer.recovery) return true;
+  if (["already_sent", "send_in_progress", "send_superseded", "docusign_outcome_unknown"].includes(code)) return true;
+  // The same sign-in error can occur before a new send or while checking an
+  // earlier attempt. Only a fresh list can tell the panel which choices remain.
+  return !err?.response || err.response.status === 408 || (err.response.status >= 500 && code !== "docusign_rejected");
+}
+
 const guardians = (n) => `${n} guardian${n === 1 ? "" : "s"}`;
 
 // What happened, from the route's answer. The list then keeps any copies not sent beside the request.
@@ -94,7 +104,7 @@ function outcome(data, testMode) {
   return testMode ? "Sent in test mode, to the test inbox" : "Sent for signature";
 }
 
-export default function DocuSignSendAction({ request, mode, onSent, listVersion = 0 }) {
+export default function DocuSignSendAction({ request, mode, onSent, onUnconfirmed, listsCurrent = true, listVersion = 0 }) {
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
@@ -107,6 +117,7 @@ export default function DocuSignSendAction({ request, mode, onSent, listVersion 
   const panel = useRef(null);
   const cancelled = useRef(false);
   const testMode = mode === "sandbox";
+  const choicesUnavailable = Boolean(request.boarding_offer) && !listsCurrent;
   const name = request.display_name || "this agreement";
   const label = copiesNotSent(request) > 0 ? "Send the remaining copies" : "Send for signature";
 
@@ -129,6 +140,10 @@ export default function DocuSignSendAction({ request, mode, onSent, listVersion 
       if (onSent) onSent(request.id);
     } catch (err) {
       setError(refusalText(err, request));
+      if (needsBoardingRefresh(err, request)) {
+        setConfirming(false);
+        onUnconfirmed();
+      }
     } finally {
       setSending(false);
     }
@@ -139,7 +154,7 @@ export default function DocuSignSendAction({ request, mode, onSent, listVersion 
   return (
     <div className="mt-3" data-testid={`docusign-send-${request.id}`}>
       {!confirming ? (
-        <button type="button" ref={openButton} onClick={open} aria-label={`${label}: ${name}`}
+        <button type="button" ref={openButton} onClick={open} disabled={sending || choicesUnavailable} aria-label={`${label}: ${name}`}
           className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
           <Send className="w-4 h-4" aria-hidden="true" /> {label}
         </button>
@@ -154,7 +169,7 @@ export default function DocuSignSendAction({ request, mode, onSent, listVersion 
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={send} disabled={sending}
+            <button type="button" onClick={send} disabled={sending || choicesUnavailable}
               className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">
               {sending ? "Sending…" : "Send now"}
             </button>

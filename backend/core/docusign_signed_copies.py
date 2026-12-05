@@ -758,30 +758,52 @@ async def _reconcile_attached_boarding(db, *, env, now, limit):
     requests = db[DOCUMENT_REQUESTS_COLLECTION]
     next_check = "docusign_send.next_status_check_at"
     scope = {"document_type": boarding.DOCUMENT_TYPE, "provider": PROVIDER_DOCUSIGN, "workflow_kind": WORKFLOW_PROVIDER_SIGNATURE,
-             "local_status": {"$in": ["sent", "viewed"]}, "provider_completion_evidence": None,
              "guardian_envelope_of": {"$exists": False}, "docusign_send.state": "sent",
              "docusign_send.sent.mode": mode, "docusign_send.sent.account_id": account,
              "docusign_send.sent.boarding_term": {"$type": "object"},
              "docusign_send.sent.attempt_id": {"$type": "string", "$ne": ""},
              "provider_envelope_id": {"$type": "string", "$ne": ""}}
+    # An interrupted attachment still owes a local read. Older lookup-only
+    # completions may also predate the record of that read.
+    check_provider = enabled(env)
+    eligible = [{"local_status": "completed", "provider_completion_evidence": "provider_lookup_only",
+                 envelopes.ATTACHMENT_CHECKED: {"$ne": True}},
+                {"local_status": {"$in": ["draft", "sent", "viewed", "completed"]}, "provider_completion_evidence": None,
+                 envelopes.ATTACHMENT_CHECKED: False}]
+    if check_provider:
+        eligible.append({"local_status": {"$in": ["sent", "viewed"]}, "provider_completion_evidence": None})
     due = {"$or": [{next_check: None}, {next_check: {"$lte": _now(now).isoformat()}}]}
+    selection = {"$and": [{"$or": eligible}, due]}
     projection = {"_id": 0, "id": 1, "barn_id": 1, "provider_envelope_id": 1, "docusign_send.sent.attempt_id": 1,
+                  "local_status": 1, "provider_completion_evidence": 1, "provider_status_changed_at": 1,
+                  "provider_status_changed_basis": 1,
                   receipts.ENVELOPE_FIELD: 1, receipts.RECEIPTS_FIELD: 1}
-    rows = await requests.find({**scope, **due}, projection).sort(next_check, 1).to_list(limit)
+    rows = await requests.find({**scope, **selection}, projection).sort(next_check, 1).to_list(limit)
     session = None
     sign_in_failed = False
     for row in rows:
         eid = row["provider_envelope_id"]
         attempt = row["docusign_send"]["sent"]["attempt_id"]
+        status = row["local_status"]
         key = {**scope, "id": row["id"], "barn_id": row["barn_id"], "provider_envelope_id": eid,
-               "docusign_send.sent.attempt_id": attempt}
+               "docusign_send.sent.attempt_id": attempt, "local_status": status,
+               "provider_completion_evidence": row.get("provider_completion_evidence"),
+               "provider_status_changed_at": row.get("provider_status_changed_at")}
         at = _now(now)
         later = (at + timedelta(hours=1)).isoformat()
-        claimed = await requests.update_one({**key, **due}, {"$set": {next_check: later}})
+        claimed = await requests.update_one({**key, **selection}, {"$set": {next_check: later}})
         if not claimed.matched_count:
             continue
-        fields = await gate.observed_completion(db, eid, account)
+        completed_at = None
+        if status == "completed" and row.get("provider_status_changed_basis") == gate.CHANGED_AT_BASIS:
+            completed_at = row.get("provider_status_changed_at")
+        fields = await gate.observed_completion(db, eid, account, lookup_completed_at=completed_at)
+        observed = bool(fields)
         if not fields:
+            if not check_provider or status not in {"sent", "viewed"}:
+                await requests.update_one({**key, next_check: later},
+                                          {"$set": {envelopes.ATTACHMENT_CHECKED: True}, "$unset": {next_check: ""}})
+                continue
             if sign_in_failed:
                 continue
             if session is None:
@@ -810,7 +832,10 @@ async def _reconcile_attached_boarding(db, *, env, now, limit):
             fields.update(provider_status_changed_at=changed, provider_status_changed_basis=gate.CHANGED_AT_BASIS if changed else None,
                           provider_event_at=changed or at.isoformat())
 
-        update = recovered_completion_update({**fields, "updated_at": at.isoformat()}, eid, at.isoformat(), env=env)
+        # A lookup that progresses the request still leaves one local check
+        # for a completion saved while that lookup was in progress.
+        fields.update({envelopes.ATTACHMENT_CHECKED: observed, "updated_at": at.isoformat()})
+        update = recovered_completion_update(fields, eid, at.isoformat(), env=env)
         completed = await requests.find_one_and_update(
             {**key, next_check: later}, [*update, {"$unset": next_check}],
             projection={**projection, receipts.PENDING_SIGNED: 1}, return_document=ReturnDocument.AFTER)
@@ -834,6 +859,8 @@ async def retry_due(db, *, env: Optional[Mapping[str, str]] = None, now: Optiona
     at = _now(now)
     if not enabled(env):
         await receipts.retry_recovered_signed(db, DOCUMENT_REQUESTS_COLLECTION, now=at, limit=limit)
+        if limit > 0 and comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE, env):
+            await _reconcile_attached_boarding(db, env=env, now=now, limit=limit)
         return counts
     requests_ = db[DOCUMENT_REQUESTS_COLLECTION]
     pending = requests_.find({f"{FIELD}.state": PENDING, f"{FIELD}.next_at": {"$lte": at.isoformat()}})
