@@ -27,6 +27,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
@@ -80,7 +81,7 @@ def _admin_client(user: Dict[str, Any], db: _DB):
 
     app = FastAPI()
     app.include_router(build_admin_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def _memory_audit_store(monkeypatch):
@@ -100,13 +101,45 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     captured: List[Dict[str, Any]] = []
 
     class RouterAudit:
+        fault = None  # P01-E2: the fault test sets missing / duplicate / unexpected on the outcome path
+
         async def record(self, **kwargs):
             captured.append(kwargs)
+
+        def required_action(self, **kwargs):
+            # P01-E2 (D-08a): the platform-fee assignment is a fail-closed action now; its
+            # intent and outcome go through the real contract, written to a sink that keeps
+            # the outcome row in `captured` (as the old record call was) and drops the intent.
+            from contextlib import asynccontextmanager
+
+            proxy = self
+
+            class _Sink:
+                async def insert_one(self, doc):
+                    if not str(doc.get("action", "")).endswith(".intent"):
+                        if proxy.fault != "missing":
+                            captured.append(dict(doc))
+                        if proxy.fault == "duplicate":
+                            captured.append(dict(doc))
+                        elif proxy.fault == "unexpected":
+                            captured.append({"action": "unexpected.router.action"})
+                    return SimpleNamespace(acknowledged=True, inserted_id="sink")
+
+            @asynccontextmanager
+            async def _ctx():
+                async with audit.required_action(**kwargs, _db=SimpleNamespace(audit_log=_Sink())) as act:
+                    yield act
+            return _ctx()
 
         def __getattr__(self, name):
             return getattr(audit, name)
 
-    monkeypatch.setattr(admin_billing_actions, "audit", RouterAudit())
+    proxy = RouterAudit()
+    monkeypatch.setattr(admin_billing_actions, "audit", proxy)
+    # P01-E2 (R-487-01): the assignment's intent and outcome are written by the
+    # durable action runner, which reaches the audit module through its own import.
+    import core.admin_action_claims as action_claims
+    monkeypatch.setattr(action_claims, "audit", proxy)
     return captured
 
 
@@ -136,7 +169,9 @@ def test_router_audit_capture_keeps_job_writes_separate(monkeypatch, _audit_stor
     assert [row["metadata"]["new_mode"] for row in captured] == ["override", "waived", "default"]
     assert [row["action"] for row in _audit_store.audit_log.rows] == ["job.synthetic_isolation"] * 4
     assert audit.record is real_record
-    for name in ("job_pass", "health", "record_required", "required_action", "outcome_status", "ActionHandle"):
+    # P01-E2: required_action is wrapped by the proxy (the platform-fee PUT is a fail-closed
+    # action now); every other audit API is still forwarded unchanged.
+    for name in ("job_pass", "health", "record_required", "outcome_status", "ActionHandle"):
         assert getattr(admin_billing_actions.audit, name) is getattr(audit, name)
     # Unexpected router actions must remain visible; no action-prefix filter.
     asyncio.run(admin_billing_actions.audit.record(action="unexpected.router.action"))
@@ -167,18 +202,9 @@ def test_original_router_assertions_reject_audit_faults(monkeypatch, fault):
 
     def faulty_capture(patch):
         captured = real_capture(patch)
-        real_record = admin_billing_actions.audit.record
-
-        async def faulty_record(**kwargs):
-            if fault == "missing":
-                return
-            await real_record(**kwargs)
-            if fault == "duplicate":
-                await real_record(**kwargs)
-            else:
-                await real_record(action="unexpected.router.action")
-
-        patch.setattr(admin_billing_actions.audit, "record", faulty_record)
+        # P01-E2: the platform-fee assignment writes its outcome through the fail-closed
+        # contract, so the fault is injected on the proxy's outcome path, not on record().
+        patch.setattr(admin_billing_actions.audit, "fault", fault)
         return captured
 
     monkeypatch.setattr(sys.modules[__name__], "_capture_audit", faulty_capture)
@@ -198,7 +224,9 @@ def test_refund_audit_uses_memory_without_entering_router_capture(monkeypatch, _
 
     monkeypatch.setattr(sys.modules[__name__], "_capture_audit", capture)
     test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end(monkeypatch)
-    assert [row["action"] for row in _audit_store.audit_log.rows] == ["invoice.checkout_created", "invoice.refunded"]
+    # P01-E2: the admin reads the flow performs leave their fail-closed access rows (admin.read.access)
+    # in the memory store beside the two invoice rows; they are the D-08a gate, not router capture.
+    assert [row["action"] for row in _audit_store.audit_log.rows if row["action"] != "admin.read.access"] == ["invoice.checkout_created", "invoice.refunded"]
     assert captures == [[]]
     assert audit.record is real_record
 

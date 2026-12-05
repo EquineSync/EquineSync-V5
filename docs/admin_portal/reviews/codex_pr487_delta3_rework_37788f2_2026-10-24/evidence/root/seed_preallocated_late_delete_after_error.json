@@ -1,0 +1,44 @@
+{
+  "schedule": "late_delete_after_error",
+  "status": 503,
+  "late_record": {
+    "_id": "6adc772d0000000000000000",
+    "id": "inserted-after-reset-start",
+    "created_at": "2026-10-24T09:15:35.591098+00:00"
+  },
+  "observation": {
+    "at": "2026-10-24T09:15:35.591098+00:00",
+    "filter": {
+      "$or": [
+        {
+          "_id": {
+            "$lt": "6adc77370000000000000000"
+          }
+        },
+        {
+          "_id": {
+            "$not": {
+              "$type": "objectId"
+            }
+          },
+          "created_at": {
+            "$lt": "2026-10-24T09:15:35.585819+00:00"
+          }
+        },
+        {
+          "_id": {
+            "$not": {
+              "$type": "objectId"
+            }
+          },
+          "created_at": {
+            "$lt": "2026-10-24 09:15:35.585819+00:00"
+          }
+        }
+      ]
+    },
+    "late_deleted_count": 2
+  },
+  "new_record_survived": false,
+  "old_record_removed": true
+}

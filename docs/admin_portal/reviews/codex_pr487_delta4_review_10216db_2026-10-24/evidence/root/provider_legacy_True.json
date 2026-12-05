@@ -1,0 +1,40 @@
+{
+  "statuses": [
+    503,
+    200
+  ],
+  "legacy_plan": true,
+  "original_rate": 100,
+  "entry": {
+    "_id": "billing_action_claim_1d2c98fbe9c7e4ff3f9b94a2a74429c4",
+    "id": "billing_action_claim_1d2c98fbe9c7e4ff3f9b94a2a74429c4",
+    "action": "fee_tier.assign",
+    "tier": "platform",
+    "provider_user_id": "30afed7f50f946bf84bc62f65f1c96a3",
+    "provider_role": "veterinarian",
+    "practice_id": null,
+    "previous_fee_tier": "standard",
+    "previous_override_bps": null,
+    "new_fee_tier": "pro",
+    "new_override_bps": null,
+    "effective_bps": null,
+    "historical_terms_recorded": false,
+    "reason": "synthetic rate transition",
+    "performed_by": "1d503eb2638e4f2086e5f81a0afeba1e",
+    "performed_by_platform_role": "super_admin",
+    "audit_action_id": "8dfbd2036fb342398924ab5573d9ea21",
+    "created_at": "2026-10-24T09:52:30.747162+00:00"
+  },
+  "current": {
+    "user_id": "30afed7f50f946bf84bc62f65f1c96a3",
+    "role": "veterinarian",
+    "full_name": "Vet",
+    "tier": "pro",
+    "assigned": true,
+    "override_bps": null,
+    "effective_bps": 777,
+    "updated_at": "2026-10-24T09:52:30.747162+00:00",
+    "updated_by": "1d503eb2638e4f2086e5f81a0afeba1e",
+    "reason": "synthetic rate transition"
+  }
+}

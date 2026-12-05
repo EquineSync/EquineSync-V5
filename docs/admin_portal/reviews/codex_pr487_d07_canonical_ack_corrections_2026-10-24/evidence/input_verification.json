@@ -1,0 +1,13 @@
+{
+  "ACK_sha256": "9f229a58b5991acb077de923043d65735520be528d221352cfedd6eb0935a707",
+  "care_amendment_sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+  "care_manifest_sha256": "a1d2b7986b3a5e8ac1fe42bba6171266a16ca8446e94dbec773ace2abe01b5b1",
+  "local_predecessor_commit": "0aec343d297675acc2b979badab387bb145a98f9",
+  "local_predecessor_tree": "4ac5708d519106936c03b7ee5873b6a8d896e0b8",
+  "verified_local_shared_blobs": {
+    "backend/core/editor_commands.py": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a",
+    "frontend/src/hooks/useRegisteredEditor.js": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9"
+  },
+  "collision_reservation": "attributed to received G3 release; not reissued by this reviewer",
+  "runtime_tests_this_review": "Not run; ACK is design text, published source unchanged"
+}

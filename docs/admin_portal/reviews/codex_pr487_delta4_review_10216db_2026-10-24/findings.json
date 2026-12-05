@@ -1,0 +1,26 @@
+{
+  "head": "10216db42a0766d5659138f9d2b2bbbb2f2ec9ce",
+  "base": "e19b538c7907c6d3d770d3162ea94e00f8db482b",
+  "verdict": "REWORK",
+  "resolved": [
+    "R-487-D02",
+    "R-487-D06",
+    "R-487-D08"
+  ],
+  "findings": [
+    {
+      "id": "R-487-D07",
+      "priority": 2,
+      "status": "existing_unimplemented",
+      "title": "Durable editor refusal recovery remains open",
+      "path": "backend/core/admin_editor_commands.py",
+      "start": 56,
+      "end": 60
+    }
+  ],
+  "proposal_clarifications": [
+    "Seal in the canonical runner before OPEN release",
+    "Atomically invalidate lease ownership and guard every terminal transition"
+  ],
+  "new_runtime_findings": 0
+}

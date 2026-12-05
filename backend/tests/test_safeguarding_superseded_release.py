@@ -1,4 +1,6 @@
 """A later signed correction cannot erase the release evidence for a partially delivered version."""
+import uuid
+
 from pymongo.errors import OperationFailure
 
 import test_safeguarding_release_ordering as ordering
@@ -50,7 +52,8 @@ def test_superseded_partial_release_keeps_the_original_case_count(client, family
         assert ordering.held(family, v2_id)["released_at"] is None
         first_receipt = family.notifications.find_one({"event_id": v2_id, "user_id": GUARDIAN})
         headers = {"Authorization": "Bearer " + establish_privileged_session(family, LEAD, barn_id=BARN)}
-        ok(client.post(f"/api/admin/portal/users/{GUARDIAN}/suspend", headers=headers))
+        # An Idempotency-Key names the action where the canonical admin routes require one (P01-E2).
+        ok(client.post(f"/api/admin/portal/users/{GUARDIAN}/suspend", headers={**headers, "Idempotency-Key": "suspend-" + uuid.uuid4().hex[:12]}))
         assert family.users.find_one({"id": GUARDIAN})["account_status"] == "suspended"
 
         # The same inbox remains unavailable through signing. A stored v3 receipt after the sweep

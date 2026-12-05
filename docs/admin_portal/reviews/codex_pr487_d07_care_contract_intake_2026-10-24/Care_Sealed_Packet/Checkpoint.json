@@ -1,0 +1,8 @@
+{
+  "status": "SEALED_METADATA_PROPOSAL_PENDING_CANONICAL_ACK",
+  "handoff": "/tmp/equinesync-care-d07-shared-agreement-20261024/Handoff.json",
+  "handoff_sha256": "358f8219bdaf73d7926ee924877fef4a071bdda8845cfb0bca7ec3913d26fdc2",
+  "tests": "Not run",
+  "product_edits": false,
+  "W1_preserved": true
+}

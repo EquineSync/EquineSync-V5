@@ -1,0 +1,255 @@
+
+backend/core/admin_action_claims.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+95: _KEY = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+96: 
+97: RUNNING, OPEN, UNCERTAIN, COMPLETED = "running", "open", "uncertain", "completed"
+98: 
+99: # Set by the editor alias around its call into the canonical handler: the
+100: # alias's own receipt id is the identity, so both contracts name one action.
+101: alias_key: ContextVar[Optional[str]] = ContextVar("admin_action_alias_key", default=None)
+102: 
+103: 
+
+backend/core/admin_action_claims.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+387: async def _read(store, claim_id: str, key: str) -> Optional[Dict[str, Any]]:
+388:     try:
+389:         return await store.find_one({"_id": claim_id})
+390:     except Exception as exc:
+391:         logger.exception("admin action claim read failed")
+392:         raise _store_unavailable(key) from exc
+393: 
+394: 
+395: async def _cas(store, claim: Dict[str, Any], fields: Dict[str, Any], **conditions: Any) -> bool:
+396:     """Update the claim only while ``claim['lease']`` still holds it (and the extra
+397:     ``conditions`` match); True only for an acknowledged single match."""
+398:     try:
+399:         result = await store.update_one({"_id": claim["_id"], "lease": claim["lease"], **conditions},
+400:                                         {"$set": {**_storable(fields), "updated_at": _iso(_now())}})
+401:     except Exception:
+402:         logger.exception("admin action claim update failed claim=%s", claim["_id"])
+403:         return False
+404:     if matched(result):
+405:         claim.update(_storable(fields))
+406:         return True
+407:     return False
+408: 
+409: 
+410: async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[str, Any]:
+411:     """Hold an existing, unfinished claim under a new lease, or refuse."""
+412:     if claim.get("state") == RUNNING and (claim.get("lease_until") or "") > _iso(now):
+413:         raise _in_progress(claim, key)
+414:     token = uuid.uuid4().hex
+415:     try:
+416:         result = await store.update_one(
+417:             {"_id": claim["_id"], "lease": claim.get("lease"), "state": claim.get("state")},
+418:             {"$set": {"state": RUNNING, "lease": token,
+419:                       "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "updated_at": _iso(now)},
+420:              "$inc": {"attempts": 1}})
+421:         held = await store.find_one({"_id": claim["_id"]}) if matched(result) is not False else None
+422:     except Exception as exc:
+423:         logger.exception("admin action claim takeover failed")
+424:         raise _store_unavailable(key) from exc
+425:     if not held or held.get("lease") != token:
+426:         raise _in_progress(claim, key)
+427:     return held
+428: 
+429: 
+430: async def _release(store, claim, state: str, attempt: Optional[Attempt] = None, *, no_effect: bool = False) -> None:
+431:     fields: Dict[str, Any] = {"state": state, "lease": None, "lease_until": None}
+432:     if attempt is not None:
+433:         fields["evidence"] = attempt.evidence
+434:     if no_effect:  # proven: nothing of this action is on the record
+435:         fields.update(effect_started_at=None, unresolved=None)
+436:     await _cas(store, claim, fields)
+437: 
+438: 
+439: async def _finish(store, claim, attempt: Attempt, *, outcome: Optional[str], recorded: Optional[bool]) -> None:
+
+backend/core/admin_action_claims.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+474:     key, supplied = request_key(request)
+475:     if authorize is not None:
+476:         await authorize()
+477:     actor = {"id": (user or {}).get("id"), "platform_role": (user or {}).get("platform_role")}
+478:     claim_id = _digest({"actor": actor["id"], "action": action, "type": resource_type, "id": resource_id, "key": key})
+479:     fingerprint = _digest(payload)
+480:     store = _store(db)
+481:     target = f"{action}|{resource_type}|{resource_id}"
+482:     ctx = {"store": store, "user": user, "request": request, "action": action, "resource_type": resource_type,
+483:            "resource_id": resource_id, "complete": complete, "receipt": receipt, "landed": landed, "key": key}
+484: 
+485:     now = _now()
+486:     claim = await _read(store, claim_id, key)
+487:     fresh = claim is None
+488:     if fresh:
+489:         claim = {"_id": claim_id, "action": action, "resource_type": resource_type, "resource_id": resource_id,
+490:                  "actor": actor, "fingerprint": fingerprint, "key_supplied": supplied,
+491:                  "proof_key": alias_key.get() or f"admin_action:{claim_id}",
+492:                  "action_id": uuid.uuid4().hex, "state": RUNNING, "lease": uuid.uuid4().hex,
+493:                  "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "attempts": 1,
+494:                  "unresolved": None, "plan": None, "effect_started_at": None, "evidence": {},
+495:                  "created_at": _iso(now)}
+496:         try:
+497:             await store.insert_one(dict(claim))
+498:         except DuplicateKeyError:
+499:             fresh = False
+500:             claim = await _read(store, claim_id, key)
+501:         except Exception as exc:
+502:             logger.exception("admin action claim insert failed")
+503:             raise _store_unavailable(key) from exc
+504:     if not fresh:
+505:         if claim.get("fingerprint") != fingerprint:
+
+backend/core/admin_action_claims.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+573:                         "The record changed before this action could be saved; nothing was applied. "
+574:                         "Review the current record and try again.", claim, key))
+575:                 act.note(applied_by_earlier_attempt=True)
+576:             result = await complete(attempt)
+577:     except Exception as exc:
+578:         started = attempt.handle is not None and attempt.handle.external_started_at
+579:         if not started:  # the intent was refused, the holder was fenced, or nothing was applied
+580:             await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
+581:             raise
+582:         await _release(store, claim, UNCERTAIN, attempt)
+583:         raise _uncertain(claim, key) from exc
+584:     await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded)
+585:     return {**result, **act.summary(), "idempotency_key": key}
+
+backend/core/admin_action_claims.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+638: async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str) -> None:
+639:     """Before a new identity acts on a record, settle every earlier claim on it
+640:     whose effect may have landed. The query selects unsettled claims only and
+641:     reads all of them; one that cannot be read or taken is a held answer."""
+642:     store, key, landed = ctx["store"], ctx["key"], ctx["landed"]
+643:     try:
+644:         rows = await store.find({"unresolved": target, "state": {"$in": [UNCERTAIN, RUNNING]}}).to_list(None)
+645:     except Exception as exc:
+646:         logger.exception("admin action sibling read failed")
+647:         raise _store_unavailable(key) from exc
+648:     now = _now()
+649:     for row in rows:
+650:         if row["_id"] == own_id:
+651:             continue
+652:         if row.get("state") == RUNNING and (row.get("lease_until") or "") > _iso(now):
+653:             continue  # another request is applying its own action now
+654:         try:
+655:             held = await _take(store, row, key, now)
+656:         except HTTPException:
+657:             raise _sibling_unresolved(key)
+658:         sibling = Attempt(held, key, same_input=False)
+659:         if not held.get("effect_started_at"):
+660:             await _release(store, held, OPEN, no_effect=True)
+661:             continue
+662:         found = await landed(sibling)
+663:         if found is None:
+664:             await _release(store, held, UNCERTAIN)
+665:             raise _sibling_unresolved(key)
+666:         if found:
+667:             try:
+668:                 await _settle(ctx, held, sibling)
+669:             except HTTPException:
+670:                 raise _sibling_unresolved(key)
+671:         else:
+672:             await _release(store, held, UNCERTAIN)
+
+backend/core/admin_editor_commands.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+42:     async def _release_refused(refused,context,key):
+43:         """R-487-D07: the canonical action's intent was refused before any effect.
+44:         The editor framework saved this command's receipt as pending first, and a
+45:         pending receipt only completes from a domain proof, which correctly does
+46:         not exist; the admin editor would be held for ever. With the identity-bound
+47:         witnesses (the refusal precedes any effect, and no proof for this receipt is
+48:         on the record) this command's own pending receipt is removed and the answer
+49:         is the framework's pre-claim rejection, which releases the held attempt in
+50:         the editor. Without both witnesses nothing is removed and the receipt stays
+51:         held. No shared editor code changes."""
+52:         if not getattr(refused,'before_effect',False):return
+53:         try:
+54:             _,_,row=await recovery.target(db,context)
+55:             if (row.get('_editor_command_proofs') or {}).get(key):return
+56:             removed=await db[EDITOR_RECEIPTS].delete_one({'_id':key,'state':'pending'})
+57:         except Exception:return
+58:         if getattr(removed,'deleted_count',0)==1:
+59:             raise HTTPException(503,{'code':'editor_command_rejected','cause':'audit_unavailable',
+60:                 'message':'The audit store did not confirm this action, so nothing was saved. Try again once audit is healthy.'}) from refused
+61:     specs=[]
+62:     for action,method,suffix,fields in [('edit','PATCH','',recovery.FORM_FIELDS['admin_facility_editor']),('disable','POST','/disable',{'reason_category','reason_details'}),('reenable','POST','/reenable',set())]:
+63:         specs.append(('admin_facility_editor' if action=='edit' else 'admin_facility_status_editor',action,method,'/admin/portal/facilities/{barn_id}'+suffix,'barn_id',fields))
+64:     for action,fields in [('status',{'status'}),('assign',{'assignee_user_id'}),('notes',{'body'})]:specs.append(('admin_support_editor',action,'POST','/admin/portal/support/{ticket_ref}/'+action,'ticket_ref',fields))
+65:     for action,fields in [('approve',{'barn_id'}),('reject',{'review_note'}),('request-info',{'review_note'}),('suspend',set()),('reactivate',set())]:specs.append(('admin_user_action_editor',action,'POST','/admin/portal/users/{user_id}/'+action,'user_id',fields))
+66:     sources=set()
+
+backend/core/admin_editor_commands.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+117:                 args={target_param:context['subject_id'],'user':user,'request':domain_request}
+118:                 if model:args['body']=model.model_validate(data)
+119:                 key=identity(user,adapter,action,request_id)['_id']
+120:                 proof={'id':context['subject_id'],'ok':True}
+121:                 token=_guard.set({'collection':collection,'row':row,'proof_key':key,'proof':proof})
+122:                 # R-487-01 (P01-E2): the canonical handler runs under this receipt's identity,
+123:                 # so the alias and its canonical action name one action and one action id.
+124:                 claim_token=claims.alias_key.set(key)
+125:                 try:
+126:                     result=await callback(**args)
+127:                     if result.get("_noop"):
+128:                         await GuardedCollection(db[collection],collection).update_one(query,{"$set":{}})
+129:                 except audit.AuditUnavailable as refused:
+130:                     claims.alias_key.reset(claim_token);_guard.reset(token);claim_token=token=None
+131:                     await _release_refused(refused,context,key)
+132:                     raise
+133:                 finally:
+134:                     if claim_token is not None:claims.alias_key.reset(claim_token)
+135:                     if token is not None:_guard.reset(token)
+136:                 # R-420-03: the audit fields of a fail-closed action ride on the acknowledgement
+137:                 return {'id':context['subject_id'],'ok':True,**({'note_id':result['note_id']} if result.get('note_id') else {}),**{k:result[k] for k in AUDIT_RECEIPT_FIELDS if k in result}}
+138:             async def reconcile(user,context,receipt):
+139:                 # This marker is part of the same atomic target update. Audit
+140:                 # remains observational per core.audit; no domain effect is replayed.
+141:                 _,_,row=await recovery.target(db,context)
+142:                 proof=(row.get('_editor_command_proofs') or {}).get(receipt['_id'])
+143:                 if proof and proof.get('id')==context['subject_id']:
+144:                     result={'id':proof['id'],'ok':proof.get('ok',True)}
+145:                     # R-420-03: the outcome audit is read back, never rewritten
+146:                     if proof.get('audit_action_id'):
+147:                         # R-420-D11: only a found outcome row settles the verification. The proof is
+148:                         # saved before the outcome row is written, so an absent row is not a loss:
+149:                         # the receipt keeps the exact identity with its verification unknown.
+150:                         fresh=await audit.outcome_status(proof['audit_action_id'])
+151:                         result.update(fresh if fresh.get('audit_outcome_recorded') is True else {'audit_action_id':proof['audit_action_id'],'audit_outcome_recorded':None})
+152:                     return {'state':'completed','result':result}
+153:             register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=reconcile,data_fields=fields,dependencies=route.dependencies)
+154:         bind(adapter,action,route,target_param,fields)
+
+backend/routes/admin_portal/facilities.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+455:         return await claims.run(
+456:             db, request=request, user=user, action="admin.facility.updated", resource_type="facility",
+457:             resource_id=barn_id, payload={"barn_id": barn_id, "patch": payload},
+458:             prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+459:             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
+460: 
+461:     @router.post("/admin/portal/facilities/{barn_id}/disable")
+462:     async def disable_facility(barn_id: str, request: Request,
+463:                                user=Depends(get_current_user)):
+
+backend/routes/admin_portal/facilities.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+520:         # P01-E (D-08): a critical action. The intent row must be acknowledged
+521:         # before the write; the admin.facility.disabled row is the linked outcome.
+522:         facts = {"barn_id": barn_id, "reason_category": category, "reason_provided": bool(details),
+523:                  "actor_role": platform_role(user)}
+524:         async with audit.required_action(
+525:             action="admin.facility.disabled", user=user, request=request,
+526:             resource_type="facility", resource_id=barn_id, metadata=facts,
+527:         ) as act:
+528:             act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
+529:             await db.barns.update_one({"id": barn_id}, {"$set": update_doc})
+530:             after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
+531:             act.note(**facts, after_status=(after or {}).get("status"))
+532:         return {"ok": True, "barn_id": barn_id, "status": "disabled", **act.summary()}
+
+backend/routes/admin_portal/facilities.py @ 10216db42a0766d5659138f9d2b2bbbb2f2ec9ce
+578:             return await receipt(attempt)
+579: 
+580:         return await claims.run(
+581:             db, request=request, user=user, action="admin.facility.reenabled", resource_type="facility",
+582:             resource_id=barn_id, payload={"barn_id": barn_id},
+583:             prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+584:             landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
+585: 

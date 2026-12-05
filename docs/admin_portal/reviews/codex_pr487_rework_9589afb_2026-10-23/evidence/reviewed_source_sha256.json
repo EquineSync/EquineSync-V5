@@ -1,0 +1,154 @@
+[
+  {
+    "path": "backend/core/audit_policy.py",
+    "sha256": "a88f5c20a106c4a54b58f45679963e14724845e816877301ff591df74117b469"
+  },
+  {
+    "path": "backend/core/audit_route.py",
+    "sha256": "51a7471aaf358ba65637f5d221a0baa7af5b5bdf8cebbc8e492349b248f171e4"
+  },
+  {
+    "path": "backend/routes/admin.py",
+    "sha256": "2a05193922532cb0a82361abf1fb85d17947cd7b47cd36b98581bad7733f6c9d"
+  },
+  {
+    "path": "backend/routes/admin_billing_actions.py",
+    "sha256": "de24ab2a2701470d7b11a7b2cab6a0e5166001b05953d9953e8c918099bcc1ed"
+  },
+  {
+    "path": "backend/routes/admin_portal/facilities.py",
+    "sha256": "358fc83a2025a1a282bdeb542d64bc11c68905d955e9e240dc81ca30a97ec569"
+  },
+  {
+    "path": "backend/routes/admin_portal/support.py",
+    "sha256": "cb6310b1378b0b02d34e6fbd96aabac377f614752f15b8e057d0beedb87a6e01"
+  },
+  {
+    "path": "backend/routes/admin_portal/users.py",
+    "sha256": "f4d95dc09c07454e5b24147d498c5e645f07b69ee7c53d01cc9f25a6be1fe842"
+  },
+  {
+    "path": "backend/routes/retention.py",
+    "sha256": "b4c83901e44c5c814f3065e30898289f5b920950952f4edfa31c871b46073800"
+  },
+  {
+    "path": "backend/tests/test_admin_audit_durability_p01e.py",
+    "sha256": "cd5ddb6a261a69e6ba750366b9c18abdaf1248f3ff222002cb0c239da59a5ef5"
+  },
+  {
+    "path": "backend/tests/test_admin_audit_p01e2.py",
+    "sha256": "57f9e2254dcb826a8cccf8e384d052cab38e302271fa6df719654ba6ede5602f"
+  },
+  {
+    "path": "backend/tests/test_admin_editor_recovery.py",
+    "sha256": "73d573be878f87dd2c0936be9ecf442fa0d0827ebe5109ca2d901419d4df6752"
+  },
+  {
+    "path": "backend/tests/test_admin_portal_dunning.py",
+    "sha256": "560b57f4b29feaed9f3bb4080415893f9cdfc0ceddb6876ab32e1f13bc7a18c0"
+  },
+  {
+    "path": "backend/tests/test_barn_platform_fee.py",
+    "sha256": "a00ae9367b65c15b0944fa35488479940d047d5e59842cf1dca54128fb2d6366"
+  },
+  {
+    "path": "backend/tests/test_directive23_webhook_resolution.py",
+    "sha256": "2442c4237f3e564c7d961dde84ac5207c685599c811dcaddcee4e95758b2af21"
+  },
+  {
+    "path": "backend/tests/test_privileged_session_p01d.py",
+    "sha256": "ede6a3e4a08a0f3289ba9c1a1ab549a8792f55e13c169e3d40fe1e30cf2f55e0"
+  },
+  {
+    "path": "backend/tests/test_provider_fee_tier_assignment.py",
+    "sha256": "647d51845515850a2ca2827a7e8a21b6d35c19f627d3f9ea902cc97976db171b"
+  },
+  {
+    "path": "backend/tests/test_provider_payouts.py",
+    "sha256": "0ec307da51050c351761daa108203b04ae171ab5642bc6918d867f91bfe8f123"
+  },
+  {
+    "path": "backend/tests/test_recovery_disposition.py",
+    "sha256": "a359aa0cdc796c282397e135c83a7c92ed8f9f6de29b1956275cdcff44ddd4fe"
+  },
+  {
+    "path": "backend/tests/test_store_subscriptions_admin.py",
+    "sha256": "ca0109fc31820c1a711cb7cadb2cb359b7403e7728b3dbd063caccced42b3f71"
+  },
+  {
+    "path": "backend/tests/test_store_subscriptions_lifecycle.py",
+    "sha256": "de1a8fb4cab4f9348e996a412dc4f7f01a7f33ab742ef991b60bc72e7b5d865a"
+  },
+  {
+    "path": "docs/admin_portal/APG-00_FIXTURES.md",
+    "sha256": "bdd8cd9416cd71bf5d3b24ca6b3832208aed57005cfaca9c4441bec9882c9d85"
+  },
+  {
+    "path": "docs/admin_portal/APG_BACKLOG.csv",
+    "sha256": "95017550e0a15f4ecc19e93b291a024be806bda7a839b3571b045a4116252841"
+  },
+  {
+    "path": "docs/admin_portal/HANDOFF.md",
+    "sha256": "23d375e413d63cefdfd865d85440f048bf21f866ec49bf2e18c1e7005c8c4036"
+  },
+  {
+    "path": "docs/admin_portal/PACKET_P01-E2_ADM-005.md",
+    "sha256": "65d769723b483ea6eb0694595cc1bc35d89edc25a921adbef2a62f68932258d6"
+  },
+  {
+    "path": "docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md",
+    "sha256": "7d33f8b1a6514ebaa25ae217d2a5bf35385c2d0015bfc9d4facd0c20e78cc623"
+  },
+  {
+    "path": "docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt",
+    "sha256": "b8fbb1d85e0e71f31704984814c30747d929ec18cf46f8c22f7f66c6dc381221"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/CLAUDE_FOLLOWUP.md",
+    "sha256": "32907fe90e913b2fa1125ab08fc9f1881be9a003ba65c71b8a43ae2865548913"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/README.md",
+    "sha256": "1728a9e0036457fd83b80d27c789b60ffeeb5edffae8c079a5cde6865acb68eb"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/REVIEW.md",
+    "sha256": "d14cd57045942903846bfb66298d9dcf835a9597b55be16c7189ad938425ade5"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/SHA256SUMS",
+    "sha256": "641c0723f3e5f6dc54a177179e69d4c83b3af5a4b26951fe06e0cb6bd855acd2"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/identity/final_identity_ci.json",
+    "sha256": "07aa755f34dfb050abfb2a5ebb9cf7c4f8abc4a273f0281faf7a501e342aadf7"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/identity/main_delta_review.md",
+    "sha256": "6fbcea984529008e2db09ae4ebd6a698aeeb7a0c6282131e8cdec21c3dfc06de"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/integrity/INTEGRITY_REVIEW.md",
+    "sha256": "de18c34c826efcb819791c34f8a39561c96deaba102a6842168da72c608c42d8"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/integrity/authored_delta.diff",
+    "sha256": "ec171b7284fa6dbab675a4132c5365763485e741778875746bdbc3a70b91a800"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/integrity/integrity.json",
+    "sha256": "1934b0c0e510699394484be44f5e4b0af2a15f0897ca149a9c5f05974eb18b7d"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/integrity/isolated_pytest.txt",
+    "sha256": "7e152dfb21998d470d160cc51fb4cbb06c4b253eaa6e55510ab92eca0be571eb"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/integrity/run_isolated_pytest.py",
+    "sha256": "3d73677851f159ef342135618236aca0b73e847430f4721a6705eaf4d579e7dd"
+  },
+  {
+    "path": "docs/admin_portal/reviews/codex_pr483_final_head_approval_22c4f36_2026-10-23/evidence/integrity/verify_integrity.py",
+    "sha256": "d04dde4c3666ebf5083b0389c5f0d193ac6937f3c2666d9eac476f5be948e241"
+  }
+]

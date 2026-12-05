@@ -1,0 +1,135 @@
+{
+  "canonical_note_lost_ack": {
+    "first_status": 500,
+    "first_body": "Internal Server Error",
+    "notes_after_first": 1,
+    "retry_status": 200,
+    "retry_body": {
+      "ok": true,
+      "note_id": "note_0f50abd4-a689-43db-91f0-b6054572eb11",
+      "audit_action_id": "b8482c4fbf6c4a64a983c40a5c4409c6",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true
+    },
+    "notes_after_retry": 2,
+    "note_ids": [
+      "note_a955729b-8014-4f9e-9460-c60657ef7933",
+      "note_0f50abd4-a689-43db-91f0-b6054572eb11"
+    ],
+    "intent_ids": [
+      "fb35a1e718804905a2df1e2d45b7e738",
+      "b8482c4fbf6c4a64a983c40a5c4409c6"
+    ],
+    "outcomes": [
+      [
+        "uncertain",
+        "fb35a1e718804905a2df1e2d45b7e738"
+      ],
+      [
+        "success",
+        "b8482c4fbf6c4a64a983c40a5c4409c6"
+      ]
+    ]
+  },
+  "seed_deletes_its_intent": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "starter_workspace": true,
+      "records_created": 0,
+      "audit_action_id": "4b097baa0bff48a4963b7cf1b1554fce",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true
+    },
+    "audit_actions_remaining": [
+      "admin.seed"
+    ],
+    "intents_remaining": 0,
+    "attempts_remaining": 0
+  },
+  "fee_tier_ack_loss_no_reconciliation": {
+    "first_status": 500,
+    "first_body": "Internal Server Error",
+    "retry_status": 200,
+    "retry_body": {
+      "ok": true,
+      "noop": true,
+      "previous": {
+        "user_id": "synthetic-provider",
+        "role": "veterinarian",
+        "full_name": "Synthetic Provider",
+        "tier": "pro",
+        "assigned": true,
+        "override_bps": null,
+        "effective_bps": 100,
+        "updated_at": "2026-10-23T23:01:30.883315+00:00",
+        "updated_by": "synthetic-founder",
+        "reason": "synthetic test"
+      },
+      "current": {
+        "user_id": "synthetic-provider",
+        "role": "veterinarian",
+        "full_name": "Synthetic Provider",
+        "tier": "pro",
+        "assigned": true,
+        "override_bps": null,
+        "effective_bps": 100,
+        "updated_at": "2026-10-23T23:01:30.883315+00:00",
+        "updated_by": "synthetic-founder",
+        "reason": "synthetic test"
+      }
+    },
+    "tier_after": "pro",
+    "billing_ledger_rows": 0,
+    "audit_rows": [
+      {
+        "action": "admin.billing.fee_tier.assign.intent",
+        "outcome": "intent",
+        "metadata": {
+          "new_fee_tier": "pro",
+          "new_override_bps": null,
+          "reason": "synthetic test",
+          "action_id": "9cacae8fc79e4e47a57c2743ea16383a",
+          "phase": "intent"
+        }
+      },
+      {
+        "action": "admin.billing.fee_tier.assign",
+        "outcome": "uncertain",
+        "metadata": {
+          "action_id": "9cacae8fc79e4e47a57c2743ea16383a",
+          "phase": "outcome",
+          "external_started_at": "2026-10-23T23:01:30.883313+00:00"
+        }
+      }
+    ]
+  },
+  "rewrap_counts_discarded": {
+    "status": 200,
+    "response": {
+      "mode": "apply",
+      "counts": {
+        "already_current": 1
+      },
+      "truncated": false,
+      "next_after": null,
+      "keys_retired": 0,
+      "key_retirement_requires": "Full current-row inventory plus retained backup restore evidence",
+      "audit_action_id": "dd32623e83ea4d58a84139c86d5d4849",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true
+    },
+    "outcome_metadata": {
+      "mode": "apply",
+      "truncated": false,
+      "keys_retired": 0,
+      "key_retirement_requires": "Full current-row inventory plus retained backup restore evidence",
+      "action_id": "dd32623e83ea4d58a84139c86d5d4849",
+      "phase": "outcome",
+      "external_started_at": "2026-10-23T23:01:30.914294+00:00"
+    }
+  }
+}

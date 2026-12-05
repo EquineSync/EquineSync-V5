@@ -14,11 +14,22 @@ from bson import ObjectId
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.subscriptions_webhook_handlers import process_event
 from tests.test_stripe_test_mode_activation_proof import _Collection, _FakeDB
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+import pytest
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """P01-E2 (D-08a): the resync and webhook-note actions are fail-closed
+    financial reconciliation, so the fake app gets an in-memory
+    acknowledging audit store; the row is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
 
 
 def _event(event_type: str, obj: dict, event_id: str) -> dict:
@@ -146,7 +157,7 @@ def _admin_client(db: _FakeDB, user: dict) -> TestClient:
         return dict(user)
     app = FastAPI()
     app.include_router(build_admin_billing_actions_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):

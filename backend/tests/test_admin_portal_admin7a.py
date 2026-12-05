@@ -21,7 +21,8 @@ import sys
 import uuid
 
 import pytest
-import requests
+import requests  # noqa: F401
+from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
 from pymongo import MongoClient
 from dotenv import load_dotenv
 from _signup_fixtures import signup_fields  # noqa: E402

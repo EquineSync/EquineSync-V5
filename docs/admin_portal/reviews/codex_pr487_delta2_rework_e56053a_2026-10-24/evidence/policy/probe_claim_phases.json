@@ -1,0 +1,76 @@
+[
+  {
+    "mode": "single_record",
+    "A": {
+      "planned_by": "A",
+      "audit_action_id": "d9a4f66b4c7a4a33b0716d1e80e2eb63",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "idempotency_key": "same_key_123"
+    },
+    "B": {
+      "planned_by": "A",
+      "audit_action_id": "d9a4f66b4c7a4a33b0716d1e80e2eb63",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "idempotency_key": "same_key_123"
+    },
+    "effects": [
+      {
+        "label": "B",
+        "plan": {
+          "planned_by": "A",
+          "intent": {
+            "synthetic": true
+          }
+        },
+        "action": "d9a4f66b4c7a4a33b0716d1e80e2eb63"
+      }
+    ],
+    "final_state": "completed",
+    "audit_phases": [
+      "intent",
+      "outcome",
+      "outcome"
+    ]
+  },
+  {
+    "mode": "rederivation",
+    "A": {
+      "planned_by": "A",
+      "audit_action_id": "ad7ce75a01714d90976fd685f87f48b4",
+      "audit_intent_recorded": true,
+      "audit_outcome": "success",
+      "audit_outcome_recorded": true,
+      "idempotency_key": "same_key_123"
+    },
+    "B": {
+      "status": 409,
+      "detail": {
+        "code": "admin_action_unresolved",
+        "message": "This action may already have run and its result could not be confirmed, so it is not run again automatically. Check the current state; to run it again, send a new Idempotency-Key.",
+        "action_id": "ad7ce75a01714d90976fd685f87f48b4",
+        "idempotency_key": "same_key_123"
+      }
+    },
+    "effects": [
+      {
+        "label": "A",
+        "plan": {
+          "planned_by": "A",
+          "intent": {
+            "synthetic": true
+          }
+        },
+        "action": "ad7ce75a01714d90976fd685f87f48b4"
+      }
+    ],
+    "final_state": "uncertain",
+    "audit_phases": [
+      "intent",
+      "outcome"
+    ]
+  }
+]

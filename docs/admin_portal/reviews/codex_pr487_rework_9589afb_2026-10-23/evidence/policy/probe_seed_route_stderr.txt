@@ -1,0 +1,18 @@
+JWT_SECRET is missing or insecure in development; using an EPHEMERAL secret generated for this process only. Sessions will be invalidated on restart. Set JWT_SECRET in backend/.env for stable dev sessions.
+audit.record failed (fail-open) action=admin.seed.attempt
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 198, in record
+    await (_db if _db is not None else db).audit_log.insert_one(entry)
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/policy/probe_seed_route.py", line 26, in refuse
+    async def refuse(row):raise RuntimeError('synthetic outage')
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: synthetic outage
+audit.record_required failed (fail-closed) action=admin.seed.intent
+Traceback (most recent call last):
+  File "/private/tmp/equinesync-pr487-9589afb/source/backend/core/audit.py", line 315, in record_required
+    result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/equinesync-pr487-9589afb/evidence/policy/probe_seed_route.py", line 26, in refuse
+    async def refuse(row):raise RuntimeError('synthetic outage')
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: synthetic outage

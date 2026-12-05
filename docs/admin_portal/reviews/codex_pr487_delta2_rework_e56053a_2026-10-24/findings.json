@@ -1,0 +1,38 @@
+{
+  "head": "e56053a054bd09bce419aaf02f71a4e6b7b5bbde",
+  "verdict": "REWORK",
+  "findings": [
+    {
+      "id": "R-487-D07",
+      "priority": 2,
+      "title": "Refused receipt deletion loses durable recovery",
+      "path": "backend/core/admin_editor_commands.py",
+      "start": 56,
+      "end": 60
+    },
+    {
+      "id": "R-487-D08",
+      "priority": 2,
+      "title": "Headerless whole-response loss duplicates canonical actions",
+      "path": "backend/core/admin_action_claims.py",
+      "start": 126,
+      "end": 139
+    },
+    {
+      "id": "R-487-D02",
+      "priority": 2,
+      "title": "Historical completion uses later live effective state",
+      "path": "backend/routes/admin_billing_actions.py",
+      "start": 2088,
+      "end": 2095
+    },
+    {
+      "id": "R-487-D06",
+      "priority": 2,
+      "title": "Reset generation predicate includes new records",
+      "path": "backend/seed_data.py",
+      "start": 32,
+      "end": 39
+    }
+  ]
+}

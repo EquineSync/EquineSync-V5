@@ -1,0 +1,48 @@
+{
+  "route": "POST /api/seed",
+  "mode": "non-production, enabled route, valid synthetic super-admin with fresh step-up",
+  "response": {
+    "ok": true,
+    "starter_workspace": true,
+    "records_created": 0,
+    "audit_action_id": "64ab37e439524b5ba3e572ec31df514b",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true
+  },
+  "retained_actions": [
+    "admin.seed"
+  ],
+  "audit_store_events": [
+    [
+      "insert",
+      "audit_log",
+      "admin.seed.attempt"
+    ],
+    [
+      "insert",
+      "audit_log",
+      "admin.seed.intent"
+    ],
+    [
+      "delete_all",
+      "audit_log",
+      2
+    ],
+    [
+      "insert",
+      "audit_log",
+      "admin.seed"
+    ]
+  ],
+  "outage_control": {
+    "status": 503,
+    "detail": {
+      "code": "audit_unavailable",
+      "message": "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.",
+      "action": "admin.seed.intent",
+      "action_id": "98d3e6d285cc45bc9357571552f6184e"
+    },
+    "effect_events": []
+  }
+}

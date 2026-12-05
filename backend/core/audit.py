@@ -296,6 +296,7 @@ class AuditUnavailable(HTTPException):
         )
         self.action = action
         self.action_id = action_id
+        self.before_effect = False  # set by required_action when its intent row is refused
 
 
 async def record_required(
@@ -311,6 +312,7 @@ async def record_required(
     outcome: str = "success",
     status_code: Optional[int] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    entry_id: Optional[str] = None,
     _db: Any = None,
 ) -> Dict[str, Any]:
     """Append one entry and **require** the store's acknowledgement.
@@ -318,17 +320,28 @@ async def record_required(
     Raises ``AuditUnavailable`` (503) when the insert fails or is not
     acknowledged. The caller must call this *before* disclosing data or
     starting an action, so a refusal here means nothing happened.
+
+    ``entry_id`` (P01-E2, R-487-01) gives the row a deterministic ``_id``: a
+    retry of the same action writes the same row, and a duplicate-key answer
+    means the row is already stored, which is the acknowledgement.
     """
+    from pymongo.errors import DuplicateKeyError
+
     entry = build_entry(
         action=action, user=user, actor_email=actor_email,
         actor_role=actor_role, barn_id=barn_id, request=request,
         resource_type=resource_type, resource_id=resource_id,
         outcome=outcome, status_code=status_code, metadata=metadata,
     )
+    if entry_id:
+        entry["_id"] = entry_id
     try:
-        result = await (_db if _db is not None else db).audit_log.insert_one(entry)
+        result = await (_db if _db is not None else db).audit_log.insert_one(dict(entry))
         if not getattr(result, "acknowledged", True):
             raise RuntimeError("audit insert not acknowledged")
+    except DuplicateKeyError:
+        _note_success()
+        return entry
     except Exception:
         _note_failure()
         logger.exception("audit.record_required failed (fail-closed) action=%s", action)
@@ -369,6 +382,12 @@ class ActionHandle:
 
     # kept for callers written before R-420-02; same meaning
     external_started = effect_started
+
+    def no_effect(self) -> None:
+        """The write was acknowledged and matched nothing (P01-E2, R-487-01): the
+        effect is proven absent, so a refusal raised now is ``refused``, not
+        ``uncertain``."""
+        self.external_started_at = None
 
     def note(self, **metadata: Any) -> None:
         self.outcome_metadata.update(metadata)
@@ -419,6 +438,7 @@ async def required_action(
     resource_id: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
     operation_id: Optional[str] = None,
+    action_id: Optional[str] = None,
     _db: Any = None,
 ) -> AsyncIterator[ActionHandle]:
     """Fail-closed intent, then a linked outcome, for money / messaging / critical actions.
@@ -431,16 +451,27 @@ async def required_action(
       before the external call and ``uncertain`` after it (the side effect may
       have happened: reconcile, do not assume). The outcome row is best-effort
       and its fate is on the handle.
+    * ``action_id`` (P01-E2, R-487-01): a caller that holds a durable action
+      identity (``core.admin_action_claims``) passes it, so a retry runs under
+      the same id and its intent row is the same row (deterministic ``_id``).
     """
-    action_id = uuid.uuid4().hex
-    intent = await record_required(
-        action=f"{action}.intent", user=user, request=request,
-        resource_type=resource_type, resource_id=resource_id,
-        outcome="intent", status_code=None,
-        metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
-                  **({"operation_id": operation_id} if operation_id else {})},
-        _db=_db,
-    )
+    stable = action_id is not None
+    action_id = action_id or uuid.uuid4().hex
+    try:
+        intent = await record_required(
+            action=f"{action}.intent", user=user, request=request,
+            resource_type=resource_type, resource_id=resource_id,
+            outcome="intent", status_code=None,
+            metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
+                      **({"operation_id": operation_id} if operation_id else {})},
+            **({"entry_id": f"{action_id}:intent"} if stable else {}),
+            _db=_db,
+        )
+    except AuditUnavailable as refused:
+        # R-487-D07: the refusal precedes any effect, so a caller holding a durable
+        # receipt for this action may release it as confirmed no-effect.
+        refused.before_effect = True
+        raise
     handle = ActionHandle(action, action_id, intent, operation_id=operation_id)
     token = current_action_id.set(action_id)
     try:
@@ -477,6 +508,30 @@ async def outcome_status(action_id: str, _db: Any = None) -> Dict[str, Any]:
     if row:
         return {"audit_action_id": action_id, "audit_outcome": row.get("outcome"), "audit_outcome_recorded": True}
     return {"audit_action_id": action_id, "audit_outcome_recorded": False}
+
+
+async def record_resolution(*, action: str, action_id: str, user: Optional[Dict[str, Any]] = None,
+                            request: Optional[Request] = None, resource_type: Optional[str] = None,
+                            resource_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None,
+                            _db: Any = None) -> bool:
+    """The row that settles an uncertain or lost outcome (P01-E2, R-487-01).
+
+    Written only once durable evidence shows the effect landed (the record's
+    own proof, read back); it links to the same ``action_id`` and never
+    replaces the earlier rows. One row per action (deterministic ``_id``).
+    Returns whether the store acknowledged it; it never raises, because the
+    effect is already proven."""
+    try:
+        await record_required(
+            action=action, user=user, request=request, resource_type=resource_type,
+            resource_id=resource_id, outcome="success", status_code=200,
+            metadata={**(metadata or {}), "action_id": action_id, "phase": "resolution", "reconciled": True},
+            entry_id=f"{action_id}:resolution", _db=_db,
+        )
+        return True
+    except AuditUnavailable:
+        logger.error("audit resolution row lost action=%s action_id=%s", action, action_id)
+        return False
 
 
 async def record_denial_awaited(user: Optional[Dict[str, Any]], *, capability: str, message: str,

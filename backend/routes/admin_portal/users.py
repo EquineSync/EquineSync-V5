@@ -25,6 +25,7 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import admin_action_claims as claims
 from core import audit
 from core import platform_authority, privileged_session
 from core.permissions import (
@@ -189,6 +190,8 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
                                    note: Optional[str] = None,
                                    noop_when: Optional[Dict[str, Any]] = None,
                                    required: bool = False,
+                                   payload: Optional[Dict[str, Any]] = None,
+                                   after_effect=None,
                                   ) -> Dict[str, Any]:
         """Shared mutation pipeline: fetch + permission + idempotent
         early-return + update + audit + safe-return. Every mutation
@@ -198,7 +201,70 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
         before the update, and the ``admin.user.<action>`` row becomes the
         linked outcome; the result carries ``audit_action_id`` and whether
-        that outcome row was confirmed."""
+        that outcome row was confirmed.
+
+        P01-E2 (R-487-01, D08): the fail-closed branch runs under a durable action
+        identity (``core.admin_action_claims``): the caller's ``Idempotency-Key``
+        (required) or an alias's own receipt id names the action, the user row
+        carries the action's proof in the same update, and a retry under the
+        same key confirms the action instead of repeating it. ``payload`` is the
+        caller's input, for the identity's fingerprint."""
+        action_name = f"admin.user.{action.replace('-', '_')}"
+        if required:
+            # R-487-D01: the actor's authority over the target is checked on every
+            # path (fresh, replay, reconciliation); the target read is reused by
+            # the preconditions of a fresh run.
+            seen: Dict[str, Any] = {}
+
+            async def authorize() -> None:
+                seen["before"] = await _fetch_target_user(user_id)
+                _check_user_mutation_allowed(actor, seen["before"], action)
+
+            async def prepare() -> Dict[str, Any]:
+                before = seen.pop("before", None) or await _fetch_target_user(user_id)
+                # Idempotency: the desired terminal state already holds.
+                if noop_when and all(before.get(k) == v for k, v in noop_when.items()):
+                    raise claims.NoEffect({**before, "_noop": True})
+                # N-487-D01: the review note is not kept on the action record; the
+                # effect takes it from its own request (the claim pins the input).
+                return {"intent": {"before": _user_status_snapshot(before), "note_present": bool(note),
+                                   "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…"},
+                        "set": dict(set_doc)}
+
+            async def effect(attempt) -> Optional[bool]:
+                # R-420-02 / R-487-D03: the write is fenced on this action's proof and
+                # stamps it in the same update; a late delivery matches nothing.
+                values = {**attempt.plan["set"], **({"review_note": note} if note is not None else {})}
+                return claims.matched(await db.users.update_one(
+                    {"id": user_id, **attempt.absent()}, attempt.stamp({"$set": values})))
+
+            async def receipt(attempt) -> Dict[str, Any]:
+                return await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {"id": user_id}
+
+            async def complete(attempt) -> Dict[str, Any]:
+                after = await receipt(attempt)
+                intent = attempt.plan.get("intent") or {}
+                before_snapshot = intent.get("before") or {}
+                # R-487-D02: the action's after-state is its before-state with its own
+                # write applied (from the plan); the record as read now is a separate,
+                # named observation (a later action may already have changed it).
+                own_after = {**before_snapshot, **{k: v for k, v in (attempt.plan.get("set") or {}).items()
+                                                   if k in before_snapshot}}
+                attempt.note(before=before_snapshot, after=own_after, observed_now=_user_status_snapshot(after),
+                             note_present=intent.get("note_present"),
+                             target_email_masked=intent.get("target_email_masked"))
+                if after_effect is not None:
+                    await after_effect(attempt)
+                return after
+
+            return await claims.run(
+                db, request=request, user=actor, action=action_name, resource_type="user", resource_id=user_id,
+                payload={"user_id": user_id, "action": action, **(payload or {})}, authorize=authorize,
+                prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+                landed=lambda attempt: claims.landed_on(db.users, {"id": user_id}, attempt))
+
+        if note is not None:
+            set_doc["review_note"] = note
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -207,26 +273,10 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         if noop_when and all(before.get(k) == v for k, v in noop_when.items()):
             return {**before, "_noop": True}
 
-        if note is not None:
-            set_doc["review_note"] = note
-        action_name = f"admin.user.{action.replace('-', '_')}"
         common = {
             "note_present": bool(note),
             "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
         }
-        if required:
-            async with audit.required_action(
-                action=action_name, user=actor, request=request, resource_type="user", resource_id=user_id,
-                metadata={"before": _user_status_snapshot(before), **common},
-            ) as act:
-                # R-420-02: the update can commit even if its acknowledgement is lost,
-                # so the effect boundary is before the write; the read-back after it is
-                # the proof. An exception past this point is recorded "uncertain".
-                act.effect_started()
-                await db.users.update_one({"id": user_id}, {"$set": set_doc})
-                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
-                act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
-            return {**(after or before), **act.summary()}
         await db.users.update_one({"id": user_id}, {"$set": set_doc})
         after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
         await audit.record(
@@ -433,8 +483,9 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             set_doc["barn_id"] = body.barn_id
         return await _apply_user_mutation(
             user_id=user_id, action="approve", actor=user, request=request,
-            set_doc=set_doc,
+            set_doc=set_doc, payload={"barn_id": body.barn_id},
             noop_when={"role_status": "active"},
+            required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
 
     @router.post("/admin/portal/users/{user_id}/reject")
@@ -450,8 +501,9 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         }
         return await _apply_user_mutation(
             user_id=user_id, action="reject", actor=user, request=request,
-            set_doc=set_doc, note=note,
+            set_doc=set_doc, note=note, payload={"review_note": note},
             noop_when={"role_status": "rejected"},
+            required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
 
     @router.post("/admin/portal/users/{user_id}/request-info")
@@ -466,7 +518,8 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         # request-info DOES NOT change role_status — target stays pending.
         return await _apply_user_mutation(
             user_id=user_id, action="request-info", actor=user, request=request,
-            set_doc=set_doc, note=note,
+            set_doc=set_doc, note=note, payload={"review_note": note},
+            required=True,  # P01-E2 (D-08a): administrative mutation, fail-closed
         )
 
     @router.post("/admin/portal/users/{user_id}/suspend")
@@ -478,12 +531,6 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             "suspended_at": datetime.now(timezone.utc).isoformat(),
             "suspended_by": user["id"],
         }
-        result = await _apply_user_mutation(
-            user_id=user_id, action="suspend", actor=user, request=request,
-            set_doc=set_doc,
-            noop_when={"account_status": "suspended"},
-            required=True,  # P01-E (D-08): critical user-state action, fail-closed
-        )
         # Admin-3 (round-2 Codex blocker): suspension MUST be real, not
         # cosmetic. Revoke every outstanding refresh token for the target
         # so the suspended user cannot mint a new session via refresh
@@ -491,19 +538,40 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         # gate already blocks the LIVE token on the next request — this
         # closes the refresh window. Best-effort: if the collection is
         # missing or the call errors we still return success on suspend.
-        if not result.get("_noop"):
+        # R-487-D01: the revoke is part of this action's completion, bounded to
+        # the original operation: only while the target is still suspended by
+        # THIS action, and only tokens issued before it. A replay never runs it;
+        # a later reactivation's new sessions are never touched.
+        async def revoke_sessions(attempt) -> None:
+            suspended_at = (attempt.plan.get("set") or {}).get("suspended_at")
+            # The cutoff is taken before ownership is read: a token issued after a
+            # reactivation that lands between the two is newer than the cutoff.
+            now_iso = datetime.now(timezone.utc).isoformat()
             try:
-                # ``revoked`` is the field every refresh-token reader honours;
-                # the time and the reason are kept beside it for the record.
+                current = await db.users.find_one({"id": user_id}, {"_id": 0, "account_status": 1, "suspended_at": 1})
+                if not suspended_at or not current or current.get("account_status") != "suspended" \
+                        or current.get("suspended_at") != suspended_at:
+                    return
+                # While the user is still suspended by this action no session can be
+                # minted, so every session issued up to the cutoff predates the
+                # suspension's end. ``revoked`` is the field every refresh-token
+                # reader honours (#488); the time and the reason are kept beside it.
                 await db.refresh_tokens.update_many(
-                    {"user_id": user_id, "revoked": {"$ne": True}},
+                    {"user_id": user_id, "revoked": {"$ne": True}, "created_at": {"$lte": now_iso}},
                     {"$set": {"revoked": True,
-                              "revoked_at": datetime.now(timezone.utc).isoformat(),
+                              "revoked_at": now_iso,
                               "revoked_reason": "admin.user.suspend"}},
                 )
             except Exception:
                 logger.exception("admin.user.suspend: refresh-token revoke failed")
-        return result
+
+        return await _apply_user_mutation(
+            user_id=user_id, action="suspend", actor=user, request=request,
+            set_doc=set_doc,
+            noop_when={"account_status": "suspended"},
+            required=True,  # P01-E (D-08): critical user-state action, fail-closed
+            after_effect=revoke_sessions,
+        )
 
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
@@ -518,6 +586,7 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             user_id=user_id, action="reactivate", actor=user, request=request,
             set_doc=set_doc,
             noop_when={"account_status": "active"},
+            required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
         # Reinstatement (lead, 2 Nov): a guardian's held and parked rider-assessment
         # notices are looked at again once their account is active. Best-effort; it

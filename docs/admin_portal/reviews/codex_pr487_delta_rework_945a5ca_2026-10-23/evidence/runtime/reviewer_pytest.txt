@@ -1,0 +1,325 @@
+FFFFF                                                                    [100%]
+=================================== FAILURES ===================================
+_________ test_delayed_status_write_must_not_overwrite_a_later_action __________
+
+actor = [synthetic test fixture representation redacted]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x110ddcd50>
+
+    def test_delayed_status_write_must_not_overwrite_a_later_action(actor,monkeypatch):
+        db=actor.db
+        oid,url=_ticket(db)
+        url=url.rsplit('/',1)[0]+'/status'
+        state=_fault(monkeypatch,'support_tickets',mode='before')
+        key='review-delay-'+uuid.uuid4().hex
+        first=actor.client.post(url,headers=_hdr(actor,key),json={'status':'resolved'})
+        retry=actor.client.post(url,headers=_hdr(actor,key),json={'status':'resolved'})
+        later=actor.client.post(url,headers=_hdr(actor,'review-new-'+uuid.uuid4().hex),json={'status':'in_progress'})
+        before=db.support_tickets.find_one({'_id':oid})['status']
+        args,kwargs=state['delayed']
+        late=db.support_tickets.update_one(*args,**kwargs)
+        after=db.support_tickets.find_one({'_id':oid})['status']
+        save('delayed_set',{'statuses':[first.status_code,retry.status_code,later.status_code],
+            'before_late':before,'after_late':after,'late_matched_count':late.matched_count,'delayed_filter':args[0],
+            'retry_action_id':retry.json().get('audit_action_id'),'later_action_id':later.json().get('audit_action_id')})
+        assert [first.status_code,retry.status_code,later.status_code]==[503,200,200]
+        assert before=='in_progress'
+>       assert late.matched_count==0 and after=='in_progress', 'a delayed first write reapplied an already completed action'
+E       AssertionError: a delayed first write reapplied an already completed action
+E       assert (1 == 0)
+E        +  where 1 = <pymongo.results.UpdateResult object at 0x111490df0>.matched_count
+
+../../evidence/runtime/test_reviewer_probes.py:29: AssertionError
+----------------------------- Captured stderr call -----------------------------
+2026-10-23 20:55:52,408 INFO equinesync.request request completed | rid=37d646e249dd47118c9faf36902000b9 user=8afc8cb2a8c04d02a58cc769c51eb858 barn=03f56d5c8c694b98acb3677a5a9f635e method=POST path=/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status status_code=503 duration_ms=12.34
+2026-10-23 20:55:52,408 INFO httpx HTTP Request: POST http://testserver/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status "HTTP/1.1 503 Service Unavailable"
+2026-10-23 20:55:52,416 INFO equinesync.request request completed | rid=3c4c808b181b4a67b113d893b2f08d5a user=8afc8cb2a8c04d02a58cc769c51eb858 barn=03f56d5c8c694b98acb3677a5a9f635e method=POST path=/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status status_code=200 duration_ms=7.08
+2026-10-23 20:55:52,416 INFO httpx HTTP Request: POST http://testserver/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,423 INFO equinesync.request request completed | rid=8345bbb50c074ca5a3cb3d52e5a6e7cb user=8afc8cb2a8c04d02a58cc769c51eb858 barn=03f56d5c8c694b98acb3677a5a9f635e method=POST path=/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status status_code=200 duration_ms=6.0
+2026-10-23 20:55:52,423 INFO httpx HTTP Request: POST http://testserver/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status "HTTP/1.1 503 Service Unavailable"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/support/st_6adc10281a9abbc86fe38ec8/status "HTTP/1.1 200 OK"
+____________ test_new_payload_must_not_change_prior_actions_ledger _____________
+
+actor = [synthetic test fixture representation redacted]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1102c20d0>
+
+    def test_new_payload_must_not_change_prior_actions_ledger(actor,monkeypatch):
+        db=actor.db
+        uid,url=_provider(db)
+        _fault(monkeypatch,'users',mode='after')
+        first=actor.client.put(url,headers=_hdr(actor,'old-'+uuid.uuid4().hex),json={'tier':'pro','reason':'original intent'})
+        first_aid=first.json()['detail']['action_id']
+        second=actor.client.put(url,headers=_hdr(actor,'new-'+uuid.uuid4().hex),json={'tier':'standard','reason':'different intent'})
+        rows=_ledger(db,uid)
+        prior=next(r for r in rows if r['audit_action_id']==first_aid)
+        intent=db.audit_log.find_one({'metadata.action_id':first_aid,'metadata.phase':'intent'})
+        resolution=db.audit_log.find_one({'metadata.action_id':first_aid,'metadata.phase':'resolution'})
+        save('sibling_new_payload',{'statuses':[first.status_code,second.status_code],
+            'original_intent':intent['metadata'],'original_action_ledger':prior,'resolution':resolution['metadata'] if resolution else None,
+            'all_ledgers':rows})
+        assert [first.status_code,second.status_code]==[503,200]
+>       assert prior['new_fee_tier']=='pro' and prior['reason']=='original intent', 'reconciliation wrote the later request payload under the first action id'
+E       AssertionError: reconciliation wrote the later request payload under the first action id
+E       assert ('standard' == 'pro'
+E         
+E         - pro
+E         + standard)
+
+../../evidence/runtime/test_reviewer_probes.py:46: AssertionError
+----------------------------- Captured stderr call -----------------------------
+2026-10-23 20:55:52,515 INFO equinesync.request request completed | rid=895586140d5240f585868961fea4868b user=efe7a29864ef4de0ad1bdbe0f50d6476 barn=8b342f3789fc484082221892b2e03c04 method=PUT path=/api/admin/billing/providers/d142b0767bf9416d8b57fbd504052155/fee-tier status_code=503 duration_ms=7.43
+2026-10-23 20:55:52,515 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/d142b0767bf9416d8b57fbd504052155/fee-tier "HTTP/1.1 503 Service Unavailable"
+2026-10-23 20:55:52,525 INFO equinesync.request request completed | rid=54b5724210b640eb895a0d9e47dde638 user=efe7a29864ef4de0ad1bdbe0f50d6476 barn=8b342f3789fc484082221892b2e03c04 method=PUT path=/api/admin/billing/providers/d142b0767bf9416d8b57fbd504052155/fee-tier status_code=200 duration_ms=9.69
+2026-10-23 20:55:52,526 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/d142b0767bf9416d8b57fbd504052155/fee-tier "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/d142b0767bf9416d8b57fbd504052155/fee-tier "HTTP/1.1 503 Service Unavailable"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/d142b0767bf9416d8b57fbd504052155/fee-tier "HTTP/1.1 200 OK"
+__ test_completed_suspend_replay_must_not_revoke_new_sessions_after_demotion ___
+
+actor = [synthetic test fixture representation redacted]
+
+    def test_completed_suspend_replay_must_not_revoke_new_sessions_after_demotion(actor):
+        db=actor.db
+        target='review-target-'+uuid.uuid4().hex
+        db.users.insert_one({'id':target,'email':'target@example.invalid','role':'horse_owner','role_status':'active','account_status':'active','barn_id':actor.barn})
+        url=f'/api/admin/portal/users/{target}/suspend'
+        key='suspend-'+uuid.uuid4().hex
+        first=actor.client.post(url,headers=_hdr(actor,key))
+        assert first.status_code==200,first.text
+        db.users.update_one({'id':target},{'$set':{'account_status':'active'}})
+        db.refresh_tokens.insert_one({'user_id':target,'token_hash':'synthetic-review-only-'+uuid.uuid4().hex,'revoked_at':None})
+        db.users.update_one({'id':actor.uid},{'$set':{'platform_role':'support_admin'}})
+        replay=actor.client.post(url,headers=_hdr(actor,key))
+        fresh=actor.client.post(url,headers=_hdr(actor,'fresh-'+uuid.uuid4().hex))
+        token_row=db.refresh_tokens.find_one({'user_id':target})
+        save('suspend_replay',{'first_status':first.status_code,'replay_status':replay.status_code,'replay_body':replay.json(),
+            'fresh_status':fresh.status_code,'fresh_body':fresh.json(),'new_session_revoked':token_row.get('revoked_at') is not None,
+            'target_status':db.users.find_one({'id':target})['account_status']})
+        assert fresh.status_code==403
+>       assert replay.status_code==403 and token_row.get('revoked_at') is None, 'completed action replay bypassed current authority and revoked a new session'
+E       AssertionError: completed action replay bypassed current authority and revoked a new session
+E       assert (200 == 403)
+E        +  where 200 = <Response [200 OK]>.status_code
+
+../../evidence/runtime/test_reviewer_probes.py:67: AssertionError
+----------------------------- Captured stderr call -----------------------------
+2026-10-23 20:55:52,549 INFO equinesync.request request completed | rid=f21476c9971d4245be63d29e6e37f513 user=18c9d983fc4040b6a8b57d112a3e3153 barn=94ed099c5c39440395215c757bf18658 method=POST path=/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend status_code=200 duration_ms=7.25
+2026-10-23 20:55:52,549 INFO httpx HTTP Request: POST http://testserver/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,555 INFO equinesync.request request completed | rid=557323bcf9a64b68bb24f9c9cf4be6a3 user=18c9d983fc4040b6a8b57d112a3e3153 barn=94ed099c5c39440395215c757bf18658 method=POST path=/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend status_code=200 duration_ms=5.48
+2026-10-23 20:55:52,556 INFO httpx HTTP Request: POST http://testserver/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,562 INFO equinesync.request request completed | rid=d9fee38b52b54e72a41ed9dc1ccaf2a3 user=18c9d983fc4040b6a8b57d112a3e3153 barn=94ed099c5c39440395215c757bf18658 method=POST path=/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend status_code=403 duration_ms=5.68
+2026-10-23 20:55:52,562 INFO httpx HTTP Request: POST http://testserver/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend "HTTP/1.1 403 Forbidden"
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/admin/portal/users/review-target-289e9136ca2e4fc2a9ccf4baec8bb10c/suspend "HTTP/1.1 403 Forbidden"
+__________ test_uncertain_seed_retry_must_not_delete_post_action_data __________
+
+actor = [synthetic test fixture representation redacted]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x110ef94d0>
+
+    def test_uncertain_seed_retry_must_not_delete_post_action_data(actor,monkeypatch):
+        db=actor.db
+        monkeypatch.setenv('ALLOW_SEED_ROUTE','true')
+        db.horses.insert_one({'id':'original-horse','name':'Old fixture'})
+        # Loss after the last destructive collection has been emptied; prior horse deletion landed.
+        _fault(monkeypatch,'barns',mode='after',method='update_one')
+        key='seed-review-'+uuid.uuid4().hex
+        first=actor.client.post('/api/seed',headers=_hdr(actor,key),json={'confirm':'SEED'})
+        assert first.status_code==503,first.text
+        assert db.horses.count_documents({})==0
+        db.horses.insert_one({'id':'post-reset-horse','name':'New independent fixture'})
+        retry=actor.client.post('/api/seed',headers=_hdr(actor,key),json={'confirm':'SEED'})
+        survived=db.horses.find_one({'id':'post-reset-horse'}) is not None
+        save('seed_retry',{'statuses':[first.status_code,retry.status_code],'survived':survived,
+            'action_id':first.json()['detail']['action_id'],'retry_action_id':retry.json().get('audit_action_id')})
+>       assert survived, 'retry of old reset destroyed a record created after its destructive work had landed'
+E       AssertionError: retry of old reset destroyed a record created after its destructive work had landed
+E       assert False
+
+../../evidence/runtime/test_reviewer_probes.py:84: AssertionError
+----------------------------- Captured stderr call -----------------------------
+2026-10-23 20:55:52,603 INFO equinesync.request request completed | rid=2af31aea96ad437093e2dc4cf4d76da2 user=5a16360f58a546318266328797b7f0bc barn=0eeb09eeac4640bba25aea0622bfed83 method=POST path=/api/seed status_code=503 duration_ms=25.11
+2026-10-23 20:55:52,603 INFO httpx HTTP Request: POST http://testserver/api/seed "HTTP/1.1 503 Service Unavailable"
+2026-10-23 20:55:52,640 INFO equinesync.request request completed | rid=18041d3c707d4624aea9395c64a6adbf user=5a16360f58a546318266328797b7f0bc barn=0eeb09eeac4640bba25aea0622bfed83 method=POST path=/api/seed status_code=200 duration_ms=22.16
+2026-10-23 20:55:52,640 INFO httpx HTTP Request: POST http://testserver/api/seed "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/seed "HTTP/1.1 503 Service Unavailable"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: POST http://testserver/api/seed "HTTP/1.1 200 OK"
+____ test_sibling_scan_must_not_hide_an_uncertain_action_after_twenty_noops ____
+
+actor = [synthetic test fixture representation redacted]
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x11149b590>
+
+    def test_sibling_scan_must_not_hide_an_uncertain_action_after_twenty_noops(actor,monkeypatch):
+        db=actor.db
+        uid,url=_provider(db)
+        for i in range(20):
+            r=actor.client.put(url,headers=_hdr(actor,'noop-'+uuid.uuid4().hex),json={'tier':'standard','reason':'history'})
+            assert r.status_code==200 and r.json().get('noop'),r.text
+        _fault(monkeypatch,'users',mode='after')
+        first=actor.client.put(url,headers=_hdr(actor,'uncertain-'+uuid.uuid4().hex),json={'tier':'pro','reason':'new assignment'})
+        assert first.status_code==503,first.text
+        aid=first.json()['detail']['action_id']
+        again=actor.client.put(url,headers=_hdr(actor,'reconcile-'+uuid.uuid4().hex),json={'tier':'pro','reason':'new assignment'})
+        ledger=_ledger(db,uid)
+        save('sibling_scan_cap',{'open_history':20,'statuses':[first.status_code,again.status_code],'new_response':again.json(),
+            'prior_action_ledger_count':sum(r.get('audit_action_id')==aid for r in ledger),
+            'prior_claim_state':db.admin_action_claims.find_one({'action_id':aid})['state']})
+>       assert len(ledger)==1, 'twenty old noops hid the landed uncertain action from sibling reconciliation'
+E       AssertionError: twenty old noops hid the landed uncertain action from sibling reconciliation
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+../../evidence/runtime/test_reviewer_probes.py:102: AssertionError
+----------------------------- Captured stderr call -----------------------------
+2026-10-23 20:55:52,658 INFO equinesync.request request completed | rid=5397e92ddae1438d9d294d2f24db0020 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=5.05
+2026-10-23 20:55:52,658 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,663 INFO equinesync.request request completed | rid=e785d7e74b9f44b19bfa2dcb4c0b5f02 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.22
+2026-10-23 20:55:52,663 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,668 INFO equinesync.request request completed | rid=35de7b4c1bff457e91afcc4fa05e7209 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.31
+2026-10-23 20:55:52,668 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,672 INFO equinesync.request request completed | rid=d8ea4bd9d0f542378c82584f66cd76e4 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.31
+2026-10-23 20:55:52,673 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,677 INFO equinesync.request request completed | rid=d7de3be1a4f94c9993a7d3ecb1cd83e3 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.36
+2026-10-23 20:55:52,677 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,682 INFO equinesync.request request completed | rid=d79aeb71c95e4843ba220eab605f15b6 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.1
+2026-10-23 20:55:52,682 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,687 INFO equinesync.request request completed | rid=3e9cb6772ad54f3daf44ca1f8a983e3c user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.54
+2026-10-23 20:55:52,687 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,692 INFO equinesync.request request completed | rid=9e5804b47a2e442db14f1c80f4545608 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.42
+2026-10-23 20:55:52,692 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,697 INFO equinesync.request request completed | rid=02c9d4d9990946a58d1071efc042bfc4 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.09
+2026-10-23 20:55:52,697 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,701 INFO equinesync.request request completed | rid=7b7ae3ecbd944be59d9a65b46d2435e1 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.1
+2026-10-23 20:55:52,701 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,706 INFO equinesync.request request completed | rid=b7f990fa4b3f4bc99fc3a55ddf4bcd76 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.27
+2026-10-23 20:55:52,706 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,713 INFO equinesync.request request completed | rid=ce59a41cdbda4e90a3c6c5213633fbe6 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=5.96
+2026-10-23 20:55:52,713 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,717 INFO equinesync.request request completed | rid=c27503a67baf4eba87cae6536cc869bc user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.18
+2026-10-23 20:55:52,717 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,722 INFO equinesync.request request completed | rid=7b5fe2fd41324a6d8efe830f6a115c24 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.35
+2026-10-23 20:55:52,722 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,727 INFO equinesync.request request completed | rid=d9d9b6f6fd90403290d415f350bb5ae5 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.25
+2026-10-23 20:55:52,727 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,732 INFO equinesync.request request completed | rid=7eb1656bd03e4eadb092ea50ef934c76 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.2
+2026-10-23 20:55:52,732 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,736 INFO equinesync.request request completed | rid=d80ccf98e96543feaacde5ebc164b63f user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.18
+2026-10-23 20:55:52,737 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,741 INFO equinesync.request request completed | rid=56ec7bca1a234bbd9b247d0371c3ca21 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.31
+2026-10-23 20:55:52,741 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,746 INFO equinesync.request request completed | rid=a4ec5d15b6b449ada1f63a363a784bb5 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.3
+2026-10-23 20:55:52,746 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,751 INFO equinesync.request request completed | rid=a22e770128f849488c86e5dd9724253e user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.27
+2026-10-23 20:55:52,751 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+2026-10-23 20:55:52,757 INFO equinesync.request request completed | rid=e69402a2591c4a88a8fbfa666d063e93 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=503 duration_ms=5.72
+2026-10-23 20:55:52,757 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 503 Service Unavailable"
+2026-10-23 20:55:52,762 INFO equinesync.request request completed | rid=1cb725deac8a4d4c88b5356091632ef7 user=8de5f82ebd944d609a1f3b9ba43ad832 barn=e4e2aa942af84f94855161e0b4acfd5f method=PUT path=/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier status_code=200 duration_ms=4.35
+2026-10-23 20:55:52,762 INFO httpx HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+------------------------------ Captured log call -------------------------------
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 503 Service Unavailable"
+INFO     equinesync.request:middleware.py:80 request completed
+INFO     httpx:_client.py:1025 HTTP Request: PUT http://testserver/api/admin/billing/providers/0a447c1e7904483783974aed11e0cb45/fee-tier "HTTP/1.1 200 OK"
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+tests/conftest.py:254
+  /private/tmp/equinesync-pr487-945a5ca/source/backend/tests/conftest.py:254: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, MARKER_REQUIRES_MONGO))
+
+tests/conftest.py:258
+  /private/tmp/equinesync-pr487-945a5ca/source/backend/tests/conftest.py:258: PytestUnknownMarkWarning: Unknown pytest.mark.behavioral - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, marker))
+
+evidence/runtime/test_reviewer_probes.py::test_delayed_status_write_must_not_overwrite_a_later_action
+  /private/tmp/equinesync-pr487-945a5ca/source/backend/core/lifespan.py:163: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+evidence/runtime/test_reviewer_probes.py::test_delayed_status_write_must_not_overwrite_a_later_action
+evidence/runtime/test_reviewer_probes.py::test_delayed_status_write_must_not_overwrite_a_later_action
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+evidence/runtime/test_reviewer_probes.py::test_delayed_status_write_must_not_overwrite_a_later_action
+  /private/tmp/equinesync-pr487-945a5ca/source/backend/core/lifespan.py:841: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED ../../evidence/runtime/test_reviewer_probes.py::test_delayed_status_write_must_not_overwrite_a_later_action
+FAILED ../../evidence/runtime/test_reviewer_probes.py::test_new_payload_must_not_change_prior_actions_ledger
+FAILED ../../evidence/runtime/test_reviewer_probes.py::test_completed_suspend_replay_must_not_revoke_new_sessions_after_demotion
+FAILED ../../evidence/runtime/test_reviewer_probes.py::test_uncertain_seed_retry_must_not_delete_post_action_data
+FAILED ../../evidence/runtime/test_reviewer_probes.py::test_sibling_scan_must_not_hide_an_uncertain_action_after_twenty_noops
+5 failed, 7 warnings in 3.83s

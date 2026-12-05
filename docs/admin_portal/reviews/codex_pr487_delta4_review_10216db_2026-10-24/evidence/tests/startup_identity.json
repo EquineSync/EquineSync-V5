@@ -1,0 +1,17 @@
+{
+  "backend/core/lifespan.py": {
+    "base_sha256": "92870bbb0cc85c4961cbd17d7f5ce784f34cce07b5a0f65966e0a738672a7b6e",
+    "head_sha256": "92870bbb0cc85c4961cbd17d7f5ce784f34cce07b5a0f65966e0a738672a7b6e",
+    "identical": true
+  },
+  "backend/core/config.py": {
+    "base_sha256": "6c8fdee3907d5f296da80be77393d333a854a701de052ae99f761c431d0609c3",
+    "head_sha256": "6c8fdee3907d5f296da80be77393d333a854a701de052ae99f761c431d0609c3",
+    "identical": true
+  },
+  "backend/seed_data.py": {
+    "base_sha256": "6b0baf9ec110caaa73dbd6faec46a1a258a0a9783aeff9799b5bbeb7d7c4be0c",
+    "head_sha256": "2e7392f1b26e4cf430c6f7cabb3d2c0630b1a3bbea1043fcae663932866c6264",
+    "identical": false
+  }
+}

@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import admin_action_claims as claims
 from core import audit, platform_authority, privileged_session, retention
 from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require_platform_role
@@ -64,6 +65,17 @@ class HoldIn(BaseModel):
 
 class LiftIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=2000)
+
+
+# N-487-02: the rewrap counters an audit outcome may carry (integers only).
+_REWRAP_COUNTERS = ("rewrapped", "held", "already_current", "key_unavailable",
+                    "changed_during_rotation", "policy_migration_required", "would_rewrap")
+
+
+def _rewrap_counts(result: Dict[str, Any]) -> Dict[str, int]:
+    counts = (result or {}).get("counts") or {}
+    return {k: int(counts[k]) for k in _REWRAP_COUNTERS
+            if isinstance(counts.get(k), int) and not isinstance(counts.get(k), bool)}
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -113,12 +125,48 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await inventory(db, limit=limit, after=after)
 
     @router.post("/recovery/rewrap")
-    async def recovery_rewrap(body: RecoveryRunIn, user=Depends(get_current_user)):
+    async def recovery_rewrap(body: RecoveryRunIn, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, "super_admin")
         if body.apply:
             privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): an apply run rewraps keys; a dry run does not
         from core.recovery_disposition import rewrap_batch
-        return await rewrap_batch(db, apply=body.apply, limit=body.limit or 500, after=body.after)
+        if not body.apply:
+            return await rewrap_batch(db, apply=False, limit=body.limit or 500, after=body.after)
+        # P01-E2 (D-08a): cryptographic custody, fail-closed on apply: the intent row
+        # is acknowledged before any key is rewrapped; the linked outcome carries the
+        # content-free counters the batch returns (N-487-02: an explicit allowlist of
+        # integers, never plaintext, ciphertext or key material). A dry run has no
+        # apply authority and writes nothing, so it leaves no intent. R-487-01: under
+        # a durable action identity; a rewrap is a re-derivation (a row already
+        # current is counted), but an uncertain batch is held, never re-run
+        # automatically (R-487-D06): the key configuration may have changed since.
+        limit = body.limit or 500
+        result_now: Dict[str, Any] = {}
+
+        async def prepare() -> Dict[str, Any]:
+            return {"intent": {"limit": limit, "after": body.after}}
+
+        async def effect(attempt) -> Optional[bool]:
+            result_now.update(await rewrap_batch(db, apply=True, limit=limit, after=body.after) or {})
+            # N-487-D02: the sanitized receipt a replay answers with: the counters,
+            # the truncation flag and the non-secret continuation id; no key material.
+            attempt.evidence.update(counts=_rewrap_counts(result_now), truncated=bool(result_now.get("truncated")),
+                                    next_after=result_now.get("next_after"))
+            return True
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"mode": "apply", "counts": attempt.evidence.get("counts") or {},
+                    "truncated": bool(attempt.evidence.get("truncated")), "next_after": attempt.evidence.get("next_after")}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(counts=attempt.evidence.get("counts") or {}, truncated=bool(attempt.evidence.get("truncated")))
+            return dict(result_now)
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.retention.recovery.rewrap",
+            resource_type="private_input_recovery", resource_id="rewrap_batch",
+            payload={"apply": True, "limit": limit, "after": body.after},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.get("/legal-holds")
     async def list_holds(status: Optional[str] = None, user=Depends(get_current_user)):

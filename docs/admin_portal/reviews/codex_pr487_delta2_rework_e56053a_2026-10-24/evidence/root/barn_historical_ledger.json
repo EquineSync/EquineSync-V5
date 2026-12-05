@@ -1,0 +1,58 @@
+{
+  "control_initial_ledger": {
+    "id": "billing_action_claim_c5a56a2e58873b1dc9db2650473f280c",
+    "action": "barn_platform_fee.assign",
+    "tier": "platform",
+    "barn_id": "fee-control-99c5b23c32644083aa0866e39d3bab1c",
+    "previous_policy": null,
+    "new_policy": {
+      "mode": "override",
+      "bps": 50,
+      "cap_cents": 1000,
+      "effective_from": "2026-10-24T05:33:25.124781+00:00",
+      "reason": "synthetic scheduled policy",
+      "set_at": "2026-10-24T05:03:25.124781+00:00",
+      "set_by": "85251c5f8cf6475f85c37edb6a46e2bf",
+      "set_by_platform_role": "super_admin"
+    },
+    "effective_bps": 75,
+    "effective_cap_cents": 2500,
+    "effective_mode": "default",
+    "scheduled": true,
+    "reason": "synthetic scheduled policy",
+    "performed_by": "85251c5f8cf6475f85c37edb6a46e2bf",
+    "performed_by_platform_role": "super_admin",
+    "audit_action_id": "2e051e4a06b64dceb031ca21fd44d519",
+    "created_at": "2026-10-24T05:03:25.124781+00:00"
+  },
+  "lost_ack_status": 503,
+  "reconciled_status": 200,
+  "reconciled_entry": {
+    "id": "billing_action_claim_bc5e7743b751849328a650056842b7be",
+    "action": "barn_platform_fee.assign",
+    "tier": "platform",
+    "barn_id": "fee-lost-3a986e261b034cc18ea0d0f77df015d8",
+    "previous_policy": null,
+    "new_policy": {
+      "mode": "override",
+      "bps": 50,
+      "cap_cents": 1000,
+      "effective_from": "2026-10-24T05:33:25.124781+00:00",
+      "reason": "synthetic scheduled policy",
+      "set_at": "2026-10-24T05:03:25.124781+00:00",
+      "set_by": "85251c5f8cf6475f85c37edb6a46e2bf",
+      "set_by_platform_role": "super_admin"
+    },
+    "effective_bps": 50,
+    "effective_cap_cents": 1000,
+    "effective_mode": "override",
+    "scheduled": false,
+    "reason": "synthetic scheduled policy",
+    "performed_by": "85251c5f8cf6475f85c37edb6a46e2bf",
+    "performed_by_platform_role": "super_admin",
+    "audit_action_id": "ba3d3a3e083948adb4091fad00af04ca",
+    "created_at": "2026-10-24T05:03:25.124781+00:00"
+  },
+  "reconciliation_clock": "2026-10-24T06:03:25.124781+00:00",
+  "history_entries": 1
+}

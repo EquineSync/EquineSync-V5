@@ -1,0 +1,13 @@
+{
+  "initial": {
+    "detail": {
+      "code": "editor_command_rejected",
+      "cause": "audit_unavailable",
+      "message": "The audit store did not confirm this action, so nothing was saved. Try again once audit is healthy."
+    }
+  },
+  "domain_status": "new",
+  "late_audit_action": "admin.portal.support.status_change.intent",
+  "proof": null,
+  "unrelated_receipt_preserved": true
+}
