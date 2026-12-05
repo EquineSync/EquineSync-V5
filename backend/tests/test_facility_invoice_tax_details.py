@@ -2,7 +2,7 @@
 import ast
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -590,6 +590,183 @@ def test_tax_source_publication_rechecks_authority_and_validates_scope(billing):
     ]
     for body in bad_inputs:
         assert client.post(TAX_SOURCE, headers=headers["active"], json=body).status_code in {409, 422}
+    assert effects(db) == before
+    notify.assert_not_awaited()
+
+
+def legacy_tax_profile(db):
+    profile = {"id": BARN, "name": "Legacy TC Barn", "status": "active", "timezone": "America/Chicago"}
+    db.barn.insert_one(profile)
+    assert db.barns.delete_one({"id": BARN}).deleted_count == 1
+
+
+def ordinary_tax_issue(client, issuer, mode, key, **fields):
+    basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
+    command = {"request_id": f"tc-tax-issue-{key}", "aging_basis_version": basis}
+    if mode == "direct":
+        url = INVOICES
+        command = payload("open", **fields, **command)
+        review = ok(client.post(f"{url}/tax-review", headers=issuer, json=command))
+    else:
+        draft = ok(client.post(INVOICES, headers=issuer, json=payload(request_id=f"tc-tax-draft-{key}", **fields)))
+        url = f"{INVOICES}/{draft['id']}/send"
+        review = ok(draft_review(client, issuer, draft))
+    return url, {**command, "tax_review_version": review["tax_review_version"]}, review
+
+
+@pytest.mark.parametrize("mode", ["direct", "send"])
+def test_tax_publication_and_first_issue_share_facility_write_across_profile_migration(billing, monkeypatch, mode):
+    client, db, headers, notify = billing
+    owner, manager = headers["owner"], headers["active"]
+    legacy_tax_profile(db)
+    assert ok(client.get("/api/barn", headers=owner))["name"] == "Legacy TC Barn"
+    writes = []
+
+    def observe(method_name):
+        method = getattr(AsyncIOMotorCollection, method_name)
+
+        async def write(collection, *args, **kwargs):
+            session = kwargs.get("session")
+            key = None
+            in_transaction = session is not None and session.in_transaction
+            if in_transaction and method_name != "insert_one":
+                selector = args[0] if args else kwargs["filter"]
+                prior = await collection.find_one(selector, {"_id": 1}, session=session)
+                key = prior["_id"] if prior else None
+            result = await method(collection, *args, **kwargs)
+            if in_transaction:
+                key = (getattr(result, "inserted_id", None) or getattr(result, "upserted_id", None)
+                       or (result.get("_id") if isinstance(result, dict) else None) or key)
+                if key is not None:
+                    writes.append((collection.name, key, session))
+            return result
+        return write
+
+    def transaction_rows(anchor, response):
+        writes.clear()
+        result = ok(response())
+        sessions = [session for name, _, session in writes if name == anchor]
+        assert sessions, f"No transaction write to {anchor}"
+        rows = {}
+        for name, key, session in writes:
+            if not any(session is anchor_session for anchor_session in sessions):
+                continue
+            row = db[name].find_one({"_id": key})
+            if row and BARN in (row["_id"], row.get("id"), row.get("barn_id")):
+                rows[name, key] = row
+        return result, rows
+
+    for method in ("insert_one", "update_one", "find_one_and_update"):
+        monkeypatch.setattr(AsyncIOMotorCollection, method, observe(method))
+
+    first = publication()
+    published, legacy_publish = transaction_rows(TAX_VERSIONS, lambda: client.post(TAX_SOURCE, headers=owner, json=first))
+    assert ok(client.get(TAX_SOURCE, headers=manager)) == published
+    first_url, first_command, review = ordinary_tax_issue(client, manager, mode, "legacy")
+    assert review["tax_details"] == tax_display()
+    issued, legacy_issue = transaction_rows("invoices", lambda: client.post(first_url, headers=manager, json=first_command))
+    assert issued["tax_details"] == tax_display()
+
+    migrated = {"name": "Current TC Barn", "timezone": "America/Chicago"}
+    ok(client.put("/api/barn", headers=owner, json=migrated))
+    assert db.barns.find_one({"id": BARN})["profile_in_barns"] is True
+    assert ok(client.get("/api/barn", headers=manager))["name"] == migrated["name"]
+    assert ok(client.get(TAX_SOURCE, headers=owner)) == published
+    stale_url, stale_command, _ = ordinary_tax_issue(client, owner, mode, "stale-review")
+
+    second = publication(request_id="tc-tax-after-migration", expected_version=published["version"], rate_basis_points=800)
+    latest, current_publish = transaction_rows(TAX_VERSIONS, lambda: client.post(TAX_SOURCE, headers=manager, json=second))
+    assert (latest["version"], latest["rate_basis_points"]) == (2, 800)
+    assert ok(client.get(TAX_SOURCE, headers=owner)) == latest
+    before = effects(db)
+    refused = client.post(stale_url, headers=owner, json=stale_command)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "invoice_tax_review_required"
+    assert effects(db) == before
+    assert all(db[name].find_one({"_id": key}) == row for (name, key), row in current_publish.items())
+
+    new_url, new_command, review = ordinary_tax_issue(client, owner, mode, "current")
+    expected = tax_display(rate=800, tax=800)
+    assert review["tax_details"] == expected
+    newer, current_issue = transaction_rows("invoices", lambda: client.post(new_url, headers=owner, json=new_command))
+    assert newer["tax_details"] == expected
+    for invoice, actor_id in ((issued, "issuer"), (newer, "owner")):
+        document = db[invoice_documents.COLLECTION].find_one({"_id": invoice[invoice_documents.REFERENCE]["id"]})
+        assert document["tax_provenance"]["actor_id"] == actor_id
+
+    shared = legacy_publish.keys() & legacy_issue.keys() & current_publish.keys() & current_issue.keys()
+    changed = {key for key in shared
+               if legacy_publish[key] != legacy_issue[key] != current_publish[key] != current_issue[key]}
+    assert changed, "Publication and first issue must advance one durable facility record across profiles and actors"
+
+    before = effects(db)
+    assert ok(client.get(TAX_SOURCE, headers=manager)) == latest
+    assert ok(client.post(TAX_SOURCE, headers=owner, json=first)) == published
+    assert ok(client.post(first_url, headers=manager, json=first_command)) == issued
+    assert ok(client.post(TAX_SOURCE, headers=manager, json=second)) == latest
+    assert ok(client.post(new_url, headers=owner, json=new_command)) == newer
+    stale = client.post(TAX_SOURCE, headers=owner, json={**second, "request_id": "tc-tax-stale-after-migration"})
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "The tax version changed. Reopen facility tax settings."
+    assert effects(db) == before
+    assert all(db[name].find_one({"_id": key}) == current_issue[name, key] for name, key in changed)
+    assert notify.await_count == (2 if mode == "send" else 0)
+
+
+@pytest.mark.parametrize("mode", ["direct", "send"])
+@pytest.mark.parametrize("profile", ["legacy", "current"])
+def test_published_rates_across_bson_int32_are_used_at_first_issue(billing, mode, profile):
+    client, db, headers, notify = billing
+    issuer = headers["owner"]
+    if profile == "legacy":
+        legacy_tax_profile(db)
+    cases = (
+        (1, 2**31 - 1, "int", 3, 644_245, 644_248),
+        (2, 2**31, "long", 1, 214_748, 214_749),
+    )
+    for version, rate, bson_type, base_cents, tax_cents, total_cents in cases:
+        publication_command = publication(request_id=f"tc-tax-bson-{version}", expected_version=version - 1 or None,
+                                          rate_basis_points=rate)
+        published = ok(client.post(TAX_SOURCE, headers=issuer, json=publication_command))
+        assert (published["version"], published["rate_basis_points"]) == (version, rate)
+        assert ok(client.get(TAX_SOURCE, headers=issuer)) == published
+        assert db[TAX_VERSIONS].count_documents({
+            "barn_id": BARN, "status": "active", "version": version, "rate_basis_points": {"$type": bson_type},
+        }) == 1
+        url, command, review = ordinary_tax_issue(
+            client, issuer, mode, f"bson-{version}", discount=0,
+            items=[{"description": "Fictional cents test", "quantity": 1, "unit_amount": base_cents / 100}],
+        )
+        expected = {**tax_display(rate=rate, tax=tax_cents),
+                    "taxable_base_cents": base_cents, "total_cents": total_cents}
+        assert review["tax_details"] == expected
+        issued = ok(client.post(url, headers=issuer, json=command))
+        assert issued["tax_details"] == expected
+        for details in (review["tax_details"], issued["tax_details"]):
+            assert all(type(details[field]) is int for field in ("rate_basis_points", "tax_cents", "total_cents"))
+        assert (issued["tax_amount"], issued["total"]) == (tax_cents / 100, total_cents / 100)
+        stored = db[invoice_documents.COLLECTION].find_one({"_id": issued[invoice_documents.REFERENCE]["id"]})
+        assert stored["body"]["tax_details"] == expected
+        assert (stored["body"]["tax_amount"], stored["body"]["total"]) == (tax_cents / 100, total_cents / 100)
+        [payer_invoice] = [row for row in ok(client.get("/api/billing/my-invoices", headers=headers["payer"]))
+                           if row["id"] == issued["id"]]
+        assert payer_invoice["tax_details"] == expected
+    assert notify.await_count == (2 if mode == "send" else 0)
+
+
+def test_tax_publication_preserves_rate_bounds_and_strict_integer_input(billing):
+    client, db, headers, notify = billing
+    issuer = headers["owner"]
+    max_rate = 2**53 - 1
+    first = ok(client.post(TAX_SOURCE, headers=issuer, json=publication(rate_basis_points=max_rate)))
+    assert first["rate_basis_points"] == max_rate
+    before = effects(db)
+    for index, rate in enumerate((-1, max_rate + 1, True, 500.0)):
+        command = publication(request_id=f"tc-bad-rate-{index}", expected_version=1, rate_basis_points=rate)
+        refused = client.post(TAX_SOURCE, headers=issuer, json=command)
+        assert refused.status_code == 422, (rate, refused.text)
+        assert any(error["loc"] == ["body", "rate_basis_points"] for error in refused.json()["detail"])
+    assert ok(client.get(TAX_SOURCE, headers=issuer)) == first
     assert effects(db) == before
     notify.assert_not_awaited()
 
@@ -1502,6 +1679,125 @@ def round4_notice_snapshot(db):
     )}}
 
 
+def ordinary_send_with_unwritten_bell(billing, monkeypatch, key):
+    from core import in_app_notices
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    monkeypatch.delenv("FINANCE_FEATURES")
+    monkeypatch.setattr(routes, "resolve_delivery_recipients", AsyncMock(return_value={"held": [], "deliveries": []}))
+    notify.side_effect = notify.original_notifier
+    draft = ok(client.post(INVOICES, headers=issuer, json=payload(request_id=f"tc-bell-draft-{key}")))
+    url = f"{INVOICES}/{draft['id']}"
+    command = {"request_id": f"tc-bell-send-{key}"}
+    basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
+    with monkeypatch.context() as local:
+        local.setattr(in_app_notices, "insert_one", AsyncMock(side_effect=RuntimeError("Synthetic unwritten bell")))
+        sent = ok(client.post(f"{url}/send", headers=issuer, json={**command, "aging_basis_version": basis}))
+    assert not sent.get("tax_details")
+    assert sent["delivery"]["in_app"]["status"] == "unknown"
+    attempt = db.invoice_notice_attempts.find_one({"barn_id": BARN, "invoice_id": draft["id"], **command})
+    assert attempt["sent_at"] == sent["sent_at"]
+    assert db.notifications.find_one({"_id": attempt["notification"]["_id"]}) is None
+    return url, command, basis, sent, attempt
+
+
+def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt):
+    client, _, headers, _ = billing
+    transaction_queries = {"find_one": [], "update_one": []}
+
+    def observe(name):
+        method = getattr(AsyncIOMotorCollection, name)
+
+        async def call(collection, *args, **kwargs):
+            session = kwargs.get("session")
+            if collection.name == "invoices" and session is not None and session.in_transaction:
+                query = args[0] if args else kwargs.get("filter")
+                if query and query.get("id") == attempt["invoice_id"]:
+                    transaction_queries[name].append((session, dict(query)))
+            return await method(collection, *args, **kwargs)
+        return call
+
+    with monkeypatch.context() as spy:
+        for name in transaction_queries:
+            spy.setattr(AsyncIOMotorCollection, name, observe(name))
+        repaired = ok(client.post(f"{url}/notifications/inbox/reconcile", headers=headers["active"], json=command))
+    assert repaired["request_id"] == command["request_id"]
+    assert repaired["delivery"]["in_app"] == {
+        "status": "created", "notification_id": attempt["notification"]["id"],
+    }
+    assert repaired["email_attempted_by_reconciliation"] is False
+    reads, writes = transaction_queries.values()
+    assert reads and writes and any(reader is writer for reader, _ in reads for writer, _ in writes)
+    original_scope = {"id": attempt["invoice_id"], "barn_id": BARN, "last_delivery.request_id": attempt["request_id"]}
+    assert all(all(query.get(key) == value for key, value in original_scope.items()) for _, query in reads + writes)
+    return all(query.get("sent_at") == attempt["sent_at"] for _, query in reads + writes)
+
+
+@pytest.mark.parametrize("generation", ["current", "historical-no-timestamp"])
+def test_ordinary_inbox_repair_keeps_original_notice_generation(billing, monkeypatch, generation):
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    mail = AsyncMock(side_effect=AssertionError("No local repair mail transport"))
+    monkeypatch.setattr(routes, "mailer_send", mail)
+    url, command, basis, sent, attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, generation)
+    if generation == "historical-no-timestamp":
+        assert db.invoice_notice_attempts.update_one({"_id": attempt["_id"]}, {"$unset": {"sent_at": ""}}).modified_count == 1
+
+    bound_time = observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt)
+    issuer = headers["active"]
+    repeated = ok(client.post(f"{url}/notifications/inbox/reconcile", headers=issuer, json=command))
+    assert repeated["delivery"]["in_app"]["notification_id"] == attempt["notification"]["id"]
+    [bell] = list(db.notifications.find({"invoice_notice_attempt": attempt["_id"]}))
+    assert (bell["id"], bell["barn_id"], bell["event_id"], bell["user_id"]) == (
+        attempt["notification"]["id"], BARN, attempt["invoice_id"], "payer",
+    )
+    current = db.invoices.find_one({"id": attempt["invoice_id"], "barn_id": BARN})
+    assert current["sent_at"] == sent["sent_at"]
+    assert current["last_delivery"]["email"] == sent["delivery"]["email"]
+    assert ok(client.post(f"{url}/send", headers=issuer, json={**command, "aging_basis_version": basis})) == sent
+    notify.assert_awaited_once()
+    mail.assert_not_awaited()
+    if generation == "current":
+        assert bound_time, "Both the transactional read and conditional writes must use the attempt's saved sent_at"
+    else:
+        assert "sent_at" not in db.invoice_notice_attempts.find_one({"_id": attempt["_id"]})
+
+
+def test_repaired_only_ordinary_inbox_repair_refuses_superseded_generation(billing, monkeypatch):
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    mail = AsyncMock(side_effect=AssertionError("No local repair mail transport"))
+    monkeypatch.setattr(routes, "mailer_send", mail)
+    control_url, control_command, _, _, control_attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "guard")
+    if not observe_ordinary_bell_repair(billing, monkeypatch, control_url, control_command, control_attempt):
+        pytest.skip("Superseded refusal requires both repair timestamp predicates")
+
+    url, command, _, _, attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "superseded")
+    later = datetime.fromisoformat(attempt["sent_at"]) + timedelta(seconds=1)
+    issuer = headers["active"]
+    # The later ordinary Send reaches its notifier without a new channel observation.
+    notify.side_effect = None
+    with monkeypatch.context() as clock:
+        clock.setattr(routes, "_now_utc", lambda: later)
+        resent = ok(client.post(f"{url}/send", headers=issuer, json={"request_id": "tc-bell-later-generation"}))
+    assert resent["sent_at"] != attempt["sent_at"]
+    current = db.invoices.find_one({"id": attempt["invoice_id"], "barn_id": BARN})
+    assert current["sent_at"] == resent["sent_at"]
+    assert current["last_delivery"]["request_id"] == command["request_id"]
+
+    before = round4_notice_snapshot(db)
+    refused = client.post(f"{url}/notifications/inbox/reconcile", headers=issuer, json=command)
+    assert refused.status_code == 409, refused.text
+    assert round4_notice_snapshot(db) == before
+    assert db.notifications.find_one({"_id": attempt["notification"]["_id"]}) is None
+    assert notify.await_count == 3
+    mail.assert_not_awaited()
+
+
 @pytest.mark.parametrize("outcome", ["no-address", "accepted", "unrecorded"])
 def test_current_invoice_read_agrees_with_interrupted_send_receipt(billing, monkeypatch, outcome):
     from core import invoice_notices
@@ -1962,6 +2258,111 @@ def test_round4_later_deliberate_send_stays_current(billing, monkeypatch):
     assert len({row["invoice_notice_attempt"] for row in before["notifications"]}) == len(before["notifications"])
     mail.assert_not_awaited()
     assert current_notice == later["request_id"]
+
+
+@pytest.mark.parametrize("bell_outcome", ["created", "unknown"])
+def test_governed_deliberate_resend_recovers_own_receipt_after_channel_completion(billing, monkeypatch, bell_outcome):
+    from core import in_app_notices
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    first_source = source(db)
+    url, first_command = round4_send(client, issuer, request_id="tc-resend-recovery-draft")
+    invoice_id = url.split("/")[-2]
+    invoice_scope = {"id": invoice_id, "barn_id": BARN}
+    send_scope = {"invoice_id": invoice_id, "barn_id": BARN}
+    second_command = {"request_id": "tc-resend-recovery-second"}
+    second_scope = {**send_scope, **second_command}
+    mail = AsyncMock(side_effect=AssertionError("No mail transport for the local receipt fixture"))
+    monkeypatch.setattr(routes, "mailer_send", mail)
+    monkeypatch.setattr(routes, "resolve_delivery_recipients", AsyncMock(return_value={"held": [], "deliveries": []}))
+    notify.side_effect = notify.original_notifier
+    original = ok(client.post(url, headers=issuer, json=first_command))
+    assert original["tax_details"] == tax_display()
+    first_scope = {**send_scope, "request_id": first_command["request_id"]}
+    first_attempt = db.invoice_send_attempts.find_one(first_scope)
+    assert (first_attempt["status"], first_attempt["response"]) == ("complete", original)
+    ref = original[invoice_documents.REFERENCE]
+    frozen = db[invoice_documents.COLLECTION].find_one({"_id": ref["id"]})
+    replace_source(db, first_source)
+
+    observed = {}
+
+    async def observe_reservation(store, invoice, *, actor, new_id, request_id):
+        assert request_id == second_command["request_id"]
+        attempt = await store.invoice_send_attempts.find_one(second_scope)
+        assert attempt and attempt["status"] in {"processing", "issued"}
+        assert attempt["command"]["actor_id"] == actor["id"] == "issuer"
+        assert attempt["evidence"]["amount_cents"] == 10625
+        current = await store.invoices.find_one(invoice_scope)
+        assert current["last_delivery"]["request_id"] == request_id
+        assert current[invoice_documents.REFERENCE] == ref
+        assert await store.invoice_notice_attempts.find_one(second_scope) is None
+        observed["reservation"] = attempt["_id"]
+        observed["reserved_response"] = attempt.get("issued_response")
+        return await notify.original_notifier(store, invoice, actor=actor, new_id=new_id, request_id=request_id)
+
+    update_one = AsyncIOMotorCollection.update_one
+
+    async def interrupt_completion(collection, query, update, *args, **kwargs):
+        fields = update.get("$set", {})
+        if (collection.name == "invoice_send_attempts" and query.get("_id") == observed.get("reservation")
+                and fields.get("status") == "complete"):
+            observed["completion"] = fields["response"]["delivery"]
+            raise RuntimeError("Synthetic interruption after local channels completed")
+        return await update_one(collection, query, update, *args, **kwargs)
+
+    notify.side_effect = observe_reservation
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(AsyncIOMotorCollection, "update_one", interrupt_completion)
+        interrupted.setattr(client._transport, "raise_server_exceptions", False)
+        if bell_outcome == "unknown":
+            interrupted.setattr(in_app_notices, "insert_one", AsyncMock(side_effect=RuntimeError("Synthetic unwritten bell")))
+        assert client.post(url, headers=issuer, json=second_command).status_code == 500
+    reservation = db.invoice_send_attempts.find_one(second_scope)
+    assert reservation["_id"] == observed["reservation"] and reservation["status"] != "complete"
+    notice = db.invoice_notice_attempts.find_one(second_scope)
+    assert (notice["_id"], notice["actor_id"], notice["status"]) == (reservation["_id"], "issuer", "complete")
+    assert notice["original_delivery"] == observed["completion"]
+    bells = list(db.notifications.find({"invoice_notice_attempt": notice["_id"]}))
+    assert notice["original_delivery"]["in_app"]["status"] == bell_outcome
+    if bell_outcome == "created":
+        [bell] = bells
+        assert (bell["barn_id"], bell["event_id"], bell["user_id"]) == (BARN, invoice_id, "payer")
+        assert notice["original_delivery"]["in_app"]["notification_id"] == bell["id"]
+    else:
+        assert bells == []
+
+    notify.side_effect = notify.original_notifier
+    check = {"receipt_only": "true"}
+    recovered = ok(client.post(url, headers=issuer, json=second_command, params=check))
+    assert ok(client.post(url, headers=issuer, json=second_command)) == recovered
+    assert (recovered["id"], recovered["tax_details"], recovered["total"], recovered[invoice_documents.REFERENCE]) == (
+        invoice_id, tax_display(), 106.25, ref,
+    )
+    reserved = observed["reserved_response"]
+    assert reserved and {key: reserved[key] for key in ("id", "tax_details", "total", invoice_documents.REFERENCE)} == {
+        key: recovered[key] for key in ("id", "tax_details", "total", invoice_documents.REFERENCE)
+    }
+    for key in ("delivery", "last_delivery"):
+        assert (reserved.get(key) or {}).get("request_id") in {None, second_command["request_id"]}
+    assert recovered["delivery"] == notice["original_delivery"]
+    assert recovered["delivery"]["request_id"] == second_command["request_id"]
+    assert db.invoice_notice_attempts.find_one(second_scope) == notice
+    assert list(db.notifications.find({"invoice_notice_attempt": notice["_id"]})) == bells
+    assert db.invoice_send_attempts.count_documents(send_scope) == notify.await_count == 2
+
+    later_command = {"request_id": "tc-resend-recovery-later"}
+    later = ok(client.post(url, headers=issuer, json=later_command))
+    assert later["delivery"]["request_id"] == later_command["request_id"]
+    assert ok(client.post(url, headers=issuer, json=first_command, params=check)) == original
+    assert ok(client.post(url, headers=issuer, json=second_command, params=check)) == recovered
+    assert db.invoice_send_attempts.find_one(first_scope) == first_attempt
+    assert db.invoices.find_one(invoice_scope)["last_delivery"]["request_id"] == later_command["request_id"]
+    assert list(db[invoice_documents.COLLECTION].find()) == [frozen]
+    assert db.invoice_send_attempts.count_documents(send_scope) == notify.await_count == 3
+    mail.assert_not_awaited()
 
 
 def test_repaired_only_governed_fresh_resend_requires_current_facility_issuer(billing, monkeypatch):
