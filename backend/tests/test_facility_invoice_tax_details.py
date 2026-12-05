@@ -6,6 +6,7 @@ from datetime import date, timedelta
 import hashlib
 import json
 from pathlib import Path
+import re
 from threading import Event
 from unittest.mock import AsyncMock
 
@@ -220,6 +221,61 @@ def test_facility_tax_review_issue_and_exact_replay_freeze_original(billing, mod
     assert effects(db) == before_read
 
 
+def review_issue_and_read_small_tax_invoice(billing, mode, key, subtotal_cents, discount_cents, *, check_pdf=False):
+    client, db, headers, _ = billing
+    issuer = headers["active"]
+    basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
+    prices = {
+        "discount": discount_cents / 100,
+        "items": [{"description": "Fictional board", "quantity": 1, "unit_amount": subtotal_cents / 100}],
+    }
+    command = {"request_id": f"tc-small-issue-{key}", "aging_basis_version": basis}
+    if mode == "direct":
+        url = INVOICES
+        command = payload("open", **prices, **command)
+        review = ok(client.post(f"{url}/tax-review", headers=issuer, json=command))
+    else:
+        draft = ok(client.post(INVOICES, headers=issuer, json=payload(request_id=f"tc-small-draft-{key}", **prices)))
+        url = f"{INVOICES}/{draft['id']}/send"
+        review = ok(draft_review(client, issuer, draft))
+    details = review["tax_details"]
+    assert (details["taxable_base_cents"], details["rate_basis_points"]) == (subtotal_cents - discount_cents, 500)
+    assert details["total_cents"] == details["taxable_base_cents"] + details["tax_cents"]
+    command["tax_review_version"] = review["tax_review_version"]
+    issued = ok(client.post(url, headers=issuer, json=command))
+    assert issued["status"] == "open" and issued["tax_details"] == details
+    bill = next(row for row in ok(client.get("/api/billing/my-invoices", headers=headers["payer"]))
+                if row["id"] == issued["id"])
+    document = db[invoice_documents.COLLECTION].find_one({"_id": issued[invoice_documents.REFERENCE]["id"]})
+    assert bill["tax_details"] == document["body"]["tax_details"] == details
+    for saved in (issued, bill, document["body"]):
+        assert (saved["tax_amount"], saved["total"]) == (details["tax_cents"] / 100, details["total_cents"] / 100)
+    if check_pdf:
+        text = pdf_text(client.get(f"{INVOICES}/{issued['id']}/document", headers=headers["payer"]))
+        assert re.findall(r"(?<!\S)(Tax|Original invoice total)\s+(\d+\.\d{2})(?!\S)", text) == [
+            ("Tax", f"{details['tax_cents'] / 100:.2f}"),
+            ("Original invoice total", f"{details['total_cents'] / 100:.2f}"),
+        ]
+    return details["tax_cents"], details["total_cents"]
+
+
+@pytest.mark.parametrize("mode", ["direct", "send"])
+def test_governed_tax_equal_normalized_bases_have_equal_tax_and_total(billing, mode):
+    _, db, _, _ = billing
+    source(db, rate_basis_points=500)
+    plain = review_issue_and_read_small_tax_invoice(billing, mode, "plain", 10, 0)
+    discounted = review_issue_and_read_small_tax_invoice(billing, mode, "discounted", 30, 20)
+    assert plain == discounted
+
+
+@pytest.mark.parametrize("mode", ["direct", "send"])
+def test_governed_tax_rounds_values_on_either_side_of_half_cent(billing, mode):
+    _, db, _, _ = billing
+    source(db, rate_basis_points=500)
+    assert review_issue_and_read_small_tax_invoice(billing, mode, "below", 9, 0) == (0, 9)
+    assert review_issue_and_read_small_tax_invoice(billing, mode, "above", 11, 0, check_pdf=mode == "send") == (1, 12)
+
+
 @pytest.mark.parametrize("treatment", ["zero", "exempt"])
 def test_facility_tax_distinguishes_configured_zero_and_scoped_exemption(billing, treatment):
     client, db, headers, _ = billing
@@ -259,6 +315,8 @@ def test_facility_tax_distinguishes_configured_zero_and_scoped_exemption(billing
 @pytest.mark.parametrize("reason", ["missing", "expired", "ambiguous", "unproved-exemption", "wrong-exemption-subject"])
 def test_unresolved_facility_tax_holds_ordinary_first_send(billing, reason):
     client, db, headers, notify = billing
+    issuer = headers["owner"]
+    subject_fields, reviewed_token = {}, {}
     if reason == "expired":
         source(db, effective_through="2026-10-16")
     elif reason == "ambiguous":
@@ -267,17 +325,27 @@ def test_unresolved_facility_tax_holds_ordinary_first_send(billing, reason):
     elif reason == "unproved-exemption":
         source(db, treatment="exempt", rate_basis_points=0, exemption_label="Unverified fixture")
     elif reason == "wrong-exemption-subject":
-        source(db, treatment="exempt", rate_basis_points=0, exemption_label="Another subject",
-               exemption_evidence=exemption_evidence(horse_id="different-horse"))
-    issuer = headers["owner"]
-    draft = ok(client.post(INVOICES, headers=issuer, json=payload()))
+        db.horses.insert_one({
+            "id": "tc-second-horse", "name": "Second Fictional Horse", "barn_id": BARN, "owner_id": "payer",
+        })
+        publish_exemption(client, db, issuer)
+        matching_url, matching_command = round4_send(client, issuer, request_id="tc-matching-horse")
+        matched = ok(client.post(matching_url, headers=issuer, json=matching_command))
+        assert matched["horse_id"] == "tc-horse" and matched["tax_details"]["treatment"] == "exempt"
+        notify.assert_awaited_once()
+        notify.reset_mock()
+        subject_fields = {"horse_id": "tc-second-horse"}
+        reviewed_token = {"tax_review_version": matching_command["tax_review_version"]}
+    draft = ok(client.post(INVOICES, headers=issuer, json=payload(**subject_fields)))
     basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
     before = effects(db)
-    refused = client.post(f"{INVOICES}/{draft['id']}/send", headers=issuer,
-                          json={"request_id": "tc-missing-source", "aging_basis_version": basis})
-    assert refused.status_code == 409, refused.text
+    # The review reaches the subject comparison without any Send-token prerequisite.
+    review = draft_review(client, issuer, draft)
+    assert review.status_code == 409 and review.json()["detail"]["code"] == "invoice_tax_review_required", review.text
     assert effects(db) == before
-    assert draft_review(client, issuer, draft).status_code == 409
+    refused = client.post(f"{INVOICES}/{draft['id']}/send", headers=issuer,
+                          json={"request_id": "tc-missing-source", "aging_basis_version": basis, **reviewed_token})
+    assert refused.status_code == 409, refused.text
     assert effects(db) == before
     notify.assert_not_awaited()
 
@@ -673,9 +741,12 @@ def test_first_issue_fences_exact_accepted_responsibility_in_transaction(billing
                for query, in_transaction in writes), "First issue did not conditionally write the active assignment"
     after = db.billing_responsibilities.find_one({"_id": stored["_id"]})
     assert after != stored
+    assert after["facility_tax_revision"] == stored.get("facility_tax_revision", 0) + 1
     assert (after["status"], after["version"], after["accepted_version"]) == (
         "active", assignment["version"], assignment["version"],
     )
+    assert ok(client.post(url, headers=issuer, json=command)) == issued
+    assert db.billing_responsibilities.find_one({"_id": stored["_id"]}) == after
     revoke_responsibility(client, issuer, assignment)
     assert db.billing_responsibilities.find_one({"_id": stored["_id"]})["version"] == assignment["version"] + 1
     assert notify.await_count == (1 if mode == "send" else 0)
@@ -796,6 +867,7 @@ def test_exempt_first_issue_fences_the_resolved_restricted_record(billing, monke
     client, db, headers, _ = billing
     issuer = headers["active"]
     evidence = publish_exemption(client, db, issuer)
+    before = db[EXEMPTION_EVIDENCE].find_one({"_id": evidence["_id"]})
     draft = ok(client.post(INVOICES, headers=issuer, json=payload()))
     review = ok(draft_review(client, issuer, draft))
     basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
@@ -809,20 +881,22 @@ def test_exempt_first_issue_fences_the_resolved_restricted_record(billing, monke
             return await method(collection, query, *args, **kwargs)
         return write
 
+    url = f"{INVOICES}/{draft['id']}/send"
+    command = {"request_id": "tc-exemption-fenced", "aging_basis_version": basis,
+               "tax_review_version": review["tax_review_version"]}
     with monkeypatch.context() as isolated:
         for method in ("update_one", "find_one_and_update"):
             isolated.setattr(AsyncIOMotorCollection, method, observe(getattr(AsyncIOMotorCollection, method)))
-        issued = ok(client.post(f"{INVOICES}/{draft['id']}/send", headers=issuer, json={
-            "request_id": "tc-exemption-fenced", "aging_basis_version": basis,
-            "tax_review_version": review["tax_review_version"],
-        }))
+        issued = ok(client.post(url, headers=issuer, json=command))
     assert issued["tax_details"]["treatment"] == "exempt"
     assert any(in_transaction and (query.get("_id") == evidence["_id"] or
                (query.get("reference"), query.get("barn_id")) == (evidence["reference"], BARN))
                for query, in_transaction in writes), "Exempt issue did not write the resolved source in its transaction"
     saved = db[EXEMPTION_EVIDENCE].find_one({"_id": evidence["_id"]})
-    assert saved != evidence
+    assert saved["facility_tax_revision"] == before.get("facility_tax_revision", 0) + 1
     assert all(saved[key] == value for key, value in evidence.items())
+    assert ok(client.post(url, headers=issuer, json=command)) == issued
+    assert db[EXEMPTION_EVIDENCE].find_one({"_id": evidence["_id"]}) == saved
 
 
 @pytest.mark.parametrize("context", ["home", "selected", "legacy-selected"])
@@ -1075,6 +1149,10 @@ def test_round3_conventional_payer_and_horse_share_issue_transaction(billing, mo
         )
         saved = effects(db)
         after = [db[name].find_one({"_id": row["_id"]}) for name, row in targets]
+        for (name, original_row), committed_row in zip(targets, after, strict=True):
+            assert committed_row["facility_tax_revision"] == original_row.get("facility_tax_revision", 0) + 1, (
+                name, original_row["id"],
+            )
         first_writes = list(writes)
         assert ok(client.post(url, headers=issuer, json=command)) == issued
         assert effects(db) == saved
@@ -1786,7 +1864,7 @@ def test_round4_interrupted_send_recovers_only_exact_payer_bell(billing, monkeyp
 
 
 def test_round4_later_deliberate_send_stays_current(billing, monkeypatch):
-    """Intended red at the current notice link after the earlier Send resumes."""
+    """Both Sends complete with separate receipts and the later link stays current."""
     from routes import billing as routes
 
     client, db, headers, notify = billing
@@ -1821,20 +1899,71 @@ def test_round4_later_deliberate_send_stays_current(billing, monkeypatch):
             assert db.invoices.find_one(scope)["last_delivery"]["request_id"] == later["request_id"]
         finally:
             release_earlier.set()
-        first.result(timeout=15)
+        earlier = ok(first.result(timeout=15))
+    assert earlier["id"] == latest["id"] == invoice_id
+    assert earlier["delivery"]["request_id"] == original["request_id"]
+    for command, response in ((original, earlier), (later, latest)):
+        attempt_scope = {
+            "invoice_id": invoice_id, "barn_id": BARN, "request_id": command["request_id"],
+        }
+        attempt = db.invoice_send_attempts.find_one(attempt_scope)
+        assert attempt["command"]["actor_id"] == "issuer"
+        assert (attempt["status"], attempt["response"]) == ("complete", response)
+        notice = db.invoice_notice_attempts.find_one(attempt_scope)
+        assert (notice["status"], notice["original_delivery"]) == ("complete", response["delivery"])
     current_notice = db.invoices.find_one(scope)["last_delivery"]["request_id"]
     before = round4_notice_snapshot(db)
-    recovered = ok(client.post(url, headers=issuer, json=original))
+    check = {"receipt_only": "true"}
+    recovered = ok(client.post(url, headers=issuer, json=original, params=check))
+    assert recovered == earlier
     assert recovered["id"] == invoice_id
     assert recovered[invoice_documents.REFERENCE] == saved[invoice_documents.REFERENCE]
     assert recovered["tax_details"] == tax_display()
-    assert ok(client.post(url, headers=issuer, json=later)) == latest
+    assert ok(client.post(url, headers=issuer, json=later, params=check)) == latest
     assert round4_notice_snapshot(db) == before
     assert len(before["invoice_send_attempts"]) == notify.await_count == 2
     assert len(before["notifications"]) in {1, 2}
     assert len({row["invoice_notice_attempt"] for row in before["notifications"]}) == len(before["notifications"])
     mail.assert_not_awaited()
     assert current_notice == later["request_id"]
+
+
+def test_repaired_only_governed_fresh_resend_requires_current_facility_issuer(billing, monkeypatch):
+    """Repaired-source only. The caller, invoice and prior receipts are ordinary synthetic records."""
+    from fastapi import HTTPException
+    from core import facility_invoice_tax
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    url, original = round4_send(client, issuer, request_id="tc-resend-authority-draft")
+    issued = ok(client.post(url, headers=issuer, json=original))
+    prior = {"request_id": "tc-valid-deliberate-resend"}
+    resent = ok(client.post(url, headers=issuer, json=prior))
+    assert resent["delivery"]["request_id"] == prior["request_id"]
+    assert resent["tax_details"] == issued["tax_details"]
+    assert resent[invoice_documents.REFERENCE] == issued[invoice_documents.REFERENCE]
+    assert notify.await_count == 2
+    before = round4_notice_snapshot(db)
+    notify.reset_mock()
+
+    refused = AsyncMock(side_effect=HTTPException(403, "Current adult facility issuer authority required"))
+    monkeypatch.setattr(facility_invoice_tax, "issuer", refused)
+    assert ok(client.post(url, headers=issuer, json=prior, params={"receipt_only": "true"})) == resent
+    refused.assert_not_awaited()
+    different_issuer = client.post(url, headers=headers["owner"], json=prior, params={"receipt_only": "true"})
+    assert different_issuer.status_code == 409
+    assert "delivery" not in different_issuer.json()
+    changed = client.post(url, headers=issuer, json={**prior, "due_date": "2026-11-03"})
+    assert changed.status_code == 409
+    refused.assert_not_awaited()
+    fresh = client.post(url, headers=issuer, json={"request_id": "tc-resend-fresh-authority"})
+    assert fresh.status_code == 403 and fresh.json()["detail"] == "Current adult facility issuer authority required"
+    refused.assert_awaited_once()
+    actor = refused.await_args.args[1]
+    assert (actor["id"], actor["role"], actor["barn_id"]) == ("issuer", "barn_manager", BARN)
+    notify.assert_not_awaited()
+    assert round4_notice_snapshot(db) == before
 
 
 def test_round4_paid_invoice_original_receipt_with_unknown_delivery(billing, monkeypatch):
