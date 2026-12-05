@@ -46,8 +46,11 @@ def complete(client, q, uid="trainer_cal"):
                        json={"state": q["state"][0], "code": "synthetic-return"})
 
 
-def remove(client, cid):
-    return client.delete(PATH + "/connection", headers={**h(), "If-Match": cid})
+def remove(client, cid, *, acknowledge=None):
+    headers = {**h(), "If-Match": cid}
+    if acknowledge is not None:
+        headers["X-Calendar-Acknowledgement"] = acknowledge
+    return client.delete(PATH + "/connection", headers=headers)
 
 
 def assert_cleanup_reserved(client, database, cid):
@@ -154,7 +157,7 @@ def test_provider_timeout_after_insert_does_not_repeat_or_expose_stored_grant(cl
         assert conn["status"] == "needs_disconnect"
         monkeypatch.setenv("TRAINING_FEATURES", "")
         assert client.get(PATH + "/connection", headers=h()).json() == {"available": False, "connection": conn}
-        assert remove(client, conn["id"]).json() == {"disconnected": True, "revocation_confirmed": True}
+        assert remove(client, conn["id"], acknowledge=conn["acknowledgement_id"]).json() == {"disconnected": True, "revocation_confirmed": True}
     assert paths == ["/token", "/calendar/v3/calendars", "/revoke"]
 
 
@@ -218,7 +221,13 @@ def test_disconnect_while_provider_in_flight_never_attaches_late_result(client, 
         assert receipt["calendar_may_exist"] and receipt["status"] == "needs_disconnect"
         assert pilot[sync.COLLECTION].find_one({"id": cid})["retained_calendar_id"] == "synthetic-calendar"
         assert "synthetic-calendar" not in str(receipt)
+        # A delayed duplicate of the original button press cannot acknowledge a result the user hasn't read.
         assert remove(client, cid).json()["disconnected"]
+        assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+        assert remove(client, cid, acknowledge="another-receipt").status_code == 409
+        assert client.get(PATH + "/connection", headers=h()).json()["connection"] == receipt
+        assert remove(client, cid, acknowledge=receipt["acknowledgement_id"]).json()["disconnected"]
+        assert remove(client, cid, acknowledge=receipt["acknowledgement_id"]).json()["disconnected"]
     assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
     assert calls.count("/revoke") == 1
     assert calls.count("/calendar/v3/calendars") == (during == "/calendar/v3/calendars")
@@ -659,7 +668,7 @@ def test_provider_insert_with_failed_connected_write_keeps_user_acknowledgment(c
     row = client.get(PATH + "/connection", headers=h()).json()["connection"]
     assert row["status"] == "needs_disconnect" and row["calendar_may_exist"]
     assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
-    assert remove(client, row["id"]).json()["disconnected"]
+    assert remove(client, row["id"], acknowledge=row["acknowledgement_id"]).json()["disconnected"]
     assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]
 
 
@@ -774,4 +783,53 @@ def test_revoke_dispatch_fence_distinguishes_stale_claim_and_in_flight_call(clie
         finally:
             resume.set()
         assert first.result(timeout=5).status_code in (200, 409)
+    assert calls.count("/revoke") == 1
+
+
+@pytest.mark.parametrize("readback_available", [True, False])
+def test_lost_dispatch_ack_survives_owner_timeout_before_original_worker_can_send(client, pilot, monkeypatch, readback_available):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+
+    admitted, resume = threading.Event(), threading.Event()
+    calls = pilot_provider(monkeypatch)
+    cid = complete(client, begin(client)).json()["connection"]["id"]
+    cls = type(app_db[sync.COLLECTION])
+    write, read = cls.update_one, cls.find_one
+
+    async def lost_dispatch_ack(collection, query, change, *args, **kwargs):
+        result = await write(collection, query, change, *args, **kwargs)
+        if (not admitted.is_set() and collection.name == sync.COLLECTION and query.get("revoke_attempt")
+                and change.get("$set", {}).get("status") == "disconnecting"):
+            admitted.set()
+            assert await asyncio.to_thread(resume.wait, 8)
+            raise AutoReconnect("synthetic lost dispatch acknowledgement")
+        return result
+
+    async def readback(collection, query, *args, **kwargs):
+        if not readback_available and collection.name == sync.COLLECTION and query.get("revoke_attempt"):
+            raise AutoReconnect("synthetic dispatch readback unavailable")
+        return await read(collection, query, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "update_one", lost_dispatch_ack)
+    monkeypatch.setattr(cls, "find_one", readback)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        original = pool.submit(remove, client, cid)
+        try:
+            assert admitted.wait(5)
+            later = sync._now() + timedelta(seconds=61)
+            monkeypatch.setattr(sync, "_now", lambda: later)
+            assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": False}
+            assert calls.count("/revoke") == 0
+            assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+        finally:
+            resume.set()
+        response = original.result(timeout=5)
+    if not readback_available:
+        assert response.status_code == 503
+    assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": True}
     assert calls.count("/revoke") == 1

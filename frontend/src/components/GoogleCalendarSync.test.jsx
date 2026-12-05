@@ -138,3 +138,17 @@ test.each([
     expect(api.post).not.toHaveBeenCalled();
   } finally { window.location = original; }
 });
+
+test("only the displayed settled creation acknowledgment accompanies the explicit clear action", async () => {
+  api.get.mockResolvedValueOnce({data: {available: true, connection: {
+    id: "generation", status: "needs_disconnect", calendar_may_exist: true, acknowledgement_id: "settled-receipt",
+  }}}).mockResolvedValueOnce({data: {available: true, connection: null}});
+  api.delete.mockResolvedValueOnce({data: {disconnected: true, revocation_confirmed: true}});
+  render(<GoogleCalendarSync scope={scope} />);
+  await screen.findByText(/Google may have created a calendar/);
+  expect(api.delete).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Acknowledge calendar result"}));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledWith(connectionPath, {
+    ...requestConfig, headers: {"If-Match": "generation", "X-Calendar-Acknowledgement": "settled-receipt"},
+  }));
+});
