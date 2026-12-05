@@ -181,9 +181,10 @@ def test_link_claim_survives_neither_unlink_expiry_nor_logout(client, isolated_a
     db = isolated_app_database
     provider = _provider(monkeypatch)
     owner = _seed(db, client, "owner")
-    old = provider(_challenge(client, owner))
-    assert client.post(BASE + "/unlink", headers=owner, json={"password": "example-password"}).status_code == 200
-    assert client.post(BASE + "/link", headers=owner, json=old).status_code == 401
+    for _ in range(2):
+        old = provider(_challenge(client, owner))
+        assert client.post(BASE + "/unlink", headers=owner, json={"password": "example-password"}).status_code == 200
+        assert client.post(BASE + "/link", headers=owner, json=old).status_code == 401
     expired = provider(_challenge(client, owner))
     db.google_signin_challenges.update_many({}, {"$set": {"expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)}})
     assert client.post(BASE + "/link", headers=owner, json=expired).status_code == 401
@@ -266,6 +267,13 @@ def test_google_login_preserves_device_and_privileged_session_policy(client, iso
     assert elevated.get("mfa_required") and "token" not in elevated
     # The old, unproven customer session cannot change a privileged person's credentials.
     assert client.post(BASE + "/unlink", headers=owner, json={"password": "example-password"}).status_code == 403
+    # A fresh privileged sign-in can change its own link after the ordinary factor check.
+    promoted = client.post("/api/auth/mfa/verify", json={
+        "challenge": elevated["challenge"], "code": mfa.totp_now(secret),
+    })
+    assert promoted.status_code == 200
+    privileged = {"Authorization": "Bearer " + promoted.json()["token"]}
+    assert client.post(BASE + "/unlink", headers=privileged, json={"password": "example-password"}).status_code == 200
 
 
 def test_single_challenge_and_subject_are_claimed_atomically(client, isolated_app_database, monkeypatch):
@@ -400,3 +408,87 @@ def test_link_from_secondary_barn_compares_the_stored_home_role(client, isolated
     result = client.post(BASE + "/link", headers=here, json=provider(_challenge(client, here)))
     assert result.status_code == 200 and result.json() == {"linked": True}
     assert db.users.find_one({"id": "owner"})["role"] == "horse_owner"
+
+
+@pytest.mark.parametrize("linking", [True, False], ids=["link", "unlink"])
+def test_logout_after_final_preflight_cannot_change_binding(client, isolated_app_database, monkeypatch, linking):
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import google_account_signin as google
+    provider = _provider(monkeypatch)
+    db = isolated_app_database
+    _seed(db, client, "owner")
+    signed = client.post("/api/auth/login", json={"email": "owner@example.test", "password": "example-password"}).json()
+    actor = {"Authorization": "Bearer " + signed["token"]}
+    proof = provider(_challenge(client, actor))
+    if not linking:
+        assert client.post(BASE + "/link", headers=actor, json=proof).status_code == 200
+    original = AsyncIOMotorCollection.find_one
+    reads = 0
+
+    async def close_after_read(collection, query, *args, **kwargs):
+        nonlocal reads
+        result = await original(collection, query, *args, **kwargs)
+        if collection.name == "refresh_tokens" and "session_claims.sid" in query and not kwargs.get("session"):
+            reads += 1
+            if reads == (2 if linking else 1):
+                logout = await asyncio.to_thread(client.post, "/api/auth/logout", headers=actor,
+                                                 json={"refresh_token": signed["refresh_token"]})
+                assert logout.status_code == 200
+        return result
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", close_after_read)
+    result = (client.post(BASE + "/link", headers=actor, json=proof) if linking else
+              client.post(BASE + "/unlink", headers=actor, json={"password": "example-password"}))
+    assert reads >= (2 if linking else 1)
+    assert result.status_code == 401
+    assert bool(db.users.find_one({"id": "owner"}).get(google.SUBJECT)) is (not linking)
+
+
+def test_legacy_revocation_blocks_a_saved_link_challenge(client, isolated_app_database, monkeypatch):
+    provider = _provider(monkeypatch)
+    db = isolated_app_database
+    actor = _seed(db, client, "owner")
+    proof = provider(_challenge(client, actor))
+    db.refresh_tokens.update_many({"user_id": "owner"}, {"$set": {"revoked_at": "2026-01-01T00:00:00+00:00"}})
+    assert client.post(BASE + "/link", headers=actor, json=proof).status_code == 401
+
+
+def test_refresh_revoked_inside_transaction_retries_and_refuses_commit(client, isolated_app_database, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core.google_account_signin import SUBJECT
+    db = isolated_app_database
+    actor = _seed(db, client, "owner")
+    provider = _provider(monkeypatch)
+    proof = provider(_challenge(client, actor))
+    original = AsyncIOMotorCollection.update_one
+    revoked = False
+
+    async def revoke_on_claim(collection, query, update, *args, **kwargs):
+        nonlocal revoked
+        if collection.name == "refresh_tokens" and kwargs.get("session") and not revoked:
+            revoked = True
+            assert db.refresh_tokens.update_one(query, {"$set": {"revoked": True}}).modified_count == 1
+        return await original(collection, query, update, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", revoke_on_claim)
+    response = client.post(BASE + "/link", headers=actor, json=proof)
+    assert revoked and response.status_code == 401
+    assert SUBJECT not in db.users.find_one({"id": "owner"})
+
+
+def test_transaction_unavailable_leaves_account_link_unchanged(client, isolated_app_database, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    from pymongo.errors import OperationFailure
+    from core.google_account_signin import SUBJECT
+    provider = _provider(monkeypatch)
+    db = isolated_app_database
+    owner = _seed(db, client, "owner")
+
+    async def unsupported(*args, **kwargs):
+        raise OperationFailure("Transactions unsupported", code=20)
+
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", unsupported)
+    response = client.post(BASE + "/link", headers=owner, json=provider(_challenge(client, owner)))
+    assert response.status_code == 503 and "confirm" in response.json()["detail"]
+    assert SUBJECT not in db.users.find_one({"id": "owner"})
+    assert client.get(BASE + "/link", headers=owner).json() == {"linked": False}

@@ -1,6 +1,4 @@
 """Primary account sign-in. Gmail import and Calendar authorization have independent custody."""
-import uuid
-
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel
@@ -24,7 +22,7 @@ class GoogleProof(BaseModel):
     device_token: str | None = None
 
 
-def build_router(db, get_current_user, finish_signin, verify_password, now_iso):
+def build_router(db, get_current_user, finish_signin, verify_password):
     bearer = HTTPBearer()
     router = APIRouter(prefix="/auth/google", dependencies=[Depends(auth_rate_limiter)])
 
@@ -52,11 +50,7 @@ def build_router(db, get_current_user, finish_signin, verify_password, now_iso):
             privileged_session.enforce_step_up(user)
         # Authenticated challenge and finish must be the same current sign-in;
         # normal refresh rotates the token but keeps the sid, and logout ends it.
-        if not await db.refresh_tokens.find_one({
-            "session_claims.sid": sid, "user_id": user["id"], "session_version": user_epoch(user),
-            "revoked": False, "expires_at": {"$gt": now_iso()},
-        }, {"_id": 1}):
-            raise HTTPException(401, "Sign in again.")
+        await google.live_refresh(db, user, sid)
         return {"actor": user["id"], "session": sid, "epoch": user_epoch(user),
                 "generation": user.get(google.GENERATION)}
 
@@ -92,7 +86,7 @@ def build_router(db, get_current_user, finish_signin, verify_password, now_iso):
         current = await get_current_user(await bearer(request), request)
         if await link_context(request, current) != context:
             raise HTTPException(401, "Sign in again.")
-        await google.bind(db, current, key)
+        await google.change_link(db, current, request.state.auth_claims, key)
         await audit.record(action="auth.google.linked", user=user, request=request,
                            resource_type="account", resource_id=user["id"])
         return {"linked": True}
@@ -101,12 +95,7 @@ def build_router(db, get_current_user, finish_signin, verify_password, now_iso):
     async def unlink(request: Request, body: PasswordProof, user=Depends(get_current_user)):
         await link_context(request, user)
         await check_password(request, user, body.password)
-        changed = await db.users.update_one({
-            "id": user["id"], **epoch_query(user), google.GENERATION: user.get(google.GENERATION),
-            google.SUBJECT: user.get(google.SUBJECT),
-        }, {"$unset": {google.SUBJECT: ""}, "$set": {google.GENERATION: uuid.uuid4().hex}})
-        if not changed.matched_count:
-            raise HTTPException(409, "Account link changed. Try again.")
+        await google.change_link(db, user, request.state.auth_claims)
         await audit.record(action="auth.google.unlinked", user=user, request=request,
                            resource_type="account", resource_id=user["id"])
         return {"linked": False}

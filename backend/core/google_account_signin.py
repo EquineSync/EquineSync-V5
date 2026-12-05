@@ -10,9 +10,15 @@ from fastapi import HTTPException
 from google.auth import exceptions as google_errors
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 
-from core.session_epochs import epoch_query
+from auth_security import refresh_behind_barrier
+from core import privileged_session
+from core.guardian_managed_login import GUARDIAN_MANAGED_MESSAGE, guardian_managed
+from core.session_epochs import epoch_query, user_epoch
+from core.student_contact_authority import Store
 
 # Only a digest is retained. Neither a user's Google subject nor their Google tokens
 # belong in EquineSync's profile, audit records or exports.
@@ -93,19 +99,70 @@ def account_snapshot(user):
     return {"id": user["id"], **epoch_query(user), **{field: user.get(field) for field in fields}}
 
 
-async def bind(db, user, key):
-    # A single atomic account update fences resets, intervening unlinks and
-    # competing subjects. Mongo also enforces one EquineSync user per subject.
-    await db.users.create_index(SUBJECT, unique=True, sparse=True)
+async def live_refresh(db, user, sid):
+    record = await db.refresh_tokens.find_one({
+        "session_claims.sid": sid, "user_id": user["id"], "session_version": user_epoch(user),
+        "revoked": False, "revoked_at": None,
+        "expires_at": {"$gt": datetime.now(timezone.utc).isoformat()},
+    }, {"_id": 1, "created_at": 1})
+    if not record or refresh_behind_barrier(user, record):
+        raise HTTPException(401, "Sign in again.")
+    return record
+
+
+async def change_link(db, user, claims, subject=None):
+    # get_current_user projects the active barn role and preserves the stored
+    # users.role in home_role. Bind the lookup to the original account row.
+    expected = {
+        **account_snapshot(user), "role": user["home_role"],
+        SUBJECT: user.get(SUBJECT), "session_barrier_at": user.get("session_barrier_at"),
+    }
+    if subject is not None and user.get(SUBJECT) not in (None, subject):
+        raise HTTPException(409, "That Google account cannot be linked.")
+    generation = secrets.token_hex(16)
+    change = {"$set": {GENERATION: generation}}
+    if subject is None:
+        change["$unset"] = {SUBJECT: ""}
+    else:
+        change["$set"][SUBJECT] = subject
+
+    async def apply(session):
+        store = Store(db, session)
+        current = await store.users.find_one(expected)
+        if not current:
+            raise HTTPException(409, "Account link changed. Try again.")
+        if await guardian_managed(store, current, in_transaction=True):
+            raise HTTPException(401, GUARDIAN_MANAGED_MESSAGE)
+        refresh = await live_refresh(store, current, claims["sid"])
+        # An actual write conflicts with logout or refresh-token rotation on the
+        # same row. A retry can follow rotation to the new row for this sid.
+        fence = {"$inc": {"google_link_revision": 1}}
+        claimed = await store.refresh_tokens.update_one({"_id": refresh["_id"]}, fence)
+        if not claimed.matched_count:
+            raise HTTPException(401, "Sign in again.")
+        if privileged_session.holds_platform_role(current):
+            path = "/api/auth/google/" + ("link" if subject is not None else "unlink")
+            current[privileged_session.VERDICT_KEY] = await privileged_session.evaluate(
+                store, current, claims, path, method="POST")
+            privileged_session.enforce_step_up(current)
+            privileged = await store[privileged_session.COLLECTION].update_one(
+                {"sid": claims["sid"], "user_id": current["id"], "revoked_at": None}, fence)
+            if not privileged.matched_count:
+                raise HTTPException(401, "Sign in again.")
+        updated = await store.users.update_one(expected, change)
+        if not updated.matched_count:
+            raise HTTPException(409, "Account link changed. Try again.")
+
     try:
-        changed = await db.users.update_one({
-            **account_snapshot(user),
-            # The authenticated request projects the chosen barn's role. Its
-            # home_role is the actual users.role observed by apply_active_barn.
-            "role": user["home_role"],
-            "$or": [{SUBJECT: {"$exists": False}}, {SUBJECT: key}],
-        }, {"$set": {SUBJECT: key}})
+        if subject is not None:
+            await db.users.create_index(SUBJECT, unique=True, sparse=True)
+        async with await db.client.start_session() as session:
+            await session.with_transaction(
+                apply, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                max_commit_time_ms=10000)
     except DuplicateKeyError:
         raise HTTPException(409, "That Google account cannot be linked.") from None
-    if not changed.matched_count:
-        raise HTTPException(409, "That Google account cannot be linked.")
+    except (PyMongoError, NotImplementedError):
+        # An unsupported topology or unknown commit outcome is never a reason
+        # to retry these account and session writes outside the transaction.
+        raise HTTPException(503, "Could not confirm the change. Check your Google link status.") from None

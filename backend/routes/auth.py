@@ -1535,5 +1535,5 @@ def build_router(db) -> APIRouter:
         return resp
 
     from routes import google_account_signin
-    router.include_router(google_account_signin.build_router(db, get_current_user, _finish_signin, verify_pwd, now_iso))
+    router.include_router(google_account_signin.build_router(db, get_current_user, _finish_signin, verify_pwd))
     return router
