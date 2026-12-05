@@ -1076,8 +1076,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
             attempt = await invoice_notices.current_attempt(db, r)
             if attempt:
-                r["last_delivery"] = await invoice_notices.current_delivery(db, attempt, r["last_delivery"])
-                evidence = await invoice_email_delivery.project_attempt(db, attempt)
+                delivery = await invoice_notices.current_delivery(db, attempt, r["last_delivery"])
+                r["last_delivery"], evidence = await invoice_email_delivery.read_email_outcomes(db, attempt, delivery)
                 if evidence:
                     r["email_delivery"] = evidence
             r["delivery_state"] = invoice_delivery_state(r)
@@ -1278,10 +1278,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if notice and notice.get("binding") == {k: result.get(k) for k in invoice_notices.BINDING}:
                     delivery = notice.get("original_delivery") or invoice_notices.projection(notice)
                     delivery = await invoice_notices.recover_inbox(store, notice, delivery)
-                    rows = await invoice_email_delivery.bound_dispatches(store, notice)
-                    if rows is not None:
-                        delivery = invoice_email_delivery.recover_transport(delivery, notice, rows)
-                        result = {**result, "email_delivery": invoice_email_delivery.delivery_projection(notice, rows)}
+                    delivery, evidence = await invoice_email_delivery.read_email_outcomes(store, notice, delivery)
+                    if evidence:
+                        result = {**result, "email_delivery": evidence}
                     result = {**result, "last_delivery": delivery, "delivery": delivery}
                     result["delivery_state"] = invoice_delivery_state(result)
                 return result

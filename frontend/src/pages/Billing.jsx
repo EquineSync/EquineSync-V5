@@ -54,16 +54,23 @@ function OutstandingBalance({ summary, testId }) {
   </div>;
 }
 
+const inboxNoticeLabel = (delivery) => {
+  const inboxState = delivery.in_app?.status || (delivery.inbox ? 'created' : 'unknown');
+  return ({ created: 'In-app notice created', pending: 'In-app notice pending confirmation',
+    failed: 'In-app notice failed', held: 'In-app notice held by recipient rules',
+    guardian_copies: "In-app notice sent to the recipient's guardians" })[inboxState] || 'In-app notice outcome unknown';
+};
+
+const isCurrentEmailEvidence = (delivery, evidence) => evidence?.protocol === 'invoice-email-delivery-v1'
+  && delivery?.request_id && evidence.request_id === delivery.request_id;
+
 export const invoiceNoticeSummary = (delivery, evidence) => {
   if (!delivery) return "Notification status unavailable. Check before sending again.";
-  const inboxState = delivery.in_app?.status || (delivery.inbox ? 'created' : 'unknown');
-  const inbox = ({ created: 'In-app notice created.', pending: 'In-app notice pending confirmation.',
-    failed: 'In-app notice failed.', held: 'In-app notice held by recipient rules.',
-    guardian_copies: "In-app notice sent to the recipient's guardians.",
-    unknown: 'In-app notice outcome unknown.' })[inboxState] || 'In-app notice outcome unknown.';
+  const inbox = `${inboxNoticeLabel(delivery)}.`;
   if (delivery.in_app?.reason === 'superseded_send') return 'A later Send superseded this notice before dispatch.';
   const email = delivery.email || {};
-  if (evidence?.protocol === 'invoice-email-delivery-v1' && delivery.request_id && evidence.request_id === delivery.request_id) {
+  if (isCurrentEmailEvidence(delivery, evidence)) {
+    if (evidence.status === 'held') return `${inbox} Email held for all intended recipients.`;
     if (evidence.status === 'awaiting_receipt') return `${inbox} Email accepted by the provider; delivery is not confirmed.`;
     if (evidence.status === 'not_sent' && !['disabled', 'sandbox', 'failed'].includes(email.status)) return `${inbox} Email was not sent.`;
     if (evidence.status === 'delivered') return `${inbox} Email delivered to the recipient mail server; this does not confirm the invoice was viewed.`;
@@ -106,13 +113,21 @@ const showInvoiceSendOutcome = (invoice, ownerName) => {
 // viewed" / "Paid" rather than the raw status word.
 export const deliveryLabel = (inv) => {
   const state = inv.delivery_state || inv.status;
-  const label = deliveryStateLabel(inv, state);
-  // A past-due invoice says so first ("Overdue", or "In dispute" when the whole balance is disputed), whatever its
-  // delivery state, so the label's words carry its meaning.
+  // Keep the financial state first when an invoice is past due or in dispute.
   const word = pastDueWord(inv);
-  if (!word) return label;
-  const head = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
-  return state === "overdue" ? head : `${head} · ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+  const head = word && `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+  let label = state === 'overdue' && head ? head : deliveryStateLabel(inv, state);
+  if (isCurrentEmailEvidence(inv.last_delivery, inv.email_delivery)) {
+    const email = ({ held: 'Email held', awaiting_receipt: 'Email accepted, awaiting delivery confirmation',
+      delivered: 'Email delivered to mail server', bounced: 'Email bounced', conflicting: 'Email evidence conflicts',
+      not_sent: 'Email not sent', partial: 'Mixed email outcomes' })[inv.email_delivery.status];
+    if (email) {
+      const channels = `${inboxNoticeLabel(inv.last_delivery)} · ${email}`;
+      label = state === 'sent' || state?.startsWith('notification_') ? channels : `${label} · ${channels}`;
+    }
+  }
+  if (!head || state === 'overdue') return label;
+  return `${head} · ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 };
 const deliveryStateLabel = (inv, state) => {
   if (state === "draft") return "Draft";

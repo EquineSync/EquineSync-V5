@@ -126,21 +126,26 @@ async def project_current(db, invoice):
     """
     from core.invoice_notices import current_attempt
     attempt = await current_attempt(db, invoice)
-    return await project_attempt(db, attempt) if attempt else None
-
-
-async def project_attempt(db, attempt):
-    if not attempt.get('email_dispatch_ids'):
-        return None
-    rows = await bound_dispatches(db, attempt)
+    rows = await bound_dispatches(db, attempt) if attempt else None
     return delivery_projection(attempt, rows) if rows is not None else None
+
+
+async def read_email_outcomes(db, attempt, delivery):
+    """Read transport and subsequent delivery facts from the same prepared recipients."""
+    rows = await bound_dispatches(db, attempt)
+    if rows is None:
+        return delivery, None
+    return recover_transport(delivery, attempt, rows), delivery_projection(attempt, rows)
 
 
 async def bound_dispatches(db, attempt):
     """Only the prepared recipient set for this exact notice can supply evidence."""
     ids = attempt.get('email_dispatch_ids')
-    if not isinstance(ids, list) or len(ids) > 100 or not (ids or attempt.get('email_dispatch_held_count')):
+    if not isinstance(ids, list) or len(ids) > 100:
         return None
+    if not ids:
+        held = attempt.get('email_dispatch_held_count')
+        return [] if isinstance(held, int) and not isinstance(held, bool) and held > 0 else None
     rows = await db.invoice_email_dispatches.find({'_id': {'$in': ids}}).to_list(length=100)
     if len(rows) != len(ids) or any(
             row.get('notice_attempt_id') != attempt['_id'] or row.get('protocol') != PROTOCOL or
@@ -151,7 +156,7 @@ async def bound_dispatches(db, attempt):
 
 def recover_transport(delivery, attempt, rows):
     """An interrupted aggregation may have durable individual transport results."""
-    if delivery['email']['status'] not in {'pending', 'unknown'}:
+    if (delivery.get('email') or {}).get('status') not in {'pending', 'unknown'}:
         return delivery
     counts = {key: 0 for key in ('provider_accepted', 'failed', 'disabled', 'sandbox', 'unknown')}
     counts['held'] = int(attempt.get('email_dispatch_held_count') or 0)
