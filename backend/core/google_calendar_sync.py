@@ -28,7 +28,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core import training_features
 from core.calendar_import_authority import actor_role, current_people
-from core.tenancy import resolve_barn_id
+from core.tenancy import read_only_for, resolve_barn_id
 
 COLLECTION = "google_calendar_sync_connections"
 STAGING_SERVICE = "srv-dac5ttp5efls73flnsgg"
@@ -165,7 +165,7 @@ async def read(db, user):
     scope = _owner_scope(user)
     row = await db[COLLECTION].find_one(scope, {"id": 1, "status": 1, "retry_after": 1})
     can_connect = (_allowed(scope["barn_id"], scope["user_id"]) and _settings() is not None
-                   and await _is_trainer(db, user, scope))
+                   and await _is_trainer(db, user, scope) and not await read_only_for(db, user))
     return {"available": can_connect, "connection": _view(row)}
 
 
@@ -230,7 +230,7 @@ async def _finish_removal(coll, key, confirmed, *, grant_issued, acknowledge_cre
                            "$unset": {"retry_after": "", "awaiting_exchange": ""}})
 
 
-async def _dispose_failed_completion(coll, key, token, *, uncertain_create=False):
+async def _dispose_after_storage_attempt(coll, key, token, *, uncertain_create=False):
     # One party takes revocation. Either this callback still owns setup, or the owner removed it
     # while its exchange was running. A remover which already took a stored grant handles revocation itself.
     prior = await coll.find_one_and_update({**key, "$or": [
@@ -256,7 +256,7 @@ def _owns_exchange(key):
 
 
 async def _dispose_exchange(coll, key, token):
-    # Until storage is acknowledged, this callback is the ONLY party that can revoke or release its
+    # Before storage is attempted, this callback is the ONLY party that can revoke or release its
     # provider exchange. A failed authority read must not make a cleanup write a prerequisite to revoke.
     confirmed = await _revoke(token)
     try:
@@ -309,7 +309,7 @@ async def complete(db, user, code, state):
         raise _changed()
     key = {**scope, "id": row["id"]}
     token = None
-    durable_grant = False
+    storage_attempted = False
     exchange_unresolved = False
     uncertain_create = False
     try:
@@ -337,8 +337,11 @@ async def complete(db, user, code, state):
             raise _provider_error()
         await _scope(db, user)
         _config_for(scope)
-        await _store_exchange(coll, key, _seal(cfg, row, "grant", refresh))
-        durable_grant = True
+        envelope = _seal(cfg, row, "grant", refresh)
+        # Once Mongo may hold the envelope, only the exact generation's cleanup claimant may revoke.
+        # DELETE can already have retired the grant even when this write's acknowledgement was lost.
+        storage_attempted = True
+        await _store_exchange(coll, key, envelope)
         saved = await coll.update_one({**key, "status": "exchanging"}, {"$set": {"status": "creating"}})
         if not saved.matched_count:
             raise _changed()
@@ -363,8 +366,14 @@ async def complete(db, user, code, state):
     except (HTTPException, PyMongoError, httpx.HTTPError, asyncio.TimeoutError, ValueError, TypeError, AttributeError) as err:
         if exchange_unresolved:
             raise await _unresolved_exchange(coll, key) from None
-        if durable_grant:
-            confirmed = await _dispose_failed_completion(coll, key, token, uncertain_create=uncertain_create)
+        if storage_attempted:
+            try:
+                confirmed = await _dispose_after_storage_attempt(coll, key, token, uncertain_create=uncertain_create)
+            except PyMongoError:
+                # We cannot establish whether the remover already owns the stored token. Never revoke
+                # blindly across a replacement consent. The generation must be checked in staging custody.
+                raise HTTPException(503, {"code": "calendar_grant_unconfirmed",
+                                          "message": "Google consent could not be confirmed. Check your Google Account permissions."}) from None
         else:
             confirmed = await _dispose_exchange(coll, key, token)
         if token and confirmed is False:
@@ -389,7 +398,17 @@ async def disconnect(db, user, cid):
             raise _changed()
         status = row["status"]
         if status == "disconnected":
-            return {"disconnected": True, "revocation_confirmed": row.get("revocation_confirmed") is True}
+            receipt = {"disconnected": True, "revocation_confirmed": row.get("revocation_confirmed") is True}
+            if row.get("cancelled_before_exchange"):
+                receipt["cancelled_before_exchange"] = True
+            return receipt
+        if status == "pending":
+            cancelled = await coll.update_one({**key, "status": "pending"},
+                {"$set": {"status": "disconnected", "revocation_confirmed": False, "cancelled_before_exchange": True},
+                 "$unset": _PRIVATE_FIELDS})
+            if cancelled.matched_count:
+                return {"disconnected": True, "revocation_confirmed": False, "cancelled_before_exchange": True}
+            continue
         if status == "cleanup_unconfirmed":
             return {"disconnected": True, "revocation_confirmed": False}
         if status == "disconnecting":
@@ -412,11 +431,16 @@ async def disconnect(db, user, cid):
                 token = _open(_settings(), row, "grant")
             except HTTPException:
                 pass  # Even with a missing key the local cutoff applies.
-        result = await coll.update_one({**key, "status": status},
-                                       _cutoff(awaiting_exchange=status == "exchanging"))
+        observed = {**key, "status": status}
+        awaiting_exchange = status == "exchanging" and "grant" not in row
+        if status == "exchanging":
+            # Storage adds the envelope without changing status. If it landed since our read, reread
+            # and take the durable grant for removal instead of discarding the only copy.
+            observed["grant"] = {"$exists": not awaiting_exchange}
+        result = await coll.update_one(observed, _cutoff(awaiting_exchange=awaiting_exchange))
         if result.matched_count:
             break
-    if status == "exchanging":
+    if awaiting_exchange:
         return {"disconnected": True, "revocation_confirmed": False}
     confirmed = await _revoke(token)
     await _finish_removal(coll, key, confirmed, grant_issued="grant" in row or status in {"creating", "connected"})
