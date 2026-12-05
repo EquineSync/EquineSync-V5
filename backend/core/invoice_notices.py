@@ -93,17 +93,23 @@ def _receipt_matches(claim, invoice):
             and all(response.get(k) == invoice.get(k) for k in ('id', 'barn_id', *BINDING)))
 
 
-def _notice_completion(notice, actor, issued):
-    if not notice or notice.get('actor_id') != actor or notice.get('status') != 'complete':
+def _notice_start(notice, actor, issued):
+    """The writer starts its bound notice only after the invoice write succeeds."""
+    if not notice or notice.get('actor_id') != actor or notice.get('status') not in ('processing', 'complete'):
         return None
-    original = notice.get('original_delivery')
-    if (not isinstance(original, dict) or original.get('protocol') != PROTOCOL
-            or original.get('request_id') != notice['request_id']):
+    began = _instant(notice.get('created_at'))
+    if not issued or not began or began < issued:
         return None
-    began, finished = (_instant(notice.get(k)) for k in ('created_at', 'completed_at'))
-    if issued and began and finished and issued <= began <= finished:
-        return finished
-    return None
+    if 'completed_at' in notice:
+        finished = _instant(notice['completed_at'])
+        if not finished or finished < began:
+            return None
+    if 'original_delivery' in notice:
+        original = notice['original_delivery']
+        if (not isinstance(original, dict) or original.get('protocol') != PROTOCOL
+                or original.get('request_id') != notice['request_id']):
+            return None
+    return began
 
 
 async def _cached_send_is_earlier(db, invoice, old_notice, request, current):
@@ -123,25 +129,28 @@ async def _cached_send_is_earlier(db, invoice, old_notice, request, current):
             original_stamp = _instant(old_notice['sent_at'])
             if not original_stamp or not issued or original_stamp > issued:
                 return False
-    else:
-        scope = {'barn_id': invoice['barn_id'], 'invoice_id': invoice['id'], 'request_id': request,
-                 '_id': key(invoice['barn_id'], invoice['id'], request)}
-        claim = await db.invoice_send_attempts.find_one(scope, _SEND_FIELDS)
-        if not claim or not _command_matches(claim, invoice):
-            return False
-        issued = _instant(claim.get('created_at'))
-        actor = claim['command']['actor_id']
-        if not issued:
-            return False
-        if old_notice and (old_notice.get('actor_id') != actor
-                           or old_notice.get('sent_at', claim['created_at']) != claim['created_at']):
-            return False
-        if claim.get('status') == 'complete':
-            return issued < current and _receipt_matches(claim, invoice)
-        if claim.get('status') != 'processing':
-            return False
-    finished = _notice_completion(old_notice, actor, issued)
-    return finished is not None and finished < current
+        # The later Send needed this materialized invoice to exist. Its original
+        # recurring notice may have started after the later Send.
+        return _notice_start(old_notice, actor, issued) is not None and issued < current
+
+    scope = {'barn_id': invoice['barn_id'], 'invoice_id': invoice['id'], 'request_id': request,
+             '_id': key(invoice['barn_id'], invoice['id'], request)}
+    claim = await db.invoice_send_attempts.find_one(scope, _SEND_FIELDS)
+    if not claim or not _command_matches(claim, invoice):
+        return False
+    issued = _instant(claim.get('created_at'))
+    actor = claim['command']['actor_id']
+    if not issued or issued >= current:
+        return False
+    if old_notice and (old_notice.get('actor_id') != actor
+                       or old_notice.get('sent_at', claim['created_at']) != claim['created_at']):
+        return False
+    if claim.get('status') == 'complete':
+        return _receipt_matches(claim, invoice)
+    if claim.get('status') != 'processing':
+        return False
+    began = _notice_start(old_notice, actor, issued)
+    return began is not None and began < current
 
 
 async def _historical_send(db, invoice, request, old_notice):
@@ -172,7 +181,7 @@ async def _historical_send(db, invoice, request, old_notice):
             if status == 'complete':
                 if not _receipt_matches(claim, invoice):
                     continue
-            elif not _notice_completion(notice, actor, current):
+            elif not _notice_start(notice, actor, current):
                 continue
             # One other possibly applied write anywhere in the same scope
             # makes attribution ambiguous, even if it was outside the sample.
@@ -182,12 +191,12 @@ async def _historical_send(db, invoice, request, old_notice):
                 return True, None, None
             return True, claim, notice
     # The processing sample can consist entirely of bare claims. Probe from
-    # the other side for a completed notice belonging to an unsampled claim.
+    # the other side for a bound notice belonging to an unsampled claim.
     # Any such proof establishes displacement only: other contenders exist.
     if len(candidates) == _CANDIDATE_LIMIT:
         notices = db.invoice_notice_attempts.find({
             'barn_id': invoice['barn_id'], 'invoice_id': invoice['id'], 'protocol': PROTOCOL,
-            'status': 'complete', 'created_at': {'$gte': invoice['sent_at']},
+            'status': {'$in': ['processing', 'complete']}, 'created_at': {'$gte': invoice['sent_at']},
             '_id': {'$nin': [c['_id'] for c in candidates]},
             **{f'binding.{k}': invoice.get(k) for k in BINDING},
         }).limit(_CANDIDATE_LIMIT)
@@ -196,7 +205,7 @@ async def _historical_send(db, invoice, request, old_notice):
             if (claim and _command_matches(claim, invoice) and notice.get('request_id') == claim['request_id']
                     and notice.get('binding') == {k: invoice.get(k) for k in BINDING}
                     and notice.get('sent_at', invoice['sent_at']) == invoice['sent_at']
-                    and _notice_completion(notice, claim['command']['actor_id'], current)):
+                    and _notice_start(notice, claim['command']['actor_id'], current)):
                 return True, None, None
     return False, None, None
 
