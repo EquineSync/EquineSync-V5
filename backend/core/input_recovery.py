@@ -78,7 +78,7 @@ FORM_FIELDS.update(recovery_onboarding.FORM_FIELDS)
 FORM_FIELDS.update(recovery_profiles.FORM_FIELDS)
 FORM_FIELDS.update(recovery_communications.FORM_FIELDS)
 FIELDS["trainer_billing_binding"] = {"form", "pendingCreate"}
-FORM_FIELDS["trainer_billing_binding"] = {"request_id", "program_id", "program_name", "agreement_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "price_cents", "currency", "cadence", "allowance_count", "allowance_unit", "allowance_period", "effective_from", "effective_through", "price_amount", "price_input_version"}
+FORM_FIELDS["trainer_billing_binding"] = {"request_id", "program_id", "program_name", "agreement_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "price_cents", "currency", "cadence", "allowance_count", "allowance_unit", "allowance_period", "effective_from", "effective_through", "price_amount", "price_input_version", "proration_method", "custom_count"}
 
 # Explicit mounted QuickAdd schemas; generic/unmounted workspaces are not
 # registered. Permissions remain those of each existing command endpoint.

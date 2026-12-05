@@ -79,6 +79,20 @@ function Workspace({ user, barnId }) {
   }, [reload, requestContext, location.search, canReview, loadLegacy, current]); // current context and legacy deep-link reload
 
   const change = (key) => (e) => { setConfirmed(false); setForm((f) => ({ ...f, [key]: e.target.value })); };
+  const partialMethod = form.proration_method ?? "by_day";
+  const weekMethodAvailable = ["weekly", "monthly"].includes(form.allowance_period);
+  const changePeriod = (e) => {
+    const period = e.target.value;
+    setConfirmed(false);
+    setForm((f) => {
+      const next = { ...f, allowance_period: period };
+      if (period === "not_included" || (period === "contract_term" && f.proration_method === "by_week")) {
+        delete next.proration_method;
+        delete next.custom_count;
+      }
+      return next;
+    });
+  };
   const finish = async (g) => {
     await recovery.complete();
     if (!current(g)) return false;
@@ -91,6 +105,10 @@ function Workspace({ user, barnId }) {
     if (!pendingCreate && (!confirmed || !form.payer_user_id || !form.subject || !Number.isSafeInteger(priceCents(form.price_amount)) || !/^\d+$/.test(form.allowance_count))) {
       setError("Choose the payer and beneficiary, enter exact amounts and allowances, then confirm your source review."); return false;
     }
+    if (!pendingCreate && partialMethod === "custom" &&
+        (!/^\d+$/.test(form.custom_count ?? "") || Number(form.custom_count) > Number(form.allowance_count))) {
+      setError("Enter a whole partial-period count from zero to the included allowance count."); return false;
+    }
     busyRef.current = true; setBusy(true); setError("");
     let sent = false;
     try {
@@ -102,10 +120,11 @@ function Workspace({ user, barnId }) {
         setError("The request is still unresolved. No new agreement was recorded."); return false;
       }
       const [kind, id] = form.subject.split(":");
-      const { subject, price_amount, price_input_version, ...raw } = form;
+      const { subject, price_amount, price_input_version, custom_count, ...raw } = form;
       const payload = { ...raw, program_id: form.program_id || null, agreement_id: form.agreement_id || null,
         effective_through: form.effective_through || null, beneficiary: { kind, id }, price_cents: priceCents(price_amount),
-        allowance_count: Number(form.allowance_count), issuer_review_confirmed: true };
+        allowance_count: Number(form.allowance_count), issuer_review_confirmed: true,
+        ...(partialMethod === "custom" && { custom_count: Number(custom_count) }) };
       const pending = { request_id: form.request_id };
       setPending(pending);
       await recovery.preserve({ form, pendingCreate: pending });
@@ -208,7 +227,21 @@ function Workspace({ user, barnId }) {
           <label>Services for<select className={input} value={form.subject} onChange={change("subject")} required><option value="">Choose a horse or rider</option>{data.beneficiaries.map((b) => <option key={`${b.kind}:${b.id}`} value={`${b.kind}:${b.id}`}>{b.kind}: {b.name}</option>)}</select></label>
           {[['source_reference', 'Source agreement reference'], ['source_version', 'Source version'], ['price_amount', 'Trainer service amount'], ['currency', 'Currency'], ['allowance_count', 'Included allowance count'], ['allowance_unit', 'Allowance description']].map(([key, label]) => <label key={key}>{label}<input className={input} value={form[key]} onChange={change(key)} required /></label>)}
           {form.price_cents && <p>Retained earlier amount in cents: {form.price_cents}. Review this original text and enter its currency amount above.</p>}<p>Regular payment price including the platform service fee: {Number.isSafeInteger(priceCents(form.price_amount)) && form.currency === "USD" ? centsToMoney(packagePricing(priceCents(form.price_amount)).package_price_cents) : "Enter a valid supported amount"}. The adult payer reviews the exact price before accepting.</p><label>Price period<select className={input} value={form.cadence} onChange={change("cadence")}>{['one_off', 'weekly', 'monthly', 'contract_term'].map((v) => <option key={v} value={v}>{v.replaceAll('_', ' ')}</option>)}</select></label>
-          <label>Allowance period<select className={input} value={form.allowance_period} onChange={change("allowance_period")}>{['not_included', 'weekly', 'monthly', 'contract_term'].map((v) => <option key={v} value={v}>{v.replaceAll('_', ' ')}</option>)}</select></label>
+          <label>Allowance period<select className={input} value={form.allowance_period} onChange={changePeriod}>{['not_included', 'weekly', 'monthly', 'contract_term'].map((v) => <option key={v} value={v}>{v.replaceAll('_', ' ')}</option>)}</select></label>
+          {form.allowance_period !== "not_included" && <>
+            <label>Partial-period method<select className={input} value={partialMethod} onChange={change("proration_method")}>
+              <option value="by_day">By day (round up)</option>
+              {weekMethodAvailable && <option value="by_week">{form.allowance_period === "monthly" ? "By week (one quarter per week, capped at the monthly allowance)" : "By week (count partial weeks by day)"}</option>}
+              <option value="full">Full allowance</option>
+              <option value="custom">Custom count</option>
+            </select></label>
+            {partialMethod === "custom" && <label>Partial-period count ({form.allowance_unit})
+              <input className={input} type="number" min="0" max={form.allowance_count} step="1"
+                value={form.custom_count ?? ""} onChange={change("custom_count")} required />
+            </label>}
+            {form.allowance_period === "contract_term" && !form.effective_through &&
+              <p>An open-ended term keeps its full allowance even if a later version ends it early.</p>}
+          </>}
           <label>Reviewed terms<textarea className={input} value={form.reviewed_terms} onChange={change("reviewed_terms")} minLength={20} maxLength={6000} rows={5} required /></label>
           <label>Effective from<input className={input} type="date" value={form.effective_from} onChange={change("effective_from")} required /></label>
           <label>Effective through (optional)<input className={input} type="date" value={form.effective_through} onChange={change("effective_through")} /></label>
