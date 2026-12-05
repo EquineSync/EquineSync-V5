@@ -32,6 +32,7 @@ from routes.document_signatures import DOCUMENT_MANAGER_ROLES
 class DocuSignSendIn(BaseModel):
     # Where the document type needs the barn's countersignature; the sender when omitted.
     facility_countersigner_user_id: Optional[str] = None
+    boarding_recovery_only: bool = False
 
 
 def _refusal(refused) -> Dict[str, Any]:
@@ -121,8 +122,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             if doc.get("boarding_term") is not None:
                 written = await envelopes.send(db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, send_mode=send_mode,
-                                               prepare_boarding_issue=prepare_boarding_issue, extra_update={})
+                                               prepare_boarding_issue=prepare_boarding_issue, extra_update={},
+                                               boarding_recovery_only=body.boarding_recovery_only)
             else:
+                if body.boarding_recovery_only:
+                    raise envelopes.SendRefused(422, "not_a_boarding_offer",
+                                                "Checking an earlier boarding offer requires a fixed-term boarding request.")
                 title, text_row = await agreement_text()
                 student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
                 if envelopes.is_minor(doc, student):

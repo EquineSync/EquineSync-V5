@@ -112,7 +112,7 @@ def _attempt_plan(attempt):
 async def annotate_draft_offers(db, requests, listed, manager):
     drafts = [(row, projection) for row, projection in zip(requests, listed)
               if row.get("document_type") == DOCUMENT_TYPE and row.get("local_status") == "draft"
-              and valid_term(row.get("boarding_term"))]
+              and not row.get("provider_envelope_id") and valid_term(row.get("boarding_term"))]
     if not drafts:
         return
     from core.facility_maintenance import barn_principals

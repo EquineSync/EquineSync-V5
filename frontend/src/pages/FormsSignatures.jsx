@@ -5,7 +5,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
-import DocuSignSendAction, { SENDABLE_MODES, canSend, copiesNotSent } from "../components/DocuSignSendAction";
+import DocuSignSendAction, { SENDABLE_MODES, sendAction, copiesNotSent } from "../components/DocuSignSendAction";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 import SignedCopyFooting from "../components/SignedCopyFooting";
 
@@ -298,8 +298,9 @@ export default function FormsSignatures() {
             listsCurrent && <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
           ) : (
             <div className="space-y-3">
-              {(allRequests ? requests : requests.slice(0, 5)).map((request) => (
-                <div key={request.id} id={`document-request-${request.id}`} tabIndex={-1} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
+              {(allRequests ? requests : requests.slice(0, 5)).map((request) => {
+                const action = sendAction(request, sendMode, boardingTermsOn);
+                return <div key={request.id} id={`document-request-${request.id}`} tabIndex={-1} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-medium text-equine-ink truncate">{request.display_name}</div>
@@ -313,8 +314,8 @@ export default function FormsSignatures() {
                   </div>
                   <SignedCopyStatus doc={request} side="staff" />
                   <SignedCopyFooting doc={request} />
-                  {canSend(request, sendMode) && (
-                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion}
+                  {action && (
+                    <DocuSignSendAction request={request} action={action} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion}
                       onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent} />
                   )}
                   {copiesNotSent(request) > 0 && (
@@ -323,8 +324,8 @@ export default function FormsSignatures() {
                         + `${copiesNotSent(request)} guardian${copiesNotSent(request) === 1 ? "'s copy" : "s' copies"} couldn't be sent.`}
                     </div>
                   )}
-                </div>
-              ))}
+                </div>;
+              })}
               {requests.length > 5 && !allRequests && (
                 <button type="button" className="underline min-h-11" onClick={() => setAllRequests(true)}>Show all {requests.length} requests</button>
               )}

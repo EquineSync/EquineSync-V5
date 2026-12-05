@@ -14,14 +14,15 @@ export function copiesNotSent(request) {
   return request.status === "sent" ? Number(request.guardian_copies?.not_sent) || 0 : 0;
 }
 
-export function canSend(request, sendMode) {
-  return Boolean(
-    sendMode
-      && SENDABLE_MODES.includes(sendMode.mode)
-      && (request.status === "draft" || copiesNotSent(request) > 0)
-      && request.workflow_kind === "provider_signature"
-      && (sendMode.document_types || []).includes(request.document_type),
-  );
+export function sendAction(request, sendMode, boardingTermsOn) {
+  if (!SENDABLE_MODES.includes(sendMode?.mode) || request.workflow_kind !== "provider_signature"
+      || !sendMode.document_types?.includes(request.document_type)) return null;
+  if (copiesNotSent(request) > 0) return "remaining";
+  if (request.status !== "draft" || request.docusign_envelope_attached) return null;
+  const offer = request.boarding_offer;
+  if (offer?.recovery && (!offer.fresh_offer || !boardingTermsOn)) return "check";
+  if (offer && !boardingTermsOn) return null;
+  return "send";
 }
 
 // As the route decides (docusign_envelopes.is_minor): anything but a recorded adult goes to the guardians. The
@@ -35,7 +36,7 @@ function boardingPlan(offer) {
     + `${offer.subject_name || "The owner"} signs first. ${offer.countersigner_name || "The facility manager"} countersigns for the barn.`;
 }
 
-function confirmText(request) {
+function confirmText(request, checkOnly) {
   const countersigns = (request.signer_roles || []).includes("facility_countersigner");
   const missing = copiesNotSent(request);
   if (missing > 0) {
@@ -47,7 +48,7 @@ function confirmText(request) {
     const offer = request.boarding_offer;
     if (offer.recovery) {
       const earlier = offer.effective_from ? ` The earlier attempt used this plan. ${boardingPlan(offer)}` : "";
-      const fresh = offer.fresh_offer
+      const fresh = !checkOnly
         ? ` If a new send is needed, eligibility is checked again for this plan. ${boardingPlan(offer.fresh_offer)}`
         : " New fixed-term sends are paused.";
       return "DocuSign will be checked for an earlier envelope. If found, that envelope is kept." + earlier + fresh;
@@ -65,7 +66,7 @@ function confirmText(request) {
       + "each guardian is emailed once you've signed theirs." : "");
 }
 
-function refusalText(err, request) {
+function refusalText(err, request, checkOnly) {
   const detail = err?.response?.data?.detail;
   // The guardian check found the guardians, links or consents changed since the request was made (its state token).
   // Refreshing doesn't change that, whatever the guard's own words say.
@@ -77,14 +78,16 @@ function refusalText(err, request) {
   }
   if (typeof detail === "string") return detail;
   if (detail && typeof detail.message === "string") return detail.message;
+  if (checkOnly) return "Could not confirm the earlier envelope. Refresh this request to check again.";
   return "Could not send this agreement. Refresh to see whether it went before trying again.";
 }
 
 function needsBoardingRefresh(err, request) {
   if (!request.boarding_offer) return false;
   const code = err?.response?.data?.detail?.code;
-  if (request.boarding_offer.recovery) return true;
-  if (["already_sent", "send_in_progress", "send_superseded", "docusign_outcome_unknown"].includes(code)) return true;
+  if (request.boarding_offer.recovery || [403, 404].includes(err?.response?.status)) return true;
+  if (["already_sent", "send_in_progress", "send_superseded", "docusign_outcome_unknown",
+    "boarding_attempt_account_changed", "boarding_reconfirm_required", "boarding_offers_paused"].includes(code)) return true;
   // The same sign-in error can occur before a new send or while checking an
   // earlier attempt. Only a fresh list can tell the panel which choices remain.
   return !err?.response || err.response.status === 408 || (err.response.status >= 500 && code !== "docusign_rejected");
@@ -104,8 +107,8 @@ function outcome(data, testMode) {
   return testMode ? "Sent in test mode, to the test inbox" : "Sent for signature";
 }
 
-export default function DocuSignSendAction({ request, mode, onSent, onUnconfirmed, listsCurrent = true, listVersion = 0 }) {
-  const [confirming, setConfirming] = useState(false);
+export default function DocuSignSendAction({ request, action, mode, onSent, onUnconfirmed, listsCurrent = true, listVersion = 0 }) {
+  const [openedAt, setOpenedAt] = useState(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
   // Sent: nothing more to offer here until the list has been loaded again since (the version the send finished at),
@@ -118,30 +121,42 @@ export default function DocuSignSendAction({ request, mode, onSent, onUnconfirme
   const cancelled = useRef(false);
   const testMode = mode === "sandbox";
   const choicesUnavailable = Boolean(request.boarding_offer) && !listsCurrent;
+  const confirming = openedAt !== null && (!request.boarding_offer || (listsCurrent && openedAt === listVersion));
+  const checkOnly = action === "check";
+  const confirmLabel = checkOnly ? "Check earlier envelope" : "Send now";
+  const progressLabel = checkOnly ? "Checking…" : "Sending…";
   const name = request.display_name || "this agreement";
-  const label = copiesNotSent(request) > 0 ? "Send the remaining copies" : "Send for signature";
+  const label = { remaining: "Send the remaining copies", check: "Check earlier envelope", send: "Send for signature" }[action];
 
   useEffect(() => {
     if (confirming) panel.current?.focus();
     else if (cancelled.current) openButton.current?.focus();
   }, [confirming]);
 
-  const open = () => { setError(null); cancelled.current = false; setConfirming(true); };
-  const cancel = () => { setError(null); cancelled.current = true; setConfirming(false); };
+  const open = () => { setError(null); cancelled.current = false; setOpenedAt(listVersion); };
+  const cancel = () => { setError(null); cancelled.current = true; setOpenedAt(null); };
 
   const send = async () => {
     setSending(true);
     setError(null);
     try {
-      const { data } = await api.post(`/document-signatures/requests/${encodeURIComponent(request.id)}/docusign-send`, {});
-      toast.success(outcome(data, testMode));
+      const command = checkOnly ? { boarding_recovery_only: true } : {};
+      const { data } = await api.post(`/document-signatures/requests/${encodeURIComponent(request.id)}/docusign-send`, command);
+      const linked = request.boarding_offer?.recovery || (request.boarding_offer && data?.status === "draft");
+      toast.success(linked ? "Boarding envelope linked to this request" : outcome(data, testMode));
       setSentAt(versionNow.current);
-      setConfirming(false);
+      setOpenedAt(null);
       if (onSent) onSent(request.id);
     } catch (err) {
-      setError(refusalText(err, request));
+      const message = refusalText(err, request, checkOnly);
+      if (checkOnly && err?.response?.data?.detail?.code === "boarding_reconfirm_required") {
+        // An empty check can remove the last available action on this row.
+        toast.success(message);
+      } else {
+        setError(message);
+      }
       if (needsBoardingRefresh(err, request)) {
-        setConfirming(false);
+        setOpenedAt(null);
         onUnconfirmed();
       }
     } finally {
@@ -161,8 +176,8 @@ export default function DocuSignSendAction({ request, mode, onSent, onUnconfirme
       ) : (
         <div ref={panel} tabIndex={-1} role="group" aria-label={`${label}: ${name}`}
           className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
-          <div className="text-[13px] text-equine-ink">{confirmText(request)}</div>
-          {testMode && (
+          <div className="text-[13px] text-equine-ink">{confirmText(request, checkOnly)}</div>
+          {testMode && !checkOnly && (
             <div className="text-[12.5px] text-equine-inkMuted">
               Test mode: DocuSign's emails go to the test inbox, not to the people named.
               {aboutAMinor(request) && " The guardians are still told in EquineSync that it was sent."}
@@ -171,7 +186,7 @@ export default function DocuSignSendAction({ request, mode, onSent, onUnconfirme
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={send} disabled={sending || choicesUnavailable}
               className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">
-              {sending ? "Sending…" : "Send now"}
+              {sending ? progressLabel : confirmLabel}
             </button>
             <button type="button" onClick={cancel} disabled={sending}
               className="btn-secondary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">

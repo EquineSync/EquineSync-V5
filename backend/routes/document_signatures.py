@@ -143,6 +143,8 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
     guardian also says how many copies went and how many did not (counts, never who), so the rest can be sent."""
     from core import docusign_envelopes, guardian_envelopes  # call time: harnesses stub core modules
     projected = _projection(doc)
+    if doc.get("provider") == PROVIDER_DOCUSIGN and doc.get("provider_envelope_id"):
+        projected["docusign_envelope_attached"] = True
     summary = guardian_envelopes.copy_summary(doc) if docusign_envelopes.enabled() else None
     if summary:
         projected["guardian_copies"] = summary

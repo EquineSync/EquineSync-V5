@@ -618,7 +618,7 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
 
 
 async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row=None, signers=None,
-               send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None,
+               send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None, boarding_recovery_only=False,
                env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
@@ -710,6 +710,16 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 # Found in this account, so it is in this account.
                 "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if found is None:
+        if boarding_recovery_only:
+            # Only an authoritative empty lookup (or no outstanding attempt)
+            # reaches here. Release this claim before the manager reads the fresh plan.
+            released = await db[collection].update_one(mine, {
+                "$unset": {f"{SEND_FIELD}.state": "", f"{SEND_FIELD}.claimed_at": "", f"{SEND_FIELD}.attempt_id": ""},
+                "$set": {f"{SEND_FIELD}.uncertain": []}})
+            if not released.matched_count:
+                raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
+            message = ("No earlier envelope was found." if uncertain else "There is no earlier attempt to check.")
+            raise SendRefused(409, "boarding_reconfirm_required", f"{message} Review the current plan before sending.")
         if prepare_boarding_issue is not None:
             # Lookup was empty. Only now read current eligibility and wording.
             # A claim with no journal entry has made no provider POST.

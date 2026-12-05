@@ -349,6 +349,34 @@ test("a provider-created boarding row offers no initial Send beside an unissued 
   expect(request(attached).queryByRole("button", send)).toBeNull();
 });
 
+test("refreshing an open boarding check requires the manager to reopen the current plan", async () => {
+  const row = boardingSendRow("fictional-refresh-plan", { recovery: true, fresh_offer: null });
+  wireBoarding(false, [row]);
+  render(<FormsSignatures />);
+  fireEvent.click(await screen.findByRole("button", { name: /check earlier envelope/i }));
+  expect(screen.getByRole("group", { name: /check earlier envelope/i })).toHaveTextContent(/new fixed.term sends are paused/i);
+
+  const read = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path === "/document-signatures/requests"
+    ? Promise.reject(new Error("Fictional list unavailable")) : read(path));
+  fireEvent.click(screen.getByTestId("forms-refresh"));
+  await screen.findByText(/these lists couldn't be refreshed/i);
+  expect(screen.queryByRole("group", { name: /check earlier envelope/i })).toBeNull();
+  expect(screen.getByRole("button", { name: /check earlier envelope/i })).toBeDisabled();
+
+  const fresh = boardingSendRow(row.id, { countersigner_name: "Fictional Current Manager" });
+  wireBoarding(false, [fresh]);
+  fireEvent.click(screen.getByTestId("forms-refresh"));
+  await waitFor(() => expect(screen.queryByTestId(`docusign-send-${row.id}`)).toBeNull());
+  wireBoarding(true, [fresh]);
+  fireEvent.click(screen.getByTestId("forms-refresh"));
+  const opener = await screen.findByRole("button", { name: /Send for signature/ });
+  expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  fireEvent.click(opener);
+  expect(screen.getByRole("group", { name: /Send for signature/ })).toHaveTextContent("Fictional Current Manager");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {
   const { form, template } = await openBoardingRequest(false);
   act(() => mockRestoreDraft({
