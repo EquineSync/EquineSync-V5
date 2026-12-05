@@ -6,22 +6,30 @@ contact-preferences screen) that landed between the read and the write was undon
 without the member asking. The save now writes only the fields it was sent; the defaults fill a row only when the
 save creates it. Real Mongo, a private database per test, a fictional phone number, and no SMS is sent.
 
-How the race is placed: the save runs once to count its calls to the preferences collection (every read and write,
-cursor reads included). Then, on a fresh database each time, it runs again with the opposing change landing just
-before each of those calls in turn. A save that reads and later writes back what it read is caught at the call
-after its read, however it reads and writes. The collection refuses any method it can't place a change around, so a
-save that uses one fails here until the proxy learns it. A command listener on the client counts every command that
-reaches the collection by any route (`with_options`, `client[...]`, ...); in the dry run that count must equal the
-proxy's, so a save that goes around the proxy fails too.
+How the race is placed: the save runs once to count its calls to the preferences collection (every read and write;
+a cursor counts once, at its first read). Then, on a fresh database each time, it runs again with the opposing change
+landing just before each of those calls in turn. Every outcome must be one a serial run gives: the change then the
+save, or the save then the change, each on a fresh database, compared on every stored field with the clock fixed. The
+answer must be what GET returns afterwards. The body is each field the save accepts in turn, so a save that reads
+first only for some fields is raced too. A save that reads and later writes back anything it read is caught at the
+call after its read, however it reads and writes.
+
+The collection refuses any method it can't place a change around, so a save that uses one fails here until the proxy
+learns it. A command listener on the client counts every command that reaches the collection by any route
+(`with_options`, `client[...]`, ...); in the dry run that count must equal the proxy's, so a save that goes around the
+proxy fails too.
 
 Not covered: a save that runs inside a transaction. The change would wait on the transaction's lock while the
-transaction waits on the change, until the server aborts it; such a save needs a different harness.
+transaction waits on the change, until the server aborts it; such a save needs a different harness. A retried
+command (after a network error or a failover) would count twice and fail the dry run: a false failure, never a
+false pass.
 """
 import asyncio
 import contextlib
 import os
 import uuid
 from datetime import datetime, timezone
+from unittest import mock
 
 import httpx
 import motor.motor_asyncio
@@ -34,33 +42,52 @@ import notifications as N
 PHONE = "+15555550123"   # fictional (555-01xx)
 USER = {"id": "u1", "barn_id": "b1", "role": "owner"}
 DIGEST_OFF = {"digest_enabled": False}
+NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)   # the clock during a race, so serial runs compare exactly
+# One body per field the save accepts: a save may take a different path for each.
+BODIES = {
+    "digest": {"digest_enabled": False}, "inbox": {"inbox_enabled": False}, "email": {"email_enabled": False},
+    "push": {"push_enabled": True}, "inbox_rules": {"inbox_rules": {"task.voided": ["vet"]}},
+    "email_rules": {"email_rules": {"task.voided": ["vet"]}},
+}
+each_body = pytest.mark.parametrize("body", list(BODIES.values()), ids=list(BODIES))
+# What an SMS opt-in on the contact-preferences screen writes, besides user_id and updated_at.
+SMS_CONSENT_FIELDS = {"sms_enabled", "sms_phone_number", "sms_phone_hash", "sms_consent_status", "sms_consent_source",
+                      "sms_consent_language", "sms_consent_updated_at"}
 
 _CALLS = ("insert_one", "insert_many", "update_one", "update_many", "replace_one", "delete_one", "delete_many",
           "bulk_write", "find_one", "find_one_and_update", "find_one_and_replace", "find_one_and_delete",
-          "count_documents", "distinct")
+          "count_documents", "distinct", "create_index", "create_indexes")
 _CURSORS = ("find", "aggregate")
 _CURSOR_CHAIN = ("sort", "limit", "skip", "batch_size", "max_time_ms", "hint", "collation", "allow_disk_use")
 
 
 class _Cursor:
-    """A cursor whose read counts as one call: when it is first listed or iterated."""
+    """A cursor counts as one call, at its first read (its `find` or `aggregate` command). Later pages (getMore) and
+    closing it early (killCursors) are not calls of their own."""
 
     def __init__(self, owner, cursor):
-        self._owner, self._cursor = owner, cursor
+        self._owner, self._cursor, self._read = owner, cursor, False
 
     def __getattr__(self, name):
         if name in _CURSOR_CHAIN:
             chained = getattr(self._cursor, name)
             return lambda *args, **kwargs: _Cursor(self._owner, chained(*args, **kwargs))
+        if name == "close":
+            return self._cursor.close
         raise AssertionError(f"the race proxy can't place a change around cursor.{name}; teach it")
 
+    async def _first_read(self):
+        if not self._read:
+            self._read = True
+            await self._owner._call()
+
     async def to_list(self, *args, **kwargs):
-        await self._owner._call()
+        await self._first_read()
         return await self._cursor.to_list(*args, **kwargs)
 
     def __aiter__(self):
         async def documents():
-            await self._owner._call()
+            await self._first_read()
             async for document in self._cursor:
                 yield document
         return documents()
@@ -126,8 +153,11 @@ class _Commands(monitoring.CommandListener):
         self.on, self.count = False, 0
 
     def started(self, event):
-        if self.on and event.command.get(event.command_name) == "notification_preferences":
-            self.count += 1                        # getMore and killCursors name the collection elsewhere
+        # getMore names the collection under "collection", so it isn't counted; killCursors names it here but only
+        # closes a cursor whose first read was already counted.
+        if (self.on and event.command_name != "killCursors"
+                and event.command.get(event.command_name) == "notification_preferences"):
+            self.count += 1
 
     def succeeded(self, event):
         pass
@@ -164,30 +194,68 @@ def _scenario(callback):
     asyncio.run(run())
 
 
-def _race(seed, change, check, body=DIGEST_OFF):
-    """Count the save's calls, then land `change` just before each one in turn and `check` the outcome."""
+def _differs(stored, serial):
+    """The fields where `stored` and a serial run's row differ: field -> (stored, serial)."""
+    pairs = {key: (stored.get(key, "<missing>"), serial.get(key, "<missing>")) for key in set(stored) | set(serial)}
+    return {key: pair for key, pair in sorted(pairs.items()) if pair[0] != pair[1]}
+
+
+def _race(seed, change, body, check=None):
+    """Count the save's calls, then land `change` just before each one in turn. Each outcome must equal a serial run
+    (the change then the save, or the save then the change) on every field, and the answer must be what GET returns.
+    `check(stored, answer, at)` adds what a serial run can't show."""
+    async def save(real, api):
+        r = await api.put("/api/notifications/preferences", json=body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    async def serial(*steps):
+        async with _world() as (db, real, api):
+            await seed(real)
+            for step in steps:
+                await step(real, api)
+            return await _stored(real)
+
     async def run():
         async with _world() as (db, real, api):
             await seed(real)
             db.commands.on = True
-            r = await api.put("/api/notifications/preferences", json=body)
+            await save(real, api)
             db.commands.on = False
-            assert r.status_code == 200, r.text
             calls = db.notification_preferences.calls
             assert db.commands.count == calls, (
                 f"{db.commands.count} commands reached the collection but the proxy saw {calls} calls: "
                 "the save goes around the proxy (or sends several commands per call); teach it")
         assert calls >= 1, "the save never used the preferences collection"
-        for at in range(calls):
+        changed = await serial(change)
+        change_then_save, save_then_change = await serial(change, save), await serial(save, change)
+        races = []
+        for at in range(calls):      # at 0 the change lands before the save starts: the first serial run
             async with _world() as (db, real, api):
                 await seed(real)
                 db.notification_preferences.arm(lambda: change(real, api), at)
-                r = await api.put("/api/notifications/preferences", json=body)
-                assert r.status_code == 200, (at, r.text)
+                answer = await save(real, api)
                 assert db.notification_preferences.landed, f"the change never landed before call {at}"
-                stored = await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
-                check(stored, r.json(), at)
-    asyncio.run(run())
+                shown = (await api.get("/api/notifications/preferences")).json()
+                races.append((at, await _stored(real), answer, shown))
+        # Checked in this order so that a failure names the race first.
+        for at, stored, _, _ in races:
+            assert stored in (change_then_save, save_then_change), (
+                f"change landed before call {at}: the outcome matches neither serial run. "
+                f"Against change-then-save: {_differs(stored, change_then_save)}. "
+                f"Against save-then-change: {_differs(stored, save_then_change)}")
+        for at, _, answer, shown in races:
+            assert answer == shown, (f"change landed before call {at}: the answer is not what GET returns "
+                                     f"afterwards: {_differs(answer, shown)}")
+        # Writing last, the save stores what it was sent and its time, and leaves every other field as it found it.
+        expected = {**changed, **body, "updated_at": N._iso(NOW)}
+        assert change_then_save == expected, (
+            f"the save changed more or less than it was sent: {_differs(change_then_save, expected)}")
+        for at, stored, answer, _ in races:
+            if check:
+                check(stored, answer, at)
+    with mock.patch.object(N, "_now", lambda: NOW):
+        asyncio.run(run())
 
 
 async def _opted_in(real):
@@ -210,8 +278,15 @@ async def _stored(real):
     return await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
 
 
+async def _member_opts_in(real, api):
+    r = await api.put("/api/notifications/sms-consent", json={"sms_enabled": True, "phone_number": PHONE})
+    assert r.status_code == 200, r.text
+
+
+@each_body
 @pytest.mark.parametrize("opt_out", ["stop_keyword", "contact_preferences"])
-def test_an_opt_out_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch, opt_out):
+def test_an_opt_out_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch, opt_out, body):
+    """Each outcome matches a serial run: the opt-out (and the number it clears) stays as the opt-out left it."""
     monkeypatch.delenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", raising=False)
 
     async def member_opts_out(real, api):
@@ -224,18 +299,12 @@ def test_an_opt_out_that_lands_while_a_preferences_save_is_in_flight_stays_in_fo
         stored = await _stored(real)
         assert stored["sms_consent_status"] == "opted_out" and stored["sms_enabled"] is False
 
-    def check(stored, answer, at):
-        assert stored["digest_enabled"] is False, at                    # the save's own change landed
-        assert stored["sms_enabled"] is False, at                       # and the opt-out was not undone
-        assert stored["sms_consent_status"] == "opted_out", at
-        # The answer reports what is stored, not a read taken before the opt-out.
-        assert answer["sms_enabled"] is False and answer["sms_consent_status"] == "opted_out", at
-        assert answer["digest_enabled"] is False, at
-
-    _race(_opted_in, member_opts_out, check)
+    _race(_opted_in, member_opts_out, body)
 
 
-def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch):
+@each_body
+def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch, body):
+    """Each outcome matches a serial run, START's own consent source and wording included."""
     monkeypatch.delenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", raising=False)
 
     async def member_replies_start(real, api):
@@ -244,56 +313,71 @@ def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force
         assert r.status_code == 200, r.text
         assert (await _stored(real))["sms_consent_status"] == "opted_in"
 
-    def check(stored, answer, at):
-        assert stored["digest_enabled"] is False, at
-        assert stored["sms_enabled"] is True and stored["sms_consent_status"] == "opted_in", at
-        assert answer["sms_enabled"] is True and answer["sms_consent_status"] == "opted_in", at
-
-    _race(_opted_out, member_replies_start, check)
+    _race(_opted_out, member_replies_start, body)
 
 
-def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(monkeypatch):
-    saved_at = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
-    monkeypatch.setattr(N, "_now", lambda: saved_at)
-    elsewhere = {"inbox_enabled": False, "email_enabled": False, "push_enabled": True,
-                 "inbox_rules": {"task.completed": ["vet"]}, "email_rules": {}}
+@each_body
+def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(body):
+    """Another screen changes every field the save accepts, rules included, away from what the save would read."""
+    before = {"inbox_rules": {"task.completed": ["medication"]}, "email_rules": {"task.completed": ["medication"]},
+              "updated_at": "2026-01-01T00:00:00+00:00"}
+    elsewhere = {"inbox_enabled": False, "email_enabled": False, "push_enabled": True, "digest_enabled": False,
+                 "inbox_rules": {"task.completed": []}, "email_rules": {"task.completed": []}}
 
     async def seed(real):
         await _opted_in(real)
-        await real.notification_preferences.update_one(
-            {"user_id": USER["id"]}, {"$set": {"updated_at": "2026-01-01T00:00:00+00:00"}})
+        await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": before})
 
     async def changed_on_another_screen(real, api):
         await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": elsewhere})
 
-    def check(stored, answer, at):
-        assert stored["digest_enabled"] is False, at
-        assert {key: stored[key] for key in elsewhere} == elsewhere, at
-        assert stored["updated_at"] == N._iso(saved_at), at
-        assert {key: answer[key] for key in elsewhere} == elsewhere and answer["digest_enabled"] is False, at
-
-    _race(seed, changed_on_another_screen, check)
+    _race(seed, changed_on_another_screen, body)
 
 
-def test_a_save_on_a_sparse_row_keeps_an_opt_in_that_lands_meanwhile_and_fills_nothing_else():
+@each_body
+def test_a_save_on_a_sparse_row_keeps_an_opt_in_that_lands_meanwhile_and_fills_nothing_else(body):
     """A row another screen created (here quiet hours) lacks the SMS fields; the save must not fill them."""
     async def seed(real):
         await real.notification_preferences.insert_one({"user_id": USER["id"], "quiet_hours": {"source": "barn"}})
 
-    async def member_opts_in(real, api):
-        r = await api.put("/api/notifications/sms-consent", json={"sms_enabled": True, "phone_number": PHONE})
-        assert r.status_code == 200, r.text
-
-    def check(stored, answer, at):
-        assert stored["digest_enabled"] is False and stored["quiet_hours"] == {"source": "barn"}, at
-        assert stored["sms_enabled"] is True and stored["sms_consent_status"] == "opted_in", at
-        assert stored["sms_phone_hash"] == N._hash_value(PHONE), at
-        assert not {"inbox_enabled", "email_enabled", "push_enabled", "inbox_rules", "email_rules"} & set(stored), at
+    def fills_nothing_else(stored, answer, at):
+        # `_race` already holds the row to the opt-in plus the sent fields; spelled out here for the reader.
+        assert set(stored) == {"user_id", "quiet_hours", "updated_at", *body, *SMS_CONSENT_FIELDS}, at
         # The answer fills what the row lacks with the defaults, as GET does.
-        assert answer["email_enabled"] is True and answer["sms_consent_status"] == "opted_in", at
-        assert answer["inbox_rules"] == {k: sorted(v) for k, v in N.DEFAULT_INBOX_RULES.items()}, at
+        defaults = N._default_prefs(USER["id"])
+        assert {key: answer[key] for key in defaults if key not in stored} == {
+            key: value for key, value in defaults.items() if key not in stored}, at
 
-    _race(seed, member_opts_in, check)
+    _race(seed, _member_opts_in, body, fills_nothing_else)
+
+
+@each_body
+def test_a_first_save_keeps_an_opt_in_that_lands_meanwhile(body):
+    """No row yet: the save's defaults fill a row only if the save creates it, never over an opt-in made first."""
+    async def no_row(real):
+        pass
+
+    _race(no_row, _member_opts_in, body)
+
+
+def test_the_race_bodies_cover_every_field_a_save_accepts():
+    assert {key for body in BODIES.values() for key in body} == set(N.NotificationPrefsIn.model_fields)
+
+
+def test_the_race_refuses_a_save_that_reads_around_the_proxy(monkeypatch):
+    """The dry run's listener check, shown on a save whose fresh read goes through `db.client[...]`."""
+    monkeypatch.delenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", raising=False)
+    read = N._get_user_prefs
+
+    async def around_the_proxy(db, user_id):
+        return await read(db.client[db.name], user_id)
+    monkeypatch.setattr(N, "_get_user_prefs", around_the_proxy)
+
+    async def stop(real, api):
+        await api.post("/api/notifications/sms/inbound", data={"From": PHONE, "Body": "STOP", "MessageSid": "SM-t"})
+
+    with pytest.raises(AssertionError, match="goes around the proxy"):
+        _race(_opted_in, stop, DIGEST_OFF)
 
 
 def test_the_race_proxy_counts_cursor_reads_and_refuses_what_it_cannot_place_a_change_around():
@@ -322,6 +406,24 @@ def test_the_race_proxy_counts_cursor_reads_and_refuses_what_it_cannot_place_a_c
         await db.notification_preferences.aggregate([]).to_list(None)
         db.commands.on = False
         assert db.commands.count == 3 and db.notification_preferences.calls == 5
+    _scenario(check)
+
+
+def test_the_race_proxy_counts_a_cursor_once_however_it_is_paged_or_closed_and_knows_create_index():
+    """A correct save may page a cursor, close one early, or make sure an index exists (as the editor source does)."""
+    async def check(db, real, api):
+        await real.notification_preferences.insert_many([{"user_id": f"u{i}"} for i in range(3)])
+        db.commands.on = True
+        paged, pages = db.notification_preferences.find({}, {"_id": 0}).batch_size(1), []
+        while page := await paged.to_list(1):
+            pages.append(page)
+        closed_early = db.notification_preferences.find({}).batch_size(1)
+        await closed_early.to_list(1)
+        await closed_early.close()
+        await db.notification_preferences.create_index("user_id")
+        db.commands.on = False
+        assert len(pages) == 3
+        assert (db.notification_preferences.calls, db.commands.count) == (3, 3)   # two finds and the index
     _scenario(check)
 
 
