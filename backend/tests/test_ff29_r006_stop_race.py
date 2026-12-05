@@ -10,7 +10,12 @@ How the race is placed: the save runs once to count its calls to the preferences
 cursor reads included). Then, on a fresh database each time, it runs again with the opposing change landing just
 before each of those calls in turn. A save that reads and later writes back what it read is caught at the call
 after its read, however it reads and writes. The collection refuses any method it can't place a change around, so a
-save that uses one fails here until the proxy learns it.
+save that uses one fails here until the proxy learns it. A command listener on the client counts every command that
+reaches the collection by any route (`with_options`, `client[...]`, ...); in the dry run that count must equal the
+proxy's, so a save that goes around the proxy fails too.
+
+Not covered: a save that runs inside a transaction. The change would wait on the transaction's lock while the
+transaction waits on the change, until the server aborts it; such a save needs a different harness.
 """
 import asyncio
 import contextlib
@@ -22,6 +27,7 @@ import httpx
 import motor.motor_asyncio
 import pytest
 from fastapi import FastAPI
+from pymongo import monitoring
 
 import notifications as N
 
@@ -105,14 +111,38 @@ class _Db:
         return self.notification_preferences if name == "notification_preferences" else self._real[name]
 
     def get_collection(self, name, *args, **kwargs):
+        if name == "notification_preferences" and (args or kwargs):
+            raise AssertionError("the race proxy can't place a change around get_collection with options; teach it")
         return self[name] if not (args or kwargs) else self._real.get_collection(name, *args, **kwargs)
+
+    def with_options(self, *args, **kwargs):
+        raise AssertionError("the race proxy can't place a change around with_options; teach it")
+
+
+class _Commands(monitoring.CommandListener):
+    """Counts the commands that reach the preferences collection while `on`, by whatever route they take."""
+
+    def __init__(self):
+        self.on, self.count = False, 0
+
+    def started(self, event):
+        if self.on and event.command.get(event.command_name) == "notification_preferences":
+            self.count += 1                        # getMore and killCursors name the collection elsewhere
+
+    def succeeded(self, event):
+        pass
+
+    def failed(self, event):
+        pass
 
 
 @contextlib.asynccontextmanager
 async def _world():
-    client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+    commands = _Commands()
+    client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"], event_listeners=[commands])
     real = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_stop_{uuid.uuid4().hex[:8]}"]
     db = _Db(real)
+    db.commands = commands
 
     async def current_user():
         return dict(USER)
@@ -139,9 +169,14 @@ def _race(seed, change, check, body=DIGEST_OFF):
     async def run():
         async with _world() as (db, real, api):
             await seed(real)
+            db.commands.on = True
             r = await api.put("/api/notifications/preferences", json=body)
+            db.commands.on = False
             assert r.status_code == 200, r.text
             calls = db.notification_preferences.calls
+            assert db.commands.count == calls, (
+                f"{db.commands.count} commands reached the collection but the proxy saw {calls} calls: "
+                "the save goes around the proxy (or sends several commands per call); teach it")
         assert calls >= 1, "the save never used the preferences collection"
         for at in range(calls):
             async with _world() as (db, real, api):
@@ -269,6 +304,10 @@ def test_the_race_proxy_counts_cursor_reads_and_refuses_what_it_cannot_place_a_c
             db.notification_preferences.with_options()
         with pytest.raises(AssertionError, match="teach it"):
             db.notification_preferences.find({}).explain()
+        with pytest.raises(AssertionError, match="teach it"):
+            db.with_options()
+        with pytest.raises(AssertionError, match="teach it"):
+            db.get_collection("notification_preferences", write_concern=None)
         assert db.get_collection("notification_preferences") is db.notification_preferences
         assert db["notification_preferences"] is db.notification_preferences
         assert db.notification_preferences.calls == 0
@@ -276,6 +315,13 @@ def test_the_race_proxy_counts_cursor_reads_and_refuses_what_it_cannot_place_a_c
         assert await db.notification_preferences.aggregate([]).to_list(None) == []
         assert [row async for row in db.notification_preferences.find({})] == []
         assert db.notification_preferences.calls == 3
+        # The listener counts a command whatever route it takes, the proxy only its own.
+        db.commands.on = True
+        await db.notification_preferences.find_one({})
+        await db.client[real.name].notification_preferences.find_one({})
+        await db.notification_preferences.aggregate([]).to_list(None)
+        db.commands.on = False
+        assert db.commands.count == 3 and db.notification_preferences.calls == 5
     _scenario(check)
 
 
