@@ -30,9 +30,7 @@ def pending(request_id, sent_at):
             'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'requested_at': sent_at}
 
 
-async def current_attempt(db, invoice):
-    """Resolve only the saved current Send with this invoice's recipient binding."""
-    request_id = (invoice.get('last_delivery') or {}).get('request_id')
+async def _bound_attempt(db, invoice, request_id):
     if not isinstance(request_id, str) or not request_id:
         return None
     barn = invoice.get('barn_id') or 'primary'
@@ -43,9 +41,153 @@ async def current_attempt(db, invoice):
         return None
     if attempt.get('binding') != {k: invoice.get(k) for k in BINDING}:
         return None
-    if 'sent_at' in attempt and attempt['sent_at'] != invoice.get('sent_at'):
-        return None
     return attempt
+
+
+def _completed_send_matches(claim, invoice):
+    request = claim.get('request_id')
+    if not isinstance(request, str) or not request or not isinstance(claim.get('created_at'), str):
+        return False
+    identifier = key(invoice['barn_id'], invoice['id'], request)
+    response = claim.get('response') or {}
+    proof = claim.get('evidence') or {}
+    command = claim.get('command')
+    if not all(isinstance(part, dict) for part in (response, proof, command)):
+        return False
+    actor = command.get('actor_id')
+    authority, links, signer = (proof.get(field) for field in ('authority', 'links', 'actor'))
+    if not all(isinstance(part, dict) for part in (authority, links, signer)):
+        return False
+    return (claim['_id'] == identifier and claim.get('status') == 'complete'
+            and not command.get('tax_review_version')
+            and proof.get('operation_id') == identifier and proof.get('action') == 'invoice.send'
+            and proof.get('invoice_id') == invoice['id'] and links.get('request_id') == request
+            and links.get('command_id') == identifier
+            and all(authority.get(k) == invoice.get(k) for k in
+                    ('barn_id', 'owner_id', 'payer_assignment_id', 'payer_assignment_version'))
+            and isinstance(actor, str) and bool(actor) and signer.get('id') == actor
+            and response.get('sent_at') == claim.get('created_at') and response.get('status') in ('open', 'overdue')
+            and all(response.get(k) == invoice.get(k) for k in ('id', 'barn_id', *BINDING)))
+
+
+async def _historical_successor(db, invoice, request, old_notice):
+    scope = {'barn_id': invoice['barn_id'], 'invoice_id': invoice['id'], 'status': 'complete'}
+    fields = dict.fromkeys(('request_id', 'created_at', 'status', 'command', 'evidence.action',
+                            'evidence.operation_id', 'evidence.invoice_id', 'evidence.links',
+                            'evidence.authority', 'evidence.actor', 'response.sent_at', 'response.status',
+                            'response.id', 'response.barn_id', *(f'response.{k}' for k in BINDING)), 1)
+    old_key = key(invoice['barn_id'], invoice['id'], request)
+    old = await db.invoice_send_attempts.find_one({**scope, '_id': old_key, 'request_id': request}, fields)
+    if not old or not _completed_send_matches(old, invoice):
+        return None
+    if old_notice and (old_notice.get('actor_id') != old['command']['actor_id']
+                       or old_notice.get('sent_at', old['created_at']) != old['created_at']):
+        return None
+    try:
+        earlier = datetime.fromisoformat(old['response']['sent_at'])
+        current = datetime.fromisoformat(invoice['sent_at'])
+        if earlier.tzinfo is None or current.tzinfo is None or earlier >= current:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    candidates = await db.invoice_send_attempts.find({
+        **scope, 'created_at': invoice['sent_at'], 'request_id': {'$ne': request},
+    }, {**fields, 'response.delivery': 1}).limit(2).to_list(2)
+    if len(candidates) == 1 and _completed_send_matches(candidates[0], invoice):
+        return candidates[0]
+    return None
+
+
+def _recorded_channel(source, channel, count, identifier):
+    outcome, value = source.get(channel), source.get(count)
+    if not isinstance(outcome, dict):
+        return None
+    status = outcome.get('status')
+    if channel == 'in_app':
+        if status not in ('created', 'guardian_copies', 'failed', 'held') or value is not (status == 'created'):
+            return None
+        if value and outcome.get('notification_id') != 'invoice-notice:' + identifier:
+            return None
+    else:
+        if status not in ('provider_accepted', 'partial', 'held', 'not_attempted', 'failed', 'disabled', 'sandbox'):
+            return None
+        if type(value) is not int or value < 0 or value != outcome.get('provider_accepted', value):
+            return None
+        if (status == 'provider_accepted' and not value) or (value and status not in ('provider_accepted', 'partial')):
+            return None
+    return outcome, value
+
+
+def _successor_delivery(claim, notice):
+    request = claim['request_id']
+    sources = [claim['response'].get('delivery')]
+    if notice:
+        if notice.get('original_delivery'):
+            sources.append(notice['original_delivery'])
+        elif isinstance(notice.get('delivery'), dict):
+            sources.append({'request_id': request, 'protocol': PROTOCOL, **notice['delivery']})
+    sources = [s for s in sources if isinstance(s, dict) and s.get('request_id') == request
+               and s.get('protocol', PROTOCOL) == PROTOCOL]
+    delivery = {'request_id': request, 'protocol': PROTOCOL}
+    for channel, count, empty in (('in_app', 'inbox', False), ('email', 'emails', 0)):
+        observations = (_recorded_channel(s, channel, count, claim['_id']) for s in sources)
+        known = [item for item in observations if item is not None]
+        if known and all(item == known[0] for item in known):
+            delivery[channel], delivery[count] = known[0]
+        else:
+            delivery[channel], delivery[count] = {'status': 'unknown'}, empty
+    return delivery
+
+
+async def _current_send(db, invoice):
+    cached = invoice.get('last_delivery') or {}
+    request = cached.get('request_id')
+    attempt = await _bound_attempt(db, invoice, request)
+    current_time = invoice.get('sent_at')
+    successor = None
+    if (isinstance(request, str) and request and not request.startswith('recurring:')
+            and current_time and invoice.get('barn_id') and invoice.get('owner_id')
+            and 'tax_details' not in invoice and cached.get('requested_at') != current_time
+            and (not attempt or attempt.get('sent_at') != current_time)):
+        successor = await _historical_successor(db, invoice, request, attempt)
+    if successor:
+        attempt = await _bound_attempt(db, invoice, successor['request_id'])
+        if attempt and attempt.get('actor_id') != successor['command']['actor_id']:
+            attempt = None
+    if attempt and attempt.get('sent_at', current_time) != current_time:
+        attempt = None
+    return attempt, successor
+
+
+async def current_attempt(db, invoice):
+    """Return the notice bound to the current Send and payer, when available."""
+    attempt, _ = await _current_send(db, invoice)
+    return attempt
+
+
+async def list_delivery(db, invoice):
+    """Project the authorized list row without changing either Send receipt."""
+    from core.invoice_email_delivery import read_email_outcomes
+
+    attempt, successor = await _current_send(db, invoice)
+    cached = invoice.get('last_delivery') or {}
+    if successor:
+        cached = _successor_delivery(successor, attempt)
+        invoice.pop('email_delivery', None)
+        invoice.pop('delivery', None)
+        invoice['last_delivery'] = cached
+    if attempt:
+        if successor:
+            # Start with this command's observations. A missing channel may
+            # still have an independently bound bell or email dispatch.
+            delivery = await recover_inbox(db, attempt, cached)
+        else:
+            delivery = await current_delivery(db, attempt, cached)
+        invoice['last_delivery'], evidence = await read_email_outcomes(db, attempt, delivery)
+        if successor:
+            invoice['last_delivery'].pop('inbox_reconciliation_available', None)
+        if evidence:
+            invoice['email_delivery'] = evidence
 
 
 async def recover_inbox(db, attempt, delivery):
