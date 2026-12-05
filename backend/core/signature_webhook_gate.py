@@ -114,7 +114,8 @@ def boarding_observation(payload):
     """The envelope transition and its own provider time on a dated offer."""
     from core.document_signing import DOCUSIGN_ENVELOPE_EVENT_STATUS, docusign_webhook_status
     event = str(payload.get("event") or "").strip().lower()
-    if event in AUTORESPONDED_EVENTS or event in NO_STATUS_EVENTS:
+    # A recipient notice describes that signer. Only a decline ends the envelope.
+    if event in NO_STATUS_EVENTS or (event.startswith("recipient-") and event != "recipient-declined"):
         return event, None
     summary = (payload.get("data") or {}).get("envelopeSummary") or {}
     status = DOCUSIGN_ENVELOPE_EVENT_STATUS.get(event) or docusign_webhook_status(payload)

@@ -286,7 +286,7 @@ test("paused boarding shows a check-only action and asks before a fresh send", a
   api.post.mockImplementationOnce(async () => {
     wireBoarding(true, [resumed]);
     const detail = { code: "boarding_reconfirm_required",
-      message: "No earlier envelope was found. Review the current plan before sending." };
+      message: "No recoverable envelope was found." };
     throw Object.assign(new Error(detail.message), { response: { status: 409, data: { detail } } });
   });
   fireEvent.click(check);
@@ -576,7 +576,7 @@ test("an enabled boarding recovery lets the manager check the earlier offer sepa
 
   await act(async () => {
     rejectCheck({ response: { status: 409, data: { detail: {
-      code: "boarding_reconfirm_required", message: "No earlier envelope was found. Review the current plan before sending.",
+      code: "boarding_reconfirm_required", message: "No recoverable envelope was found.",
     } } } });
   });
   await waitFor(() => expect(screen.getByRole("button", send)).toBeEnabled());

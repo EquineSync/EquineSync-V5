@@ -737,7 +737,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                                                     {"_id": 0, "role": 1, "barn_id": 1})
             if not counter or counter.get("role") not in FACILITY_COUNTERSIGNER_ROLES \
                     or counter.get("barn_id") != resolve_barn_id(user):
-                raise HTTPException(status_code=422, detail=COUNTERSIGNER_NOT_MANAGEMENT)
+                async with (refusal_writes_nothing() if dated_boarding else nullcontext()):
+                    raise HTTPException(status_code=422, detail=COUNTERSIGNER_NOT_MANAGEMENT)
         if SIGNER_GUARDIAN in signer_roles and not [gid for gid in body.guardian_user_ids if gid]:
             raise HTTPException(status_code=422, detail="guardian_user_ids is required for guardian-required document requests")
         guard_workflow = _document_guard_workflow(template["document_type"])
@@ -1168,7 +1169,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
         local_status = provider_status_to_local_status(provider_status)
         # Both webhook modes record the same observations for an attached dated
         # offer. Provider copy work remains behind its existing two switches.
-        ordered_boarding = dated and (local_status in {"draft", "sent", "viewed", "completed", "declined", "voided"}
+        ordered_boarding = dated and (local_status in webhook_gate.TERMINAL or local_status in {"draft", "sent", "viewed"}
                                       or provider_status in webhook_gate.AUTORESPONDED_EVENTS)
         if gated or ordered_boarding:
             result = await _ordered_webhook_update(request, doc, match_filter, payload, provider_status, local_status,

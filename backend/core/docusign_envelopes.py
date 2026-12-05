@@ -717,8 +717,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 "$unset": {f"{SEND_FIELD}.state": "", f"{SEND_FIELD}.claimed_at": "", f"{SEND_FIELD}.attempt_id": ""}})
             if not released.matched_count:
                 raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
-            message = ("No earlier envelope was found." if uncertain else "There is no earlier attempt to check.")
-            raise SendRefused(409, "boarding_reconfirm_required", f"{message} Review the current plan before sending.")
+            raise SendRefused(409, "boarding_reconfirm_required", "No recoverable envelope was found.")
         if prepare_boarding_issue is not None:
             # Lookup was empty. Only now read current eligibility and wording.
             # A claim with no journal entry has made no provider POST.
