@@ -31,6 +31,7 @@ or written here.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from core import agreement_texts as texts
@@ -39,6 +40,10 @@ log = logging.getLogger(__name__)
 
 ENVELOPE_FIELD = "agreement_text_envelope"
 RECEIPTS_FIELD = "agreement_text_receipts"
+PENDING_SIGNED = "docusign_send.pending_signed_receipt"
+RECEIPT_ENVELOPES = "docusign_send.receipt_envelopes"  # private provider references
+FIRST_PROGRESS = "docusign_send.first_progress"
+PROGRESS_STATUSES = {"sent", "viewed"}
 # Local request status -> receipt event.
 EVENTS = {"sent": "sent", "viewed": "viewed", "completed": "signed"}
 
@@ -84,6 +89,20 @@ def _receipt(doc: Dict[str, Any], now: str) -> Dict[str, Any]:
             "recorded_at": now}
 
 
+def boarding_receipt(doc, now, changed_at):
+    return {**_receipt(doc, now), "provider_status_changed_at": changed_at}
+
+
+def first_progress_observation(doc, status):
+    """Original arrival and event time on the request's one attached dated envelope."""
+    observations = (doc.get("docusign_send") or {}).get("first_progress") or {}
+    original = observations.get(status)
+    # Older last-applied tuples could be overwritten by a timed repeat.
+    if isinstance(original, dict) and original.get("at") and "changed_at" in original:
+        return original
+    return None
+
+
 async def record_receipt(db, collection: str, doc: Dict[str, Any], *, local_status: str,
                          now: str) -> Optional[Dict[str, Any]]:
     """Write the receipt for this status once. Returns the stored receipt.
@@ -106,13 +125,58 @@ async def _record(db, collection: str, doc: Dict[str, Any], event: str, now: str
     if existing:
         return existing
     key = f"{RECEIPTS_FIELD}.{event}"
-    receipt = _receipt(doc, now)
-    result = await db[collection].update_one(
-        {"id": doc["id"], "barn_id": doc.get("barn_id"), key: {"$exists": False}},
-        {"$set": {key: receipt}},
-    )
+    scope = {"id": doc["id"], "barn_id": doc.get("barn_id")}
+    update = {}
+    pending = (doc.get("docusign_send") or {}).get("pending_signed_receipt")
+    dated_event = (pending or doc.get("boarding_term")) and doc.get("provider_envelope_id")
+    if dated_event:
+        scope.update({"provider_envelope_id": doc["provider_envelope_id"], ENVELOPE_FIELD: doc.get(ENVELOPE_FIELD)})
+    changed_at = doc.get("provider_status_changed_at")
+    if dated_event and event in PROGRESS_STATUSES:
+        observation = first_progress_observation(doc, event)
+        attempt = ((doc.get("docusign_send") or {}).get("sent") or {}).get("attempt_id")
+        if not observation or not attempt:
+            return None
+        now, changed_at = observation["at"], observation["changed_at"]
+        scope["docusign_send.sent.attempt_id"] = attempt
+        scope[f"{FIRST_PROGRESS}.{event}"] = observation
+    if dated_event and event == "signed":
+        update["$unset"] = {PENDING_SIGNED: ""}
+        if pending:
+            if pending["envelope_id"] != doc["provider_envelope_id"]:
+                return None
+            now = pending["at"]
+            changed_at = pending.get("provider_status_changed_at", changed_at)
+    receipt = boarding_receipt(doc, now, changed_at) if dated_event else _receipt(doc, now)
+    update["$set"] = {key: receipt}
+    if dated_event:
+        update["$set"][f"{RECEIPT_ENVELOPES}.{event}"] = doc["provider_envelope_id"]
+    result = await db[collection].update_one({**scope, key: {"$exists": False}}, update)
     if result.modified_count:
         return receipt
-    current = await db[collection].find_one({"id": doc["id"], "barn_id": doc.get("barn_id")}, {"_id": 0, key: 1})
+    # A concurrent writer may have stored it first on this binding.
+    current = await db[collection].find_one(scope, {"_id": 0, key: 1})
     held = (current or {}).get(RECEIPTS_FIELD)
     return held.get(event) if isinstance(held, dict) else None
+
+
+async def retry_recovered_signed(db, collection, *, now, limit):
+    """Retry only receipts journaled when the original envelope reported completion."""
+    if not enabled():
+        return
+    due = f"{PENDING_SIGNED}.next_at"
+    requests = db[collection]
+    scope = {due: {"$lte": now.isoformat()}, "local_status": "completed"}
+    projection = {"_id": 0, "id": 1, "barn_id": 1, "provider_envelope_id": 1, "provider_status_changed_at": 1,
+                  ENVELOPE_FIELD: 1, RECEIPTS_FIELD: 1, PENDING_SIGNED: 1}
+    rows = await requests.find(scope, projection).sort(due, 1).to_list(limit)
+    for row in rows:
+        work = row["docusign_send"]["pending_signed_receipt"]
+        key = {"id": row["id"], "barn_id": row["barn_id"], "provider_envelope_id": work["envelope_id"],
+               "local_status": "completed", PENDING_SIGNED: work}
+        if (row.get(RECEIPTS_FIELD) or {}).get("signed"):
+            await requests.update_one(key, {"$unset": {PENDING_SIGNED: ""}})
+            continue
+        claim = await requests.update_one(key, {"$set": {due: (now + timedelta(hours=1)).isoformat()}})
+        if claim.matched_count:
+            await record_receipt(db, collection, row, local_status="completed", now=work["at"])

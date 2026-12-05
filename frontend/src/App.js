@@ -165,6 +165,7 @@ import { INSTRUCTION_REVIEW_LEAD_ROLES, INSTRUCTION_REVIEW_STAFF_ROLES } from ".
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
 import TrainingEventDutiesResults from "./pages/TrainingEventDutiesResults";
+import EventEstimateReviews from "./components/EventEstimateReview";
 import TrainingEventTravel from "./pages/TrainingEventTravel";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
@@ -491,6 +492,7 @@ function App() {
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />
               <Route path="/weight-trends" element={permit(<WeightTrends />, ROLE_GROUPS.care)} />
+              <Route path="/estimate-reviews" element={<EventEstimateReviews />} />
               <Route path="/my-bills" element={<MyBills />} />
               <Route path="/billing/trainer-agreements" element={<TrainerBillingAgreements />} />
               <Route path="/billing/responsibilities" element={permit(<BillingResponsibilities />, ["admin", "barn_owner", "barn_manager"])} />

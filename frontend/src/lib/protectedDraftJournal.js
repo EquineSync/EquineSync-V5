@@ -197,7 +197,9 @@ export class ProtectedDraftSession {
   state(status, error = null) { this.onState({ status, error }); }
   validateContext(data, descriptor, expectedUser, expectedBarn) {
     const expected = { user_id: expectedUser, barn_id: expectedBarn, adapter: descriptor.adapter, subject_id: descriptor.subject_id || null, record_id: descriptor.record_id || null, source_version: descriptor.source_version || null };
-    if (!data?.binding || data.binding.draft_id !== data.draft_id || data.binding.schema_version !== 1 || Object.entries(expected).some(([key, value]) => data.binding[key] !== value)) throw new Error("Recovery context was not confirmed.");
+    if (!data?.binding || data.binding.draft_id !== data.draft_id || data.binding.schema_version !== 1
+        || (descriptor.draft_id && descriptor.draft_id !== data.draft_id)
+        || Object.entries(expected).some(([key, value]) => data.binding[key] !== value)) throw new Error("Recovery context was not confirmed.");
   }
   requestConfig(extra = {}) { return { ...extra, _expectedUser: this.expectedUser, _expectedBarn: this.expectedBarn }; }
   async open(descriptor, expectedUser, expectedBarn, { reviewCompletion = false } = {}) {

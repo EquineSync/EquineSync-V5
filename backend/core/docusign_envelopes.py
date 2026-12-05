@@ -27,11 +27,9 @@ agreement_texts.py), the current verified version rendered to a PDF here,
 never a provider-side template: the envelope records the version and the
 hash of both the text and the PDF.
 
-Creating an envelope is idempotent. A request is claimed with a
-compare-and-set (one attempt at a time), the envelope carries the request id
-as a hidden custom field, and an attempt that follows an earlier unfinished
-one first asks DocuSign for an envelope with that field and adopts it rather
-than creating a second.
+A request is claimed with a compare-and-set. A retry checks DocuSign for an
+earlier envelope using the journal and the request's hidden custom field.
+Overlapping attempts can leave extra envelopes for staff to review.
 """
 from __future__ import annotations
 
@@ -39,6 +37,7 @@ import base64
 import hashlib
 import html
 import io
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -69,6 +68,7 @@ SEND_TYPES = frozenset({
 FACILITY_COUNTERSIGNER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 
 SEND_FIELD = "docusign_send"
+ATTACHMENT_CHECKED = f"{SEND_FIELD}.attachment_observation_checked"
 CLAIMED, SENT, FAILED = "claimed", "sent", "failed"
 # An attempt that has not finished after this long is taken to have stopped;
 # the next attempt looks for its envelope before creating one.
@@ -87,12 +87,13 @@ class SendRefused(Exception):
         self.status, self.code, self.message, self.provider_error = status, code, message, provider_error
 
 
-def _sign_in_refusal(failure: "DocuSignSignInFailed") -> "SendRefused":
+def _sign_in_refusal(failure: "DocuSignSignInFailed", *, recovering_boarding=False) -> "SendRefused":
+    outcome = "The earlier send is still unconfirmed" if recovering_boarding else "Nothing was sent"
     if failure.code == "docusign_unreachable":
-        return SendRefused(502, "docusign_unreachable", "DocuSign could not be reached to sign in. Nothing was sent; try again later.",
+        return SendRefused(502, "docusign_unreachable", f"DocuSign could not be reached to sign in. {outcome}; try again later.",
                            provider_error=failure.code)
     return SendRefused(502, "docusign_sign_in_failed",
-                       f"DocuSign refused EquineSync's sign-in ({failure.code}). Nothing was sent.", provider_error=failure.code)
+                       f"DocuSign refused EquineSync's sign-in ({failure.code}). {outcome}.", provider_error=failure.code)
 
 
 class DocuSignSignInFailed(RuntimeError):
@@ -228,7 +229,8 @@ def _anchor(kind: str, order: int) -> str:
 ANCHOR_PREFIX = "/es_"
 
 
-def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: List[Dict[str, Any]]) -> bytes:
+def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: List[Dict[str, Any]],
+               boarding_term: Optional[dict] = None) -> bytes:
     """The stored agreement text, as written, with one signature block per
     signer. DocuSign places its tabs on the hidden anchors in each block, and
     on every other match, so text or a name carrying the anchor prefix is
@@ -244,15 +246,21 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
         f'<p>Signature: <span class="anchor">{_anchor("sig", s["routing_order"])}</span></p>'
         f'<p>Date: <span class="anchor">{_anchor("date", s["routing_order"])}</span></p></div>'
         for s in signers)
+    term_block = ""
+    if boarding_term is not None:
+        from core.boarding_agreement_terms import term_lines
+        term_block = "<p>" + "<br/>".join(html.escape(line) for line in term_lines(boarding_term)) + "</p>"
     content = (f'<html><body><h1>{html.escape(title)}</h1>'
                f'<p class="ref">Agreement text version {html.escape(str(reference["version"]))} · '
                f'sha256 {html.escape(reference["sha256"])}</p>'
-               f'<div class="text">{html.escape(text)}</div>{blocks}</body></html>')
+               f'<div class="text">{html.escape(text)}</div>{term_block}{blocks}</body></html>')
     style = '''body { font-family: sans-serif; font-size: 10.5pt; line-height: 1.4; color: #182824; }
       h1 { font-size: 18pt; margin: 4pt 0 8pt; } .ref { font-size: 8pt; color: #555; }
       .text { white-space: pre-wrap; margin: 10pt 0 18pt; }
       .sign { border-top: .6pt solid #999; padding-top: 8pt; margin-top: 14pt; page-break-inside: avoid; }
       .anchor { color: #ffffff; font-size: 6pt; }'''
+    if boarding_term is not None:
+        style += ".sign p { margin: 34pt 0; }"  # leave space for the completed signature and date
     story = pymupdf.Story(html=content, user_css=style)
     output = io.BytesIO()
     writer = pymupdf.DocumentWriter(output)
@@ -406,7 +414,8 @@ def _session(env: Mapping[str, str]) -> Dict[str, str]:
     return {"base": f"{base}/v2.1/accounts/{env['DOCUSIGN_ACCOUNT_ID'].strip()}", "auth": f"Bearer {token}"}
 
 
-def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, timeout: int = 15) -> List[Dict[str, str]]:
+def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, timeout: int = 15,
+                   undated_attempt_ids=(), require_request_echo=False) -> List[Dict[str, str]]:
     """Every envelope (not voided) an earlier attempt created for this request,
     oldest first, each with the attempt that created it. Raises RuntimeError
     when DocuSign cannot be asked."""
@@ -415,22 +424,85 @@ def find_envelopes(env: Mapping[str, str], *, request_id: str, since: datetime, 
     response = requests.get(f"{s['base']}/envelopes", headers={"Authorization": s["auth"]}, timeout=timeout,
                             params={"from_date": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
                                     "custom_field": f"{REQUEST_ID_FIELD}={request_id}", "include": "custom_fields"})
+    if response.status_code != 200:
+        raise RuntimeError("docusign_envelope_lookup_failed")
     try:
         payload = response.json()
     except ValueError:
-        payload = {}
-    if response.status_code != 200:
-        raise RuntimeError("docusign_envelope_lookup_failed")
+        raise RuntimeError("docusign_envelope_lookup_failed") from None
+    return _lookup_page(payload, request_id, undated_attempt_ids, require_request_echo=require_request_echo)
+
+
+def _lookup_page(payload, request_id, undated_attempt_ids=(), *, require_request_echo=False):
+    from core.document_workflows import PROVIDER_STATUS_TO_LOCAL_STATUS
+    from core.signature_webhook_gate import envelope_status_time
+    # An incomplete search cannot authorize a new send or choose the oldest
+    # of several envelopes. Keep the journal for the next complete lookup.
+    incomplete = RuntimeError("docusign_envelope_lookup_incomplete")
+    if (not isinstance(payload, dict) or "errorCode" in payload
+            or any(payload.get(key) not in ("", None) for key in ("nextUri", "previousUri"))):
+        raise incomplete
+    rows = payload.get("envelopes", [] if str(payload.get("totalSetSize")) == "0" else None)
+    if not isinstance(rows, list):
+        raise incomplete
+    for field, expected in (("resultSetSize", len(rows)), ("totalSetSize", len(rows)), ("startPosition", 0)):
+        if field in payload and str(payload[field]) != str(expected):
+            raise incomplete
+    if "endPosition" in payload:
+        last = str(payload["endPosition"])
+        if last != str(len(rows) - 1) and not (not rows and last == "0"):
+            raise incomplete
     found = []
-    for row in payload.get("envelopes") or []:
-        if not row.get("envelopeId") or str(row.get("status") or "").lower() in {"voided", "deleted"}:
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise incomplete
+        eid, status = row.get("envelopeId"), row.get("status")
+        if (not isinstance(eid, str) or not eid or eid != eid.strip() or eid in seen
+                or not isinstance(status, str) or not status or status != status.strip()):
+            raise incomplete
+        seen.add(eid)
+        status = status.lower()
+        if status != "deleted" and status not in PROVIDER_STATUS_TO_LOCAL_STATUS:
+            raise incomplete
+        custom = row.get("customFields", {})
+        if not isinstance(custom, dict) or not isinstance(custom.get("textCustomFields", []), list):
+            raise incomplete
+        fields = {}
+        for field in custom.get("textCustomFields", []):
+            if not isinstance(field, dict) or not isinstance(field.get("name"), str) or not field["name"].strip():
+                raise incomplete
+            name = field["name"]
+            if name.strip() in (REQUEST_ID_FIELD, ATTEMPT_ID_FIELD):
+                value = field.get("value")
+                if (name != name.strip() or name in fields or not isinstance(value, str)
+                        or not value or value != value.strip()):
+                    raise incomplete
+                fields[name] = value
+        terminal = status in {"voided", "deleted"}
+        if REQUEST_ID_FIELD in fields or require_request_echo:
+            if fields.get(REQUEST_ID_FIELD) != request_id:
+                raise incomplete
+        elif terminal:
+            # On an undated filtered lookup only, a complete page can account
+            # for an inactive row even when its request field isn't echoed.
+            if "totalSetSize" not in payload:
+                raise incomplete
+            if ATTEMPT_ID_FIELD in fields and fields[ATTEMPT_ID_FIELD] not in undated_attempt_ids:
+                raise incomplete
+        elif len(rows) != 1 or fields.get(ATTEMPT_ID_FIELD) not in undated_attempt_ids:
+            raise incomplete
+        if terminal:
             continue
-        fields = {f.get("name"): f.get("value") for f in ((row.get("customFields") or {}).get("textCustomFields") or [])}
-        if fields.get(REQUEST_ID_FIELD) not in (None, request_id):
-            continue
-        found.append({"envelope_id": str(row["envelopeId"]), "status": str(row.get("status") or "sent").lower(),
-                      "attempt_id": fields.get(ATTEMPT_ID_FIELD), "created": str(row.get("createdDateTime") or "")})
-    return sorted(found, key=lambda r: r["created"])
+        found.append({"envelope_id": eid, "status": status, "attempt_id": fields.get(ATTEMPT_ID_FIELD),
+                      "status_changed_at": envelope_status_time(row, status),
+                      "created": row.get("createdDateTime") or ""})
+    if len(found) > 1:
+        from core.signature_webhook_gate import _instant
+        if any(not isinstance(r["created"], str) or not _instant(r["created"]) for r in found):
+            raise incomplete
+        found.sort(key=lambda r: _instant(r["created"]))
+    return found
 
 
 def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, timeout: int = 15) -> str:
@@ -478,7 +550,10 @@ def create_envelope(env: Mapping[str, str], body: Dict[str, Any], timeout: int =
         raise EnvelopeRejected(str(payload.get("errorCode") or "docusign_envelope_rejected"))
     if response.status_code not in (200, 201) or not payload.get("envelopeId"):
         raise RuntimeError("docusign_envelope_outcome_unknown")
-    return {"envelope_id": str(payload["envelopeId"]), "status": str(payload.get("status") or "sent").lower()}
+    from core.signature_webhook_gate import envelope_status_time
+    status = str(payload.get("status") or "").lower()
+    return {"envelope_id": str(payload["envelopeId"]), "status": status,
+            "status_changed_at": envelope_status_time(payload, status) if status else None}
 
 
 def envelope_body(*, title: str, pdf: bytes, signers: List[Dict[str, Any]], request_id: str, attempt_id: str,
@@ -512,8 +587,38 @@ def envelope_body(*, title: str, pdf: bytes, signers: List[Dict[str, Any]], requ
 
 # ------------------------------------------------------------------- send
 
-async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row: Dict[str, Any],
-               signers: List[Dict[str, Any]], send_mode: str, extra_update: Dict[str, Any],
+def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox, attempt_id):
+    from core import agreement_texts as texts
+    from core import boarding_agreement_terms as boarding
+
+    term = doc.get("boarding_term")
+    if term is not None and (not boarding.valid_term(term) or doc.get("document_type") != boarding.DOCUMENT_TYPE
+                             or doc.get("minor_status") != "adult" or doc.get("guardian_envelope_of")
+                             or [s["role"] for s in signers] != ["subject", "facility_countersigner"]):
+        raise SendRefused(422, "invalid_boarding_offer", "This fixed boarding offer cannot be sent for signature.")
+    reference = texts.reference(text_row)
+    pdf = render_pdf(title=title, text=text_row["text"], reference=reference, signers=signers, boarding_term=term)
+    body = envelope_body(title=title, pdf=pdf, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
+                         sandbox_inbox=sandbox_inbox)
+    contents = {"text": reference, "pdf_sha256": hashlib.sha256(pdf).hexdigest(),
+                "signers": [{k: s[k] for k in ("role", "user_id", "routing_order")} for s in signers],
+                "mode": send_mode, "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
+    if term is not None:
+        wording = " ".join((text_row["text"], *boarding.term_lines(term)))
+        appearance = boarding.document_appearance(pdf, offered_wording=wording)
+        recipients = [boarding.recipient_digest(r) for r in body["recipients"]["signers"]]
+        if not appearance or None in recipients or len(set(recipients)) != 2:
+            raise SendRefused(422, "boarding_proof_unavailable",
+                              "The fixed term and both distinct signer positions must be identifiable before sending.")
+        contents.update(boarding_term=term, attempt_id=attempt_id,
+                        offer_labels=boarding.offer_labels(signers[0]["name"], signers[1]["name"]),
+                        execution_proof={"appearance": appearance, "recipients": recipients})
+        contents["offer_sha256"] = boarding.offer_digest(doc, contents)
+    return contents, body
+
+
+async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row=None, signers=None,
+               send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None, boarding_recovery_only=False,
                env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
@@ -526,7 +631,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     that created it sent."""
     import asyncio
     from core import agreement_text_receipts as receipts
-    from core import agreement_texts as texts
+    from core import boarding_agreement_terms as boarding
     from core.document_signing import DOCUSIGN_SANDBOX_SIGNER_EMAIL
     from core.document_workflows import provider_status_to_local_status
     from pymongo import ReturnDocument
@@ -534,27 +639,25 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     sandbox_inbox = e.get(DOCUSIGN_SANDBOX_SIGNER_EMAIL, "").strip() if send_mode == MODE_SANDBOX else None
     if send_mode == MODE_SANDBOX and not sandbox_inbox:
         raise SendRefused(409, "sandbox_inbox_missing", "The sandbox signer inbox is not configured.")
-    pdf_bytes = await asyncio.to_thread(render_pdf, title=title, text=text_row["text"],
-                                        reference=texts.reference(text_row), signers=signers)
-    contents = {"text": texts.reference(text_row), "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
-                "signers": [{"role": s["role"], "user_id": s["user_id"], "routing_order": s["routing_order"]} for s in signers],
-                "mode": send_mode,
-                # FF-30-R006 F1: the account the envelope is in, so its signed copy is read from that account only.
-                "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
-    now = _now()
     attempt_id = uuid.uuid4().hex
+    contents = None
+    if prepare_boarding_issue is None:
+        if doc.get("boarding_term") is not None:
+            raise SendRefused(422, "invalid_boarding_offer", "This boarding offer needs current signer checks.")
+        contents, body = await asyncio.to_thread(_prepare_envelope, doc, title, text_row, signers,
+                                                 send_mode, e, sandbox_inbox, attempt_id)
+    now = _now()
+    claim = {"$set": {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.attempt_id": attempt_id,
+                      f"{SEND_FIELD}.claimed_at": now.isoformat()}, "$inc": {f"{SEND_FIELD}.attempts": 1}}
+    attempt = {"attempt_id": attempt_id, "claimed_at": now.isoformat()}
+    if contents is not None:
+        claim["$push"] = {f"{SEND_FIELD}.uncertain": {**attempt, "contents": contents}}
     key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
     mine = {**key, f"{SEND_FIELD}.attempt_id": attempt_id}
     before = await db[collection].find_one_and_update(
         {**key, "$or": [{f"{SEND_FIELD}.state": {"$nin": [CLAIMED, SENT]}},
                         {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.claimed_at": {"$lt": (now - CLAIM_STALE_AFTER).isoformat()}}]},
-        # Write-ahead: this attempt is uncertain from the moment it is
-        # claimed, so a crash, a cancellation or a failed write anywhere after
-        # the POST still leaves a record the next attempt looks up.
-        {"$set": {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.attempt_id": attempt_id,
-                  f"{SEND_FIELD}.claimed_at": now.isoformat()},
-         "$push": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id, "claimed_at": now.isoformat(), "contents": contents}},
-         "$inc": {f"{SEND_FIELD}.attempts": 1}},
+        claim,
         projection={"_id": 0, SEND_FIELD: 1}, return_document=ReturnDocument.BEFORE)
     if before is None:
         current = await db[collection].find_one({"id": doc["id"], "barn_id": doc["barn_id"]},
@@ -567,27 +670,70 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
 
     found, sent_contents, extra = None, contents, []
     if uncertain:
+        if prepare_boarding_issue and any(
+                (u.get("contents") or {}).get("account_id") != (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+                or (u.get("contents") or {}).get("mode") != send_mode for u in uncertain):
+            await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
+            raise SendRefused(409, "boarding_attempt_account_changed",
+                              "The earlier boarding envelope must be checked in its original account.")
         since = min(datetime.fromisoformat(u["claimed_at"]) for u in uncertain) - timedelta(days=1)
+        account = (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+        undated_attempt_ids = {u["attempt_id"] for u in uncertain if u.get("attempt_id") and account
+                               and prepare_boarding_issue is None and (u.get("contents") or {}).get("account_id") == account
+                               and u["contents"].get("mode") == send_mode and not u["contents"].get("boarding_term")}
+        by_attempt = {u["attempt_id"]: u.get("contents") for u in uncertain if u.get("attempt_id")}
         try:
-            envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since)
+            envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since,
+                                                      undated_attempt_ids=undated_attempt_ids,
+                                                      require_request_echo=not bool(undated_attempt_ids))
+            if prepare_boarding_issue:
+                for envelope in envelopes_found:
+                    original_id = envelope.get("attempt_id")
+                    original = by_attempt.get(original_id)
+                    if (not original or original.get("attempt_id") != original_id
+                            or not boarding.valid_term(original.get("boarding_term"))
+                            or original.get("offer_sha256") != boarding.offer_digest(doc, original)):
+                        raise RuntimeError("docusign_envelope_lookup_incomplete")
         except DocuSignSignInFailed as failure:
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
-            raise _sign_in_refusal(failure)
+            raise _sign_in_refusal(failure, recovering_boarding=prepare_boarding_issue is not None)
         except Exception:  # noqa: BLE001 - without an answer, creating could make a second envelope
             # Release at once (the uncertain attempts stay recorded), so the next try looks again.
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
-            raise SendRefused(502, "docusign_unreachable",
-                              "DocuSign could not be checked for an earlier attempt. Nothing was sent; try again later.")
+            message = ("DocuSign could not confirm the earlier send. Try again later." if prepare_boarding_issue else
+                       "DocuSign could not be checked for an earlier attempt. Nothing was sent; try again later.")
+            raise SendRefused(502, "docusign_unreachable", message)
         if envelopes_found:
             found, extra = envelopes_found[0], [r["envelope_id"] for r in envelopes_found[1:]]
-            by_attempt = {u.get("attempt_id"): u.get("contents") for u in uncertain}
             sent_contents = by_attempt.get(found.get("attempt_id")) or {
                 "text": None, "pdf_sha256": None, "signers": None, "mode": None,
                 # Found in this account, so it is in this account.
                 "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if found is None:
-        body = envelope_body(title=title, pdf=pdf_bytes, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
-                             sandbox_inbox=sandbox_inbox)
+        if boarding_recovery_only:
+            # Check ends here. Keep the original attempts for another lookup
+            # when the manager next confirms a plan.
+            released = await db[collection].update_one(mine, {
+                "$unset": {f"{SEND_FIELD}.state": "", f"{SEND_FIELD}.claimed_at": "", f"{SEND_FIELD}.attempt_id": ""}})
+            if not released.matched_count:
+                raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
+            raise SendRefused(409, "boarding_reconfirm_required", "No recoverable envelope was found.")
+        if prepare_boarding_issue is not None:
+            # Lookup was empty. Only now read current eligibility and wording.
+            # A claim with no journal entry has made no provider POST.
+            try:
+                if not boarding.enabled():
+                    raise SendRefused(409, "boarding_offers_paused", "New fixed-term boarding offers are paused.")
+                title, text_row, signers = await prepare_boarding_issue()
+                sent_contents, body = await asyncio.to_thread(_prepare_envelope, doc, title, text_row, signers,
+                                                             send_mode, e, sandbox_inbox, attempt_id)
+            except Exception:
+                await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": FAILED}})
+                raise
+            recorded = await db[collection].update_one(
+                mine, {"$push": {f"{SEND_FIELD}.uncertain": {**attempt, "contents": sent_contents}}})
+            if not recorded.matched_count:
+                raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
         try:
             created = await asyncio.to_thread(create_envelope, e, body)
         except DocuSignSignInFailed as failure:
@@ -606,9 +752,10 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
             raise SendRefused(502, "docusign_rejected", "DocuSign refused the envelope. Nothing was sent.")
         except Exception:  # noqa: BLE001 - already uncertain (write-ahead), so the next attempt looks first
             raise SendRefused(502, "docusign_outcome_unknown",
-                              "DocuSign did not confirm the envelope. Try again in ten minutes; it will not be sent twice.")
+                              "DocuSign did not confirm the send. Try again in ten minutes to check for the earlier envelope.")
         found = {**created, "attempt_id": attempt_id}
     stamp = _now().isoformat()
+    dated_boarding = prepare_boarding_issue is not None
     provider_status = found["status"] or "sent"
     local_status = provider_status_to_local_status(provider_status)
     text_ref = sent_contents.get("text")
@@ -625,7 +772,41 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     }
     if local_status == "provider_attention":
         update["provider_attention"] = True
-    result = await db[collection].update_one(mine, {"$set": update})
+    recover_completion = dated_boarding and local_status in {"draft", "sent", "viewed", "completed"}
+    observed = None
+    if recover_completion:
+        from core import comms_features, signature_webhook_gate as gate
+        from pymongo.errors import PyMongoError
+
+        gated = comms_features.enabled(comms_features.SIGNATURE_WEBHOOK_GATE, env)
+        changed = found.get("status_changed_at")
+        update.update(provider_status_changed_at=changed, provider_status_changed_basis=gate.CHANGED_AT_BASIS if changed else None)
+        # An ID-only acknowledgement has no positive progress observation.
+        # Keep an affirmative answer with its original attachment, even if
+        # Connect has already observed completion on the same envelope.
+        update[receipts.FIRST_PROGRESS] = {}
+        if found["status"] and local_status in receipts.PROGRESS_STATUSES:
+            update[receipts.FIRST_PROGRESS][local_status] = {"at": stamp, "changed_at": changed}
+            if receipts.enabled():
+                update[f"{receipts.RECEIPTS_FIELD}.{local_status}"] = receipts.boarding_receipt(update, stamp, changed)
+                update[f"{receipts.RECEIPT_ENVELOPES}.{local_status}"] = found["envelope_id"]
+        completed_at = changed if local_status == "completed" else None
+        try:
+            observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
+                                                      lookup_completed_at=completed_at)
+        except PyMongoError:
+            logging.getLogger(__name__).warning("Boarding completion check deferred until envelope attachment")
+        if gated:
+            update[ATTACHMENT_CHECKED] = bool(observed)
+        if observed:
+            update.update(observed)
+        elif local_status == "completed" and update[f"{SEND_FIELD}.adopted_earlier_envelope"]:
+            update["provider_completion_evidence"] = "provider_lookup_only"
+    write = {"$set": update}
+    if dated_boarding and update["local_status"] == "completed":
+        from core.docusign_signed_copies import recovered_completion_update
+        write = recovered_completion_update(update, found["envelope_id"], stamp, env=env)
+    result = await db[collection].update_one(mine, write)
     if result.matched_count != 1:
         if found.get("attempt_id") == attempt_id:
             # This attempt's envelope exists but another attempt recorded first: keep it visible.
@@ -642,6 +823,26 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
     if others:
         await db[collection].update_one(here, {"$addToSet": {f"{SEND_FIELD}.extra_envelope_ids": {"$each": others}}})
     await db[collection].update_one(here, {"$pull": {f"{SEND_FIELD}.extra_envelope_ids": found["envelope_id"]}})
-    recorded = await db[collection].find_one(here, {"_id": 0})
-    await receipts.record_receipt(db, collection, recorded, local_status=local_status, now=stamp)
+    if recover_completion and not observed:
+        # Cover an event quarantined between the first read and attachment.
+        # The webhook also rechecks attachment after its quarantine write.
+        try:
+            observed = await gate.observed_completion(db, found["envelope_id"], sent_contents["account_id"],
+                                                      lookup_completed_at=completed_at)
+            binding = {**here, "provider_envelope_id": found["envelope_id"],
+                       f"{SEND_FIELD}.sent.account_id": sent_contents["account_id"],
+                       f"{SEND_FIELD}.sent.attempt_id": sent_contents["attempt_id"],
+                       "local_status": {"$in": ["draft", "sent", "viewed", "completed"]},
+                       "provider_completion_evidence": update.get("provider_completion_evidence")}
+            if observed:
+                from core.docusign_signed_copies import recovered_completion_update
+                await db[collection].update_one(binding, recovered_completion_update(
+                    {**observed, ATTACHMENT_CHECKED: True}, found["envelope_id"], stamp, env=env))
+            elif gated:
+                await db[collection].update_one(binding, {"$set": {ATTACHMENT_CHECKED: True}})
+        except PyMongoError:
+            logging.getLogger(__name__).warning("Boarding completion check deferred after envelope attachment")
+    recorded = await db[collection].find_one({**here, "provider_envelope_id": found["envelope_id"]}, {"_id": 0})
+    receipt_status = recorded["local_status"] if dated_boarding else local_status
+    await receipts.record_receipt(db, collection, recorded, local_status=receipt_status, now=stamp)
     return update

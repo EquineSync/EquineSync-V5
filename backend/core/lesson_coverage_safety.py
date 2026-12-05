@@ -109,7 +109,10 @@ async def needs_review(db,user,lesson,session=None,*,decided=frozenset()):
         for v in versions:
             if not isinstance(v,dict): return True
             state=v.get('status')
-            # Current proposal/response writers emit only these statuses.
+            if state == 'withdrawn':
+                from core.trainer_agreement_changes import recorded_withdrawal
+                if recorded_withdrawal(row, v):
+                    continue
             # An unresolved legacy value can conceal prior accepted evidence;
             # it cannot prove that contract coverage is absent.
             if not isinstance(state,str) or state not in {'pending','accepted','declined'}: return True

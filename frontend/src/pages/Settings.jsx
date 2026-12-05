@@ -8,8 +8,9 @@ import HorseSharingCard from "../components/HorseSharingCard";
 import BarnJoinRequestsCard from "../components/BarnJoinRequestsCard";
 import GuardianAuthorityPanel from "../components/GuardianAuthorityPanel";
 import QuietHoursCard from "../components/QuietHoursCard";
+import PaperworkRenewalCard from "../components/PaperworkRenewalCard";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
-import { api } from "../lib/api";
+import { activeBarn, api } from "../lib/api";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Eye, EyeOff, RotateCcw, Trash2, ShieldAlert, Upload } from "lucide-react";
@@ -167,6 +168,7 @@ export default function Settings() {
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
       {/* G1 WS-E: barn time zone and quiet hours */}
       {canSetBarnClock(user) && <QuietHoursCard className="mt-6" />}
+      {(canSetBarnClock(user) || Boolean(activeBarn?.get?.())) && <PaperworkRenewalCard className="mt-6" />}
       {/* FF-48-R005: shown only while the rider-health switch is on (AI owns this entry, lead 9 Nov 2026). */}
       <RiderHealthCard className="mt-6" />
 
