@@ -240,6 +240,9 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # reason and any evidence note. The D-02 class and a D-03 inventory entry await a Founder
     # classification, as for break-glass below.
     ("POST", "/api/admin/identity/birthdate-corrections/{user_id}"),
+    # Its rider-record sibling (founder 23-1, #1504's follow-up): unswitched, the same roles, step-up and required
+    # audit row (old and new date and band, reason, evidence note).
+    ("POST", "/api/admin/identity/birthdate-corrections/riders/{rider_id}"),
     # routes/break_glass.py (FF-42-R006), behind IDENTITY_FEATURES=break_glass. Super_admin
     # only; opening a grant steps up in its handler and writes a required audit row
     # (audit.record_required) before it returns. The D-02 class and a D-03 inventory

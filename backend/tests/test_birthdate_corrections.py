@@ -224,6 +224,23 @@ def test_a_guardian_who_may_not_be_told_is_not(on, case):
     run_db(check)
 
 
+def test_a_guardian_withheld_for_one_linked_profile_is_told_through_no_other(on):
+    """The account links two profiles the guardian stands for; a protected report withholds them on one. They are one
+    person's profiles, so the guardian is told through neither (guardians_for_profile_ids, CodeRabbit on #1504)."""
+    async def check(db):
+        await _seed(db)
+        await db.student_profiles.insert_one({"id": "stu-2", "barn_id": "barn-1", "linked_user_id": "kid-1",
+                                              "status": "lesson_ready", "display_name": "Sam Rider"})
+        await db.guardian_links.insert_one({**_link("gl-3", "par-1"), "student_profile_id": "stu-2"})
+        await db.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                  "guardian_notice_exception": True, "status": "open"})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
+        assert told == {"kid-1"}
+    run_db(check)
+
+
 def test_with_the_minor_sender_policy_on_the_holders_notice_goes_through_its_routing(on, monkeypatch):
     from core import in_app_notices, minor_sender_policy
     monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
@@ -441,4 +458,168 @@ def test_a_guardian_is_told_their_access_ends_when_the_rider_is_moved_to_adult(o
         await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
         notice = await db.notifications.find_one({"user_id": "par-1"}, {"_id": 0})
         assert "guardian access ends as it does at 18" in notice["summary"]
+    run_db(check)
+
+
+# ------------------------------------------------------------------ the lead's review of #1512
+
+def test_support_never_corrects_someone_it_is_a_guardian_of(on):
+    async def check(db):
+        await _seed(db)
+        await db.guardian_links.insert_one({**_link("gl-pa", "pa-1"), "status": "revoked"})   # any link at all
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 403 and resp.json()["detail"].startswith("Another member of EquineSync support corrects")
+        assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == "2019-08-15"
+    run_db(check)
+
+
+def test_with_c47_on_a_copy_to_a_guardian_withheld_on_another_profile_is_dropped(on, monkeypatch, audit_rows):
+    """The writer routes through one profile (stu-2 here) and checks withholding there only; the guardian is withheld
+    on stu-1, the same person's other profile, so their copy is dropped and the holder's notice is recorded as held."""
+    from core import minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+
+    async def check(db):
+        await _seed(db)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"student_profile_id": "stu-2"}})
+        await db.student_profiles.insert_one({"id": "stu-2", "barn_id": "barn-1", "linked_user_id": "kid-1",
+                                              "status": "lesson_ready", "display_name": "Sam Rider"})
+        await db.guardian_links.insert_one({**_link("gl-3", "par-1"), "student_profile_id": "stu-2"})
+        await db.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                  "guardian_notice_exception": True, "status": "open"})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        assert await db.notifications.count_documents({"user_id": "par-1"}) == 0
+        assert any(action == "account.birthdate_corrected.notice_held" for action, _ in audit_rows)
+    run_db(check)
+
+
+def test_an_unknown_age_moved_to_adult_needs_the_evidence_note(on):
+    async def check(db):
+        await _seed(db)
+        await db.users.update_one({"id": "kid-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON})
+        assert resp.status_code == 422 and "evidence" in resp.json()["detail"]
+    run_db(check)
+
+
+def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_told(on, monkeypatch):
+    """CodeRabbit and the lead's review of #1512, the account route: the guardians read just after the write, checked
+    again for withholding before the notice. par-3's link lapses during the write (neither read finds them); a report
+    about par-1 opens after the second read (only the re-check leaves them out). Neither is told."""
+    from core import birthdate_corrections as core_corrections
+    real_apply, real_read = core_corrections.apply, core_corrections.guardians_who_may_be_told
+
+    async def lapses_meanwhile(db_, target, change):
+        await db_.guardian_links.update_one({"id": "gl-4"}, {"$set": {"status": "revoked"}})
+        return await real_apply(db_, target, change)
+
+    reads = []
+
+    async def report_after_the_read(db_, target):   # the report opens after tell()'s own (second) read
+        read = await real_read(db_, target)
+        reads.append(read)
+        assert "par-1" in read   # par-1 was still told-able at both reads
+        if len(reads) == 1:
+            return read
+        await db_.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                   "guardian_notice_exception": True, "status": "open"})
+        return read
+    monkeypatch.setattr(core_corrections, "apply", lapses_meanwhile)
+    monkeypatch.setattr(core_corrections, "guardians_who_may_be_told", report_after_the_read)
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "par-3", "role": "parent", "barn_id": "barn-1", "full_name": "Third Parent",
+                                   "account_status": "active"})
+        await db.guardian_links.insert_one(_link("gl-4", "par-3"))
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
+        assert told == {"kid-1"}
+    run_db(check)
+
+
+def test_a_guardian_whose_link_ends_between_the_two_reads_is_not_told_on_the_account_route(on, monkeypatch):
+    """The lead's reviewer (4): the account route joins its two guardian reads too."""
+    from core import birthdate_corrections as core_corrections
+    real, reads = core_corrections.guardians_who_may_be_told, []
+
+    async def revoked_after_the_first(db_, target):
+        read = await real(db_, target)
+        reads.append(read)
+        if len(reads) == 1:
+            assert "par-1" in read
+            await db_.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "revoked"}})
+        return read
+    monkeypatch.setattr(core_corrections, "guardians_who_may_be_told", revoked_after_the_first)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        assert len(reads) == 2
+        assert {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)} == {"kid-1"}
+    run_db(check)
+
+
+def _withholding_fails_on(monkeypatch, n):
+    from core import birthdate_corrections as core_corrections
+    real, calls = core_corrections.withheld_guardians, []
+
+    async def fails(db_, profile_ids):
+        calls.append(1)
+        if len(calls) >= n:
+            raise RuntimeError("synthetic withholding read failure")
+        return await real(db_, profile_ids)
+    monkeypatch.setattr(core_corrections, "withheld_guardians", fails)
+
+
+def test_if_the_withholding_cannot_be_read_again_no_guardian_is_told(on, monkeypatch, audit_rows):
+    """CodeRabbit on #1512: fail closed. Reads: before the change, after it, then the re-check (fails)."""
+    _withholding_fails_on(monkeypatch, 3)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})).status_code == 200
+        assert {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)} == {"kid-1"}
+        held = [meta for action, meta in audit_rows if action == "account.birthdate_corrected.notice_held"]
+        assert held and "could not be read again" in held[0]["reason"]
+    run_db(check)
+
+
+def test_with_c47_on_a_withholding_read_that_fails_before_the_send_tells_nobody(on, monkeypatch, audit_rows):
+    """CodeRabbit on #1512: the withheld set is read before the holder's notice is written, so no copy can reach a
+    withheld guardian; if that read fails, nothing is sent. Reads: before the change, then before the send (fails)."""
+    from core import minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+    _withholding_fails_on(monkeypatch, 2)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})).status_code == 200
+        assert await db.notifications.count_documents({}) == 0
+        held = [meta for action, meta in audit_rows if action == "account.birthdate_corrected.notice_held"]
+        assert held and "could not be read" in held[0]["reason"]
+    run_db(check)
+
+
+
+@pytest.mark.parametrize("row", [{"error": "RuntimeError"},
+                                 {"outcome": "already_completing", "adulthood_case_id": "adt_synthetic"}])
+def test_a_step_that_did_not_end_a_link_never_says_access_ends(on, monkeypatch, row):
+    """S2 (the lead's reviewer on 11a72da0): the step failed, or met a case another run holds or already finished.
+    Nobody's link ended in this correction, so no guardian is told it did."""
+    from core import birthdate_corrections as core_corrections
+
+    async def step(db_, target, **kw):
+        return [{"student_profile_id": "stu-1", **row}]
+    monkeypatch.setattr(core_corrections, "come_of_age", step)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "ends as it does at 18" not in n["summary"], n["summary"]
     run_db(check)
