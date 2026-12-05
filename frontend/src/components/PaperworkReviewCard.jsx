@@ -22,7 +22,7 @@ const MESSAGES = {
   request_past_its_expiry_date: "The incomplete request is past its expiry date.",
   request_awaiting_completion: "The request is awaiting completion.",
   request_not_completed: "The request was not completed.",
-  no_request: "No request is on file.",
+  no_request: "No request is on file for the current template.",
   agreement_term_ended: "The recorded agreement term ended.",
   agreement_term_not_started: "The recorded agreement term has not started.",
   no_boarding_term_in_force: "No recorded boarding term is in force.",
@@ -36,7 +36,7 @@ const MESSAGES = {
   age_unknown_guardian_requirement_unsettled: "Age is unknown, so the guardian requirement cannot be determined.",
   request_status_needs_attention: "A request’s status needs attention.",
   age_unknown: "The member’s age status is unknown.",
-  no_active_templates_in_barn: "The barn has no active paperwork templates.",
+  no_active_templates_in_barn: "No active templates were found for this review.",
 };
 
 const words = value => String(value ?? "").replaceAll("_", " ");
@@ -55,7 +55,12 @@ function Qualifications({ codes, messages, reason }) {
 
 function Term({ term }) {
   if (!term) return null;
-  return <p>Recorded term: {term.effective_from} through {term.effective_through} ({words(term.status)}).</p>;
+  return (
+    <div className="break-words">
+      <p>Recorded term: {term.effective_from} through {term.effective_through} ({words(term.status)}).</p>
+      {term.version_id && <p>Signed-text version {term.version_id}{term.request_id && ` · request ${term.request_id}`}</p>}
+    </div>
+  );
 }
 
 function Source({ source }) {
@@ -92,6 +97,9 @@ function Findings({ review }) {
               {finding && <StatusPill tone={finding.tone}>{finding.label}</StatusPill>}
             </div>
             <p>{explain(item.reason, item.uncertainty_messages)}</p>
+            {item.superseded_versions?.length > 0 && (
+              <p>Completed on template {item.superseded_versions.length === 1 ? "version" : "versions"} {item.superseded_versions.join(", ")}.</p>
+            )}
             <Qualifications codes={item.uncertain} messages={item.uncertainty_messages} reason={item.reason} />
             <Term term={item.agreement_term} />
             {item.sources.length > 0 && (
