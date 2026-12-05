@@ -42,8 +42,13 @@ async def _reconcile(db, key, identity):
         "created_by_user_id": identity["author_id"],
         "create_request_hash": receipt["payload_hash"],
     }, {"_id": 0})
+    if invoice and receipt.get("issued_response"):
+        return {"state": "complete", "invoice": receipt["issued_response"]}
     if invoice:
         await db[COLLECTION].update_one({"_id": key}, {"$set": {"state": "complete", "invoice_id": invoice["id"]}})
+        if invoice.get("tax_details"):
+            from core.financial_evidence import public_invoice
+            invoice = public_invoice(invoice)
         return {"state": "complete", "invoice": invoice}
     # A deleted/changed invoice cannot be recreated from a historical receipt.
     return {"state": "pending", "request_id": identity["request_id"]}
@@ -54,18 +59,27 @@ async def lookup_receipt(db, user, request_id):
     return await _reconcile(db, key, identity)
 
 
-async def create_or_replay(db, user, request_id, canonical_body, create_callback):
+async def create_or_replay(db, user, request_id, canonical_body, create_callback, *, governed_issue=False):
     if request_id is None:
         return await create_callback(invoice_id=None, receipt_key=None, payload_hash=None)
     key, identity = _identity(user, request_id)
     payload_hash = _hash(canonical_body)
     receipt = {"_id": key, **identity, "payload_hash": payload_hash, "state": "pending",
                "created_at": datetime.now(timezone.utc).isoformat()}
-    try:
-        await db[COLLECTION].insert_one(receipt)
-    except DuplicateKeyError:
-        existing = await db[COLLECTION].find_one({"_id": key, **identity})
-        if not existing or existing["payload_hash"] != payload_hash:
+    # A duplicate insert aborts a Mongo transaction. For governed first issue,
+    # inspect the immutable claim in the transaction before attempting a write.
+    existing = await db[COLLECTION].find_one({"_id": key, **identity}) if governed_issue else None
+    if existing is None:
+        try:
+            await db[COLLECTION].insert_one(receipt)
+        except DuplicateKeyError:
+            if governed_issue:
+                raise
+            existing = await db[COLLECTION].find_one({"_id": key, **identity})
+            if existing is None:
+                raise HTTPException(409, "This invoice request id belongs to different input") from None
+    if existing:
+        if existing["payload_hash"] != payload_hash:
             raise HTTPException(409, "This invoice request id belongs to different input")
         result = await _reconcile(db, key, identity)
         if result["state"] == "complete":
@@ -73,6 +87,10 @@ async def create_or_replay(db, user, request_id, canonical_body, create_callback
         raise HTTPException(409, {"code": "invoice_creation_pending", "message": "The invoice creation outcome is not confirmed. Check the same request before creating another invoice."})
     # Never delete a claim after an exception: the write may already exist.
     result = await create_callback(invoice_id=f"inv_{key[:32]}", receipt_key=key, payload_hash=payload_hash)
+    if governed_issue:
+        await db[COLLECTION].update_one({"_id": key}, {"$set": {"state": "complete",
+            "invoice_id": result["id"], "issued_response": result}})
+        return result
     reconciled = await _reconcile(db, key, identity)
     if reconciled["state"] != "complete":
         raise HTTPException(503, "Invoice creation needs reconciliation")
