@@ -199,3 +199,22 @@ def test_the_editor_refuses_a_stale_owner_copy_before_claiming_the_command(_requ
         assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
         await _nothing_written(db)
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_editor_refuses_a_reason_edited_after_the_owner_preview_before_claiming_the_command(_require_mongo):
+    # The care record is unchanged, so the editor's own source check passes; only the owner copy no longer matches.
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            adapter = "care_editor_plan_change"
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            shown = await _preview(client)
+            edited = _told(shown, reason="Switched to senior feed; owner to pay the difference")
+            refused = await client.post(f"/editor-commands/{adapter}/save", json={
+                "request_id": "care-tell-edited", "base_version": source.json()["source_version"], "data": edited,
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        assert refused.status_code == 409, refused.text
+        assert await db.registered_editor_command_receipts.count_documents({}) == 0   # refused before it was claimed
+        await _nothing_written(db)
+    run_db(check)
