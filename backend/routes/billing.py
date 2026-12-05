@@ -631,10 +631,11 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
             delivery = {"inbox": False, "emails": 0, "in_app": {"status": "held", "reason": "responsibility_changed"},
                         "email": {"status": "held", "attempted": 0, "provider_accepted": 0, "delivered": 0, "held": 1,
                                   "outcomes": [{"status": "held", "reason": "responsibility_changed"}]}, "attempted_at": _iso(_now_utc())}
-            if governed_send:
+            if request_id:
                 attempt, _ = await invoice_notices.begin(db, invoice, actor, request_id, held_delivery=delivery)
                 return attempt.get("original_delivery") or invoice_notices.projection(attempt)
-            await db.invoices.update_one(barn_filter(actor, {"id": invoice["id"]}), {"$set": {"last_delivery": delivery}})
+            await db.invoices.update_one(barn_filter(actor, {"id": invoice["id"], "sent_at": invoice.get("sent_at"),
+                "last_delivery.request_id": {"$exists": False}}), {"$set": {"last_delivery": delivery}})
             return delivery
     barn = await find_barn_doc(db, actor.get("barn_id") or "primary", {"_id": 0, "name": 1}) or {}
     barn_name = barn.get("name") or "Your barn"
@@ -1398,10 +1399,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     raise
                 return None, await replay_attempt(db, await attempts.find_one({"_id": attempt_key}) or {})
             update = {**tax_money, "sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
-            if governed or existing.get("tax_details"):
-                # Reserve this Send's current notice pointer with the invoice
-                # write, including before either notifier starts its setup.
-                update["last_delivery"] = invoice_notices.pending(request_id, update["sent_at"])
+            update["last_delivery"] = invoice_notices.pending(request_id, update["sent_at"])
             if governed:
                 update["items"] = reviewed_invoice["items"]
             if first_basis is not None:

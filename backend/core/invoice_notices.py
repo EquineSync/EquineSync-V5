@@ -129,10 +129,14 @@ async def begin(db, invoice, actor, request_id, *, held_delivery=None):
            'created_at': now(), 'delivery': {'inbox': False, 'emails': 0,
                'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'attempted_at': now()}}
     if held_delivery is not None:
-        # The hold is the final observation for this command, even if publishing
-        # last_delivery or completing the enclosing Send is interrupted.
-        row.update(status='complete', completed_at=now(), delivery=held_delivery)
-        row['original_delivery'] = projection(row)
+        row['delivery'] = dict(held_delivery)
+    reservation = invoice.get('last_delivery') or {}
+    if (row['sent_at'] and reservation.get('request_id') == request_id
+            and reservation.get('requested_at') == row['sent_at']):
+        row['delivery']['requested_at'] = row['sent_at']
+    if held_delivery is not None:
+        # Preserve the hold even if publishing last_delivery is interrupted.
+        row.update(status='complete', completed_at=now(), original_delivery=projection(row))
     try:
         await db.invoice_notice_attempts.insert_one(row)
     except DuplicateKeyError:
@@ -142,8 +146,12 @@ async def begin(db, invoice, actor, request_id, *, held_delivery=None):
         return prior, False
     binding = {'id': invoice['id'], 'barn_id': barn, **row['binding']}
     scope = {**binding, 'sent_at': row['sent_at']}
-    if (invoice.get('last_delivery') or {}).get('request_id') == request_id:
+    if 'request_id' in reservation:
         scope['last_delivery.request_id'] = request_id
+    else:
+        # Recurring and legacy callers can start an unkeyed invoice. A Send
+        # that has since reserved another key must still win at write time.
+        scope['$or'] = [{'last_delivery.request_id': request_id}, {'last_delivery.request_id': {'$exists': False}}]
     result = await db.invoices.update_one(scope, {'$set': {'last_delivery': projection(row)}})
     if result.matched_count != 1 and held_delivery is None:
         if not await db.invoices.find_one(binding, {'_id': 1}):
@@ -244,7 +252,10 @@ async def repair(db, attempt, actor):
         invoice = await db.invoices.find_one(scope, session=session)
         if not invoice or not invoice.get('sent_at'):
             raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
-        if 'sent_at' not in attempt:
+        requested_at = invoice['last_delivery'].get('requested_at')
+        if requested_at is not None and requested_at != invoice['sent_at']:
+            raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
+        if 'sent_at' not in attempt and requested_at is None:
             # An ordinary Send claims its request with the same timestamp it writes
             # to the invoice. A newer claim can precede replacement of the old pointer.
             superseding = await db.invoice_send_attempts.find_one({

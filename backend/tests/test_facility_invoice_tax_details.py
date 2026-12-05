@@ -1517,6 +1517,11 @@ def test_round3_send_recovery_uses_only_original_command_channel_evidence(billin
             assert delivery["email"]["status"] == "held"
         else:
             evidence_request = "tc-separate-send" if event == "other-command-email" else request_id
+            if evidence_request != request_id:
+                pending = invoice_notices.pending(evidence_request, invoice["sent_at"])
+                await store.invoices.update_one({"id": invoice["id"], "barn_id": invoice["barn_id"]},
+                                                {"$set": {"last_delivery": pending}})
+                invoice = {**invoice, "last_delivery": pending}
             attempt, fresh = await invoice_notices.begin(store, invoice, actor, evidence_request)
             assert fresh
             [dispatch_id] = await invoice_email_delivery.prepare(
@@ -1744,7 +1749,12 @@ def test_ordinary_inbox_repair_keeps_original_notice_generation(billing, monkeyp
     monkeypatch.setattr(routes, "mailer_send", mail)
     url, command, basis, sent, attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, generation)
     if generation == "historical-no-timestamp":
-        assert db.invoice_notice_attempts.update_one({"_id": attempt["_id"]}, {"$unset": {"sent_at": ""}}).modified_count == 1
+        # Earlier notices predate both the captured time and the Send reservation.
+        assert db.invoice_notice_attempts.update_one(
+            {"_id": attempt["_id"]}, {"$unset": {"sent_at": "", "delivery.requested_at": ""}},
+        ).modified_count == 1
+        db.invoices.update_one({"id": attempt["invoice_id"], "barn_id": BARN},
+                               {"$unset": {"last_delivery.requested_at": ""}})
 
     bound_time = observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt)
     issuer = headers["active"]
