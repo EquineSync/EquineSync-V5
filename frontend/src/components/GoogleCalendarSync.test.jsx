@@ -116,3 +116,13 @@ test("canceling pending consent reports the unexchanged setup without a Google r
   expect(await screen.findByText("Google Calendar setup canceled before connection.")).toBeInTheDocument();
   expect(screen.queryByText(/could not be confirmed|check the app in your google account/i)).not.toBeInTheDocument();
 });
+
+test("a transient first read offers read-only retry, followed by fresh current actions", async () => {
+  api.get.mockRejectedValueOnce({response: {status: 503}}).mockResolvedValueOnce({data: {available: true, connection: null}});
+  render(<GoogleCalendarSync scope={scope} />);
+  const retry = await screen.findByRole("button", {name: "Check connection"});
+  expect(screen.queryByRole("button", {name: "Connect Google Calendar"})).not.toBeInTheDocument();
+  fireEvent.click(retry);
+  await screen.findByRole("button", {name: "Connect Google Calendar"});
+  expect(api.post).not.toHaveBeenCalled();
+});

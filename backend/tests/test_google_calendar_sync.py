@@ -209,6 +209,10 @@ def test_disconnect_while_provider_in_flight_never_attaches_late_result(client, 
         finally:
             release.set()
         assert pending.result(timeout=5).status_code == 409
+    if during == "/calendar/v3/calendars":
+        receipt = client.get(PATH + "/connection", headers=h()).json()["connection"]
+        assert receipt["calendar_may_exist"] and receipt["status"] == "needs_disconnect"
+        assert remove(client, cid).json()["disconnected"]
     assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
     assert calls.count("/revoke") == 1
     assert calls.count("/calendar/v3/calendars") == (during == "/calendar/v3/calendars")
@@ -271,7 +275,8 @@ def test_authority_loss_discards_token_before_or_after_creation(client, pilot, m
     assert paths[-1] == "/revoke"
     assert paths.count("/calendar/v3/calendars") == (change_at == "/calendar/v3/calendars")
     row = pilot[sync.COLLECTION].find_one()
-    assert row["status"] == "disconnected" and "grant" not in row and "calendar_id" not in row
+    assert row["status"] == ("needs_disconnect" if change_at == "/calendar/v3/calendars" else "disconnected")
+    assert "grant" not in row and "calendar_id" not in row
 
 
 def test_only_original_principal_in_barn_can_remove_after_training_access_ends(client, pilot, monkeypatch):
@@ -536,4 +541,117 @@ def test_read_only_facility_allows_only_owner_calendar_disconnect(client, pilot,
     assert remove(client, "another-generation").status_code == 409
     assert remove(client, conn["id"]).json() == {"disconnected": True, "revocation_confirmed": True}
     assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+    assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]
+
+
+def pilot_provider(monkeypatch, *, on_request=None):
+    calls = []
+
+    def provider(req):
+        path = req.url.path
+        calls.append(path)
+        if on_request:
+            result = on_request(path)
+            if result is not None:
+                return result
+        if path == "/token":
+            return httpx.Response(200, json={"scope": sync.SCOPE, "access_token": "fixture-access",
+                                             "refresh_token": "fixture-refresh", "token_type": "Bearer"})
+        if path == "/calendar/v3/calendars":
+            return httpx.Response(200, json={"id": "synthetic-calendar"})
+        assert path == "/revoke" and parse_qs(req.content.decode())["token"] == ["fixture-refresh"]
+        return httpx.Response(200)
+    monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
+    return calls
+
+
+@pytest.mark.parametrize("cutoff_committed", [False, True])
+def test_recover_lost_disconnect_write_without_exposing_token_or_reconnecting(client, pilot, monkeypatch, cutoff_committed):
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+    calls = pilot_provider(monkeypatch)
+    conn = complete(client, begin(client)).json()["connection"]
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+
+    async def interrupted(collection, where, change, *args, **kw):
+        if collection.name == sync.COLLECTION and "grant" in change.get("$unset", {}):
+            if cutoff_committed:
+                await write(collection, where, change, *args, **kw)
+            raise AutoReconnect("synthetic interrupted cutoff")
+        return await write(collection, where, change, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "update_one", interrupted)
+        response = remove(client, conn["id"])
+    assert response.status_code in (200, 503)
+    row = pilot[sync.COLLECTION].find_one({"id": conn["id"]})
+    if cutoff_committed:
+        assert "grant" not in row and "calendar_id" not in row
+    if response.status_code == 503:
+        assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+    assert remove(client, conn["id"]).json() == {"disconnected": True, "revocation_confirmed": True}
+    assert calls.count("/revoke") == 1
+    assert "revoke_envelope" not in pilot[sync.COLLECTION].find_one()
+
+
+def test_explicit_same_generation_retry_after_failed_revoke(client, pilot, monkeypatch):
+    from datetime import timedelta
+    outcomes = iter([503, 200])
+    calls = pilot_provider(monkeypatch, on_request=lambda path: httpx.Response(next(outcomes)) if path == "/revoke" else None)
+    conn = complete(client, begin(client)).json()["connection"]
+    assert remove(client, conn["id"]).json()["revocation_confirmed"] is False
+    row = pilot[sync.COLLECTION].find_one({"id": conn["id"]})
+    assert "grant" not in row and row["revoke_envelope"] and "fixture-refresh" not in str(row)
+    assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+    later = sync._now() + timedelta(seconds=61)
+    monkeypatch.setattr(sync, "_now", lambda: later)
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"]["can_retry_disconnect"]
+    assert remove(client, conn["id"]).json()["revocation_confirmed"] is True
+    assert calls.count("/revoke") == 2
+    assert "revoke_envelope" not in pilot[sync.COLLECTION].find_one()
+
+
+@pytest.mark.parametrize("facility", [{"status": "disabled"}, {"dunning_restricted": True}])
+def test_account_owner_can_remove_after_facility_block(client, pilot, monkeypatch, facility):
+    calls = pilot_provider(monkeypatch)
+    conn = complete(client, begin(client)).json()["connection"]
+    pilot.barns.update_one({"id": BARN}, {"$set": facility})
+    assert client.get(PATH + "/connection", headers=h()).json() == {"available": False, "connection": conn}
+    assert client.post(PATH + "/connect/start", headers=h()).status_code == 403
+    pilot.users.update_one({"id": "trainer_cal"}, {"$set": {"role": "groom"}})
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"] == conn
+    assert client.delete(PATH + "/connection", headers={**h("trainer_two"), "If-Match": conn["id"]}).status_code == 409
+    assert remove(client, conn["id"]).json()["revocation_confirmed"]
+    assert calls[-1] == "/revoke"
+
+
+@pytest.mark.parametrize("stage", ["/token", "/calendar/v3/calendars"])
+def test_setup_rechecks_facility_after_provider_round_trip(client, pilot, monkeypatch, stage):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    def restrict(path):
+        if path == stage:
+            pilot.barns.update_one({"id": BARN}, {"$set": {"dunning_read_only": True}})
+    calls = pilot_provider(monkeypatch, on_request=restrict)
+    assert complete(client, begin(client)).status_code == 403
+    assert calls.count("/calendar/v3/calendars") == (stage == "/calendar/v3/calendars")
+    assert calls[-1] == "/revoke"
+
+
+def test_provider_insert_with_failed_connected_write_keeps_user_acknowledgment(client, pilot, monkeypatch):
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+    async def fail_save(collection, where, delta, *args, **kwargs):
+        if collection.name == sync.COLLECTION and delta.get("$set", {}).get("status") == "connected":
+            raise AutoReconnect("synthetic failed activation")
+        return await write(collection, where, delta, *args, **kwargs)
+    monkeypatch.setattr(cls, "update_one", fail_save)
+    calls = pilot_provider(monkeypatch)
+    assert complete(client, begin(client)).status_code != 200
+    row = client.get(PATH + "/connection", headers=h()).json()["connection"]
+    assert row["status"] == "needs_disconnect" and row["calendar_may_exist"]
+    assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+    assert remove(client, row["id"]).json()["disconnected"]
     assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]
