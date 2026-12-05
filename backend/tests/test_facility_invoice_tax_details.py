@@ -1461,9 +1461,18 @@ def test_current_invoice_read_agrees_with_interrupted_send_receipt(billing, monk
         assert row["last_delivery"]["email"]["status"] == "unknown"
 
 
-@pytest.mark.parametrize("second_result", ["accepted-copy-lag", "unobserved"])
-def test_current_invoice_read_preserves_completed_recipient_outcomes(billing, monkeypatch, second_result):
-    from core import invoice_email_delivery
+@pytest.mark.parametrize(("processing", "second_accepted", "binding"), [
+    pytest.param(False, True, "absent", id="accepted-copy-lag"),
+    pytest.param(False, False, "absent", id="unobserved"),
+    pytest.param(False, True, "matching", id="completed-matching-binding"),
+    pytest.param(False, True, "different", id="completed-different-binding"),
+    pytest.param(True, True, "absent", id="processing-accepted-copy-lag"),
+    pytest.param(True, False, "absent", id="processing-unobserved"),
+])
+def test_current_invoice_read_preserves_completed_recipient_outcomes(
+    billing, monkeypatch, processing, second_accepted, binding,
+):
+    from core import invoice_email_delivery, invoice_notices
     from routes import billing as routes
 
     client, db, headers, notify = billing
@@ -1478,6 +1487,20 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(billing, mo
     url, command = round4_send(client, issuer, request_id="tc-recipient-outcomes-draft")
     invoice_id = url.split("/")[-2]
     destinations = {"payer": "payer@example.invalid", secondary: "tc-copy@example.invalid"}
+    second_message = "tc-copy-provider-receipt"
+    other_dispatch = None
+    notify.side_effect = notify.original_notifier
+    if binding == "different":
+        # A previous Send in the same issuer's workspace already owns the
+        # message. Give it a distinct invoice and use the ordinary writer.
+        other_url, other_command = round4_send(client, issuer, request_id="tc-earlier-message-draft")
+        earlier_transport = AsyncMock(return_value={"status": "provider_accepted", "id": second_message})
+        monkeypatch.setattr(routes, "mailer_send", earlier_transport)
+        other = ok(client.post(other_url, headers=issuer, json=other_command))
+        assert other["id"] != invoice_id and other["delivery"]["emails"] == 1
+        earlier_transport.assert_awaited_once()
+        other_dispatch = earlier_transport.await_args.kwargs["invoice_notice_dispatch"]
+        notify.reset_mock()
 
     # Supply two distinct eligible synthetic destinations at the email resolver
     # boundary. The invoice, payer authorization, inbox and Send writers stay real.
@@ -1486,34 +1509,68 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(billing, mo
         {"user_id": secondary, "address": destinations[secondary], "as": "guardian_copy"},
     ]})
     monkeypatch.setattr(routes, "resolve_delivery_recipients", recipients)
-    notify.side_effect = notify.original_notifier
-    second_accepted = second_result == "accepted-copy-lag"
     transport = AsyncMock(side_effect=[
         {"status": "provider_accepted", "id": "tc-primary-provider-receipt"},
-        {"status": "provider_accepted", "id": "tc-copy-provider-receipt"} if second_accepted else {},
+        {"status": "provider_accepted", "id": second_message} if second_accepted else {},
     ])
     monkeypatch.setattr(routes, "mailer_send", transport)
     record = invoice_email_delivery.record_transport
     failed_copies = []
 
     async def record_with_one_copy_failure(store, dispatch_id, outcome):
-        if second_accepted and outcome.get("provider_id") == "tc-copy-provider-receipt":
+        if binding != "matching" and outcome.get("provider_id") == second_message:
             failed_copies.append(dispatch_id)
             raise RuntimeError("Synthetic transport copy write failed before saving")
         await record(store, dispatch_id, outcome)
 
-    monkeypatch.setattr(invoice_email_delivery, "record_transport", record_with_one_copy_failure)
-    sent = ok(client.post(url, headers=issuer, json=command))
+    if binding == "matching":
+        update = AsyncIOMotorCollection.update_one
+
+        async def stop_after_binding(collection, query, values, *args, **kwargs):
+            if (collection.name == "invoice_email_dispatches"
+                    and values.get("$set", {}).get("provider_id") == second_message):
+                failed_copies.append(query["_id"])
+                raise RuntimeError("Synthetic transport copy write failed after saving the binding")
+            return await update(collection, query, values, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", stop_after_binding)
+    else:
+        monkeypatch.setattr(invoice_email_delivery, "record_transport", record_with_one_copy_failure)
+
+    if processing:
+        channel = invoice_notices.channel
+
+        async def stop_before_completion(store, attempt, name, outcome):
+            current = await channel(store, attempt, name, outcome)
+            if name == "email" and outcome.get("outcomes"):
+                raise RuntimeError("Synthetic interruption after the recipient results were saved")
+            return current
+
+        monkeypatch.setattr(invoice_notices, "channel", stop_before_completion)
+        with monkeypatch.context() as isolated:
+            isolated.setattr(client._transport, "raise_server_exceptions", False)
+            assert client.post(url, headers=issuer, json=command).status_code == 500
+        sent = None
+    else:
+        sent = ok(client.post(url, headers=issuer, json=command))
     recipients.assert_awaited_once()
     assert recipients.await_args.kwargs["channel"] == "email"
     assert recipients.await_args.kwargs["recipient_user_ids"] == ["payer"]
     scope = {"barn_id": BARN, "invoice_id": invoice_id, "request_id": command["request_id"]}
     attempt = db.invoice_notice_attempts.find_one(scope)
-    assert attempt["status"] == "complete"
-    assert sent["delivery"] == attempt["original_delivery"]
-    assert sent["delivery"]["in_app"]["status"] == "created"
+    send_attempt = db.invoice_send_attempts.find_one(scope)
+    if processing:
+        assert attempt["status"] == "processing" and "original_delivery" not in attempt
+        assert send_attempt["status"] == "issued" and "response" not in send_attempt
+        original_delivery = attempt["delivery"]
+    else:
+        assert attempt["status"] == send_attempt["status"] == "complete"
+        original_delivery = attempt["original_delivery"]
+        assert sent["delivery"] == original_delivery
+    assert original_delivery["in_app"]["status"] == "created"
+    assert original_delivery["emails"] == (2 if second_accepted else 1)
     second_status = "provider_accepted" if second_accepted else "unknown"
-    assert {outcome["user_id"]: outcome["status"] for outcome in sent["delivery"]["email"]["outcomes"]} == {
+    assert {outcome["user_id"]: outcome["status"] for outcome in original_delivery["email"]["outcomes"]} == {
         "payer": "provider_accepted", secondary: second_status,
     }
 
@@ -1529,41 +1586,66 @@ def test_current_invoice_read_preserves_completed_recipient_outcomes(billing, mo
     assert dispatches["payer"]["transport_status"] == "provider_accepted"
     assert dispatches[secondary]["transport_status"] == ("pending" if second_accepted else "unknown")
     assert failed_copies == ([dispatches[secondary]["_id"]] if second_accepted else [])
+    mapping = db.invoice_email_messages.find_one({"_id": second_message})
+    if binding == "absent":
+        assert mapping is None
+    else:
+        assert mapping["dispatch_id"] == (other_dispatch if binding == "different" else dispatches[secondary]["_id"])
 
     def staff_invoice():
         return next(row for row in ok(client.get(INVOICES, headers=issuer)) if row["id"] == invoice_id)
 
     before = round4_notice_snapshot(db)
+    audit_scope = {"barn_id": BARN, "resource_type": "invoice", "resource_id": invoice_id,
+                   "action": "invoice.send_receipt_checked"}
+    audit_count = db.audit_log.count_documents(audit_scope)
     unopened = staff_invoice()
     assert (unopened["status"], unopened.get("viewed_at"), unopened.get("paid_at")) == ("open", None, None)
     if second_accepted:
         assert unopened["delivery_state"] == "sent"
-    assert ok(client.post(url, headers=issuer, json=command, params={"receipt_only": "true"})) == sent
+    receipt = ok(client.post(url, headers=issuer, json=command, params={"receipt_only": "true"}))
+    if processing:
+        assert receipt["delivery"]["request_id"] == command["request_id"]
+        assert receipt["delivery"]["in_app"] == unopened["last_delivery"]["in_app"] == original_delivery["in_app"]
+        assert receipt["delivery"]["emails"] == unopened["last_delivery"]["emails"] == original_delivery["emails"]
+        assert receipt["email_delivery"] == unopened["email_delivery"]
+    else:
+        assert receipt == sent
     assert round4_notice_snapshot(db) == before
+    assert db.audit_log.count_documents(audit_scope) == audit_count + 1
     assert notify.await_count == 1 and transport.await_count == 2
 
-    # Follow the owner billing card: read the payer's own list, then record the view.
-    payer_row = next(row for row in ok(client.get("/api/billing/my-invoices", headers=headers["payer"]))
-                     if row["id"] == invoice_id)
-    assert payer_row["sent_at"] and not payer_row.get("viewed_at")
-    assert round4_notice_snapshot(db) == before
-    opened = ok(client.post(f"{INVOICES}/{invoice_id}/viewed", headers=headers["payer"]))
-    assert opened["id"] == invoice_id and opened["viewed_at"]
-    after_open = round4_notice_snapshot(db)
-    assert {key: rows for key, rows in after_open.items() if key != "invoices"} == {
-        key: rows for key, rows in before.items() if key != "invoices"
-    }
-    viewed = staff_invoice()
-    assert viewed["delivery_state"] == "viewed" and viewed["viewed_at"] == opened["viewed_at"]
-    assert ok(client.post(url, headers=issuer, json=command, params={"receipt_only": "true"})) == sent
-    assert round4_notice_snapshot(db) == after_open
-    assert notify.await_count == 1 and transport.await_count == 2
+    if processing:
+        candidates = (unopened, receipt)
+    else:
+        # Follow the owner billing card: read the payer's own list, then record the view.
+        payer_row = next(row for row in ok(client.get("/api/billing/my-invoices", headers=headers["payer"]))
+                         if row["id"] == invoice_id)
+        assert payer_row["sent_at"] and not payer_row.get("viewed_at")
+        assert round4_notice_snapshot(db) == before
+        opened = ok(client.post(f"{INVOICES}/{invoice_id}/viewed", headers=headers["payer"]))
+        assert opened["id"] == invoice_id and opened["viewed_at"]
+        after_open = round4_notice_snapshot(db)
+        assert {key: rows for key, rows in after_open.items() if key != "invoices"} == {
+            key: rows for key, rows in before.items() if key != "invoices"
+        }
+        viewed = staff_invoice()
+        assert viewed["delivery_state"] == "viewed" and viewed["viewed_at"] == opened["viewed_at"]
+        assert ok(client.post(url, headers=issuer, json=command, params={"receipt_only": "true"})) == sent
+        assert round4_notice_snapshot(db) == after_open
+        assert notify.await_count == 1 and transport.await_count == 2
+        candidates = (unopened, viewed)
 
-    for row in (unopened, viewed):
+    accepted_count = 2 if second_accepted and binding != "different" else 1
+    for row in candidates:
         evidence = row["email_delivery"]
         assert evidence["request_id"] == command["request_id"]
-        assert (evidence["awaiting_receipt"], evidence["unknown"], evidence["delivered"]) == (
-            (2, 0, 0) if second_accepted else (1, 1, 0)
+        assert set(evidence) == {
+            "protocol", "request_id", "status", "delivered", "bounced", "conflicting",
+            "awaiting_receipt", "not_sent", "unknown", "held",
+        }
+        assert (evidence["awaiting_receipt"], evidence["unknown"], evidence["conflicting"], evidence["delivered"]) == (
+            accepted_count, int(not second_accepted), int(binding == "different"), 0,
         )
 
 
