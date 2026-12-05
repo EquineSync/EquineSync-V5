@@ -502,3 +502,90 @@ test("changing the template keeps the dates until the manager clears both", asyn
   expect(submitted.template_id).toBe("fictional-waiver");
   expect(submitted).not.toHaveProperty("boarding_term");
 });
+
+
+test("Forms setup and lists remain available while the boarding mode read is pending", async () => {
+  const row = boardingSendRow("fictional-delayed-mode");
+  const modePath = "/document-signatures/docusign-send/mode";
+  const formsPath = "/feature-modules/forms-signatures";
+  const send = { name: /Send for signature/ };
+  const template = wireBoarding(true, [row]);
+  const read = api.get.getMockImplementation();
+  let finishMode;
+  api.get.mockImplementation(path => {
+    if (path === modePath) {
+      return new Promise(resolve => { finishMode = resolve; });
+    }
+    if (path === formsPath) {
+      return Promise.resolve({ data: { records: [{
+        id: "fictional-local-form", data: { form_name: "Fictional local acknowledgement" },
+      }] } });
+    }
+    return read(path);
+  });
+  await act(async () => { render(<FormsSignatures />); });
+
+  expect(finishMode).toEqual(expect.any(Function));
+  expect(screen.getByTestId("document-request-add")).toBeEnabled();
+  expect(within(screen.getByTestId("document-workflow-foundation")).getAllByText(template.display_name)).toHaveLength(2);
+  expect(document.getElementById(`document-request-${row.id}`)).toBeVisible();
+  expect(screen.getByText("Fictional local acknowledgement")).toBeVisible();
+  const pendingSend = screen.queryByRole("button", send);
+  if (pendingSend) expect(pendingSend).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+
+  await act(async () => { finishMode({ data: { mode: "sandbox", document_types: [row.document_type] } }); });
+  fireEvent.click(await screen.findByRole("button", send));
+  const panel = screen.getByRole("group", send);
+  expect(panel).toHaveTextContent("Fictional First Manager countersigns");
+  expect(panel).toHaveTextContent(/emails go to the test inbox/i);
+});
+
+
+test("an enabled boarding recovery lets the manager check the earlier offer separately from Send", async () => {
+  const row = boardingSendRow("fictional-select-check");
+  const freshOffer = { ...row.boarding_offer, countersigner_name: "Fictional Current Manager" };
+  const uncertain = { ...row, boarding_offer: { ...row.boarding_offer, recovery: true, fresh_offer: freshOffer } };
+  const check = { name: /check earlier envelope/i };
+  const send = { name: /send for signature/i };
+  const sendPath = `/document-signatures/requests/${row.id}/docusign-send`;
+  wireBoarding(true, [uncertain]);
+  render(<FormsSignatures />);
+  expect(await screen.findByRole("button", send)).toBeEnabled();
+  fireEvent.click(await screen.findByRole("button", check));
+  const checking = screen.getByRole("group", check);
+  expect(checking).toHaveTextContent("Fictional First Manager countersigns");
+  expect(checking).toHaveTextContent("2025-10-01");
+  expect(checking).toHaveTextContent("2026-12-31");
+  expect(checking).not.toHaveTextContent(/paused|Fictional Current Manager|test inbox/i);
+  expect(within(checking).queryByRole("button", { name: "Send now" })).toBeNull();
+
+  let rejectCheck;
+  api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectCheck = reject; }));
+  fireEvent.click(within(checking).getByRole("button", check));
+  expect(api.post).toHaveBeenNthCalledWith(1, sendPath, { boarding_recovery_only: true });
+
+  const afterRefresh = { ...uncertain, boarding_offer: { ...uncertain.boarding_offer,
+    fresh_offer: { ...freshOffer, countersigner_name: "Fictional Refreshed Manager" } } };
+  wireBoarding(true, [afterRefresh]);
+  await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
+  expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  const pendingSend = screen.queryByRole("button", send);
+  if (pendingSend) expect(pendingSend).toBeDisabled();
+
+  await act(async () => {
+    rejectCheck({ response: { status: 409, data: { detail: {
+      code: "boarding_reconfirm_required", message: "No earlier envelope was found. Review the current plan before sending.",
+    } } } });
+  });
+  await waitFor(() => expect(screen.getByRole("button", send)).toBeEnabled());
+  expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", send));
+  const panel = screen.getByRole("group", send);
+  expect(panel).toHaveTextContent(/earlier attempt.*Fictional First Manager/i);
+  expect(panel).toHaveTextContent(/if a new send is needed.*Fictional Refreshed Manager/i);
+  fireEvent.click(within(panel).getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, { boarding_confirmed_mode: "sandbox" }));
+});
