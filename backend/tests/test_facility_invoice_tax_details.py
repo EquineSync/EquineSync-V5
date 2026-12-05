@@ -1684,14 +1684,15 @@ def round4_notice_snapshot(db):
     )}}
 
 
-def ordinary_send_with_unwritten_bell(billing, monkeypatch, key):
+def ordinary_send_with_unwritten_bell(billing, monkeypatch, key, *, deliveries=()):
     from core import in_app_notices
     from routes import billing as routes
 
     client, db, headers, notify = billing
     issuer = headers["active"]
     monkeypatch.delenv("FINANCE_FEATURES")
-    monkeypatch.setattr(routes, "resolve_delivery_recipients", AsyncMock(return_value={"held": [], "deliveries": []}))
+    monkeypatch.setattr(routes, "resolve_delivery_recipients",
+                        AsyncMock(return_value={"held": [], "deliveries": list(deliveries)}))
     notify.side_effect = notify.original_notifier
     draft = ok(client.post(INVOICES, headers=issuer, json=payload(request_id=f"tc-bell-draft-{key}")))
     url = f"{INVOICES}/{draft['id']}"
@@ -1904,6 +1905,132 @@ def test_ordinary_sends_reserve_distinct_requests_at_same_time_and_hold_delayed_
     assert round4_notice_snapshot(db) == before
     assert notify.await_count == 3
     mail.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", [
+    "successor-evidence", "successor-unknown", "absent", "rejected", "processing", "same-clock", "unkeyed",
+])
+def test_current_invoice_list_uses_proven_historical_send_generation(billing, monkeypatch, case):
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer, payer = headers["active"], headers["payer"]
+    mail = AsyncMock(return_value={"status": "provider_accepted", "id": "tc-historical-email"})
+    monkeypatch.setattr(routes, "mailer_send", mail)
+    url, command, basis, original, notice = ordinary_send_with_unwritten_bell(
+        billing, monkeypatch, "historical-list", deliveries=({"user_id": "payer", "address": "payer@example.invalid"},),
+    )
+    invoice_id = notice["invoice_id"]
+    invoice_scope = {"id": invoice_id, "barn_id": BARN}
+    send_scope = {"invoice_id": invoice_id, "barn_id": BARN}
+    old_command = {**command, "aging_basis_version": basis}
+    later_command = {"request_id": "tc-historical-list-later"}
+
+    def rows():
+        return tuple(next(row for row in ok(client.get(path, headers=actor)) if row["id"] == invoice_id)
+                     for path, actor in ((INVOICES, issuer), ("/api/billing/my-invoices", payer)))
+
+    if case == "successor-evidence":
+        repaired = ok(client.post(f"{url}/notifications/inbox/reconcile", headers=issuer, json=command))
+        assert repaired["delivery"]["in_app"]["status"] == "created"
+    # Project the saved notice and cached delivery to the development parent's shape.
+    old_cache = db.invoices.find_one(invoice_scope)["last_delivery"]
+    old_cache.pop("requested_at", None)
+    db.invoice_notice_attempts.update_one({"_id": notice["_id"]}, {"$unset": {
+        "sent_at": "", "delivery.requested_at": "", "original_delivery.requested_at": "",
+    }})
+    db.invoices.update_one(invoice_scope, {"$set": {"last_delivery": old_cache}})
+    old_staff, old_payer = rows()
+    assert old_staff["last_delivery"]["request_id"] == command["request_id"]
+    assert old_staff["email_delivery"]["request_id"] == command["request_id"]
+    assert old_staff["last_delivery"]["inbox_reconciliation_available"] == (case != "successor-evidence")
+    if case == "successor-evidence":
+        assert old_staff["delivery_state"] == old_payer["delivery_state"] == "sent"
+
+    sent_at = datetime.fromisoformat(original["sent_at"])
+    if case != "same-clock":
+        sent_at += timedelta(seconds=1)
+    monkeypatch.setattr(routes, "_now_utc", lambda: sent_at)
+    later = None
+    if case in {"successor-evidence", "successor-unknown", "same-clock", "unkeyed"}:
+        if case == "successor-evidence":
+            monkeypatch.setattr(routes, "resolve_delivery_recipients", AsyncMock(return_value={"held": [], "deliveries": []}))
+        else:
+            # Completed Send response with no durable channel observation.
+            notify.side_effect = None
+            notify.return_value = {"inbox": False, "emails": 0}
+        later = ok(client.post(f"{url}/send", headers=issuer, json=later_command))
+        assert later["sent_at"] == sent_at.isoformat()
+        assert rows()[0]["last_delivery"]["request_id"] == later_command["request_id"]
+    elif case == "processing":
+        notify.side_effect = RuntimeError("Synthetic stop before notice setup")
+        with monkeypatch.context() as local:
+            local.setattr(client._transport, "raise_server_exceptions", False)
+            assert client.post(f"{url}/send", headers=issuer, json=later_command).status_code == 500
+    elif case == "rejected":
+        update_one = AsyncIOMotorCollection.update_one
+
+        async def reject_invoice_write(collection, query, update, *args, **kwargs):
+            if collection.name == "invoices" and query.get("id") == invoice_id and "sent_at" in update.get("$set", {}):
+                query = {**query, "id": "tc-unmatched-invoice"}
+            return await update_one(collection, query, update, *args, **kwargs)
+
+        with monkeypatch.context() as local:
+            local.setattr(AsyncIOMotorCollection, "update_one", reject_invoice_write)
+            assert client.post(f"{url}/send", headers=issuer, json=later_command).status_code == 409
+
+    claim = db.invoice_send_attempts.find_one({**send_scope, **later_command})
+    old_claim = db.invoice_send_attempts.find_one({**send_scope, **command})
+    if case == "absent":
+        assert claim is None
+    else:
+        assert claim["created_at"] == sent_at.isoformat()
+        assert claim["status"] == (case if case in {"processing", "rejected"} else "complete")
+        if case == "same-clock":
+            assert claim["created_at"] == old_claim["created_at"]
+        else:
+            assert sent_at > datetime.fromisoformat(old_claim["created_at"])
+    if case == "unkeyed":
+        old_cache.pop("request_id")
+    db.invoices.update_one(invoice_scope, {"$set": {"sent_at": sent_at.isoformat(), "last_delivery": old_cache}})
+    before = round4_notice_snapshot(db)
+    staff, personal = rows()
+    for previous, current in ((old_staff, staff), (old_payer, personal)):
+        assert (current["status"], current["total"], current["issued_document"]) == (
+            previous["status"], previous["total"], previous["issued_document"],
+        )
+    delivery = staff.get("last_delivery") or {}
+    if case.startswith("successor-"):
+        assert delivery.get("request_id") != command["request_id"], "Ordered successor must hide the historical delivery pointer"
+        assert not delivery.get("inbox_reconciliation_available")
+        assert (staff.get("email_delivery") or {}).get("request_id") != command["request_id"]
+        if case == "successor-evidence":
+            assert delivery["request_id"] == later_command["request_id"]
+            assert delivery["in_app"] == later["delivery"]["in_app"]
+            assert staff["delivery_state"] == personal["delivery_state"] == "sent"
+        else:
+            assert db.invoice_notice_attempts.find_one({**send_scope, **later_command}) is None
+            assert not delivery.get("inbox") and not delivery.get("emails")
+            assert staff["delivery_state"] == personal["delivery_state"] == "notification_unknown"
+    else:
+        assert delivery.get("request_id") == (None if case == "unkeyed" else command["request_id"])
+        assert delivery["in_app"] == old_staff["last_delivery"]["in_app"]
+        assert personal["delivery_state"] == old_payer["delivery_state"]
+    assert not {"last_delivery", "email_delivery"} & personal.keys()
+    for request, receipt in ((old_command, original), (later_command, later)):
+        if receipt is not None:
+            for params in ({}, {"receipt_only": "true"}):
+                assert ok(client.post(f"{url}/send", headers=issuer, json=request, params=params)) == receipt
+    assert round4_notice_snapshot(db) == before
+    mail.assert_awaited_once()
+
+    if case == "successor-unknown":
+        assert client.post(f"{url}/notifications/inbox/reconcile", headers=issuer, json=command).status_code == 409
+        assert round4_notice_snapshot(db) == before
+        opened = ok(client.post(f"{url}/viewed", headers=payer))
+        assert all(row["delivery_state"] == "viewed" and row["viewed_at"] == opened["viewed_at"] for row in rows())
+        db.invoices.update_one(invoice_scope, {"$set": {"status": "overdue"}})
+        assert all(row["delivery_state"] == row["status"] == "overdue" for row in rows())
 
 
 @pytest.mark.parametrize("outcome", ["no-address", "accepted", "unrecorded"])
