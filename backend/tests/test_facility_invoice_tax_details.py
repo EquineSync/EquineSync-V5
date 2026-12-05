@@ -221,7 +221,9 @@ def test_facility_tax_review_issue_and_exact_replay_freeze_original(billing, mod
     assert effects(db) == before_read
 
 
-def review_issue_and_read_small_tax_invoice(billing, mode, key, subtotal_cents, discount_cents, *, check_pdf=False):
+def review_issue_and_read_small_tax_invoice(
+    billing, mode, key, subtotal_cents, discount_cents, *, expected=None, check_pdf=False, replay_after_source=None,
+):
     client, db, headers, _ = billing
     issuer = headers["active"]
     basis = ok(client.get("/api/billing/aging-basis", headers=issuer))["basis_version"]
@@ -241,6 +243,9 @@ def review_issue_and_read_small_tax_invoice(billing, mode, key, subtotal_cents, 
     details = review["tax_details"]
     assert (details["taxable_base_cents"], details["rate_basis_points"]) == (subtotal_cents - discount_cents, 500)
     assert details["total_cents"] == details["taxable_base_cents"] + details["tax_cents"]
+    amounts = details["tax_cents"], details["total_cents"]
+    if expected is not None:
+        assert amounts == expected
     command["tax_review_version"] = review["tax_review_version"]
     issued = ok(client.post(url, headers=issuer, json=command))
     assert issued["status"] == "open" and issued["tax_details"] == details
@@ -250,13 +255,30 @@ def review_issue_and_read_small_tax_invoice(billing, mode, key, subtotal_cents, 
     assert bill["tax_details"] == document["body"]["tax_details"] == details
     for saved in (issued, bill, document["body"]):
         assert (saved["tax_amount"], saved["total"]) == (details["tax_cents"] / 100, details["total_cents"] / 100)
+    if replay_after_source is not None:
+        receipt_scope = {"barn_id": BARN, "invoice_id": issued["id"], "request_id": command["request_id"]}
+        if mode == "direct":
+            receipt = db.invoice_create_receipts.find_one(receipt_scope)
+            assert receipt["state"] == "complete" and receipt["issued_response"] == issued
+        else:
+            receipt = db.invoice_send_attempts.find_one(receipt_scope)
+            assert receipt["status"] == "complete" and receipt["response"] == issued
+        assert document["sha256"] == issued[invoice_documents.REFERENCE]["sha256"]
+        before = effects(db)
+        assert ok(client.post(url, headers=issuer, json=command)) == issued
+        assert effects(db) == before
+
+        replace_source(db, replay_after_source)
+        before = effects(db)
+        assert ok(client.post(url, headers=issuer, json=command)) == issued
+        assert effects(db) == before
     if check_pdf:
         text = pdf_text(client.get(f"{INVOICES}/{issued['id']}/document", headers=headers["payer"]))
         assert re.findall(r"(?<!\S)(Tax|Original invoice total)\s+(\d+\.\d{2})(?!\S)", text) == [
             ("Tax", f"{details['tax_cents'] / 100:.2f}"),
             ("Original invoice total", f"{details['total_cents'] / 100:.2f}"),
         ]
-    return details["tax_cents"], details["total_cents"]
+    return amounts
 
 
 @pytest.mark.parametrize("mode", ["direct", "send"])
@@ -266,6 +288,20 @@ def test_governed_tax_equal_normalized_bases_have_equal_tax_and_total(billing, m
     plain = review_issue_and_read_small_tax_invoice(billing, mode, "plain", 10, 0)
     discounted = review_issue_and_read_small_tax_invoice(billing, mode, "discounted", 30, 20)
     assert plain == discounted
+
+
+@pytest.mark.parametrize("mode", ["direct", "send"])
+@pytest.mark.parametrize("key,subtotal_cents,discount_cents,expected", [
+    pytest.param("plain", 10, 0, (1, 11), id="10-cents"),
+    pytest.param("discounted", 30, 20, (1, 11), id="30-less-20-cents"),
+    pytest.param("larger", 50, 0, (3, 53), id="50-cents"),
+])
+def test_governed_tax_rounds_exact_half_cent_up(billing, mode, key, subtotal_cents, discount_cents, expected):
+    _, db, _, _ = billing
+    first = source(db, rate_basis_points=500)
+    review_issue_and_read_small_tax_invoice(
+        billing, mode, key, subtotal_cents, discount_cents, expected=expected, check_pdf=True, replay_after_source=first,
+    )
 
 
 @pytest.mark.parametrize("mode", ["direct", "send"])
