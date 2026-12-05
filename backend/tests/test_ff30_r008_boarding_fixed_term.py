@@ -3089,3 +3089,43 @@ def test_boarding_check_reports_only_no_recoverable_envelope(ordinary_boarding, 
         assert refreshed["boarding_offer"]["fresh_offer"] is None
 
     ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("gated", [True, False], ids=["gated", "legacy"])
+def test_dated_recipient_attention_preserves_viewed_progress(ordinary_boarding, monkeypatch, gated):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await send(api, rid))
+        eid = (await stored(db, rid))["provider_envelope_id"]
+        if not gated:
+            monkeypatch.setenv("COMMS_FEATURES", "docusign_send,boarding_agreement_terms")
+
+        viewed_at = "2025-10-01T13:00:00Z"
+        viewed = await status_callback(api, eid, "delivered", viewed_at)
+        assert viewed["status"] == "viewed"
+        before = await stored(db, rid)
+        assert before["provider_status_changed_at"] == viewed_at
+        assert not before.get("provider_attention")
+
+        attention_at = "2025-10-01T14:00:00Z"
+        monkeypatch.setattr("routes.document_signatures._now_iso", lambda: attention_at)
+        attention = await status_callback(api, eid, "recipient-authenticationfailed", attention_at, event_only=True,
+                                          event_name="recipient-authenticationfailed")
+        assert (attention["status"], attention["outcome"]) == ("viewed", "unknown_provider_status")
+
+        async def assert_viewed_with_attention():
+            saved = await stored(db, rid)
+            assert saved["status"] == saved["local_status"] == "viewed"
+            for key in ("provider_status_changed_at", "provider_event_at", "webhook_last_applied"):
+                assert saved[key] == before[key]
+            assert saved["docusign_send"]["status_order_at"] == before["docusign_send"]["status_order_at"]
+            assert saved["provider_attention"] is True and saved["provider_attention_at"] == attention_at
+            [listed] = response_json(await api.get(REQUESTS))["requests"]
+            assert listed["id"] == rid and listed["status"] == "viewed" and listed["provider_attention"] is True
+
+        await assert_viewed_with_attention()
+        repeated = await status_callback(api, eid, "delivered", viewed_at)
+        assert (repeated["status"], repeated["outcome"]) == ("viewed", "duplicate")
+        await assert_viewed_with_attention()
+
+    ordinary_boarding(scenario, terms=True)
