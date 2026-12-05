@@ -849,7 +849,7 @@ def test_interrupted_exchange_claim_before_provider_send(client, pilot, monkeypa
     write = cls.find_one_and_update
 
     async def lose_claim(collection, where, change, *args, **kw):
-        if collection.name == sync.COLLECTION and change.get("$set", {}).get("status") == "exchanging":
+        if collection.name == sync.COLLECTION and where.get("status") == "pending" and "verifier" in change.get("$unset", {}):
             if committed:
                 await write(collection, where, change, *args, **kw)
             raise AutoReconnect("synthetic interrupted claim")
@@ -993,3 +993,55 @@ def test_cutoff_rereads_recorded_no_insert_outcome(client, pilot, monkeypatch):
     assert calls == ["/token", "/revoke"]
     assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
     assert begin(client)["state"] != q["state"]
+
+
+@pytest.mark.parametrize("lost_ack", [True, False], ids=["storage-outage", "paused-callback"])
+def test_owner_can_cancel_unsent_exchange_after_claim_is_persisted(client, pilot, monkeypatch, lost_ack):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+
+    calls = pilot_provider(monkeypatch)
+    query = begin(client)
+    cid = client.get(PATH + "/connection", headers=h()).json()["connection"]["id"]
+    cls = type(app_db[sync.COLLECTION])
+    claim, update = cls.find_one_and_update, cls.update_one
+    claimed, release = threading.Event(), threading.Event()
+
+    async def pause_at_claim(coll, where, change, *args, **kw):
+        old = await claim(coll, where, change, *args, **kw)
+        if coll.name == sync.COLLECTION and where.get("status") == "pending" and "verifier" in change.get("$unset", {}):
+            claimed.set()
+            if lost_ack:
+                raise AutoReconnect("synthetic exchange claim committed without acknowledgement")
+            assert await asyncio.to_thread(release.wait, 8)
+        return old
+
+    async def store_unavailable(coll, where, change, *args, **kw):
+        if coll.name == sync.COLLECTION and claimed.is_set() and lost_ack and not release.is_set():
+            raise AutoReconnect("synthetic storage outage through compensation")
+        return await update(coll, where, change, *args, **kw)
+
+    monkeypatch.setattr(cls, "find_one_and_update", pause_at_claim)
+    monkeypatch.setattr(cls, "update_one", store_unavailable)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        callback = pool.submit(complete, client, query)
+        try:
+            assert claimed.wait(5)
+            if lost_ack:
+                assert callback.result(timeout=5).status_code == 503
+                release.set()  # Storage has recovered; this callback will never send a token request.
+            assert client.get(PATH + "/connection", headers=h()).json()["connection"] == {"id": cid, "status": "pending"}
+            assert remove(client, cid).json() == {
+                "disconnected": True, "revocation_confirmed": False, "cancelled_before_exchange": True}
+            fresh = begin(client)
+        finally:
+            release.set()
+        if not lost_ack:
+            assert callback.result(timeout=5).status_code == 409
+    assert complete(client, query).status_code == 409
+    assert calls == []
+    assert complete(client, fresh).status_code == 200
+    assert calls == ["/token", "/calendar/v3/calendars"]
