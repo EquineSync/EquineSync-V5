@@ -1076,7 +1076,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
             attempt = await invoice_notices.current_attempt(db, r)
             if attempt:
-                r["last_delivery"] = await invoice_notices.recover_inbox(db, attempt, r["last_delivery"])
+                r["last_delivery"] = await invoice_notices.current_delivery(db, attempt, r["last_delivery"])
                 evidence = await invoice_email_delivery.project_attempt(db, attempt)
                 if evidence:
                     r["email_delivery"] = evidence

@@ -69,9 +69,18 @@ export const invoiceNoticeSummary = (delivery, evidence) => {
     if (evidence.status === 'delivered') return `${inbox} Email delivered to the recipient mail server; this does not confirm the invoice was viewed.`;
     if (evidence.status === 'bounced') return `${inbox} Email bounced: the recipient mail server rejected it. The issued invoice is unchanged.`;
     if (evidence.status === 'conflicting') return `${inbox} Email delivery evidence conflicts and needs review. Do not send again automatically.`;
-    if (evidence.status === 'partial' && (evidence.delivered || evidence.bounced || evidence.conflicting || evidence.awaiting_receipt)) {
-      const awaiting = evidence.awaiting_receipt ? ` ${evidence.awaiting_receipt} accepted by the provider and awaiting delivery confirmation.` : "";
-      return `${inbox} Email delivery: ${evidence.delivered || 0} delivered to a mail server, ${evidence.bounced || 0} bounced, ${evidence.conflicting || 0} conflicting; other recipients remain unconfirmed.${awaiting} This does not confirm an invoice view.`;
+    if (evidence.status === 'partial') {
+      const counts = [
+        ['delivered', 'delivered to a mail server'], ['bounced', 'bounced'], ['conflicting', 'conflicting'],
+        ['awaiting_receipt', 'accepted by the provider and awaiting delivery confirmation'],
+        ['not_sent', 'not sent'], ['held', 'held'],
+      ].filter(([key]) => evidence[key] > 0).map(([key, label]) => `${evidence[key]} ${label}`);
+      if (counts.length) {
+        const unknown = evidence.unknown > 0
+          ? ` Transport outcomes for other recipients remain unconfirmed (${evidence.unknown} unknown).` : '';
+        const confirmation = evidence.delivered > 0 ? 'This does not confirm an invoice view.' : 'No delivery has been confirmed.';
+        return `${inbox} Email delivery: ${counts.join(', ')}.${unknown} ${confirmation}`;
+      }
     }
   }
   if (email.status === "pending") return `${inbox} Email pending confirmation.`;
@@ -113,7 +122,10 @@ const deliveryStateLabel = (inv, state) => {
   if (state === "overdue") return "Open";   // a past-due one says Overdue or In dispute in deliveryLabel; a zero balance owes nothing
   if (state === "open") return "Open, not sent";
   if (state === "notification_pending") return "Issued; notices pending confirmation";
-  if (state === "notification_failed") return "Issued; notices failed";
+  if (state === "notification_failed") {
+    if (inv.last_delivery?.in_app?.status === "held" && inv.last_delivery?.email?.status === "held") return "Issued; notices held";
+    return "Issued; notices failed";
+  }
   if (state === "notification_unknown") return "Issued; notice status unknown";
   return state || "—";
 };
@@ -839,16 +851,19 @@ function BillingWorkspace({ user }) {
       return true;
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      const agingChanged = err?.response?.status === 409 && detail?.code === "invoice_aging_basis_changed";
-      const taxChanged = err?.response?.status === 409 && detail?.code === "invoice_tax_review_required";
-      const rejected = err?.response?.status === 409 && detail?.code === "invoice_send_rejected";
-      if (receiptOnly && !rejected) {
+      const status = err?.response?.status;
+      const agingChanged = status === 409 && detail?.code === "invoice_aging_basis_changed";
+      const taxChanged = status === 409 && detail?.code === "invoice_tax_review_required";
+      const rejected = status === 409 && detail?.code === "invoice_send_rejected";
+      // Access and invoice lookup can fail before the server reads an earlier command.
+      const accessDeniedBeforeReceipt = previousAttempt && [403, 404].includes(status);
+      if ((receiptOnly && !rejected) || accessDeniedBeforeReceipt) {
         toast.error(typeof detail === "string" ? detail : "The original Send receipt is unconfirmed. Check again.");
         return false;
       }
-      const payerChanged = err?.response?.status === 409 && ["invoice_responsibility_changed", "invoice_payer_unidentifiable"].includes(detail?.code);
-      const denied = [400, 403, 404, 422].includes(err?.response?.status);
-      const attachmentChanged = err?.response?.status === 422 && detail?.code === "invoice_attachment_review_required";
+      const payerChanged = status === 409 && ["invoice_responsibility_changed", "invoice_payer_unidentifiable"].includes(detail?.code);
+      const denied = [400, 403, 404, 422].includes(status);
+      const attachmentChanged = status === 422 && detail?.code === "invoice_attachment_review_required";
       const definitiveDenial = attachmentChanged || (denied && !(previousAttempt && body.tax_review_version));
       if ((!submitted && !previousAttempt) || definitiveDenial || rejected || agingChanged || taxChanged || payerChanged) delete sendAttempts.current[inv.id];
       toast.error(!submitted ? (err.message || "Private recovery is unavailable. No send was attempted.") :

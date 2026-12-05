@@ -14,6 +14,7 @@ from pymongo.errors import DuplicateKeyError
 PROTOCOL = 'invoice-channels-v1'
 BINDING = ('owner_id', 'payer_assignment_id', 'payer_assignment_version', 'billing_agreement_id',
            'horse_id', 'rider_id', 'student_profile_id')
+RECONCILABLE_INBOX = ('pending', 'unknown', 'failed')
 
 
 def key(barn_id, invoice_id, request_id):
@@ -49,7 +50,7 @@ async def current_attempt(db, invoice):
 
 async def recover_inbox(db, attempt, delivery):
     """Observe the addressed payer's bell after an interrupted channel acknowledgement."""
-    if (delivery.get('in_app') or {}).get('status') not in {'pending', 'unknown', 'failed'}:
+    if (delivery.get('in_app') or {}).get('status') not in RECONCILABLE_INBOX:
         return delivery
     document = attempt.get('notification')
     recipient = attempt['binding'].get('owner_id')
@@ -76,8 +77,34 @@ def projection(attempt):
     value = copy.deepcopy(attempt['delivery'])
     value.update(protocol=PROTOCOL, request_id=attempt['request_id'])
     value['inbox_reconciliation_available'] = bool(attempt.get('notification') and
-        value['in_app']['status'] in {'pending', 'unknown', 'failed'})
+        value['in_app']['status'] in RECONCILABLE_INBOX)
     return value
+
+
+async def current_delivery(db, attempt, cached):
+    """Read live channel outcomes from the bound attempt, including subsequent inbox repair."""
+    delivery = dict(cached)
+    recorded = attempt.get('delivery')
+    if not isinstance(recorded, dict):
+        return await recover_inbox(db, attempt, cached)
+    for channel, count in (('in_app', 'inbox'), ('email', 'emails')):
+        outcome = recorded.get(channel)
+        if not isinstance(outcome, dict) or not isinstance(outcome.get('status'), str) or not outcome['status']:
+            continue
+        prior = cached.get(channel) or {}
+        if outcome['status'] in ('pending', 'unknown') and (
+                cached.get(count) or prior.get('status') not in (None, 'pending', 'unknown')):
+            continue
+        delivery[channel] = outcome
+        if count in recorded:
+            delivery[count] = recorded[count]
+    if recorded.get('attempted_at'):
+        delivery['attempted_at'] = recorded['attempted_at']
+    inbox_status = (delivery.get('in_app') or {}).get('status')
+    if inbox_status:
+        delivery['inbox_reconciliation_available'] = bool(
+            attempt.get('notification') and inbox_status in RECONCILABLE_INBOX)
+    return await recover_inbox(db, attempt, delivery)
 
 
 async def publish(db, attempt):
