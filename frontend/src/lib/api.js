@@ -118,8 +118,16 @@ export const activeBarn = {
   clear: () => { try { localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } finally { notifyAuthorityChanges(); } },
 };
 
+// Google linking and unlinking are writes by the current signed-in account.
+const sessionIndependentAuth = config => {
+  const url = config?.url || "";
+  if (/^\/?auth\/google\/(?:link|unlink)(?:\/|$)/.test(url)) return false;
+  if (url === "/auth/mfa/step-up" && config._expectedUser) return false;
+  return /^\/?auth\//.test(url);
+};
+
 api.interceptors.request.use((config) => {
-  const authEndpoint = /^\/?auth\//.test(config.url || "");
+  const authEndpoint = sessionIndependentAuth(config);
   // Capture authority on the first dispatch, then keep it on every retry.
   // A body created in one session must never inherit a replacement token.
   if (!authEndpoint && currentSessionIdentity && !config._expectedUser) {
@@ -182,7 +190,7 @@ const doRefresh = async () => {
 };
 
 const requestContextIsCurrent = (config) => {
-  const authEndpoint = /^\/?auth\//.test(config?.url || "");
+  const authEndpoint = sessionIndependentAuth(config);
   if (!authEndpoint && currentSessionIdentity && !credentialsCurrent()) {
     sealRecovery(); sessionIdentity.invalidate(); return false;
   }
@@ -216,6 +224,7 @@ api.interceptors.response.use(
     }
     const isAuthEndpoint =
       original.url && (original.url.includes("/auth/login") ||
+                       (original.method === "post" && original.url.startsWith("/auth/google/")) ||
                        original.url.includes("/auth/refresh") ||
                        original.url.includes("/auth/register"));
     if (status === 401 && !original._retried && !isAuthEndpoint && tokens.getRefresh()) {

@@ -317,3 +317,21 @@ test("with no refresh token stored, a guardian 401 leaves a session that took ov
     expect(tokens.getAccess()).toBe("token-b"); expect(sessionIdentity.get()?.userId).toBe("person-b");
   } finally { unregister(); }
 });
+
+test("Google link confirmation cannot use a replacement account token from another tab", async () => {
+  const version = sessionIdentity.version();
+  localStorage.setItem("equine_token", "another-session");
+  const adapter = jest.fn(async config => response(config));
+  await expect(api.post("/auth/google/link", {}, {
+    adapter, _expectedUser: "person-a", _expectedSessionVersion: version,
+  })).rejects.toThrow("session changed");
+  expect(adapter).not.toHaveBeenCalled();
+});
+
+test("Google password confirmation refusal does not refresh or repeat the request", async () => {
+  const refreshing = jest.spyOn(axios, "post").mockRejectedValue(new Error("unexpected refresh"));
+  const adapter = jest.fn(async config => { throw { config, response: { status: 401 } }; });
+  await expect(api.post("/auth/google/unlink", {}, { adapter })).rejects.toMatchObject({ response: { status: 401 } });
+  expect(refreshing).not.toHaveBeenCalled();
+  expect(adapter).toHaveBeenCalledTimes(1);
+});
