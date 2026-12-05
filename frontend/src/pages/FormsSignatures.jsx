@@ -8,6 +8,7 @@ import AgreementTextCard from "../components/AgreementTextCard";
 import DocuSignSendAction, { SENDABLE_MODES, sendActions, copiesNotSent } from "../components/DocuSignSendAction";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 import SignedCopyFooting from "../components/SignedCopyFooting";
+import PaperworkReviewCard from "../components/PaperworkReviewCard";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -215,6 +216,8 @@ export default function FormsSignatures() {
           </div>
         }
       />
+
+      <PaperworkReviewCard />
 
       {listsFailed && (templates.length > 0 || requests.length > 0) && <p role="alert" className="mb-4 text-[13px]">These lists couldn't be refreshed, so they may be out of date.</p>}
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
