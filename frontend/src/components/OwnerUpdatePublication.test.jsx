@@ -9,7 +9,9 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, activeBarn: { get: () => "barn" } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mgr", role: "barn_manager", barn_id: "barn" } }) }));
 jest.mock("../hooks/useOwnerUpdateRecoveryContexts", () => () => ({ items: [] }));
-jest.mock("./OwnerUpdateEditors", () => ({ OwnerUpdateEditor: () => null, ReviewNoteEditor: () => null }));
+jest.mock("./OwnerUpdateEditors", () => ({
+  OwnerUpdateEditor: ({ update, onSuccess }) => (update ? <button data-testid={`mock-edit-save-${update.id}`} onClick={onSuccess}>Save edit</button> : null),
+  ReviewNoteEditor: () => null }));
 jest.mock("./CitedSummary", () => ({ __esModule: true, default: () => null, useSummaryOffered: () => false }));
 jest.mock("../lib/recoveryLifecycle", () => ({ registerRecoveryLifecycle: () => () => {} }));
 jest.mock("../lib/ownerNeeded", () => ({ withMergedHorses: (config) => config }));
@@ -81,4 +83,47 @@ test("Approve in the review queue shows the exact copy and who reads it, and con
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/owner-updates/u1/approve", {
     request_id: expect.stringMatching(/^pub-/), reviewed_version: "v3", body: SHOWN.body, audience_user_ids: ["own"] },
     expect.anything()));
+});
+
+
+test("an edit to the draft hides a publication preview shown before it", async () => {
+  let list = [DRAFT];
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/owner-updates/u1/publication-preview")) return Promise.resolve({ data: SHOWN });
+    if (url.startsWith("/owner-updates")) return Promise.resolve({ data: list });
+    return Promise.resolve({ data: [] });
+  });
+  render(<HorseOwnerUpdates horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("update-publish-u1"));
+  await screen.findByTestId("update-publish-confirm-u1");
+  list = [{ ...DRAFT, body: "Mercury was lame on the walk.", updated_at: "v4" }];   // saved by the editor
+  await userEvent.click(screen.getByTestId("mock-edit-save-u1"));
+  await waitFor(() => expect(screen.queryByTestId("update-publish-confirm-u1")).not.toBeInTheDocument());
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("an approval that failed in transit is retried under the same request id, and a 409 closes it", async () => {
+  serve([{ ...DRAFT, status: "pending_review", author_user_id: "tr" }]);
+  api.post.mockRejectedValueOnce(new Error("Network Error"))
+    .mockRejectedValueOnce({ response: { status: 409, data: { detail: "This update changed since you reviewed it." } } });
+  render(<MemoryRouter><ReviewQueue /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("review-approve-u1"));
+  await userEvent.click(await screen.findByTestId("review-approve-confirm-u1-confirm"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  await userEvent.click(await screen.findByTestId("review-approve-confirm-u1-confirm"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
+  await waitFor(() => expect(screen.queryByTestId("review-approve-confirm-u1")).not.toBeInTheDocument());
+});
+
+test("an internal note's preview says no owner reads it", async () => {
+  serve([{ ...DRAFT, visibility: "internal" }]);
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/owner-updates/u1/publication-preview")) return Promise.resolve({ data: { ...SHOWN, visibility: "internal", audience_user_ids: [], audience: [] } });
+    if (url.startsWith("/owner-updates")) return Promise.resolve({ data: [{ ...DRAFT, visibility: "internal" }] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<HorseOwnerUpdates horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("update-publish-u1"));
+  expect(await screen.findByTestId("update-publish-confirm-u1-audience")).toHaveTextContent("An internal note: no owner reads it.");
 });

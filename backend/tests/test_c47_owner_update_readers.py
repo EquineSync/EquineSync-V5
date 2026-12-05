@@ -271,6 +271,17 @@ def test_an_owner_who_is_also_a_guardian_reads_both_and_only_the_childs_are_labe
     _scenario(check, seed=seed)
 
 
+def test_a_guardian_reads_no_update_published_before_their_child_owned_the_horse():
+    async def check(db, as_):   # FF-11-R005, FF11-1: the audience is fixed at publish, for a ward as for anyone
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "adult"}})
+        earlier = await _publish(as_, "mgr", body="Before Tia owned him.")
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "kid"}})
+        later = await _publish(as_, "mgr", body="After.")
+        assert [u["id"] for u in (await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})).json()] == [later["id"]]
+        assert (await as_("mom").get(f"/api/owner-updates/{earlier['id']}")).status_code == 404
+    _scenario(check)
+
+
 def test_a_guardian_reads_the_horse_their_child_leases_and_two_wards_are_both_named():
     async def seed(db):
         await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Comet", "trainer_id": "tr", "owner_id": "adult",

@@ -173,3 +173,17 @@ test("without the hash the panel does not scroll", async () => {
     delete Element.prototype.scrollIntoView;
   }
 });
+
+
+test("a save refused as changed since the owner's copy was shown asks for it to be shown again", async () => {
+  api.post.mockResolvedValue({ data: SHOWN });
+  mockCareExecute.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Who reads this update changed since you reviewed it." } } });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(screen.queryByTestId("care-plan-owner-copy")).not.toBeInTheDocument());
+  expect(screen.getByTestId("care-plan-owner-preview")).toBeInTheDocument();
+  expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
+});

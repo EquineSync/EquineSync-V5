@@ -22,6 +22,7 @@ export function asReviewed(shown) {
 }
 
 export function audienceLine(shown) {
+  if (shown?.visibility && shown.visibility !== "owner_facing") return "An internal note: no owner reads it.";
   return shown?.audience?.length ? `Read by: ${shown.audience.map((person) => person.name).join(", ")}`
     : "No one reads this horse's updates yet.";
 }

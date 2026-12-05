@@ -135,10 +135,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not horse or not fd08.is_assigned_trainer(user, horse):
             raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
 
-    async def _audience_now(user, horse_id: str) -> list:
-        """FF-11-R005, FF11-1: the owners and lessees of the horse now, the readers it would be published to."""
+    async def _audience_now(user, doc: dict) -> list:
+        """FF-11-R005, FF11-1: the owners and lessees of the horse now, the readers it would be published to. An
+        internal note reaches no owner, so its audience is no one."""
         from core import owner_update_publication as publication
-        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0}) or {}
+        if doc.get("visibility") != "owner_facing":
+            return []
+        horse = await db.horses.find_one(barn_filter(user, {"id": doc["horse_id"]}), {"_id": 0}) or {}
         return await publication.audience_at_publish(db, horse)
 
     async def _publish_as_reviewed(update_id: str, body: PublicationIn, request: Request, user, action: str):
@@ -177,12 +180,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(403, "Author cannot approve their own sensitive update")
         if body.reviewed_version != doc.get("updated_at") or body.body != doc.get("body"):
             raise HTTPException(409, STALE)
-        audience = await _audience_now(user, doc["horse_id"])
+        audience = await _audience_now(user, doc)
         if shown != audience:
             raise HTTPException(409, AUDIENCE_CHANGED)
         now = _iso(_now_utc())
         from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
-        await _write_current(scope, doc, {
+        try:
+            await _write_current(scope, doc, {
             "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
             **({"reviewed_by": user["id"]} if action == "approve" else {}),
             **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
@@ -190,7 +194,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "publication": {"request_key": key, "action": action, "body_sha256": _sha256(doc["body"]),
                             "reviewed_version": body.reviewed_version, "audience_shown": shown,
                             "audience_user_ids": audience, "published_by": user["id"], "published_at": now},
-        })
+            })
+        except HTTPException:
+            # A retry of this same request that raced it and lost: the publication it asked for is the one written,
+            # so it is answered with that, and nothing is delivered again.
+            current = await db.owner_updates.find_one(scope, {"_id": 0}) or {}
+            written = current.get("publication") or {}
+            if (written.get("request_key") == key and written.get("body_sha256") == _sha256(body.body)
+                    and written.get("reviewed_version") == body.reviewed_version and written.get("audience_shown") == shown):
+                return current
+            raise
         await audit.record(
             action="owner_update.published" if action == "publish" else "owner_update.approved",
             user=user, request=request, resource_type="owner_update", resource_id=update_id,
@@ -349,11 +362,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await _require_publisher(user, doc["horse_id"])
         if doc["status"] not in ("draft", "pending_review"):
             raise HTTPException(409, "Only an update that is not yet published has a publication preview")
-        audience = await _audience_now(user, doc["horse_id"])
+        audience = await _audience_now(user, doc)
         names = {u["id"]: u.get("full_name") for u in await db.users.find(
             {"id": {"$in": audience}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(audience) or 1)}
         return JSONResponse({"update_id": doc["id"], "horse_id": doc["horse_id"], "body": doc["body"],
-                             "reviewed_version": doc.get("updated_at"), "audience_user_ids": audience,
+                             "reviewed_version": doc.get("updated_at"), "visibility": doc.get("visibility"),
+                             "audience_user_ids": audience,
                              "audience": [{"id": uid, "name": names.get(uid) or "Owner"} for uid in audience]},
                             headers={"Cache-Control": "no-store, private"})
 

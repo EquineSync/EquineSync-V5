@@ -248,7 +248,7 @@ def test_the_preview_shows_the_exact_copy_its_version_and_who_will_read_it():
         shown = await _preview(as_, "mgr", draft["id"])
         stored = await db.owner_updates.find_one({"id": draft["id"]})
         assert shown == {"update_id": draft["id"], "horse_id": "h1", "body": WALK, "reviewed_version": stored["updated_at"],
-                         "audience_user_ids": ["les", "own"],
+                         "visibility": "owner_facing", "audience_user_ids": ["les", "own"],
                          "audience": [{"id": "les", "name": "Les"}, {"id": "own", "name": "Own"}]}
     _scenario(check)
 
@@ -426,3 +426,78 @@ def test_the_staff_note_other_horses_and_unsaved_ai_text_never_reach_the_owner()
         events = await db.task_events.find({"payload_snapshot.owner_update_id": draft["id"]}, {"_id": 0}).to_list(None)
         assert events and note not in str(events) and "RAW MODEL OUTPUT" not in str(events)
     _scenario(check, email=True)
+
+
+# ---------------- From the review of 82973178 ----------------
+
+def test_the_ai_week_summary_reads_only_updates_published_to_its_reader():
+    async def check(db, as_):
+        from core import ai_horse_week
+        earlier = await _published(as_)
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+        later = await _published(as_, body="Mercury had his feet trimmed.")
+
+        async def read(uid):
+            found = await ai_horse_week.sources(db, {"id": uid, "barn_id": BARN, **PEOPLE[uid]}, "h1")
+            return sorted(row["id"] for row in found["sources"] if row["kind"] == "owner_update")
+        assert await read("own2") == [f"update:{later['id']}"]   # never the update sent before they owned the horse
+        assert await read("own") == sorted([f"update:{earlier['id']}", f"update:{later['id']}"])
+    _scenario(check)
+
+
+def test_a_retry_racing_the_first_request_replays_it_and_delivers_once():
+    async def check(db, as_):
+        await _choose_each(as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        api = as_("mgr")
+        both = await asyncio.gather(*(api.post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-race-01"))
+                                      for _ in range(2)))
+        assert [r.status_code for r in both] == [200, 200], [r.text for r in both]
+        assert both[0].json()["publication"] == both[1].json()["publication"]
+        await as_.drain()
+        assert as_.sent == [("own", draft["id"])]
+    _scenario(check, email=True)
+
+
+def test_a_different_request_after_publication_is_refused_and_sends_nothing_new():
+    async def check(db, as_):
+        await _choose_each(as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))).status_code == 200
+        again = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0002"))
+        assert again.status_code == 409, again.text
+        await as_.drain()
+        assert as_.sent == [("own", draft["id"])]
+    _scenario(check, email=True)
+
+
+def test_a_matching_approval_retry_replays_it():
+    async def check(db, as_):
+        draft = await _submitted(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        first = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/approve", json=_reviewed(shown, "apr-0001"))
+        again = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/approve", json=_reviewed(shown, "apr-0001"))
+        assert first.status_code == again.status_code == 200, again.text
+        assert again.json()["publication"] == first.json()["publication"]
+    _scenario(check)
+
+
+def test_an_internal_note_is_previewed_and_published_to_no_one():
+    async def check(db, as_):
+        draft = await _draft(as_, visibility="internal")
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert shown["visibility"] == "internal" and shown["audience_user_ids"] == [] and shown["audience"] == []
+        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown))).status_code == 200
+        assert (await db.owner_updates.find_one({"id": draft["id"]}))["audience_user_ids"] == []
+    _scenario(check)
+
+
+def test_someone_no_longer_on_the_horse_reads_its_update_no_longer():
+    async def check(db, as_):
+        update = await _published(as_)
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "own2"}})   # sold after it was sent
+        assert (await as_("own").get(f"/api/owner-updates/{update['id']}")).status_code == 404
+        assert (await as_("own").get("/api/owner-updates")).json() == []
+    _scenario(check)

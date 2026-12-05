@@ -167,7 +167,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
                     )}
                   </div>
                 )}
-                {confirm?.id === u.id && u.status === "draft" && (
+                {confirm?.id === u.id && u.status === "draft" && confirm.shown.reviewed_version === u.updated_at && (
                   <PublicationConfirm shown={confirm.shown} verb="publish" busy={busy} onConfirm={publish}
                     onCancel={() => setConfirm(null)} testid={`update-publish-confirm-${u.id}`} />
                 )}

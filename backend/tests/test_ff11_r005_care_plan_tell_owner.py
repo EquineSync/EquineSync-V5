@@ -34,8 +34,8 @@ async def _preview(client, change=None):
     return shown.json()
 
 
-def _told(preview, **changed):
-    return {**CHANGE, "notify_owner": True, "owner_copy": preview["body"], "owner_reviewed_version": preview["reviewed_version"],
+def _told(preview, base=None, **changed):
+    return {**(base or CHANGE), "notify_owner": True, "owner_copy": preview["body"], "owner_reviewed_version": preview["reviewed_version"],
             "owner_audience_user_ids": preview["audience_user_ids"], **changed}
 
 
@@ -143,4 +143,59 @@ def test_a_matching_retry_tells_the_owner_once_and_a_changed_retry_is_refused(_r
         assert await db.owner_updates.count_documents({}) == 1   # told once
         assert await db.care_plan_changes.count_documents({}) == 1
         assert (await db.owner_updates.find_one({}))["body"] == COPY
+    run_db(check)
+
+
+# ---------------- From the review of 82973178 ----------------
+
+@pytest.mark.requires_mongo
+def test_a_later_owner_reads_no_reason_told_only_to_the_owner_before_them(_require_mongo):
+    # A field owners never see: its reason reaches an owner only because they were told (the review of 82973178).
+    unseen = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10"}
+
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=_told(await _preview(client, unseen), unseen))
+            assert told.status_code == 200, told.text
+        await db.horses.update_one({"id": "horse"}, {"$set": {"secondary_owner_ids": ["owner2"]}})
+
+        async def reason(uid):
+            async with _client(db, {"id": uid, "barn_id": "barn", "role": "horse_owner"}) as client:
+                listed = await client.get("/horse-ledger/horse/care-plan-changes")
+            assert listed.status_code == 200, listed.text
+            return listed.json()["changes"][0]["reason"]
+        assert await reason("owner") == "Kicks the wall at night"
+        assert await reason("owner2") is None   # told to the owner before them only
+        await db.owner_updates.update_many({}, {"$unset": {"audience_user_ids": ""}})
+        assert await reason("owner2") == "Kicks the wall at night"   # an update sent before audiences were recorded: as before
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_plan_only_editor_gets_no_owner_preview(_require_mongo):
+    async def check(db):
+        await seed(db)
+        async with _client(db, {"id": "trainer", "barn_id": "barn", "role": "trainer"}) as client:
+            refused = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=CHANGE)
+        assert refused.status_code == 403, refused.text
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_editor_refuses_a_stale_owner_copy_before_claiming_the_command(_require_mongo):
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            adapter = "care_editor_plan_change"
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            shown = await _preview(client)
+            await db.horses.update_one({"id": "horse"}, {"$set": {"secondary_owner_ids": ["owner2"]}})
+            stale = await client.post(f"/editor-commands/{adapter}/save", json={
+                "request_id": "care-tell-stale", "base_version": source.json()["source_version"], "data": _told(shown),
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        assert stale.status_code == 409, stale.text
+        assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
+        await _nothing_written(db)
     run_db(check)

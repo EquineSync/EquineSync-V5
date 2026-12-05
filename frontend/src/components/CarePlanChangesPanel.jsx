@@ -115,7 +115,11 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       if (!result) return;
       toast.success(notify ? "Care plan changed; the owner has been told" : "Care plan changed");
       setValue(""); setReason(""); setNotify(false); setOwnerCopy(null); load();
-    } catch (err) { toast.error(err?.response?.data?.detail || "Could not record the change"); }
+    } catch (err) {
+      if (err?.response?.status === 409) setOwnerCopy(null);   // changed since the owner's copy was shown: show it again
+      const detail = err?.response?.data?.detail;
+      toast.error(detail?.message || detail || "Could not record the change");
+    }
     finally { setBusy(false); }
   };
 

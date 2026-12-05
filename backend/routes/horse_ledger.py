@@ -1327,6 +1327,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The values (and what they replaced) wait for the reviewed notes release.
         # The reason is staff's typed text: it reaches the owner only where it did before (a change touching a
         # field owners already saw, or one the owner was told about, as that update carried it).
+        # FF-11-R005, FF11-1: a reason released because the owner was told goes only to the readers that update was
+        # published to (the reader, or the minors a guardian reads for); one sent before audiences were recorded, as before.
+        from core import owner_update_publication as publication
+        from core import owner_update_readers
+        told_ids = [r["owner_update_id"] for r in rows if r.get("notify_owner") and r.get("owner_update_id")]
+        told = {u["id"]: u for u in await db.owner_updates.find({"id": {"$in": told_ids}}, {"_id": 0, "id": 1, publication.AUDIENCE: 1})
+                .to_list(len(told_ids) or 1)} if told_ids else {}
+        reader_ids = [user.get("id")] + [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
+            if told else [user.get("id")]
         projected = []
         for r in rows:
             fields = {}
@@ -1338,7 +1347,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 shown_before = shown_before or any(k in (_OWNER_SAFE_KEYS.get(section) or ()) for k in keys)
             if not fields:
                 continue
-            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if r.get("notify_owner") else None
+            was_told = r.get("notify_owner") and publication.reaches(told.get(r.get("owner_update_id")) or {}, reader_ids)
+            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if was_told else None
             projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": reason,
                               "created_at": r.get("created_at"), "created_by_name": r.get("created_by_name"), "fields": fields})
         return {"owner_view": True, "changes": projected}
