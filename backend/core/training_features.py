@@ -44,6 +44,7 @@ SECONDARY_TRAINERS = "secondary_trainers"
 SESSION_LOGGING_RESTRICTED = "session_logging_restricted"
 # Founder, 15 Nov 2026: calendar import of current lesson and training schedules (core/calendar_import); off until built.
 CALENDAR_IMPORT = "calendar_import"
+CALENDAR_PRIVATE_LINKS = "calendar_private_links"  # requires calendar_import, separate founder activation
 # FF-15-R005/R006 (lead, 16 Nov 2026): the Lessons page screens for recording what happened after a lesson and for a
 # horse's lesson impact; the APIs they use stay as they are under ``lessons``. Needs ``lessons`` too.
 LESSON_REVIEW_SCREENS = "lesson_review_screens"
@@ -55,3 +56,7 @@ ALLOWANCE_COUNTING = "allowance_counting"
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
     return feature in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def calendar_link_retention_enabled() -> bool:
+    return os.environ.get("CALENDAR_LINK_RETENTION_ENABLED", "").strip().lower() in ("1", "true", "yes")

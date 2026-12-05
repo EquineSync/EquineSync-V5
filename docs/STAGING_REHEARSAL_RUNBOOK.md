@@ -93,6 +93,8 @@ The current `/api/health/ready` may look up the Stripe account on first request.
 
 For zero-provider synthetic cases, use the existing owner's admitted finite effect-observation mechanism and fixtures. Do not copy a previously denied Finance profile, substitute hosts, relax restrictions or create an alternate harness. If the required environment capability is unavailable, retain the case as Not run and report the exact blocker.
 
+For a dormant calendar restore target, omit both `calendar_import` and `calendar_private_links` from `TRAINING_FEATURES`, leave `CALENDAR_LINK_RETENTION_ENABLED` unset or false, and set `DISABLE_CALENDAR_LINK_EXPIRY=true` before preflight and startup. Verify the first two settings separately. The restore preflight checks the explicit worker shutdown switch. Live rollback keeps retention running until saved credentials and owed notices clear. [Calendar operations](CALENDAR_PRIVATE_LINKS.md)
+
 ### E. Execute only the bound acceptance assertions
 
 The stored half of each planted fixture is checked with `python backend/scripts/restore_invariants.py` (FF-44-R004 Run 2). It takes a JSON spec of the fixtures as bound with each domain owner, reads only rows pinned to an `rr-` id and only the fields a check names, connects to a local host unless `--allow-host` names the one target, refuses a user holding anything beyond read roles, and writes nothing. Run `--stage before` on the copy after planting and `--stage after --before <record>` on the restored target. Behaviour only the running application shows is declared as `app_check` and reported "not checked here", never as a pass.

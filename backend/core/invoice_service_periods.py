@@ -67,7 +67,7 @@ def public_periods(invoice):
 def canonical_request(body):
     """Adding optional model fields must not alter old omitted-field receipts."""
     result = body.model_dump(mode="json", exclude={"request_id"})
-    for key in FIELDS:
+    for key in (*FIELDS, "tax_review_version"):
         if result.get(key) is None:
             result.pop(key, None)
     for item, source in zip(result.get("items", []), body.items):

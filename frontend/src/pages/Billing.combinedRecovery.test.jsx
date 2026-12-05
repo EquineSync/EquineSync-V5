@@ -57,7 +57,7 @@ test("payment rejection cannot clear or rewrite an independently restored timezo
   expect(mockRecoveryEntries.financial_reconciliation.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: "review-required-after-rejected-payment", pendingCreate: null }));
   expect(mockRecoveryEntries.invoice_send_attempts.complete).not.toHaveBeenCalled();
   expect(screen.getByText(/An invoice notification outcome needs confirmation/)).toBeInTheDocument();
-  await userEvent.click(screen.getByTestId("send-combined"));
+  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices/combined/send", mockSavedSend));
   expect(api.post.mock.calls.filter(([path]) => path === "/invoices/combined/send")).toHaveLength(1);
   expect(api.post.mock.calls.filter(([path]) => path.includes("editor-commands"))).toHaveLength(1);
