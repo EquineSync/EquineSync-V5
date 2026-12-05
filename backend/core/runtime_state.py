@@ -30,7 +30,9 @@ app-development service showed on its first boot of this code.
 """
 from __future__ import annotations
 
+import logging
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -106,7 +108,16 @@ def mark_index_block(name: str, ok: bool) -> None:
     """
     if name not in _index_blocks:
         raise KeyError(f"unknown startup index block: {name!r}")
+    first_failure = _index_blocks[name] is not False and not ok
     _index_blocks[name] = bool(ok)
+    if name == "billing_dedup" and first_failure:
+        # Render scopes service logs to the deploy. The block and process start
+        # match the existing public snapshot, including across repeated probes.
+        logging.getLogger(__name__).error(
+            "startup_index_failed block=%s process_started_at=%s incident_ref=%s "
+            "operator_role=render_service_log_operator release_action=hold_promotion",
+            name, _started_at_iso, uuid.uuid4().hex,
+        )
 
 
 def mark_index_block_skipped(name: str) -> None:
