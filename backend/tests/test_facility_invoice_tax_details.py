@@ -1703,10 +1703,9 @@ def ordinary_send_with_unwritten_bell(billing, monkeypatch, key):
     return url, command, basis, sent, attempt
 
 
-def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt, *, historical_preflight=False):
+def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt):
     client, _, headers, _ = billing
     transaction_queries = {"find_one": [], "update_one": []}
-    command_reads = []
 
     def observe(name):
         method = getattr(AsyncIOMotorCollection, name)
@@ -1717,10 +1716,6 @@ def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt, *,
                 query = args[0] if args else kwargs.get("filter")
                 if query and query.get("id") == attempt["invoice_id"]:
                     transaction_queries[name].append((session, dict(query)))
-            if (historical_preflight and name == "find_one" and collection.name == "invoice_send_attempts"
-                    and session is not None and session.in_transaction):
-                query = args[0] if args else kwargs.get("filter")
-                command_reads.append((session, dict(query)))
             return await method(collection, *args, **kwargs)
         return call
 
@@ -1737,11 +1732,6 @@ def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt, *,
     assert reads and writes and any(reader is writer for reader, _ in reads for writer, _ in writes)
     original_scope = {"id": attempt["invoice_id"], "barn_id": BARN, "last_delivery.request_id": attempt["request_id"]}
     assert all(all(query.get(key) == value for key, value in original_scope.items()) for _, query in reads + writes)
-    if historical_preflight:
-        command_scope = {"invoice_id": attempt["invoice_id"], "barn_id": BARN, "created_at": attempt["sent_at"],
-                         "request_id": {"$ne": attempt["request_id"]}}
-        return any(query == command_scope and any(session is reader for reader, _ in reads)
-                   for session, query in command_reads)
     return all(query.get("sent_at") == attempt["sent_at"] for _, query in reads + writes)
 
 
@@ -1783,20 +1773,15 @@ def test_repaired_only_ordinary_inbox_repair_refuses_superseded_generation(billi
     client, db, headers, notify = billing
     mail = AsyncMock(side_effect=AssertionError("No local repair mail transport"))
     monkeypatch.setattr(routes, "mailer_send", mail)
-    control_url, control_command, _, _, control_attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "guard")
     historical = generation == "historical-no-timestamp"
-    if historical:
-        assert db.invoice_notice_attempts.update_one(
-            {"_id": control_attempt["_id"]}, {"$unset": {"sent_at": ""}},
-        ).modified_count == 1
-    guard_observed = observe_ordinary_bell_repair(
-        billing, monkeypatch, control_url, control_command, control_attempt, historical_preflight=historical,
+    control_url, control_command, _, _, control_attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "guard")
+    assert observe_ordinary_bell_repair(billing, monkeypatch, control_url, control_command, control_attempt), (
+        "Missing transactional repair timestamp predicates in the current-generation preflight"
     )
-    guard = "historical Send claim lookup" if historical else "transactional repair timestamp predicates"
-    assert guard_observed, f"Missing {guard} in the current-generation repair preflight"
 
-    url, command, _, _, attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "superseded")
-    later = datetime.fromisoformat(attempt["sent_at"]) + timedelta(seconds=1)
+    fixed_time = datetime.fromisoformat(control_attempt["sent_at"])
+    monkeypatch.setattr(routes, "_now_utc", lambda: fixed_time)
+    url, command, basis, original, attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "superseded")
     if historical:
         assert db.invoice_notice_attempts.update_one(
             {"_id": attempt["_id"]}, {"$unset": {"sent_at": ""}},
@@ -1805,21 +1790,108 @@ def test_repaired_only_ordinary_inbox_repair_refuses_superseded_generation(billi
     later_request = {"request_id": "tc-bell-later-generation"}
     # The later ordinary Send reaches its notifier without a new channel observation.
     notify.side_effect = None
-    with monkeypatch.context() as clock:
-        clock.setattr(routes, "_now_utc", lambda: later)
-        resent = ok(client.post(f"{url}/send", headers=issuer, json=later_request))
-    assert resent["sent_at"] != attempt["sent_at"]
+    resent = ok(client.post(f"{url}/send", headers=issuer, json=later_request))
+    assert resent["sent_at"] == attempt["sent_at"]
     current = db.invoices.find_one({"id": attempt["invoice_id"], "barn_id": BARN})
     assert current["sent_at"] == resent["sent_at"]
-    assert current["last_delivery"]["request_id"] == command["request_id"]
+    pending = current.get("last_delivery") or {}
+    assert pending.get("request_id") == later_request["request_id"], "Ordinary Send must reserve its new request on the invoice"
+    assert pending["in_app"]["status"] == pending["email"]["status"] == "pending"
     later_claim = db.invoice_send_attempts.find_one({"invoice_id": attempt["invoice_id"], "barn_id": BARN, **later_request})
     assert later_claim and later_claim["created_at"] == current["sent_at"]
 
     before = round4_notice_snapshot(db)
     refused = client.post(f"{url}/notifications/inbox/reconcile", headers=issuer, json=command)
     assert refused.status_code == 409, refused.text
+    for params in ({}, {"receipt_only": "true"}):
+        assert ok(client.post(f"{url}/send", headers=issuer, json={**command, "aging_basis_version": basis}, params=params)) == original
+        assert ok(client.post(f"{url}/send", headers=issuer, json=later_request, params=params)) == resent
+    conflict = client.post(f"{url}/send", headers=issuer, json={**later_request, "due_date": DUE})
+    assert conflict.status_code == 409, conflict.text
+    row = next(row for row in ok(client.get(INVOICES, headers=issuer)) if row["id"] == attempt["invoice_id"])
+    assert row["last_delivery"] == pending
     assert round4_notice_snapshot(db) == before
     assert db.notifications.find_one({"_id": attempt["notification"]["_id"]}) is None
+    assert notify.await_count == 3
+    mail.assert_not_awaited()
+
+
+def test_ordinary_sends_reserve_distinct_requests_at_same_time_and_hold_delayed_begin(billing, monkeypatch):
+    from core import invoice_notices
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    url, _, _, _, prior = ordinary_send_with_unwritten_bell(billing, monkeypatch, "prior")
+    issuer = headers["active"]
+    invoice_scope = {"id": prior["invoice_id"], "barn_id": BARN}
+    previous_delivery = db.invoices.find_one(invoice_scope)["last_delivery"]
+    fixed_time = datetime.fromisoformat(prior["sent_at"]) + timedelta(seconds=1)
+    monkeypatch.setattr(routes, "_now_utc", lambda: fixed_time)
+    mail = AsyncMock(side_effect=AssertionError("No local Send mail transport"))
+    monkeypatch.setattr(routes, "mailer_send", mail)
+    first = {"request_id": "tc-same-time-first"}
+    second = {"request_id": "tc-same-time-second"}
+    writes = []
+    notice_matches = []
+    delayed = {}
+    update_one = AsyncIOMotorCollection.update_one
+
+    async def observe_write(collection, query, update, *args, **kwargs):
+        result = await update_one(collection, query, update, *args, **kwargs)
+        fields = update.get("$set", {})
+        if collection.name == "invoices" and query.get("id") == prior["invoice_id"] and "sent_at" in fields:
+            assert result.matched_count == 1
+            writes.append(fields)
+        if (collection.name == "invoices" and query.get("id") == prior["invoice_id"] and "sent_at" not in fields
+                and (fields.get("last_delivery") or {}).get("request_id") == first["request_id"]):
+            notice_matches.append(result.matched_count)
+        return result
+
+    async def notify_after_write(store, invoice, *, actor, new_id, request_id):
+        scope = {"invoice_id": invoice["id"], "barn_id": BARN}
+        pending = invoice_notices.pending(request_id, invoice["sent_at"])
+        assert writes[-1].get("last_delivery") == pending, "Ordinary Send must reserve its request in the invoice write"
+        current = await store.invoices.find_one(invoice_scope)
+        assert current["last_delivery"] == pending
+        assert not invoice.get("tax_details")
+        if request_id == first["request_id"]:
+            delayed.update(invoice, last_delivery=previous_delivery)
+            return pending
+
+        assert request_id == second["request_id"]
+        assert delayed["sent_at"] == current["sent_at"]
+        assert delayed["last_delivery"]["request_id"] == prior["request_id"] != first["request_id"]
+        assert await store.invoice_notice_attempts.find_one({**scope, **first}) is None
+        before = round4_notice_snapshot(db)
+        attempt, fresh = await invoice_notices.begin(store, delayed, actor, first["request_id"])
+        assert notice_matches == [0], "Delayed begin must reach its conditional invoice update and match nothing"
+        assert not fresh
+        assert attempt["request_id"] == first["request_id"]
+        assert attempt["delivery"]["in_app"]["status"] == "held"
+        assert attempt["delivery"]["email"]["status"] == "not_attempted"
+        after = round4_notice_snapshot(db)
+        assert any(row["_id"] == attempt["_id"] for row in after["invoice_notice_attempts"])
+        after["invoice_notice_attempts"] = [row for row in after["invoice_notice_attempts"] if row["_id"] != attempt["_id"]]
+        assert after == before
+        return await notify.original_notifier(store, invoice, actor=actor, new_id=new_id, request_id=request_id)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", observe_write)
+    notify.side_effect = notify_after_write
+    original = ok(client.post(f"{url}/send", headers=issuer, json=first))
+    newer = ok(client.post(f"{url}/send", headers=issuer, json=second))
+    assert original["sent_at"] == newer["sent_at"]
+    assert len(writes) == 2
+    assert newer["delivery"]["request_id"] == second["request_id"]
+    assert newer["delivery"]["in_app"]["status"] == "created"
+    assert db.invoices.find_one(invoice_scope)["last_delivery"] == newer["delivery"]
+    before = round4_notice_snapshot(db)
+    for command, receipt in ((first, original), (second, newer)):
+        for params in ({}, {"receipt_only": "true"}):
+            assert ok(client.post(f"{url}/send", headers=issuer, json=command, params=params)) == receipt
+    row = next(row for row in ok(client.get(INVOICES, headers=issuer)) if row["id"] == prior["invoice_id"])
+    assert row["last_delivery"]["request_id"] == second["request_id"]
+    assert row["last_delivery"]["in_app"] == newer["delivery"]["in_app"]
+    assert round4_notice_snapshot(db) == before
     assert notify.await_count == 3
     mail.assert_not_awaited()
 
