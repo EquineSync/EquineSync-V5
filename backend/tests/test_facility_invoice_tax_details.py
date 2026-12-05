@@ -1373,6 +1373,94 @@ def round4_notice_snapshot(db):
     )}}
 
 
+@pytest.mark.parametrize("outcome", ["no-address", "accepted", "unrecorded"])
+def test_current_invoice_read_agrees_with_interrupted_send_receipt(billing, monkeypatch, outcome):
+    from core import invoice_notices
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    if outcome == "no-address":
+        db.users.update_one({"id": "payer", "barn_id": BARN}, {"$unset": {"email": "", "email_verified": ""}})
+    url, command = round4_send(client, issuer, request_id="tc-current-dispatch-draft")
+    notify.side_effect = notify.original_notifier
+    transport = AsyncMock(return_value={"status": "provider_accepted", "id": "tc-local-provider-receipt"})
+    monkeypatch.setattr(routes, "mailer_send", transport)
+    channel = invoice_notices.channel
+
+    async def stop_before_prepare(store, attempt, name, result):
+        current = await channel(store, attempt, name, result)
+        if name == "email":
+            assert result["status"] == "unknown"
+            raise RuntimeError("Synthetic interruption before preparing any email dispatch")
+        return current
+
+    async def stop_before_finish(store, attempt, email):
+        assert email["status"] == ("held" if outcome == "no-address" else "provider_accepted")
+        raise RuntimeError("Synthetic interruption before writing final email aggregate")
+
+    if outcome == "unrecorded":
+        monkeypatch.setattr(invoice_notices, "channel", stop_before_prepare)
+    else:
+        monkeypatch.setattr(invoice_notices, "finish", stop_before_finish)
+    with monkeypatch.context() as isolated:
+        isolated.setattr(client._transport, "raise_server_exceptions", False)
+        assert client.post(url, headers=issuer, json=command).status_code == 500
+
+    invoice_id = url.split("/")[-2]
+    scope = {"barn_id": BARN, "invoice_id": invoice_id, "request_id": command["request_id"]}
+    stored_invoice = db.invoices.find_one({"id": invoice_id, "barn_id": BARN})
+    attempt = db.invoice_notice_attempts.find_one(scope)
+    assert stored_invoice["last_delivery"]["email"]["status"] == attempt["delivery"]["email"]["status"] == "unknown"
+    assert stored_invoice["last_delivery"]["request_id"] == attempt["request_id"]
+    assert attempt["status"] == "processing" and "original_delivery" not in attempt
+    [bell] = list(db.notifications.find({"invoice_notice_attempt": attempt["_id"]}))
+    assert (bell["barn_id"], bell["event_id"], bell["user_id"], bell.get("read_at")) == (BARN, invoice_id, "payer", None)
+    dispatches = list(db.invoice_email_dispatches.find(scope))
+    if outcome == "no-address":
+        assert (attempt["email_dispatch_ids"], attempt["email_dispatch_held_count"], dispatches) == ([], 1, [])
+    elif outcome == "accepted":
+        [dispatch] = dispatches
+        assert attempt["email_dispatch_ids"] == [dispatch["_id"]]
+        assert (dispatch["recipient_user_id"], dispatch["transport_status"], dispatch.get("delivered_at")) == (
+            "payer", "provider_accepted", None,
+        )
+    else:
+        assert "email_dispatch_ids" not in attempt and not dispatches
+
+    before = round4_notice_snapshot(db)
+    audit_scope = {"barn_id": BARN, "resource_type": "invoice", "resource_id": invoice_id,
+                   "action": "invoice.send_receipt_checked"}
+    audit_count = db.audit_log.count_documents(audit_scope)
+    receipt = ok(client.post(url, headers=issuer, json=command, params={"receipt_only": "true"}))
+    assert db.audit_log.count_documents(audit_scope) == audit_count + 1
+    assert receipt["id"] == invoice_id and receipt["tax_details"] == tax_display()
+    assert receipt["delivery"]["request_id"] == command["request_id"]
+    assert receipt["delivery"]["in_app"] == {"status": "created", "notification_id": bell["id"]}
+    expected_email = {"no-address": "held", "accepted": "provider_accepted", "unrecorded": "unknown"}[outcome]
+    assert receipt["delivery"]["email"]["status"] == expected_email
+    evidence = receipt.get("email_delivery")
+    if outcome == "unrecorded":
+        assert evidence is None
+    else:
+        count = "held" if outcome == "no-address" else "awaiting_receipt"
+        assert evidence["request_id"] == command["request_id"]
+        assert (evidence["status"], evidence[count], evidence["delivered"]) == (count, 1, 0)
+    assert round4_notice_snapshot(db) == before
+
+    row = next(row for row in ok(client.get(INVOICES, headers=issuer)) if row["id"] == invoice_id)
+    assert round4_notice_snapshot(db) == before
+    assert db.audit_log.count_documents(audit_scope) == audit_count + 1
+    assert notify.await_count == 1 and transport.await_count == (1 if outcome == "accepted" else 0)
+    assert (row["status"], row.get("viewed_at"), row.get("paid_at")) == ("open", None, None)
+    assert row["last_delivery"]["request_id"] == command["request_id"]
+    assert row["last_delivery"]["in_app"] == receipt["delivery"]["in_app"]
+    assert row.get("email_delivery") == evidence
+    if outcome == "unrecorded":
+        assert row["last_delivery"]["email"]["status"] == "unknown"
+
+
 @pytest.mark.parametrize("bell", ["matching", "missing", "id", "barn_id", "user_id",
                                  "event_id", "invoice_notice_attempt", "guardian-copy", "complete", "later-current"])
 def test_round4_interrupted_send_recovers_only_exact_payer_bell(billing, monkeypatch, bell):

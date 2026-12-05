@@ -78,3 +78,33 @@ test('mixed recipient outcomes retain partial delivery and no recorded view',asy
  expect(screen.getByTestId('invoice-notice-notice')).toHaveTextContent('other recipients remain unconfirmed');
  expect(api.post).not.toHaveBeenCalled();
 });
+
+test.each([
+  ['no-address hold', 'created', 'held', 'original-request', /email.*held/i, /email.*held/i],
+  ['acceptance with pending inbox', 'pending', 'awaiting_receipt', 'original-request', /accepted|awaiting delivery/i, /accepted.*(awaiting|delivery is not confirmed)/i],
+  ['acceptance with held inbox', 'held', 'awaiting_receipt', 'original-request', /accepted|awaiting delivery/i, /accepted.*(awaiting|delivery is not confirmed)/i],
+  ['no recorded dispatch', 'created', null, null, /notice.*unknown/i, /email.*unknown/i],
+  ['acceptance for another Send', 'created', 'awaiting_receipt', 'older-request', /notice.*unknown/i, /email.*unknown/i],
+])('current invoice badge and detail agree on %s', async (scenario, inbox, emailStatus, requestId, badgeCopy, emailCopy) => {
+  const evidence = emailStatus && {
+    protocol: 'invoice-email-delivery-v1', request_id: requestId, status: emailStatus,
+    held: Number(emailStatus === 'held'), awaiting_receipt: Number(emailStatus === 'awaiting_receipt'),
+    delivered: 0, bounced: 0, conflicting: 0, not_sent: 0, unknown: 0,
+  };
+  const row = await show({
+    due_date: '2099-11-02',
+    last_delivery: {
+      ...delivery, inbox: inbox === 'created', in_app: { status: inbox },
+      email: { status: 'unknown' }, inbox_reconciliation_available: false,
+    },
+    ...(evidence ? { email_delivery: evidence } : {}),
+  });
+  const detail = within(row).getByTestId('invoice-notice-notice');
+  const header = within(within(row).getByTestId('invoice-expand-notice').parentElement);
+  const inboxCopy = { created: /in-app notice created/i, pending: /in-app notice pending/i, held: /in-app notice held/i };
+  expect(detail).toHaveTextContent(inboxCopy[inbox]);
+  expect(detail).toHaveTextContent(emailCopy);
+  expect(header.getByText(badgeCopy)).toBeVisible();
+  expect(row).not.toHaveTextContent(/sent and viewed|delivered to (?:the |a )?(?:recipient )?mail server|\bpaid\b/i);
+  expect(api.post).not.toHaveBeenCalled();
+});
