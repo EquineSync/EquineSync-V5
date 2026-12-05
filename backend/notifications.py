@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hmac
 import contextvars
 import hashlib
@@ -438,9 +439,10 @@ def _default_prefs(user_id: str) -> dict:
         "sms_consent_source": None,
         "sms_consent_language": SMS_CONSENT_LANGUAGE,
         "digest_enabled": True,
-        # Fresh sorted lists: Mongo can store them, JSON gets a stable order, and no caller shares the module's sets.
-        "inbox_rules": _storable_rules(DEFAULT_INBOX_RULES),
-        "email_rules": _storable_rules(DEFAULT_EMAIL_RULES),
+        # Copies, with sets as sorted lists: Mongo can store them, JSON gets a stable order, and no caller
+        # shares the module's rules.
+        "inbox_rules": _storable_rules(copy.deepcopy(DEFAULT_INBOX_RULES)),
+        "email_rules": _storable_rules(copy.deepcopy(DEFAULT_EMAIL_RULES)),
     }
 
 
