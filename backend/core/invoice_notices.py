@@ -30,13 +30,32 @@ def pending(request_id, sent_at):
             'in_app': {'status': 'pending'}, 'email': {'status': 'pending'}, 'requested_at': sent_at}
 
 
-async def _bound_attempt(db, invoice, request_id):
+async def prefetch_list_attempts(db, invoices):
+    """Fetch the notices named on this page. Each row still validates its own binding."""
+    groups = {}
+    for invoice in invoices:
+        request_id = (invoice.get('last_delivery') or {}).get('request_id')
+        if isinstance(request_id, str) and request_id:
+            barn = invoice.get('barn_id') or 'primary'
+            groups.setdefault((barn, invoice.get('owner_id')), []).append(key(barn, invoice['id'], request_id))
+    if not groups:
+        return {}
+    scopes = [{'barn_id': barn, 'binding.owner_id': owner, '_id': {'$in': ids}}
+              for (barn, owner), ids in groups.items()]
+    cursor = db.invoice_notice_attempts.find({'protocol': PROTOCOL, '$or': scopes}).batch_size(len(invoices))
+    return {attempt['_id']: attempt for attempt in await cursor.to_list(length=len(invoices))}
+
+
+async def _bound_attempt(db, invoice, request_id, prefetched=None):
     if not isinstance(request_id, str) or not request_id:
         return None
     barn = invoice.get('barn_id') or 'primary'
     scope = {'_id': key(barn, invoice['id'], request_id), 'barn_id': barn, 'invoice_id': invoice['id'],
              'request_id': request_id, 'protocol': PROTOCOL}
-    attempt = await db.invoice_notice_attempts.find_one({**scope, 'binding.owner_id': invoice.get('owner_id')})
+    if prefetched is None:
+        attempt = await db.invoice_notice_attempts.find_one({**scope, 'binding.owner_id': invoice.get('owner_id')})
+    else:
+        attempt = prefetched.get(scope['_id'])
     if not attempt or any(attempt.get(k) != v for k, v in scope.items()):
         return None
     if attempt.get('binding') != {k: invoice.get(k) for k in BINDING}:
@@ -251,10 +270,10 @@ def _successor_delivery(claim, notice):
     return delivery
 
 
-async def _current_send(db, invoice):
+async def _current_send(db, invoice, prefetched=None):
     cached = invoice.get('last_delivery') or {}
     request = cached.get('request_id')
-    attempt = await _bound_attempt(db, invoice, request)
+    attempt = await _bound_attempt(db, invoice, request, prefetched)
     current_time = invoice.get('sent_at')
     if (isinstance(request, str) and request
             and current_time and invoice.get('barn_id') and invoice.get('owner_id')
@@ -274,11 +293,11 @@ async def current_attempt(db, invoice):
     return attempt
 
 
-async def list_delivery(db, invoice):
+async def list_delivery(db, invoice, prefetched=None):
     """Project the authorized list row without changing either Send receipt."""
     from core.invoice_email_delivery import read_email_outcomes
 
-    displaced, successor, attempt = await _current_send(db, invoice)
+    displaced, successor, attempt = await _current_send(db, invoice, prefetched)
     cached = invoice.get('last_delivery') or {}
     if displaced:
         cached = _successor_delivery(successor, attempt) if successor else None
