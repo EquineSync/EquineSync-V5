@@ -5,12 +5,19 @@ import { api } from "../lib/api";
 import FormsSignatures from "./FormsSignatures";
 
 let mockRole;
+let mockActiveBarn;
+let mockAuthorityListener;
 jest.mock("../context/AuthContext", () => ({
   useAuth: () => ({ user: { id: "manager-1", barn_id: "barn-1", role: mockRole } }),
 }));
 jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
   fmtDate: value => String(value || ""),
+  activeBarn: { get: () => mockActiveBarn },
+  subscribeAuthorityChanges: listener => {
+    mockAuthorityListener = listener;
+    return () => { mockAuthorityListener = null; };
+  },
 }));
 jest.mock("../components/QuickAddSheet", () => () => null);
 jest.mock("../components/AgreementTextCard", () => () => null);
@@ -83,6 +90,7 @@ function requestReview(id) {
 beforeEach(() => {
   jest.clearAllMocks();
   mockRole = "barn_manager";
+  mockActiveBarn = null;
 });
 
 test("a manager reads the selected member's findings, uncertainty and source references in Forms & Signatures", async () => {
@@ -145,4 +153,47 @@ test("ordinary staff in Forms & Signatures do not get a Paperwork Review control
   expect(await screen.findByRole("heading", { name: "Forms & Signatures" })).toBeVisible();
   expect(screen.queryByRole("region", { name: "Paperwork Review" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.some(([url]) => url.startsWith("/paperwork-review/"))).toBe(false);
+});
+
+
+test("the barn switch clears the review and discards an outstanding reply from the first barn", async () => {
+  let finish;
+  wire(async url => {
+    if (url === reviewPath(subject)) return { data: review };
+    return new Promise(resolve => { finish = resolve; });
+  });
+  render(<FormsSignatures />);
+  requestReview(subject);
+  await screen.findByRole("heading", { name: "Boarding agreement" });
+  requestReview("later-member");
+
+  act(() => {
+    mockActiveBarn = "barn-2";
+    mockAuthorityListener();
+  });
+  expect(screen.getByLabelText("Barn member user ID")).toHaveValue("");
+  await act(async () => finish({ data: { ...review, subject_user_id: "later-member" } }));
+
+  expect(screen.queryByRole("heading", { name: "Boarding agreement" })).not.toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledWith(reviewPath("later-member"), {
+    _expectedUser: "manager-1", _expectedBarn: "barn-1",
+  });
+});
+
+test("a management access refusal stays visible without disclosing paperwork", async () => {
+  wire(async () => { throw { response: { status: 403 } }; });
+  render(<FormsSignatures />);
+  requestReview(subject);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(/can’t access paperwork review/i);
+  expect(screen.queryByText(/boarding-request/)).not.toBeInTheDocument();
+});
+
+test("a response for a different member or barn is never rendered", async () => {
+  wire(async () => ({ data: { ...review, barn_id: "another-barn" } }));
+  render(<FormsSignatures />);
+  requestReview(subject);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be confirmed/i);
+  expect(screen.queryByText(/boarding-request/)).not.toBeInTheDocument();
 });
