@@ -115,6 +115,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not horse or not fd08.is_assigned_trainer(user, horse):
             raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
 
+    async def _audience(user, horse_id: str) -> dict:
+        """FF-11-R005, FF11-1: the owners and lessees of the horse as the update is published, stored on it."""
+        from core import owner_update_publication as publication
+        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0}) or {}
+        return {publication.AUDIENCE: await publication.audience_at_publish(db, horse)}
+
     async def _owner_horse_ids(user) -> list[str]:
         uid = user["id"]
         horses = await db.horses.find(
@@ -212,9 +218,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # FF-31-R009 (F5a-1, founder 3e-3): the previous owner's billing, incident and media notes stay theirs.
             from core import ownership_period
             rows = await ownership_period.owner_updates_readable(db, rows, reader_ids=[user["id"]], guarded=guarded)
-            # FF-11-R005: the owner's copy only, never the reviewer's note or another staff field.
-            return [readers.for_child(readers.owner_view(r), guarded[r["horse_id"]], "body") if r.get("horse_id") in guarded
-                    else readers.owner_view(r) for r in rows]
+            # FF-11-R005, FF11-1: only an update published to this reader, or to a minor a guardian reads for.
+            from core import owner_update_publication as publication
+            out = []
+            for r in rows:
+                if r.get("horse_id") in guarded:
+                    wards = [w for w in guarded[r["horse_id"]] if publication.reaches(r, [w[0]])]
+                    if wards:   # FF-11-R005: the owner's copy only, never the reviewer's note or another staff field.
+                        out.append(readers.for_child(readers.owner_view(r), wards, "body"))
+                elif publication.reaches(r, [user["id"]]):
+                    out.append(readers.owner_view(r))
+            return out
 
         # Staff view: barn-scoped full read (reuses the create capability set in
         # 7A; a dedicated read capability can be split out later if needed).
@@ -266,8 +280,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3)
         if not await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], guarded=guarded):
             raise HTTPException(404, "Owner update not found")
+        from core import owner_update_publication as publication   # FF-11-R005, FF11-1: published to this reader
         if hid in guarded:   # FF-11-R005: the owner's copy, as below
-            return readers.for_child(readers.owner_view(doc), guarded[hid], "body")
+            wards = [w for w in guarded[hid] if publication.reaches(doc, [w[0]])]
+            if not wards:
+                raise HTTPException(404, "Owner update not found")
+            return readers.for_child(readers.owner_view(doc), wards, "body")
+        if not publication.reaches(doc, [user["id"]]):
+            raise HTTPException(404, "Owner update not found")
         if readers.in_effect() and await readers.is_minor_reader(db, user) and not await readers.visible_to_minor(
                 db, [doc], author_field="author_user_id", kind="care", barn_id=doc.get("barn_id")):
             raise HTTPException(404, "Owner update not found")
@@ -333,6 +353,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await _write_current(scope, doc, {
             "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
             **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
+            **(await _audience(user, doc["horse_id"])),
         })
         await audit.record(
             action="owner_update.published", user=user, request=request,
@@ -395,6 +416,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "status": "published", "published_at": now, "published_by": user["id"],
             "reviewed_by": user["id"], "updated_at": now,
             **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
+            **(await _audience(user, doc["horse_id"])),
         })
         await audit.record(
             action="owner_update.approved", user=user, request=request,

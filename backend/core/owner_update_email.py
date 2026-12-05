@@ -178,6 +178,8 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     for uid in await fd08.active_lessee_ids(db, horse):
         if uid not in named:
             named.append(uid)
+    from core import owner_update_publication as publication   # FF-11-R005, FF11-1: never beyond who it was sent to
+    named = [uid for uid in named if publication.reaches(doc, [uid])]
     if not named:
         return []
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current

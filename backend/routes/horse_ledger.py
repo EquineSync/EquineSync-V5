@@ -1238,6 +1238,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             from core import owner_update_readers  # C47 row 13: may the author reach a minor reader
             update_doc.update(await owner_update_readers.stamp(db, horse["barn_id"], user.get("id")))
+            from core import owner_update_publication as publication   # FF-11-R005, FF11-1: its readers, fixed now
+            update_doc[publication.AUDIENCE] = await publication.audience_at_publish(db, horse)
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
