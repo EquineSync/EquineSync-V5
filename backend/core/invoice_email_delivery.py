@@ -148,8 +148,13 @@ def _unique_by(rows, field):
     return index
 
 
+def _can_fill_transport(row):
+    return (row.get('transport_status') in (None, 'pending', 'unknown')
+            and not (row.get('delivered_at') or row.get('bounced_at')))
+
+
 async def _with_recorded_transport(db, attempt, rows):
-    """Fill lagging dispatch copies from outcomes recorded on this exact notice."""
+    """Check message identity and fill lagging dispatch copies for this exact notice."""
     if attempt.get('status') == 'complete':
         delivery = attempt.get('original_delivery')
         if (not isinstance(delivery, dict) or delivery.get('protocol') != attempt['protocol']
@@ -164,11 +169,6 @@ async def _with_recorded_transport(db, attempt, rows):
     outcomes = email.get('outcomes') if isinstance(email, dict) else None
     if not isinstance(outcomes, list) or not outcomes:
         return rows
-    incomplete = [row for row in rows if row.get('transport_status') in (None, 'pending', 'unknown')
-                  and not (row.get('correlation_held') or row.get('delivered_at') or row.get('bounced_at'))]
-    if not incomplete:
-        return rows
-
     by_recipient = _unique_by(rows, 'recipient_user_id')
     by_address = _unique_by(rows, 'recipient_digest')
     dispatch_by_message = _unique_by(rows, 'provider_id')
@@ -176,7 +176,9 @@ async def _with_recorded_transport(db, attempt, rows):
     outcome_by_recipient = _unique_by(outcomes, 'user_id')
     recovered = {}
     acceptance_candidates = []
-    for row in incomplete:
+    for row in rows:
+        if row.get('correlation_held') or (row.get('delivered_at') and row.get('bounced_at')):
+            continue
         recipient = row.get('recipient_user_id')
         digest = row.get('recipient_digest')
         if (not isinstance(recipient, str) or by_recipient.get(recipient) is not row
@@ -188,9 +190,16 @@ async def _with_recorded_transport(db, attempt, rows):
         status = outcome.get('status')
         if status == 'provider_accepted':
             message = outcome.get('provider_id')
-            if isinstance(message, str) and message:
-                acceptance_candidates.append((row, outcome))
-        elif status in ('disabled', 'sandbox', 'failed') and not row.get('provider_id'):
+            if not isinstance(message, str) or not message:
+                continue
+            # An event can bind the dispatch before the synchronous outcome is copied.
+            dispatch_message = row.get('provider_id')
+            if (outcome_by_message.get(message) is outcome and isinstance(dispatch_message, str)
+                    and dispatch_message and dispatch_message != message):
+                recovered[row['_id']] = {**row, 'correlation_held': True}
+                continue
+            acceptance_candidates.append((row, outcome))
+        elif status in ('disabled', 'sandbox', 'failed') and not row.get('provider_id') and _can_fill_transport(row):
             recovered[row['_id']] = {**row, 'transport_status': status}
 
     if acceptance_candidates:
@@ -203,7 +212,8 @@ async def _with_recorded_transport(db, attempt, rows):
             message = outcome['provider_id']
             if message in bound_dispatch and bound_dispatch[message] != row['_id']:
                 recovered[row['_id']] = {**row, 'correlation_held': True}
-            elif (outcome_by_message.get(message) is outcome and row.get('provider_id') in (None, message)
+            elif (_can_fill_transport(row) and outcome_by_message.get(message) is outcome
+                  and row.get('provider_id') in (None, message)
                   and (message not in dispatch_by_message or dispatch_by_message[message] is row)):
                 recovered[row['_id']] = {**row, 'transport_status': 'provider_accepted'}
     return [recovered.get(row['_id'], row) for row in rows]
