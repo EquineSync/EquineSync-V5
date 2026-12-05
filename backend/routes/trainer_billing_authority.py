@@ -60,6 +60,14 @@ class RespondIn(Strict):
     confirmed: bool
 
 
+class WithdrawIn(Strict):
+    request_id: str = Field(min_length=12, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    revision: int = Field(gt=0, strict=True)
+    version: int = Field(gt=0, strict=True)
+    comparison_version: Optional[int] = Field(gt=0, strict=True)
+    confirmed: bool = Field(strict=True)
+
+
 class RevokeIn(Strict):
     request_id: Optional[str] = Field(None, min_length=8, max_length=128)
     revision: int = Field(gt=0)
@@ -99,9 +107,10 @@ def build_router(*, db, get_current_user):
         return await tba.create_binding(db, user, body.model_dump(mode='json'))
 
     @router.get('/receipts/{request_id}')
-    async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+    async def receipt(request_id: str, response: Response, user=Depends(get_current_user),
+                      operation: Literal['create_binding', 'withdraw_proposal'] = 'create_binding'):
         response.headers['Cache-Control'] = 'no-store'
-        return await tba.receipt(db, user, request_id)
+        return await tba.receipt(db, user, request_id, operation=operation)
 
     @router.get('/legacy-review')
     async def legacy(response: Response, after: str = '', limit: int = Query(50, ge=1, le=200), user=Depends(get_current_user)):
@@ -113,6 +122,11 @@ def build_router(*, db, get_current_user):
         if not body.confirmed:
             raise HTTPException(422, 'Review this exact version and explicitly confirm your response')
         return await tba.respond(db, user, agreement_id, body.version, body.accept)
+
+    @router.post('/agreements/{agreement_id}/withdraw')
+    async def withdraw(agreement_id: str, body: WithdrawIn, user=Depends(get_current_user)):
+        from core import trainer_agreement_changes
+        return await trainer_agreement_changes.withdraw(db, user, agreement_id, **body.model_dump())
 
     @router.post('/agreements/{agreement_id}/revoke')
     async def revoke(agreement_id: str, body: RevokeIn, user=Depends(get_current_user)):

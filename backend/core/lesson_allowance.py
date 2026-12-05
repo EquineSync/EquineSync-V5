@@ -254,6 +254,10 @@ def _accepted(row: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
         if not isinstance(version, dict):
             return None
         status = version.get("status")
+        if status == "withdrawn":
+            from core.trainer_agreement_changes import recorded_withdrawal
+            if recorded_withdrawal(row, version):
+                continue
         if not isinstance(status, str) or status not in {"pending", "accepted", "declined"}:
             return None
         if status != "accepted":
