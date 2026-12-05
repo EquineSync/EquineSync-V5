@@ -1245,6 +1245,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Invoice not found")
         governed = ((existing.get("status") == "draft" and invoice_aging.facility(existing) and facility_tax.enabled())
                     or body.tax_review_version is not None)
+        tax_resend = (not governed and not receipt_only and existing.get("status") in {"open", "overdue"}
+                      and invoice_aging.facility(existing) and "tax_details" in existing)
         if receipt_only and not body.request_id:
             raise HTTPException(422, "The original Send request id is required to check its receipt")
         if governed and not body.request_id:
@@ -1311,6 +1313,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 tax_money, tax_proof = await resolve_tax(db, actor, reviewed_invoice, for_issue=True, send_claim=True)
                 if tax_proof["review_version"] != body.tax_review_version:
                     facility_tax.hold()
+            elif tax_resend:
+                actor = await facility_tax.issuer(db, user)
+                # Bind this new notice to the original issuing facility, even
+                # when tax configuration has changed since the document froze.
+                ref = existing.get(invoice_documents.REFERENCE)
+                scope = facility_tax.scope(actor)
+                if not isinstance(ref, dict) or scope["barn_id"] != existing["barn_id"]:
+                    raise HTTPException(409, "The original facility invoice document needs reconciliation")
+                if not await db[invoice_documents.COLLECTION].find_one({
+                    "_id": ref.get("id"), "sha256": ref.get("sha256"),
+                    "binding.id": invoice_id, "binding.barn_id": existing["barn_id"],
+                    **{f"tax_provenance.{key}": value for key, value in scope.items()},
+                }, {"_id": 1}):
+                    raise HTTPException(409, "The original facility invoice document needs reconciliation")
+                await facility_tax.fence_issuer(db, actor)
             if existing.get("status") == "draft":
                 try:
                     service_periods.line_periods(existing)
@@ -1348,7 +1365,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                            "invoice_id": invoice_id, "barn_id": user.get("barn_id") or "primary",
                                            "command": command, "status": "processing", "created_at": _iso(now), "evidence": send_evidence})
             except DuplicateKeyError:
-                if governed:
+                if governed or tax_resend:
                     raise
                 return None, await replay_attempt(db, await attempts.find_one({"_id": attempt_key}) or {})
             update = {**tax_money, "sent_at": _iso(now), "status": "open" if existing.get("status") == "draft" else existing.get("status")}
@@ -1403,9 +1420,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "issued", "issued_response": receipt}})
             return invoice, None
 
-        if governed:
+        if governed or tax_resend:
             async def issue(store):
-                actor = await facility_tax.issuer(store, user)
+                actor = await facility_tax.issuer(store, user) if governed else user
                 current = await store.invoices.find_one(barn_filter(user, {"id": invoice_id}), {"_id": 0})
                 if not current or not invoice_aging.facility(current):
                     raise HTTPException(404, "Facility invoice not found")
@@ -1897,8 +1914,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "author_id": user["id"], "barn_id": user.get("barn_id") or "primary", "request_id": body.request_id}):
             await invoice_attachments.validate_selection(db, user, [r.model_dump() for r in body.attachment_refs])
         canonical = service_periods.canonical_request(body)
-        if body.tax_review_version is None:
-            canonical.pop("tax_review_version", None)
         if body.aging_basis_version is None:
             canonical.pop("aging_basis_version", None)
         if not body.attachment_refs:
