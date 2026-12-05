@@ -56,3 +56,7 @@ ALLOWANCE_COUNTING = "allowance_counting"
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
     return feature in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def calendar_link_retention_enabled() -> bool:
+    return os.environ.get("CALENDAR_LINK_RETENTION_ENABLED", "").strip().lower() in ("1", "true", "yes")

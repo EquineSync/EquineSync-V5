@@ -77,10 +77,19 @@ async def guard_schedule_write(db, barn_id, people, trainer_id, session):
         raise RuntimeError("Calendar authority requires the schedule row transaction.")
     if people.get(trainer_id, {}).get("role") not in SCHEDULE_TRAINER_ROLES:
         raise ImportAuthorityChanged(422, "Choose a current trainer at this barn.")
-    ids = sorted(people)
+    await guard_people(db, barn_id, people, session)
+
+
+async def guard_people(db, barn_id, people, session, *, include_ids=()):
+    """Serialize changes to the named users and their deciding memberships through commit."""
+    if session is None or not session.in_transaction:
+        raise RuntimeError("Calendar authority requires a transaction.")
+    ids = sorted(people.keys() | set(include_ids))
     touch = {"$set": {"_calendar_link_write_guard": secrets.token_hex(12)}}
     await _lock_authority(db.users, {"id": {"$in": ids}}, touch, session)
-    guests = [uid for uid in ids if resolve_barn_id(people[uid]) != barn_id]
+    # A suspended person or ended visit can be absent from current_people. Guard their
+    # user and existing facility memberships too, so reinstatement conflicts with retirement.
+    guests = [uid for uid in ids if uid not in people or resolve_barn_id(people[uid]) != barn_id]
     if guests:
         # Reactivating an earlier membership can change which role applies.
         await _lock_authority(db.account_memberships, {"user_id": {"$in": guests}, "account_type": "facility",

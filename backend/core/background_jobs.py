@@ -107,7 +107,7 @@ JOBS: Tuple[JobSpec, ...] = (
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
     JobSpec("calendar_link_expiry", "_calendar_link_expiry_loop", "DISABLE_CALENDAR_LINK_EXPIRY", True,
             "Removes calendar links unused for 12 months and queues an in-app notice for the supplier. "
-            "Requires both calendar_import and calendar_private_links in TRAINING_FEATURES.",
+            "Requires CALENDAR_LINK_RETENTION_ENABLED and continues after public imports are disabled.",
             "Training owner", (DATA_DELETE, DATA_WRITE, OUTBOUND_MESSAGE), "on startup and every 24 hours",
             failure_signal="failed rows or a failed pass counted on readiness; held notices do not count as errors"),
     JobSpec("group_waitlist_booking", "_group_waitlist_booking_loop", "DISABLE_GROUP_WAITLIST_RETRY", True,
