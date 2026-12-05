@@ -292,6 +292,7 @@ def calendar_clock(monkeypatch):
     time = [datetime(2024, 2, 29, 12, 0, tzinfo=timezone.utc)]
     monkeypatch.setattr(links, "_now", lambda: time[0], raising=False)
     monkeypatch.setenv("TRAINING_FEATURES", "calendar_import,calendar_private_links")
+    monkeypatch.setenv("CALENDAR_LINK_RETENTION_ENABLED", "true")
     return time
 
 
@@ -378,18 +379,6 @@ def test_notice_outage_preserves_only_a_credential_free_obligation(run, calendar
             assert "only-a-synthetic-token" not in repr(owed)
         assert (await links.sweep_expired(db))["notified"] == 1
         assert await db.calendar_link_expiry_notices.count_documents({}) == 0
-    run(scenario)
-
-
-def test_disabled_sweep_leaves_credentials_and_notices_untouched(run, calendar_clock, monkeypatch):
-    async def scenario(db, links):
-        await links.create_connection(db, MANAGER, "trainer", LINK)
-        calendar_clock[0] = datetime(2025, 3, 1, tzinfo=timezone.utc)
-        for features in ("calendar_import", "calendar_private_links", ""):
-            monkeypatch.setenv("TRAINING_FEATURES", features)
-            assert not any((await links.sweep_expired(db)).values())
-        assert await db.calendar_link_connections.count_documents({}) == 1
-        assert await db.notifications.count_documents({}) == 0
     run(scenario)
 
 

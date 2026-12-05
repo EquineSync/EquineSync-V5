@@ -12,6 +12,8 @@ jest.mock("../components/QuickAddSheet", () => () => null);
 jest.mock("../components/TrainerPackagesPanel", () => () => null);
 
 const path = "/calendar-import/connections";
+const removablePath = "/calendar-import/removable-connections";
+const availabilityPath = "/calendar-import/availability";
 const own = { id: "connection-1", trainer_user_id: "trainer", supplier_name: "Tess Manager", label: "Private calendar",
   can_use: true, can_disconnect: true, status: "saved", last_fetched_at: null };
 const secret = "https://calendar.example.test/private/fictional-marker";
@@ -23,7 +25,10 @@ const participantOptions = {
   horses,
 };
 const staff = [{ id: "trainer", role: "trainer", full_name: "Taylor Trainer" }];
+const retained = { id: own.id, label: own.label };
+const retentionOnly = { file_import: false, private_links: false, can_supply: false, disconnect_only: true };
 let listing;
+let removable;
 let availability;
 
 function setUser(role = "trainer") {
@@ -43,8 +48,9 @@ beforeEach(() => {
   setUser();
   availability = { file_import: true, private_links: true, can_supply: true };
   listing = { can_supply: true, connections: [own] };
+  removable = [];
   api.get.mockImplementation(async url => {
-    if (url === "/calendar-import/availability") {
+    if (url === availabilityPath) {
       if (!availability) throw { response: { status: 404 } };
       return { data: availability };
     }
@@ -52,6 +58,7 @@ beforeEach(() => {
       if (listing instanceof Error) throw listing;
       return { data: await listing };
     }
+    if (url === removablePath) return { data: { connections: removable } };
     if (url === "/staff-portal/staff-directory") return { data: staff };
     if (url === "/calendar-import/trainer-options") return { data: { trainers: staff.map(({ id, full_name }) => ({ id, full_name })) } };
     if (url === "/riders") return { data: riders };
@@ -270,6 +277,145 @@ test("a barn owner can remove a listed link without a save form or use controls"
   expect(await screen.findByText("Calendar link disconnected.")).toBeInTheDocument();
 });
 
+test("after rollback a fresh Lessons screen can disconnect just one of two same-label links", async () => {
+  availability = retentionOnly;
+  const second = { ...retained, id: "connection-2" };
+  removable = [retained, second];
+  api.delete.mockImplementation(async () => {
+    removable = [retained];
+    return { data: { disconnected: true } };
+  });
+  openPage();
+  const firstChoice = await screen.findByRole("group", { name: /Private calendar.*connection-1/ });
+  const secondChoice = screen.getByRole("group", { name: /Private calendar.*connection-2/ });
+  expect(firstChoice).toHaveTextContent(retained.id);
+  expect(secondChoice).toHaveTextContent(second.id);
+  expect(screen.queryByLabelText(/calendar file|private calendar link/i)).toBeNull();
+  expect(screen.queryByRole("button", { name: /preview|replace link|save link|confirm import/i })).toBeNull();
+  expect(screen.queryByText(/Tess Manager|Lesson with Avery|Last fetch succeeded/)).toBeNull();
+  fireEvent.click(within(secondChoice).getByRole("button", { name: "Disconnect" }));
+  expect(api.delete).not.toHaveBeenCalled();
+  fireEvent.click(button("Confirm disconnect"));
+
+  await waitFor(() => expect(screen.queryByRole("group", { name: /connection-2/ })).toBeNull());
+  expect(screen.getByRole("group", { name: /connection-1/ })).toBeInTheDocument();
+  const scope = expect.objectContaining({ _expectedUser: "trainer", _expectedBarn: "barn" });
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  expect(api.delete).toHaveBeenCalledWith(path + "/" + second.id, scope);
+  expect(api.get.mock.calls.filter(([url]) => url === removablePath)).toEqual([[removablePath, scope], [removablePath, scope]]);
+  expect(api.get).not.toHaveBeenCalledWith(path, expect.anything());
+  expect(api.post).not.toHaveBeenCalled();
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["recovered", false], ["empty", false], ["forbidden", false], ["recovered", true],
+])("fresh Lessons can retry retained inventory until %s with file import enabled=%s", async (outcome, fileEnabled) => {
+  availability = { ...retentionOnly, file_import: fileEnabled, can_supply: fileEnabled };
+  const get = api.get.getMockImplementation();
+  const detail = `${secret} ${own.supplier_name} ${row.title}`;
+  let unavailable = true;
+  api.get.mockImplementation(async (url, ...args) => {
+    if (url !== removablePath) return get(url, ...args);
+    if (unavailable) throw { response: { status: 503, data: { detail } } };
+    if (outcome === "forbidden") throw { response: { status: 403, data: { detail } } };
+    return get(url, ...args);
+  });
+  if (outcome === "recovered") removable = [retained];
+
+  openPage();
+  const chooserName = "Saved calendar connections";
+  const retryName = "Retry connection list";
+  const chooser = await screen.findByRole("region", { name: chooserName });
+  const retry = within(chooser).getByRole("button", { name: retryName });
+  expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+  expect(screen.queryByText(retained.id, { exact: false })).toBeNull();
+  if (fileEnabled) {
+    const ics = "BEGIN:VCALENDAR\r\nEND:VCALENDAR";
+    api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, rows: [row] } });
+    fireEvent.change(screen.getByLabelText("Calendar file (.ics)"), {
+      target: { files: [new File([ics], "lessons.ics")] },
+    });
+    await waitFor(() => expect(button("Preview file")).toBeEnabled());
+    fireEvent.click(button("Preview file"));
+    expect(await screen.findByRole("checkbox", { name: "Import Lesson with Avery" })).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith("/calendar-import/preview", { ics, trainer_user_id: "trainer" }, expect.any(Object));
+    expect(retry).toBeEnabled();
+  } else {
+    expect(screen.queryByLabelText("Calendar file (.ics)")).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  }
+  const inventoryCalls = () => api.get.mock.calls.filter(([url]) => url === removablePath);
+  const scope = expect.objectContaining({ _expectedUser: "trainer", _expectedBarn: "barn" });
+  expect(inventoryCalls()).toEqual([[removablePath, scope]]);
+  unavailable = false;
+  await act(async () => fireEvent.click(retry));
+  expect(inventoryCalls()).toEqual([[removablePath, scope], [removablePath, scope]]);
+
+  if (outcome === "recovered") {
+    const currentChooser = screen.getByRole("region", { name: chooserName });
+    const choice = within(currentChooser).getByRole("group", { name: /Private calendar.*connection-1/ });
+    expect(within(choice).getByRole("button", { name: "Disconnect" })).toBeEnabled();
+    expect(within(currentChooser).queryByRole("button", { name: retryName })).toBeNull();
+  } else {
+    expect(screen.queryByRole("region", { name: chooserName })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+    expect(screen.queryByText(retained.id, { exact: false })).toBeNull();
+  }
+  expect(screen.queryByLabelText("Private calendar link")).toBeNull();
+  expect(screen.queryByText(/fictional-marker|Tess Manager|Last fetch succeeded/)).toBeNull();
+  if (!fileEnabled) expect(screen.queryByText("Lesson with Avery")).toBeNull();
+  expect(api.get.mock.calls.some(([url]) => url === path)).toBe(false);
+  expect(api.delete).not.toHaveBeenCalled();
+});
+
+test("the retained chooser hides stale choices when removal authority changes before confirmation", async () => {
+  availability = retentionOnly;
+  removable = [retained];
+  const get = api.get.getMockImplementation();
+  let revoked = false;
+  api.get.mockImplementation(async (url, ...args) => {
+    if (url === removablePath && revoked) throw { response: { status: 403 } };
+    return get(url, ...args);
+  });
+  api.delete.mockImplementation(async () => {
+    revoked = true;
+    throw { response: { status: 404, data: { detail: `${secret} ${own.supplier_name} ${row.title}` } } };
+  });
+  openPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+  fireEvent.click(button("Confirm disconnect"));
+  expect(await screen.findByText(/no longer available|could not (?:be )?(?:disconnect|remove)/i)).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole("group", { name: /connection-1/ })).toBeNull());
+  expect(api.delete).toHaveBeenCalledWith(path + "/" + retained.id, expect.any(Object));
+  expect(api.get.mock.calls.filter(([url]) => url === removablePath)).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: /retry connection list/i })).toBeNull();
+  expect(screen.queryByText(/fictional-marker|Tess Manager|Lesson with Avery|link disconnected/i)).toBeNull();
+});
+
+test.each([
+  ["barn", { id: "trainer", role: "trainer", barn_id: "elsewhere" }],
+  ["identity", { id: "other-trainer", role: "trainer", barn_id: "barn" }],
+])("a pending retained disconnect cannot report or refresh after a change of %s", async (_change, user) => {
+  availability = retentionOnly;
+  removable = [retained];
+  let finish;
+  api.delete.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { rerender } = openPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+  fireEvent.click(button("Confirm disconnect"));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(1));
+
+  useAuth.mockReturnValue({ user });
+  removable = [{ ...retained, id: "new-workspace-link" }];
+  rerender(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(await screen.findByRole("group", { name: /new-workspace-link/ })).toBeInTheDocument();
+  await act(async () => finish({ data: { disconnected: true } }));
+  expect(screen.queryByText(/connection-1|link disconnected/i)).toBeNull();
+  expect(api.get.mock.calls.filter(([url]) => url === removablePath)).toHaveLength(2);
+});
+
 test("preview fetches on click; confirm sends only explicitly selected importable rows with the receipt", async () => {
   api.post.mockImplementation(async url => {
     if (url.endsWith("/preview")) return { data: { participant_options: participantOptions, receipt: "signed-receipt", barn_timezone: "America/Chicago", rows: [
@@ -389,11 +535,11 @@ test("a disabled calendar importer renders neither source and makes no connectio
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/calendar-import/availability", expect.any(Object)));
   await act(async () => {});
   expect(screen.queryByRole("region", { name: "Calendar import" })).toBeNull();
-  expect(api.get.mock.calls.some(([url]) => url === path)).toBe(false);
+  expect(api.get.mock.calls.some(([url]) => url === path || url === removablePath)).toBe(false);
 });
 
-test("file-only import uses the existing C1/C2 endpoints and sends the same reviewed file and selected rows", async () => {
-  availability = { file_import: true, private_links: false, can_supply: true };
+test.each([{}, { disconnect_only: true }])("file import uses the existing C1/C2 endpoints with availability %j", async retention => {
+  availability = { file_import: true, private_links: false, can_supply: true, ...retention };
   const ics = "BEGIN:VCALENDAR\r\nEND:VCALENDAR";
   api.post.mockResolvedValueOnce({ data: { participant_options: participantOptions, rows: [row], problems: [], barn_timezone: "America/Chicago" } })
     .mockResolvedValueOnce({ data: { results: [{ key: row.key, status: "created" }] } });

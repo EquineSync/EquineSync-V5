@@ -17,8 +17,18 @@ AUDIENCE = "EquineSync-calendar-link-preview"
 RECEIPT_SECONDS = 600
 
 
+def enabled():
+    return (training_features.calendar_link_retention_enabled() and calendar_import.enabled()
+            and training_features.enabled(training_features.CALENDAR_PRIVATE_LINKS))
+
+
 def require_enabled():
-    if not (calendar_import.enabled() and training_features.enabled(training_features.CALENDAR_PRIVATE_LINKS)):
+    if not enabled():
+        raise HTTPException(404, "Not found")
+
+
+def require_retention():
+    if not training_features.calendar_link_retention_enabled():
         raise HTTPException(404, "Not found")
 
 

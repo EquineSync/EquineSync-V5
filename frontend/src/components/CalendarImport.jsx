@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { Card } from "./Primitives";
-import CalendarLinks from "./CalendarLinks";
+import CalendarLinks, { RemovableCalendarLinks } from "./CalendarLinks";
 import CalendarImportPreview, { CalendarTrainerSelect, ImportResults, summarizeImport } from "./CalendarImportPreview";
 
 const MAX_FILE_BYTES = 5_000_000;
@@ -116,7 +116,7 @@ export default function CalendarImport(props) {
     async function discover() {
       try {
         const { data } = await api.get("/calendar-import/availability", requestConfig);
-        if (!current() || !(data?.file_import === true || data?.private_links === true)) return;
+        if (!current() || !(data?.file_import === true || data?.private_links === true || data?.disconnect_only === true)) return;
         const options = data.can_select_trainer === true ? await trainerOptions(requestConfig) : { trainers: null };
         if (current()) setOffered({ ...data, ...options });
       } catch { /* Unavailable imports have no controls. */ }
@@ -132,11 +132,12 @@ export default function CalendarImport(props) {
   if (!offered) return null;
   const file = offered.file_import === true && offered.can_supply === true;
   const link = offered.private_links === true;
-  if (!file && !link) return null;
+  const chooser = !link && offered.disconnect_only === true ? <RemovableCalendarLinks scope={props.scope} /> : null;
+  if (!file && !link) return chooser;
   const showFile = file && (!link || source === "file");
   const Source = showFile ? CalendarFile : CalendarLinks;
 
-  return <section className="sentry-block mb-6" aria-label="Calendar import" data-sentry-block>
+  const importer = <section className="sentry-block mb-6" aria-label="Calendar import" data-sentry-block>
     <Card hover={false}>
       <h2 className="font-display text-2xl mb-3">Import calendar</h2>
       {file && link && <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Calendar source">
@@ -156,4 +157,5 @@ export default function CalendarImport(props) {
         onTargetRefused={retryTrainers} onUnconfirmed={() => setUnconfirmed(true)} />
     </Card>
   </section>;
+  return <>{importer}{chooser}</>;
 }

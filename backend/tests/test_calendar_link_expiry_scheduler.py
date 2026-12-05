@@ -12,6 +12,7 @@ from .test_dunning_test_environment import _Probe
 
 JOB = "calendar_link_expiry"
 SWITCH = "DISABLE_CALENDAR_LINK_EXPIRY"
+RETENTION = "CALENDAR_LINK_RETENTION_ENABLED"
 BOTH = "calendar_import, calendar_private_links"
 DAY = 24 * 60 * 60
 DONE = {"expired": 1, "notified": 1, "held": 0, "errors": 0}
@@ -23,8 +24,12 @@ def anyio_backend():
 
 
 class CalendarProbe(_Probe):
-    def __init__(self, monkeypatch, features=BOTH, disabled="false"):
+    def __init__(self, monkeypatch, features=BOTH, disabled="false", retention="true"):
         monkeypatch.setenv("TRAINING_FEATURES", features)
+        if retention is None:
+            monkeypatch.delenv(RETENTION, raising=False)
+        else:
+            monkeypatch.setenv(RETENTION, retention)
         self.engine = SimpleNamespace(prepare_expiry=AsyncMock(), sweep_expired=AsyncMock(return_value=DONE))
         super().__init__("true", False, core_modules={
             "training_features": training_features,
@@ -32,6 +37,8 @@ class CalendarProbe(_Probe):
         })
         self.env[SWITCH] = disabled
         self.env["TRAINING_FEATURES"] = features
+        if retention is not None:
+            self.env[RETENTION] = retention
         self.lifecycle.asyncio.gather = asyncio.gather
         self.lifecycle.logger = logging.getLogger("calendar_scheduler_test")
 
@@ -63,26 +70,58 @@ def test_registry_declares_expiry_and_its_restore_switch():
     assert background_jobs.effective_states(background_jobs.disabled_environment())[JOB] is False
 
 
+def test_preflight_requires_explicit_job_shutdown_for_retained_links(capsys):
+    from scripts import restore_preflight
+
+    env = {**background_jobs.disabled_environment(), RETENTION: "true", "TRAINING_FEATURES": ""}
+    assert restore_preflight.report(env) == 0
+    capsys.readouterr()
+    del env[SWITCH]
+    assert restore_preflight.report(env) == 1
+    assert JOB in capsys.readouterr().out.split("refusing:", 1)[1]
+
+
 @pytest.mark.anyio
-async def test_restore_switch_starts_no_worker_even_with_both_features(monkeypatch):
-    probe = CalendarProbe(monkeypatch, disabled="true")
+@pytest.mark.parametrize("features", [BOTH, ""])
+async def test_restore_switch_starts_no_retention_worker(monkeypatch, features):
+    probe = CalendarProbe(monkeypatch, features=features, disabled="true")
     await probe.startup()
     try:
         assert not probe.tasks
+        probe.engine.prepare_expiry.assert_not_awaited()
+        probe.engine.sweep_expired.assert_not_awaited()
     finally:
         await probe.shutdown()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("features", ["", "calendar_import", "calendar_private_links", "lessons,calendar_import_extra"])
-async def test_off_features_make_no_storage_calls(monkeypatch, features):
-    probe = CalendarProbe(monkeypatch, features)
+@pytest.mark.parametrize(("features", "retention"), [
+    ("", None), ("calendar_import", None), ("calendar_private_links", None),
+    ("lessons,calendar_import_extra", None), (BOTH, None), (BOTH, "false"), (BOTH, "unrecognized"),
+])
+async def test_never_enabled_retention_makes_no_calendar_storage_calls(monkeypatch, features, retention):
+    probe = CalendarProbe(monkeypatch, features=features, retention=retention)
+    await probe.startup()
+    try:
+        if probe.tasks:
+            assert await probe.timer.next_delay() == DAY
+        probe.engine.prepare_expiry.assert_not_awaited()
+        probe.engine.sweep_expired.assert_not_awaited()
+        assert not {"calendar_link_connections", "calendar_link_expiry_notices"}.intersection(probe.db.collections)
+        assert probe.job_failures == []
+    finally:
+        await probe.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("retention", ["true", "1", " YeS "])
+async def test_retention_prepares_and_sweeps_on_cold_start_with_public_imports_off(monkeypatch, retention):
+    probe = CalendarProbe(monkeypatch, features="", retention=retention)
     await probe.startup()
     try:
         assert await probe.timer.next_delay() == DAY
-        probe.engine.prepare_expiry.assert_not_awaited()
-        probe.engine.sweep_expired.assert_not_awaited()
-        assert probe.job_failures == []
+        probe.engine.prepare_expiry.assert_awaited_once_with(probe.db)
+        probe.engine.sweep_expired.assert_awaited_once_with(probe.db)
     finally:
         await probe.shutdown()
 
@@ -145,15 +184,17 @@ async def test_shutdown_drains_an_active_sweep_before_closing_db(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_switches_are_rechecked_before_the_next_sweep(monkeypatch):
+async def test_public_rollback_keeps_the_next_retention_sweep(monkeypatch):
     probe = CalendarProbe(monkeypatch)
     await probe.startup()
     try:
         assert await probe.timer.next_delay() == DAY
         probe.engine.sweep_expired.assert_awaited_once_with(probe.db)
-        monkeypatch.setenv("TRAINING_FEATURES", "calendar_import")
+        monkeypatch.setenv("TRAINING_FEATURES", "")
+        probe.env["TRAINING_FEATURES"] = ""
         probe.timer.release_initial.set()
         assert await probe.timer.next_delay() == DAY
-        probe.engine.sweep_expired.assert_awaited_once_with(probe.db)
+        probe.engine.prepare_expiry.assert_awaited_once_with(probe.db)
+        assert probe.engine.sweep_expired.await_args_list == [call(probe.db), call(probe.db)]
     finally:
         await probe.shutdown()

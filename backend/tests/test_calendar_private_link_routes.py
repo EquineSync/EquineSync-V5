@@ -12,13 +12,16 @@ from tests.test_calendar_import import cal, ev, h, past_stamp
 db = file_import.db  # reuse the same barn, trainers and import window as the file path
 
 PATH = "/api/calendar-import/connections"
+REMOVABLE = "/api/calendar-import/removable-connections"
 LINK = "https://calendar.example.test/private/synthetic-cal-token"
 BOTH = "lessons,programs,calendar_import,calendar_private_links"
+RETENTION = "CALENDAR_LINK_RETENTION_ENABLED"
 
 
 @pytest.fixture
 def linked(db, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", BOTH)
+    monkeypatch.setenv(RETENTION, "true")
     monkeypatch.setenv("CALENDAR_LINK_ACTIVE_KEY_ID", "test")
     monkeypatch.setenv("CALENDAR_LINK_KEYRING_JSON", json.dumps({"test": base64.b64encode(os.urandom(32)).decode()}))
     return db
@@ -67,12 +70,430 @@ def review_and_confirm(client, monkeypatch, source, text, *, actor="trainer_cal"
     return review, confirm
 
 
-@pytest.mark.parametrize("tokens", ["", "calendar_import", "calendar_private_links"])
-def test_private_links_require_both_switches(client, db, monkeypatch, tokens):
+@pytest.mark.parametrize(("tokens", "retention"), [
+    ("", "true"), ("calendar_import", "true"), ("calendar_private_links", "true"),
+    (BOTH, None), (BOTH, "false"),
+])
+def test_private_links_require_both_public_tokens_and_retention(client, linked, monkeypatch, tokens, retention):
     monkeypatch.setenv("TRAINING_FEATURES", tokens)
-    for method, suffix in [("get", ""), ("post", ""), ("put", "/c"), ("delete", "/c"),
-                           ("post", "/c/preview"), ("post", "/c/commit")]:
-        assert client.request(method, PATH + suffix, headers=h(), json={}).status_code == 404
+    if retention is None:
+        monkeypatch.delenv(RETENTION)
+    else:
+        monkeypatch.setenv(RETENTION, retention)
+    for method, suffix, body in (
+        ("get", "", None), ("post", "", {"trainer_user_id": "trainer_cal", "url": LINK}),
+        ("put", "/c", {"url": LINK}), ("delete", "/c", None),
+        ("post", "/c/preview", {}), ("post", "/c/commit", {}),
+    ):
+        assert client.request(method, PATH + suffix, headers=h(), json=body).status_code == 404
+    if tokens == BOTH:
+        from tests.test_calendar_import_commit import ok_commit
+
+        assert client.get(REMOVABLE, headers=h()).status_code == 404
+        offered = client.get("/api/calendar-import/availability", headers=h())
+        assert offered.status_code == 200
+        assert offered.json()["file_import"] is True and offered.json()["private_links"] is False
+        assert "disconnect_only" not in offered.json()
+        text = cal(ev("file-only", "Lesson Ada Lovelace", "20990105T160000"))
+        row = file_import.one(client, text)
+        assert ok_commit(client, text, [{"key": row["key"]}])[row["key"]]["status"] == "created"
+
+
+@pytest.mark.parametrize("file_enabled", [True, False], ids=["file-available", "disconnect-only"])
+def test_retained_inventory_outage_does_not_block_discovery(client, linked, monkeypatch, file_enabled):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import calendar_link_connections as connections
+    from core.db import db as store
+
+    cid = create(client, who="manager_cal")
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs" + (",calendar_import" if file_enabled else ""))
+    feeds(monkeypatch)  # Any provider call fails the test.
+    availability = "/api/calendar-import/availability"
+    headers = h()
+    collection = type(store[connections.COLLECTION])
+    find = collection.find
+    marker = "synthetic-inventory-outage"
+
+    def unavailable_inventory(coll, *args, **kwargs):
+        if coll.name == connections.COLLECTION:
+            raise ServerSelectionTimeoutError(marker)
+        return find(coll, *args, **kwargs)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(collection, "find", unavailable_inventory)
+        # Inspect the response a browser sees while keeping the shared app client's portal.
+        outage.setattr(client._transport, "raise_server_exceptions", False)
+        offered = client.get(availability, headers=headers)
+        assert offered.is_success, offered.text
+        assert offered.json()["disconnect_only"] is True
+        assert offered.json()["file_import"] is file_enabled and offered.json()["private_links"] is False
+        unavailable = client.get(REMOVABLE, headers=headers)
+        assert 500 <= unavailable.status_code < 600
+        for response in (offered, unavailable):
+            assert all(private not in response.text for private in (cid, LINK, marker, "manager_cal"))
+        if file_enabled:
+            review = file_import.one(client, cal(ev("file-outage", "Lesson Ada Lovelace", "20990105T160000")))
+            assert review["status"] == "ready" and review["rider_id"] == "r_ada"
+        assert client.get(PATH, headers=headers).status_code == 404
+
+    recovered = client.get(availability, headers=headers)
+    assert recovered.is_success and recovered.json()["disconnect_only"] is True
+    assert client.get(REMOVABLE, headers=headers).json() == {
+        "connections": [{"id": cid, "label": "Private calendar"}],
+    }
+    empty_but_eligible = h("trainer_two")
+    offered = client.get(availability, headers=empty_but_eligible)
+    assert offered.is_success and offered.json()["disconnect_only"] is True
+    assert client.get(REMOVABLE, headers=empty_but_eligible).json() == {"connections": []}
+
+
+def test_rollback_closes_import_routes_but_the_same_store_expires_links_and_delivers_owed_notices(
+        client, linked, monkeypatch):
+    from core import calendar_link_connections as connections, calendar_link_fetch, in_app_notices
+    from core.db import db as store
+
+    clock = datetime(2024, 2, 29, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(connections, "_now", lambda: clock)
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    client.portal.call(connections.prepare_expiry, store)
+
+    def sweep():
+        return client.portal.call(connections.sweep_expired, store)
+
+    first = create(client, who="manager_cal")
+    clock = datetime(2025, 2, 28, 12, tzinfo=timezone.utc)
+    with monkeypatch.context() as outage:
+        async def unavailable(*_args, **_kwargs):
+            raise RuntimeError("in-app writer temporarily unavailable")
+        outage.setattr(in_app_notices, "update_one", unavailable)
+        assert sweep() == {"expired": 1, "notified": 0, "held": 0, "errors": 1}
+
+    credentials = linked[connections.COLLECTION]
+    owed = linked[connections.EXPIRY_NOTICES]
+    expiry_notices = {"event_type": "calendar_link.expired"}
+    assert credentials.count_documents({}) == 0
+    assert list(owed.find({})) == [{"_id": first, "supplier_user_id": "manager_cal", "barn_id": file_import.BARN,
+                                   "created_at": clock.replace(tzinfo=None)}]
+    assert linked.notifications.count_documents(expiry_notices) == 0
+
+    clock = datetime(2025, 3, 1, 12, tzinfo=timezone.utc)
+    second = create(client)
+    held = create(client, who="trainer_two", trainer="trainer_two")
+    deadline = datetime(2026, 3, 1, 12, tzinfo=timezone.utc)
+    assert credentials.find_one({"id": second})["expires_at"] == deadline.replace(tzinfo=None)
+    linked.users.update_one({"id": "trainer_two"}, {"$set": {"minor_status": "minor_13_to_17"}})
+
+    # Review a fresh connection so confirmation uses a real receipt for a still-current link.
+    clock = deadline - timedelta(seconds=1)
+    fresh = create(client)
+    title = "Lesson Ada Lovelace"
+    feeds(monkeypatch, cal(ev("rollback", title, "20990105T160000")))
+    preview = use(client, fresh)
+    assert preview.is_success, preview.text
+    review = preview.json()
+    row, = review["rows"]
+    assert row["status"] == "ready"
+    payload = {"receipt": review["receipt"], "rows": [{"key": row["key"]}]}
+    clock = deadline
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    fetches = []
+
+    async def record_fetch(url):
+        fetches.append(url)
+        return cal(ev("rollback", title, "20990105T160000"))
+
+    monkeypatch.setattr(calendar_link_fetch, "fetch_calendar", record_fetch)
+    collections = (credentials, owed, linked.notifications, linked.lessons, linked.training)
+
+    def snapshot():
+        return [list(collection.find({}).sort("_id", 1)) for collection in collections]
+
+    before = snapshot()
+    for method, suffix, body in (
+        ("get", "", None),
+        ("post", "", {"trainer_user_id": "trainer_cal", "url": LINK}),
+        ("put", f"/{second}", {"url": LINK}),
+        ("put", f"/{fresh}", {"url": LINK}),
+        ("post", f"/{second}/preview", {}),
+        ("post", f"/{fresh}/preview", {}),
+        ("post", f"/{fresh}/commit", payload),
+    ):
+        response = client.request(method, PATH + suffix, headers=h(), json=body)
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Not found"}
+        assert fetches == []
+        assert snapshot() == before
+
+    assert sweep() == {"expired": 2, "notified": 2, "held": 1, "errors": 0}
+    assert sweep() == {"expired": 0, "notified": 0, "held": 0, "errors": 0}
+    assert list(credentials.find({})) == [next(record for record in before[0] if record["id"] == fresh)]
+    assert owed.count_documents({}) == 0
+    notices = list(linked.notifications.find(expiry_notices))
+    assert sorted((n["id"], n["user_id"], n["barn_id"]) for n in notices) == sorted([
+        ("calendar-link-expired:" + first, "manager_cal", file_import.BARN),
+        ("calendar-link-expired:" + second, "trainer_cal", file_import.BARN),
+    ])
+    for notice in notices:
+        assert "synthetic-cal-token" not in repr(notice) and title not in repr(notice)
+    assert linked.notifications.find_one({"_id": "calendar-link-expired:" + held}) is None
+    assert snapshot()[3:] == before[3:]
+    assert fetches == []
+
+
+def test_rollback_offers_only_authorized_removals_without_calendar_keys(client, linked, monkeypatch):
+    from core import calendar_link_connections as connections
+
+    clock = datetime(2024, 2, 29, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(connections, "_now", lambda: clock)
+    due = create(client, who="manager_cal")
+    clock = datetime(2025, 2, 28, 12, tzinfo=timezone.utc)
+    for who, role in (("other_admin", "admin"), ("other_manager", "barn_manager"), ("owner", "barn_owner")):
+        monkeypatch.setitem(file_import.ROLES, who, role)
+        linked.users.insert_one({"id": who, "email": who + "@example.test", "full_name": who,
+                                 "role": role, "barn_id": file_import.BARN, "email_verified": True,
+                                 "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    viewers = ("manager_cal", "trainer_cal", "other_admin", "other_manager", "owner")
+    ids = [create(client, who="manager_cal") for _ in viewers]
+    other_barn = "away"
+    linked.barns.insert_one({"id": other_barn, "name": "Away Barn", "status": "active", "timezone": "UTC"})
+    foreign = linked.users.find_one({"id": "trainer_cal"}, {"_id": 0})
+    linked.users.insert_one({**foreign, "id": "away_trainer", "email": "away_trainer@example.test", "barn_id": other_barn})
+    other_headers = {"Authorization": "Bearer " + file_import.create_token("away_trainer", "trainer", other_barn)}
+    saved = client.post(PATH, headers=other_headers, json={"url": LINK, "trainer_user_id": "away_trainer"})
+    assert saved.is_success, saved.text
+    other_id = saved.json()["id"]
+    changed = create(client, who="manager_cal", trainer="trainer_two")
+    credentials = linked[connections.COLLECTION]
+    owed = linked[connections.EXPIRY_NOTICES]
+    expected = {row["id"]: row for row in credentials.find({})}
+
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    monkeypatch.delenv("CALENDAR_LINK_ACTIVE_KEY_ID")
+    monkeypatch.delenv("CALENDAR_LINK_KEYRING_JSON")
+
+    availability = "/api/calendar-import/availability"
+
+    def assert_removable(headers, expected_ids):
+        response = client.get(REMOVABLE, headers=headers)
+        assert response.status_code == 200, response.text
+        assert set(response.json()) == {"connections"}
+        assert sorted(response.json()["connections"], key=lambda row: row["id"]) == [
+            {"id": cid, "label": "Private calendar"} for cid in sorted(expected_ids)
+        ]
+
+    for who in viewers:
+        offered = client.get(availability, headers=h(who))
+        assert offered.status_code == 200, offered.text
+        assert offered.json()["disconnect_only"] is True
+        assert offered.json()["private_links"] is False and offered.json()["file_import"] is False
+        assert_removable(h(who), ids if who == "trainer_cal" else [*ids, changed])
+        assert client.get(PATH, headers=h(who)).status_code == 404
+    assert_removable(h("trainer_two"), [changed])
+    assert_removable(other_headers, [other_id])
+    outsider = client.get(REMOVABLE, headers=h("groom_cal"))
+    if outsider.is_success:
+        assert outsider.json() == {"connections": []}
+    else:
+        assert outsider.status_code in (403, 404)
+        assert all(cid not in outsider.text for cid in expected)
+    unavailable = client.get(availability, headers=h("groom_cal"))
+    assert unavailable.status_code in (200, 403, 404)
+    if unavailable.is_success:
+        assert unavailable.json().get("disconnect_only") is not True
+    assert {row["id"]: row for row in credentials.find({})} == expected
+    assert owed.count_documents({}) == 0
+
+    # The manager saw these choices before losing removal authority.
+    linked.users.update_one({"id": "other_manager"}, {"$set": {"role": "groom"}})
+    revoked = client.delete(f"{PATH}/{ids[3]}", headers=h("other_manager"))
+    assert revoked.status_code == 404
+    assert {row["id"]: row for row in credentials.find({})} == expected
+    linked.users.update_one({"id": "other_manager"}, {"$set": {"role": "barn_manager"}})
+    linked.users.update_one({"id": "trainer_two"}, {"$set": {"role": "groom"}})
+    missing = client.delete(f"{PATH}/missing", headers=h("groom_cal"))
+    assert missing.status_code == 404
+    assert revoked.json() == missing.json()
+    for cid in (ids[0], changed, due):
+        hidden = client.delete(f"{PATH}/{cid}", headers=h("groom_cal"))
+        assert hidden.status_code == 404 and hidden.json() == missing.json()
+        assert cid not in hidden.text and "synthetic-cal-token" not in hidden.text
+        assert {row["id"]: row for row in credentials.find({})} == expected
+        assert owed.count_documents({}) == 0
+    assert_removable(h("manager_cal"), ids)
+    del expected[changed]
+    assert {row["id"]: row for row in credentials.find({})} == expected
+
+    for who, cid in zip(viewers, ids):
+        response = client.delete(f"{PATH}/{cid}", headers=h(who))
+        assert response.status_code == 200 and response.json() == {"disconnected": True}
+        del expected[cid]
+        assert {row["id"]: row for row in credentials.find({})} == expected
+        if cid == ids[0]:
+            assert_removable(h("trainer_cal"), ids[1:])
+            with monkeypatch.context() as file_only:
+                file_only.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import")
+                offered = client.get(availability, headers=h())
+                assert offered.is_success
+                assert offered.json()["file_import"] is True and offered.json()["disconnect_only"] is True
+                assert offered.json()["private_links"] is False
+                assert file_import.preview(client, cal()).is_success
+    assert owed.count_documents({}) == 0
+    assert linked.notifications.count_documents({"event_type": "calendar_link.expired"}) == 0
+
+
+def assert_no_calendar_expiry_notice(linked, connections):
+    assert linked[connections.EXPIRY_NOTICES].count_documents({}) == 0
+    assert linked.notifications.count_documents({"event_type": "calendar_link.expired"}) == 0
+
+
+@pytest.mark.parametrize(("encounter", "loses_role"), [
+    pytest.param("visiting-chooser", "target", id="visiting-chooser-target"),
+    pytest.param("pending-delete", "target", id="pending-delete-target"),
+    pytest.param("visiting-chooser", "supplier", id="visiting-chooser-supplier"),
+])
+def test_authorized_rollback_encounter_retires_revoked_link_before_reactivation(client, linked, app, monkeypatch,
+                                                                              encounter, loses_role):
+    from core import calendar_link_connections as connections
+    from core.auth import get_current_user
+
+    supplier, target, barn = "manager_cal", "trainer_two", file_import.BARN
+    cid = create(client, who=supplier, trainer=target)
+    sibling = create(client)
+    records = linked[connections.COLLECTION]
+    original, untouched = (records.find_one({"id": key}) for key in (cid, sibling))
+    chooser = encounter == "visiting-chooser"
+    authorized = h(supplier)
+    if chooser:
+        visitor = "visiting_manager"
+        linked.barns.insert_one({"id": "away", "name": "Away Barn", "status": "active"})
+        person = linked.users.find_one({"id": supplier}, {"_id": 0})
+        linked.users.insert_one({**person, "id": visitor, "barn_id": "away", "role": "groom",
+                                 "email": "visiting-manager@example.test"})
+        linked.account_memberships.insert_one({"id": "calendar-visit", "user_id": visitor, "barn_id": barn,
+                                               "account_id": barn, "account_type": "facility",
+                                               "membership_status": "active", "source": "invite", "role": "barn_manager"})
+        authorized = {"Authorization": "Bearer " + file_import.create_token(visitor, "groom", "away"),
+                      "X-Active-Barn": barn}
+
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    feeds(monkeypatch)
+    expected_choice = {"id": cid, "label": "Private calendar"}
+    before = client.get(REMOVABLE, headers=authorized)
+    assert before.is_success and expected_choice in before.json()["connections"]
+
+    former = target if loses_role == "target" else supplier
+    member = {"id": former}
+    stale_actor = linked.users.find_one(member, {"_id": 0})
+    old_role = stale_actor["role"]
+    assert linked.users.update_one(member, {"$set": {"role": "groom"}}).modified_count == 1
+    outsider = h("groom_cal")
+    missing = client.delete(PATH + "/missing", headers=outsider)
+    assert missing.status_code == 404
+
+    def assert_denied(headers):
+        hidden = client.get(REMOVABLE, headers=headers)
+        assert (hidden.is_success and hidden.json() == {"connections": []}) or hidden.status_code in (403, 404)
+        assert cid not in hidden.text and LINK not in hidden.text
+        denied = client.delete(f"{PATH}/{cid}", headers=headers)
+        assert denied.status_code == 404 and denied.json() == missing.json()
+        assert records.find_one({"id": cid}) == original
+        assert records.find_one({"id": sibling}) == untouched
+        assert_no_calendar_expiry_notice(linked, connections)
+
+    assert_denied(outsider)
+    assert_denied(h(former))
+
+    async def previously_authenticated():
+        return dict(stale_actor)
+
+    with monkeypatch.context() as stale:
+        stale.setitem(app.dependency_overrides, get_current_user, previously_authenticated)
+        assert_denied(h(former))
+
+    if chooser:
+        remaining = client.get(REMOVABLE, headers=authorized)
+        assert remaining.is_success and remaining.json() == {
+            "connections": [{"id": sibling, "label": "Private calendar"}],
+        }
+    else:
+        # Confirm the ID from the earlier chooser, after the target lost trainer standing.
+        retired = client.delete(f"{PATH}/{cid}", headers=authorized)
+        assert retired.status_code == 404 and retired.json() == missing.json()
+    assert records.find_one({"id": cid}) is None
+    assert records.find_one({"id": sibling}) == untouched
+
+    assert linked.users.update_one(member, {"$set": {"role": old_role}}).modified_count == 1
+    monkeypatch.setenv("TRAINING_FEATURES", BOTH)
+    active = client.get(PATH, headers=h(supplier))
+    assert active.is_success and [row["id"] for row in active.json()["connections"]] == [sibling]
+    assert use(client, cid, who=supplier).status_code == 404
+    assert list(records.find({})) == [untouched]
+    assert_no_calendar_expiry_notice(linked, connections)
+
+
+@pytest.mark.parametrize("change", ["new-revision", "recycled-slot", "restored-role", "lookup-unavailable"])
+def test_rollback_revocation_respects_current_standing_and_exact_observed_credential(client, linked, monkeypatch, change):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import calendar_import_authority as authority, calendar_link_connections as connections
+
+    supplier, target = "manager_cal", "trainer_two"
+    cid = create(client, who=supplier, trainer=target)
+    sibling = create(client)
+    records = linked[connections.COLLECTION]
+    observed, untouched = (records.find_one({"id": key}) for key in (cid, sibling))
+    member = {"id": target}
+    linked.users.update_one(member, {"$set": {"role": "groom"}})
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    feeds(monkeypatch)
+    lookup = authority.current_people
+    changes = []
+
+    async def interleave(db, barn, ids, session=None, **kwargs):
+        people = await lookup(db, barn, ids, session, **kwargs)
+        if changes or target not in ids:
+            return people
+        assert people[target]["role"] == "groom"
+        changes.append(observed)
+        if change == "lookup-unavailable":
+            raise ServerSelectionTimeoutError("synthetic authority lookup outage")
+        linked.users.update_one(member, {"$set": {"role": "trainer"}})
+        if change == "new-revision":
+            actor = linked.users.find_one({"id": supplier})
+            await connections.replace_connection(db, actor, cid, LINK)
+        elif change == "recycled-slot":
+            actor = linked.users.find_one({"id": supplier})
+            await connections.disconnect(db, actor, cid)
+            await connections.create_connection(db, actor, target, LINK)
+        if change in {"new-revision", "recycled-slot"}:
+            replacement = records.find_one({"_id": observed["_id"]})
+            assert replacement["revision"] != observed["revision"]
+            assert (replacement["id"] == cid) == (change == "new-revision")
+            changes[0] = replacement
+            # Leave the standing invalid so rechecking standing alone cannot protect the replacement.
+            linked.users.update_one(member, {"$set": {"role": "groom"}})
+        return people
+
+    with monkeypatch.context() as race:
+        race.setattr(authority, "current_people", interleave)
+        race.setattr(connections, "current_people", interleave)
+        if change == "lookup-unavailable":
+            race.setattr(client._transport, "raise_server_exceptions", False)
+        offered = client.get(REMOVABLE, headers=h(supplier))
+    assert len(changes) == 1, "The request must observe the revoked target before interleaving."
+    if change == "lookup-unavailable":
+        assert 500 <= offered.status_code < 600
+        assert "synthetic authority lookup outage" not in offered.text
+    else:
+        assert offered.is_success
+    assert records.find_one({"_id": observed["_id"]}) == changes[0]
+    assert records.find_one({"id": sibling}) == untouched
+    assert_no_calendar_expiry_notice(linked, connections)
+    linked.users.update_one(member, {"$set": {"role": "trainer"}})
+    recovered = client.get(REMOVABLE, headers=h(supplier))
+    assert recovered.is_success
+    assert {row["id"] for row in recovered.json()["connections"]} == {changes[0]["id"], sibling}
 
 
 def test_provider_timestamp_and_event_order_can_change_between_preview_and_commit(client, linked, monkeypatch):
@@ -316,6 +737,10 @@ def test_revoked_supplier_confirm_removes_connection_even_before_a_fetch(client,
 ])
 def test_normal_lessons_screen_discovers_only_its_available_import_modes(client, db, monkeypatch, features, who, status, expected):
     from tests.test_calendar_import import ROLES
+    if features == BOTH:
+        monkeypatch.setenv(RETENTION, " YeS ")
+    else:
+        monkeypatch.delenv(RETENTION, raising=False)
     if who == "owner":
         monkeypatch.setitem(ROLES, who, "barn_owner")
         db.users.insert_one({"id": who, "email": "facility@example.test", "full_name": "Facility",
