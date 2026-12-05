@@ -655,3 +655,33 @@ def test_provider_insert_with_failed_connected_write_keeps_user_acknowledgment(c
     assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
     assert remove(client, row["id"]).json()["disconnected"]
     assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]
+
+
+def test_withdrawal_before_provider_dispatch_prevents_insert(client, pilot, monkeypatch):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from core.db import db as app_db
+
+    admitted, resume = threading.Event(), threading.Event()
+    calls = pilot_provider(monkeypatch)
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+    async def pause_before_dispatch(collection, where, delta, *args, **kwargs):
+        result = await write(collection, where, delta, *args, **kwargs)
+        if collection.name == sync.COLLECTION and delta.get("$set", {}).get("status") == "creating":
+            admitted.set()
+            assert await asyncio.to_thread(resume.wait, 8)
+        return result
+    monkeypatch.setattr(cls, "update_one", pause_before_dispatch)
+    q = begin(client)
+    cid = client.get(PATH + "/connection", headers=h()).json()["connection"]["id"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        callback = pool.submit(complete, client, q)
+        try:
+            assert admitted.wait(5)
+            assert remove(client, cid).json()["revocation_confirmed"]
+        finally:
+            resume.set()
+        assert callback.result(timeout=5).status_code == 409
+    assert calls == ["/token", "/revoke"]
