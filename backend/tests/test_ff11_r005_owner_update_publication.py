@@ -2,10 +2,17 @@
 
 FF11-2, "own trainers and management": only the horse's own trainers and barn management publish an update about
 it. FF11-1, "frozen at publish": "The owners and lessees at the time it was sent, as training updates work; a later
-owner doesn't read earlier ones." Real Mongo, private database, the owner-update router in process with synthetic
-people.
+owner doesn't read earlier ones." And the update is published exactly as reviewed: the publisher is shown the exact
+owner-facing copy, its version and who will read it, publishing carries those three, and the publication's receipt
+is bound to them. A change between the preview and the first publication, or a retry that changes the copy or the
+audience, needs a fresh review and sends nothing.
+
+Real Mongo, private database, the owner-update and notification routers in process, with a synthetic reporter
+(``tr_own``, the horse's trainer, who writes the update), reviewer (``mgr``) and owner (``own``), and the
+repository's test delivery adapter (``notifications._deliver_email`` replaced, as in test_owner_update_email).
 """
 import asyncio
+import hashlib
 import os
 import uuid
 
@@ -16,25 +23,36 @@ from fastapi import FastAPI
 
 BARN = "barn-ff11"
 PEOPLE = {
-    "mgr": {"role": "barn_manager"},     # barn management
-    "tr_own": {"role": "trainer"},       # the horse's own trainer
+    "mgr": {"role": "barn_manager"},     # barn management: the reviewer
+    "tr_own": {"role": "trainer"},       # the horse's own trainer: the reporter
     "tr_other": {"role": "trainer"},     # a trainer in the barn, not this horse's
     "own": {"role": "horse_owner", "birthdate": "1980-01-01", "minor_status": "adult"},
     "own2": {"role": "horse_owner", "birthdate": "1981-01-01", "minor_status": "adult"},   # an owner added later
     "les": {"role": "horse_owner", "birthdate": "1982-01-01", "minor_status": "adult"},    # the horse's lessee
+    "other_own": {"role": "horse_owner", "birthdate": "1983-01-01", "minor_status": "adult"},   # another horse's owner
 }
+EMAIL_ON = "dispatch_ledger,owner_update_email"
+WALK = "Mercury finished the evening hand-walk."
 
 
-def _scenario(callback):
+def _scenario(callback, *, email=False):
     async def run():
+        import notifications as N
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
         db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_ff11_{uuid.uuid4().hex[:8]}"]
         for uid, extra in PEOPLE.items():
             await db.users.insert_one({"id": uid, "barn_id": BARN, "email": f"{uid}@example.test", "account_status": "active",
                                        "role_status": "active", "full_name": uid.title(), **extra})
-        await db.horses.insert_one({"id": "h1", "barn_id": BARN, "name": "Mercury", "owner_id": "own",
-                                    "trainer_id": "tr_own"})
+        await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Mercury", "owner_id": "own", "trainer_id": "tr_own"},
+                                     {"id": "h2", "barn_id": BARN, "name": "Comet", "owner_id": "other_own", "trainer_id": "tr_own"}])
         acting = {"user": None}
+        sent = []
+
+        async def test_adapter(_db, uid, event, _mailer, to_email=None):   # the test delivery adapter
+            sent.append((uid, event["payload_snapshot"].get("owner_update_id")))
+            return "accepted"
+        real = N._deliver_email
+        N._deliver_email = test_adapter
 
         async def list_collection(coll, query=None, sort_field=None, limit=500):
             return await db[coll].find(query or {}, {"_id": 0}).sort(sort_field or "created_at", -1).to_list(limit)
@@ -43,22 +61,73 @@ def _scenario(callback):
         app.include_router(build_router(db=db, get_current_user=lambda: acting["user"], list_collection=list_collection,
                                         clean=lambda d: {k: v for k, v in d.items() if k != "_id"},
                                         new_id=lambda: uuid.uuid4().hex), prefix="/api")
+        app.include_router(N.build_router(db, lambda: acting["user"], include_sms_webhooks=False), prefix="/api")
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
                 def as_(uid):
                     acting["user"] = {"id": uid, "barn_id": BARN, **PEOPLE[uid]}
                     return api
+                as_.sent = sent
+                as_.drain = lambda: N.drain_once(db)
                 await callback(db, as_)
         finally:
+            N._deliver_email = real
             await client.drop_database(db.name)
             client.close()
-    asyncio.run(run())
+    old = os.environ.get("COMMS_FEATURES")
+    os.environ["COMMS_FEATURES"] = EMAIL_ON if email else ""
+    try:
+        asyncio.run(run())
+    finally:
+        if old is None:
+            os.environ.pop("COMMS_FEATURES", None)
+        else:
+            os.environ["COMMS_FEATURES"] = old
 
 
-async def _draft(as_, author="mgr", body="Mercury finished the evening hand-walk."):
-    created = await as_(author).post("/api/owner-updates", json={"horse_id": "h1", "body": body})
+async def _draft(as_, author="tr_own", body=WALK, horse="h1", **extra):
+    created = await as_(author).post("/api/owner-updates", json={"horse_id": horse, "body": body, **extra})
     assert created.status_code == 200, created.text
     return created.json()
+
+
+async def _preview(as_, who, update_id):
+    shown = await as_(who).get(f"/api/owner-updates/{update_id}/publication-preview")
+    assert shown.status_code == 200, shown.text
+    return shown.json()
+
+
+def _reviewed(preview, request_id=None, **changed):
+    return {"request_id": request_id or uuid.uuid4().hex, "reviewed_version": preview["reviewed_version"],
+            "body": preview["body"], "audience_user_ids": preview["audience_user_ids"], **changed}
+
+
+async def _publish(as_, who, update_id, request_id=None, **changed):
+    preview = await _preview(as_, who, update_id)
+    return await as_(who).post(f"/api/owner-updates/{update_id}/publish", json=_reviewed(preview, request_id, **changed))
+
+
+async def _published(as_, publisher="mgr", body=WALK):
+    draft = await _draft(as_, body=body)
+    out = await _publish(as_, publisher, draft["id"])
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+async def _submitted(as_, author="tr_own", body=WALK):
+    draft = await _draft(as_, author=author, body=body)
+    assert (await as_(author).post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
+    return draft
+
+
+async def _approve(as_, who, update_id, request_id=None, **changed):
+    preview = await _preview(as_, who, update_id)
+    return await as_(who).post(f"/api/owner-updates/{update_id}/approve", json=_reviewed(preview, request_id, **changed))
+
+
+async def _choose_each(as_, who="own"):
+    chosen = await as_(who).put("/api/notifications/owner-update-email", json={"cadence": "each"})
+    assert chosen.status_code == 200, chosen.text
 
 
 # ---------------- FF11-2: who may publish ----------------
@@ -66,7 +135,9 @@ async def _draft(as_, author="mgr", body="Mercury finished the evening hand-walk
 def test_a_trainer_who_is_not_the_horses_own_may_not_publish_its_update():
     async def check(db, as_):
         draft = await _draft(as_)
-        refused = await as_("tr_other").post(f"/api/owner-updates/{draft['id']}/publish")
+        assert (await as_("tr_other").get(f"/api/owner-updates/{draft['id']}/publication-preview")).status_code == 403
+        shown = await _preview(as_, "mgr", draft["id"])
+        refused = await as_("tr_other").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown))
         assert refused.status_code == 403, refused.text
         assert (await db.owner_updates.find_one({"id": draft["id"]}))["status"] == "draft"
     _scenario(check)
@@ -74,9 +145,9 @@ def test_a_trainer_who_is_not_the_horses_own_may_not_publish_its_update():
 
 def test_a_trainer_who_is_not_the_horses_own_may_not_approve_its_update():
     async def check(db, as_):
-        draft = await _draft(as_)
-        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
-        refused = await as_("tr_other").post(f"/api/owner-updates/{draft['id']}/approve")
+        draft = await _submitted(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        refused = await as_("tr_other").post(f"/api/owner-updates/{draft['id']}/approve", json=_reviewed(shown))
         assert refused.status_code == 403, refused.text
         assert (await db.owner_updates.find_one({"id": draft["id"]}))["status"] == "pending_review"
     _scenario(check)
@@ -86,7 +157,7 @@ def test_a_trainer_who_is_not_the_horses_own_may_not_approve_its_update():
 def test_the_horses_own_trainer_and_barn_management_publish_as_before(publisher):
     async def check(db, as_):
         draft = await _draft(as_)
-        published = await as_(publisher).post(f"/api/owner-updates/{draft['id']}/publish")
+        published = await _publish(as_, publisher, draft["id"])
         assert published.status_code == 200, published.text
         assert published.json()["status"] == "published" and published.json()["published_by"] == publisher
     _scenario(check)
@@ -95,9 +166,8 @@ def test_the_horses_own_trainer_and_barn_management_publish_as_before(publisher)
 @pytest.mark.parametrize("reviewer", ["tr_own", "mgr"])
 def test_the_horses_own_trainer_and_barn_management_approve_as_before(reviewer):
     async def check(db, as_):
-        draft = await _draft(as_, author="tr_own" if reviewer == "mgr" else "mgr")
-        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
-        approved = await as_(reviewer).post(f"/api/owner-updates/{draft['id']}/approve")
+        draft = await _submitted(as_, author="tr_own" if reviewer == "mgr" else "mgr")
+        approved = await _approve(as_, reviewer, draft["id"])
         assert approved.status_code == 200, approved.text
         assert approved.json()["status"] == "published" and approved.json()["reviewed_by"] == reviewer
     _scenario(check)
@@ -113,13 +183,6 @@ async def _lease(db, uid, horse="h1"):
         "grantee_user_id": uid, "ends_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()})
 
 
-async def _published(as_, publisher="mgr", body="Mercury finished the evening hand-walk."):
-    draft = await _draft(as_, body=body)
-    out = await as_(publisher).post(f"/api/owner-updates/{draft['id']}/publish")
-    assert out.status_code == 200, out.text
-    return out.json()
-
-
 def test_a_published_update_records_the_owners_and_lessees_of_that_moment():
     async def check(db, as_):
         await _lease(db, "les")
@@ -130,9 +193,8 @@ def test_a_published_update_records_the_owners_and_lessees_of_that_moment():
 
 def test_an_approved_update_records_its_audience_too():
     async def check(db, as_):
-        draft = await _draft(as_, author="tr_own")
-        assert (await as_("tr_own").post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
-        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/approve")).status_code == 200
+        draft = await _submitted(as_)
+        assert (await _approve(as_, "mgr", draft["id"])).status_code == 200
         assert (await db.owner_updates.find_one({"id": draft["id"]}))["audience_user_ids"] == ["own"]
     _scenario(check)
 
@@ -175,3 +237,192 @@ def test_the_email_audience_is_the_audience_recorded_at_publish():
         legacy = {k: v for k, v in doc.items() if k != "audience_user_ids"}
         assert await oue.care_update_audience(db, legacy) == ["own", "own2"]   # an older row: as before
     _scenario(check)
+
+
+# ---------------- Published exactly as reviewed ----------------
+
+def test_the_preview_shows_the_exact_copy_its_version_and_who_will_read_it():
+    async def check(db, as_):
+        await _lease(db, "les")
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        stored = await db.owner_updates.find_one({"id": draft["id"]})
+        assert shown == {"update_id": draft["id"], "horse_id": "h1", "body": WALK, "reviewed_version": stored["updated_at"],
+                         "audience_user_ids": ["les", "own"],
+                         "audience": [{"id": "les", "name": "Les"}, {"id": "own", "name": "Own"}]}
+    _scenario(check)
+
+
+def test_publishing_and_approving_need_the_reviewed_copy_version_and_audience():
+    async def check(db, as_):
+        draft = await _draft(as_)
+        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish")).status_code == 422
+        pending = await _submitted(as_, body="Mercury had his feet trimmed.")
+        assert (await as_("mgr").post(f"/api/owner-updates/{pending['id']}/approve")).status_code == 422
+        for update_id, status in ((draft["id"], "draft"), (pending["id"], "pending_review")):
+            assert (await db.owner_updates.find_one({"id": update_id}))["status"] == status
+    _scenario(check)
+
+
+def test_an_edit_after_the_preview_is_refused_until_it_is_reviewed_again():
+    async def check(db, as_):
+        await _choose_each(as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        edited = await as_("tr_own").patch(f"/api/owner-updates/{draft['id']}", json={"body": "Mercury was lame on the walk."})
+        assert edited.status_code == 200, edited.text
+        stale = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown))
+        assert stale.status_code == 409, stale.text
+        assert (await db.owner_updates.find_one({"id": draft["id"]}))["status"] == "draft"
+        await as_.drain()
+        assert as_.sent == []   # nothing sent
+        fresh = await _publish(as_, "mgr", draft["id"])   # reviewed again: the edited copy goes out
+        assert fresh.status_code == 200 and fresh.json()["body"] == "Mercury was lame on the walk."
+    _scenario(check, email=True)
+
+
+def test_an_owner_added_after_the_preview_is_refused_until_it_is_reviewed_again():
+    async def check(db, as_):
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+        stale = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown))
+        assert stale.status_code == 409, stale.text
+        assert (await db.owner_updates.find_one({"id": draft["id"]}))["status"] == "draft"
+        again = await _preview(as_, "mgr", draft["id"])
+        assert again["audience_user_ids"] == ["own", "own2"]
+        published = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(again))
+        assert published.status_code == 200
+        assert (await db.owner_updates.find_one({"id": draft["id"]}))["audience_user_ids"] == ["own", "own2"]
+    _scenario(check)
+
+
+def test_a_copy_other_than_the_one_shown_is_refused():
+    async def check(db, as_):
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        refused = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish",
+                                        json=_reviewed(shown, body="Mercury is ready to be sold."))
+        assert refused.status_code == 409, refused.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]})
+        assert stored["status"] == "draft" and stored["body"] == WALK
+    _scenario(check)
+
+
+def test_the_receipt_binds_the_copy_its_reviewed_version_and_the_audience():
+    async def check(db, as_):
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        published = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))
+        assert published.status_code == 200, published.text
+        receipt = (await db.owner_updates.find_one({"id": draft["id"]}))["publication"]
+        assert receipt["action"] == "publish" and receipt["published_by"] == "mgr"
+        assert receipt["body_sha256"] == hashlib.sha256(WALK.encode()).hexdigest()
+        assert receipt["reviewed_version"] == shown["reviewed_version"]
+        assert receipt["audience_shown"] == ["own"] and receipt["audience_user_ids"] == ["own"]
+        assert receipt["request_key"] and "pub-0001" not in str(receipt)   # keyed, not the raw request id
+    _scenario(check)
+
+
+def test_a_matching_retry_delivers_once():
+    async def check(db, as_):
+        await _choose_each(as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        first = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))
+        assert first.status_code == 200, first.text
+        await as_.drain()
+        again = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))
+        assert again.status_code == 200, again.text
+        assert again.json()["publication"] == first.json()["publication"]
+        await as_.drain()
+        assert as_.sent == [("own", draft["id"])]   # delivered once
+    _scenario(check, email=True)
+
+
+def test_a_retry_with_changed_copy_needs_a_fresh_review_and_sends_nothing_new():
+    async def check(db, as_):
+        await _choose_each(as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))).status_code == 200
+        await as_.drain()
+        changed = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish",
+                                        json=_reviewed(shown, "pub-0001", body="Mercury is ready to be sold."))
+        assert changed.status_code == 409, changed.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]})
+        assert stored["body"] == WALK and stored["publication"]["body_sha256"] == hashlib.sha256(WALK.encode()).hexdigest()
+        await as_.drain()
+        assert as_.sent == [("own", draft["id"])]   # the reviewed copy, once; no changed content sent
+    _scenario(check, email=True)
+
+
+def test_a_retry_with_a_changed_audience_needs_a_fresh_review_and_adds_no_one():
+    async def check(db, as_):
+        await _choose_each(as_)
+        await _choose_each(as_, "own2")
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))).status_code == 200
+        await as_.drain()
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+        widened = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish",
+                                        json=_reviewed(shown, "pub-0001", audience_user_ids=["own", "own2"]))
+        assert widened.status_code == 409, widened.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]})
+        assert stored["audience_user_ids"] == ["own"] and stored["publication"]["audience_user_ids"] == ["own"]
+        await as_.drain()
+        assert as_.sent == [("own", draft["id"])]   # no recipient added
+        assert (await as_("own2").get(f"/api/owner-updates/{draft['id']}")).status_code == 404
+    _scenario(check, email=True)
+
+
+def test_approval_publishes_exactly_as_reviewed_and_a_resubmission_needs_a_fresh_review():
+    async def check(db, as_):
+        await _choose_each(as_)
+        draft = await _submitted(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        sent_back = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/request-changes", json={"review_note": "Say which leg."})
+        assert sent_back.status_code == 200, sent_back.text
+        assert (await as_("tr_own").patch(f"/api/owner-updates/{draft['id']}", json={"body": "Mercury walked sound on the left fore."})).status_code == 200
+        assert (await as_("tr_own").post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
+        stale = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/approve", json=_reviewed(shown))
+        assert stale.status_code == 409, stale.text
+        approved = await _approve(as_, "mgr", draft["id"], "apr-0001")
+        assert approved.status_code == 200, approved.text
+        receipt = approved.json()["publication"]
+        assert receipt["action"] == "approve" and receipt["audience_user_ids"] == ["own"]
+        assert receipt["body_sha256"] == hashlib.sha256(b"Mercury walked sound on the left fore.").hexdigest()
+        await as_.drain()
+        assert as_.sent == [("own", draft["id"])]
+    _scenario(check, email=True)
+
+
+def test_the_staff_note_other_horses_and_unsaved_ai_text_never_reach_the_owner():
+    async def check(db, as_):
+        await _choose_each(as_)
+        draft = await _draft(as_, ai_draft="RAW MODEL OUTPUT: owner seems difficult", staff_note="Owner owes three months.")
+        stored = await db.owner_updates.find_one({"id": draft["id"]})
+        assert "ai_draft" not in stored and "staff_note" not in stored   # never stored on the update
+        assert (await as_("tr_own").post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
+        note = "Private: check the bill dispute before this goes out."
+        assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/request-changes", json={"review_note": note})).status_code == 200
+        assert (await as_("tr_own").post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert note not in str(shown) and "RAW MODEL OUTPUT" not in str(shown)
+        comet = await _draft(as_, horse="h2", body="Comet's hoof abscess is draining.")
+        assert (await _publish(as_, "mgr", comet["id"])).status_code == 200
+        assert (await _approve(as_, "mgr", draft["id"])).status_code == 200
+        await as_.drain()
+        read = (await as_("own").get("/api/owner-updates")).json()
+        single = (await as_("own").get(f"/api/owner-updates/{draft['id']}")).json()
+        for text in (str(read), str(single)):
+            for private in (note, "RAW MODEL OUTPUT", "Owner owes", "abscess", "review_note", "reviewed_by", "publication",
+                            "audience_user_ids"):
+                assert private not in text, private
+        assert [row["id"] for row in read] == [draft["id"]]
+        assert (await as_("own").get(f"/api/owner-updates/{comet['id']}")).status_code == 404
+        assert as_.sent == [("own", draft["id"])]   # the reviewed update, to its owner only (other_own chose no email)
+        events = await db.task_events.find({"payload_snapshot.owner_update_id": draft["id"]}, {"_id": 0}).to_list(None)
+        assert events and note not in str(events) and "RAW MODEL OUTPUT" not in str(events)
+    _scenario(check, email=True)
