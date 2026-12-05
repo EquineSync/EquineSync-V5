@@ -1,0 +1,642 @@
+"""FF-44-AC001: a final notice whose queue write was interrupted is recovered on the same subscription and period.
+
+Reliability's qualification (5 Dec 2026, on 387cbbfb): a timeout between saving the ``final_notice`` stage and
+queuing its notice left the subscription and barn at that stage with no notice, and the next two passes returned
+early because the stage already matched (0 -> 0 -> 0). The fix (Finance proposal, same day): the write that first
+moves a plan into ``final_notice`` also records a durable intent for that period; the notice key and the
+"queued for the dispatcher" marker are written by ONE conditional update, fenced on the original subscription, its
+exact ``dunning_started_at``, its stage and eligibility, and the queue slot as read; a later pass at the same stage
+recovers a pending intent before it returns.
+
+Every check reads what is stored (the subscription row, the barn, the queue, the dispatcher's history), never a
+return value or a log line. The same synthetic subscription and period throughout: 32 to 34 days past due on a fixed
+clock. The real dispatcher runs with an in-memory sender; Stripe is a stand-in that fails if called. In-memory only:
+no database, network or delivery.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from tests.test_dunning_engine import _FakeDB, _sub_row, dispatcher, dunning  # noqa: F401
+
+QUEUE = "dunning_final_notice"
+PERIOD = "dunning_final_notice_period"
+STATE = "dunning_final_notice_state"
+START = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
+STARTED = START.isoformat()
+SUB = "sub_dunning_1"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The synthetic subscription, the pass, and what is stored
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _no_provider(monkeypatch):
+    """No Stripe key, and a Stripe client that fails if anything asks for it: these notice cases make no provider
+    call and assess no fee (final notice comes before the fee's stage)."""
+    monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("no provider call is expected in a final-notice case")
+
+    monkeypatch.setattr(dunning, "stripe_client", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _p01e_audit_store(monkeypatch):
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)
+
+
+def _world(**sub):
+    """One barn plan, past due since START and at warning, filed on its barn; one barn at warning."""
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row(**{"dunning_stage": dunning.STAGE_WARNING, "dunning_started_at": STARTED,
+                                             "pending_emails": [], **sub}))
+    db.barns.rows.append({"id": "barn-dunning-1", "status": "active", "dunning_stage": dunning.STAGE_WARNING,
+                          "dunning_restricted": False})
+    db.users.rows[0].update({"email": "owner@example.invalid", "full_name": "Synthetic Owner"})
+    return db
+
+
+def _pass(db, day, status="past_due"):
+    """One scheduled pass for the subscription, as the tick makes it (with the row's stored status), on a fixed
+    clock. A pass that fails is recorded as failed (the loop logs and goes on); what it left stored is what the next
+    pass finds."""
+    try:
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id=SUB, status=status,
+                                               now=START + timedelta(days=day)))
+        return "ok"
+    except TimeoutError:
+        return "failed"
+
+
+def _row(db):
+    return next(row for row in db.subscriptions.rows if row.get("stripe_subscription_id") == SUB)
+
+
+def _stored(db):
+    row, barn = _row(db), db.barns.rows[0]
+    return {"stage": row.get("dunning_stage"), "barn": barn.get("dunning_stage"),
+            "queued": list(row.get("pending_emails") or []).count(QUEUE), "state": row.get(STATE),
+            "period": row.get(PERIOD), "started": row.get("dunning_started_at")}
+
+
+def _no_money(db):
+    """No fee reserved, recorded or itemized, and nothing restricted, in a final-notice case."""
+    row, barn = _row(db), db.barns.rows[0]
+    assert not row.get("dunning_fee_assessing") and not row.get("dunning_fee_cents")
+    assert not row.get("dunning_fee_invoice_item_id") and not row.get("dunning_fee_paid_at")
+    assert not barn.get("dunning_restricted") and not row.get("dunning_ended_owing")
+
+
+def _adds_the_notice(update):
+    return ((update or {}).get("$addToSet") or {}).get("pending_emails") == QUEUE
+
+
+def _moves_to_final_notice(update):
+    return ((update or {}).get("$set") or {}).get("dunning_stage") == dunning.STAGE_FINAL_NOTICE
+
+
+def _interrupt(db, monkeypatch, which, *, commit, collection="subscriptions"):
+    """The first write ``which`` picks out fails with a timeout: before it is applied, or (``commit``) after it was
+    applied, with its acknowledgement lost. Returns the list of writes it picked out."""
+    target = getattr(db, collection)
+    real, seen = target.update_one, []
+
+    async def update_one(query, update, upsert=False):
+        if which(update):
+            seen.append(update)
+            if len(seen) == 1:
+                if commit:
+                    await real(query, update, upsert=upsert)
+                raise TimeoutError("interrupted")
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(target, "update_one", update_one)
+    return seen
+
+
+def _committed_notice_writes(db, monkeypatch):
+    """Counts the notice writes that were applied (matched), whoever made them."""
+    real, applied = db.subscriptions.update_one, []
+
+    async def update_one(query, update, upsert=False):
+        result = await real(query, update, upsert=upsert)
+        if _adds_the_notice(update) and result.matched_count:
+            applied.append(update)
+        return result
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    return applied
+
+
+def _dispatch(db, sent):
+    async def send(**kwargs):
+        sent.append(kwargs)
+        return {"status": "dev_logged", "dev": True}
+    return asyncio.run(dispatcher.run_subscription_email_pass(db, {"send": send}, now=START + timedelta(days=32)))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The missing notice, recovered
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a_final_notice_interrupted_before_its_queue_write_is_queued_by_the_next_pass(monkeypatch):
+    """The qualification's failing arm: 0 -> 0 -> 0 before the fix, 0 -> 1 -> 1 after it, on the same subscription,
+    barn and period, with the intent stored by the pass that reached final notice."""
+    db = _world()
+    _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
+    assert _pass(db, 32) == "failed"
+    after_one = _stored(db)
+    assert (after_one["stage"], after_one["barn"], after_one["queued"]) == ("final_notice", "final_notice", 0)
+    assert _pass(db, 33) == "ok"
+    assert _stored(db)["queued"] == 1
+    assert _pass(db, 34) == "ok"
+    final = _stored(db)
+    assert (final["stage"], final["barn"], final["queued"]) == ("final_notice", "final_notice", 1)
+    # The durable record: written with the stage, for this period, and marked queued in the notice's own write.
+    assert (after_one["state"], after_one["period"]) == ("pending", STARTED)
+    assert (final["state"], final["period"], final["started"]) == ("queued", STARTED, STARTED)
+    _no_money(db)
+
+
+def test_a_notice_write_that_committed_with_its_acknowledgement_lost_is_not_queued_again(monkeypatch):
+    """The write landed; the worker never heard. The key and the queued marker landed together, so the next two
+    passes see an occurrence already handed off and add nothing."""
+    db = _world()
+    _interrupt(db, monkeypatch, _adds_the_notice, commit=True)
+    applied = _committed_notice_writes(db, monkeypatch)
+    assert _pass(db, 32) == "failed"
+    assert (_stored(db)["queued"], _stored(db)["state"]) == (1, "queued")
+    assert _pass(db, 33) == _pass(db, 34) == "ok"
+    assert (_stored(db)["queued"], _stored(db)["state"]) == (1, "queued")
+    assert applied == []          # nothing after the lost acknowledgement wrote the notice again
+    _no_money(db)
+
+
+@pytest.mark.parametrize("first_pass", ["healthy", "acknowledgement lost"])
+def test_a_notice_the_dispatcher_consumed_is_never_queued_again(monkeypatch, first_pass):
+    """The dispatcher sends the notice and removes its key before the next tick. The queue is empty after that, and
+    the period's handoff marker stays, so no later pass queues the same occurrence again."""
+    db = _world()
+    if first_pass == "acknowledgement lost":
+        _interrupt(db, monkeypatch, _adds_the_notice, commit=True)
+    _pass(db, 32)
+    sent = []
+    _dispatch(db, sent)
+    assert [mail["template"] for mail in sent] == [QUEUE]
+    assert _stored(db)["queued"] == 0
+    assert _pass(db, 33) == _pass(db, 34) == "ok"
+    assert (_stored(db)["queued"], _stored(db)["state"], _stored(db)["period"]) == (0, "queued", STARTED)
+    _dispatch(db, sent)
+    assert len(sent) == 1
+    log = [entry for entry in db.subscription_email_log.rows if entry.get("event_key") == QUEUE]
+    assert [entry["status"] for entry in log] == ["sent"]
+    _no_money(db)
+
+
+def test_a_barn_an_interrupted_pass_left_behind_is_brought_up_before_the_notice_is_queued(monkeypatch):
+    """The pass stopped between saving the stage and stamping the barn. The next pass brings the barn's mirror up
+    to final notice, by the same stamp, before it queues the notice."""
+    db = _world()
+    _interrupt(db, monkeypatch, lambda update: True, commit=False, collection="barns")
+    assert _pass(db, 32) == "failed"
+    after_one = _stored(db)
+    assert (after_one["stage"], after_one["barn"], after_one["queued"]) == ("final_notice", "warning", 0)
+    assert _pass(db, 33) == "ok"
+    final = _stored(db)
+    assert (final["barn"], final["queued"], final["state"]) == ("final_notice", 1, "queued")
+    _no_money(db)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The original controls
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a_healthy_pass_queues_one_notice_and_later_passes_none(monkeypatch):
+    db = _world()
+    applied = _committed_notice_writes(db, monkeypatch)
+    counts = []
+    for day in (32, 33, 34):
+        assert _pass(db, day) == "ok"
+        counts.append(_stored(db)["queued"])
+    assert counts == [1, 1, 1] and len(applied) == 1
+    assert (_stored(db)["stage"], _stored(db)["barn"], _stored(db)["state"]) == ("final_notice", "final_notice", "queued")
+    _no_money(db)
+
+
+def test_a_pass_that_failed_before_its_scan_is_made_up_by_the_next(monkeypatch):
+    db = _world()
+    real, calls = db.subscriptions.find_one, []
+
+    async def find_one(query, projection=None):
+        calls.append(query)
+        if len(calls) == 1:
+            raise TimeoutError("interrupted before the scan")
+        return await real(query, projection)
+
+    monkeypatch.setattr(db.subscriptions, "find_one", find_one)
+    counts = []
+    for day in (32, 33, 34):
+        _pass(db, day)
+        counts.append((_stored(db)["stage"], _stored(db)["queued"]))
+    assert counts == [("warning", 0), ("final_notice", 1), ("final_notice", 1)]
+    _no_money(db)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Stale work, competing workers, an occupied slot
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("meanwhile", ["settled", "a newer period"])
+def test_a_stale_worker_queues_nothing_for_a_settled_row_or_a_newer_period(monkeypatch, meanwhile):
+    """The intent is pending; the next pass reads the row, and before its notice write lands the debt is settled
+    (stage none, period cleared) or a newer period has started. The write is fenced on the original period and
+    stage, so it changes nothing, and the old notice is never queued."""
+    db = _world()
+    _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
+    _pass(db, 32)
+    assert _stored(db)["state"] == "pending"
+    real, attempted = db.subscriptions.update_one, []
+    newer = (START + timedelta(days=40)).isoformat()
+
+    async def update_one(query, update, upsert=False):
+        if _adds_the_notice(update) and not attempted:
+            attempted.append(update)
+            row = _row(db)
+            if meanwhile == "settled":
+                row.update(status="active", dunning_stage=dunning.STAGE_NONE, dunning_started_at=None)
+            else:
+                row.update(dunning_stage=dunning.STAGE_WARNING, dunning_started_at=newer)
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    _pass(db, 33)
+    assert attempted, "the next pass tried to recover the notice"
+    stored = _stored(db)
+    assert stored["queued"] == 0 and stored["state"] != "queued"
+    assert stored["started"] == (None if meanwhile == "settled" else newer)
+    _no_money(db)
+
+
+def test_two_workers_recovering_the_same_intent_hand_off_one_notice(monkeypatch):
+    """Two passes recover the same pending intent at once: the second worker's write lands between the first
+    worker's read and its write. Exactly one notice write applies."""
+    db = _world()
+    _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
+    _pass(db, 32)
+    applied = _committed_notice_writes(db, monkeypatch)
+    real, attempted = db.subscriptions.update_one, []
+
+    async def update_one(query, update, upsert=False):
+        if _adds_the_notice(update):
+            attempted.append(update)
+            if len(attempted) == 1:
+                # The other worker, whole, after this one read the row and before its write lands. It runs in a
+                # thread of its own (this worker's event loop is waiting here).
+                _run_in_thread(lambda: _pass(db, 33))
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    assert _pass(db, 33) == "ok"
+    assert len(attempted) == 2 and len(applied) == 1
+    assert (_stored(db)["queued"], _stored(db)["state"]) == (1, "queued")
+
+
+def _run_in_thread(fn):
+    """A nested ``asyncio.run`` needs a thread of its own: the second worker runs while the first one's loop waits."""
+    import threading
+    errors = []
+
+    def target():
+        try:
+            fn()
+        except BaseException as error:  # pragma: no cover - surfaced below
+            errors.append(error)
+
+    thread = threading.Thread(target=target)
+    thread.start()
+    thread.join()
+    if errors:
+        raise errors[0]
+
+
+def test_a_slot_already_holding_a_final_notice_is_held_not_reused(monkeypatch):
+    """The queue already holds a final-notice key the period's intent did not write (an earlier period's, not yet
+    dispatched, or one written before this change). Nothing binds it to this period, so it is left exactly as it is
+    and the new intent is held for scoped reconciliation, never marked queued."""
+    db = _world(pending_emails=[QUEUE])
+    for day in (32, 33, 34):
+        assert _pass(db, day) == "ok"
+    stored = _stored(db)
+    assert (_row(db)["pending_emails"], stored["state"], stored["period"]) == ([QUEUE], "held", STARTED)
+    _no_money(db)
+
+
+def test_a_transition_raced_by_recovery_records_no_intent_and_queues_nothing(monkeypatch):
+    """The pass read the row at warning; before its stage write lands the plan is paid (status active, stage none,
+    period cleared). The stage write is fenced on the stage, period and status it read, so a stale worker cannot
+    put the recovered row back at final notice or mint an intent for it."""
+    db = _world()
+    real, attempted = db.subscriptions.update_one, []
+
+    async def update_one(query, update, upsert=False):
+        if _moves_to_final_notice(update) and not attempted:
+            attempted.append(update)
+            _row(db).update(status="active", dunning_stage=dunning.STAGE_NONE, dunning_started_at=None)
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    _pass(db, 32)
+    assert attempted
+    stored = _stored(db)
+    assert (stored["stage"], stored["queued"], stored["state"], stored["started"]) == ("none", 0, None, None)
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING
+    _no_money(db)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What stays as it was
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a_historical_final_notice_row_without_an_intent_is_left_as_it_was(monkeypatch):
+    """A row that reached final notice before this change has no intent. Its empty queue alone says nothing (the
+    dispatcher removes keys it has handled), so no pass queues anything for it and its history stays as it was."""
+    db = _world(dunning_stage=dunning.STAGE_FINAL_NOTICE)
+    db.barns.rows[0]["dunning_stage"] = dunning.STAGE_FINAL_NOTICE
+    history = {"subscription_id": SUB, "event_key": QUEUE, "status": "sent", "attempt": 1}
+    db.subscription_email_log.rows.append(dict(history))
+    before = dict(_row(db))
+    for day in (32, 33, 34):
+        assert _pass(db, day) == "ok"
+    assert _row(db) == before
+    assert db.subscription_email_log.rows == [history]
+
+
+def test_a_store_plan_and_an_unrelated_subscription_are_untouched(monkeypatch):
+    db = _world()
+    store = _sub_row(id="store_1", stripe_subscription_id=None, billing_provider="apple", status="past_due",
+                     dunning_stage=dunning.STAGE_FINAL_NOTICE, pending_emails=[])
+    other = _sub_row(stripe_subscription_id="sub_other", barn_id="barn-other", status="active", pending_emails=[])
+    db.subscriptions.rows.extend([store, other])
+    snapshot = [dict(store), dict(other)]
+    assert _pass(db, 32) == "ok"
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="store_1", status="past_due",
+                                           now=START + timedelta(days=33)))
+    assert [dict(store), dict(other)] == snapshot
+    assert _stored(db)["queued"] == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What only one fence or check stops (each found by a mutant that survived the tests above)
+# ---------------------------------------------------------------------------------------------------------------------
+def _interrupted_at_final_notice(monkeypatch):
+    db = _world()
+    _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
+    assert _pass(db, 32) == "failed"
+    assert (_stored(db)["stage"], _stored(db)["state"], _stored(db)["queued"]) == ("final_notice", "pending", 0)
+    return db
+
+
+def test_a_stale_past_due_event_after_a_cancel_queues_nothing(monkeypatch):
+    """The cancel webhook has stored the end (status canceled) and not yet judged the debt (it is not yet marked
+    ended owing, and may be settled instead). A stale "past due" event arrives in between. The row is no longer
+    delinquent, so its pending notice is not handed off; the period and stage alone would not have stopped it."""
+    db = _interrupted_at_final_notice(monkeypatch)
+    _row(db)["status"] = "canceled"
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id=SUB, status="past_due",
+                                           now=START + timedelta(days=33)))
+    stored = _stored(db)
+    assert (stored["queued"], stored["state"]) == (0, "pending")
+    _no_money(db)
+
+
+def test_a_later_stage_reached_between_read_and_write_queues_no_final_notice(monkeypatch):
+    """Two passes overlap at the day-45 boundary: this one read the row at final notice, and before its notice
+    write lands the other has moved the same period to suspended. The final notice is not sent after it."""
+    db = _interrupted_at_final_notice(monkeypatch)
+    real, attempted = db.subscriptions.update_one, []
+
+    async def update_one(query, update, upsert=False):
+        if _adds_the_notice(update) and not attempted:
+            attempted.append(update)
+            _row(db)["dunning_stage"] = dunning.STAGE_SUSPENDED      # same period, a later stage
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    _pass(db, 33)
+    assert attempted
+    stored = _stored(db)
+    assert (stored["queued"], stored["state"], stored["started"]) == (0, "pending", STARTED)
+
+
+def test_a_final_notice_key_another_writer_adds_between_read_and_write_is_held_not_claimed(monkeypatch):
+    """Mid-deploy, a worker without this change adds the final-notice key on its own between this worker's read and
+    its write. This worker's write was fenced on the queue as read, so it does not claim that key as its handoff;
+    the next pass finds a key the intent did not write, and holds the intent."""
+    db = _interrupted_at_final_notice(monkeypatch)
+    real, attempted = db.subscriptions.update_one, []
+
+    async def update_one(query, update, upsert=False):
+        if _adds_the_notice(update) and not attempted:
+            attempted.append(update)
+            _row(db)["pending_emails"] = [*_row(db)["pending_emails"], QUEUE]   # the other writer's key
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    _pass(db, 33)
+    assert attempted and (_stored(db)["queued"], _stored(db)["state"]) == (1, "pending")
+    _pass(db, 34)
+    assert (_row(db)["pending_emails"], _stored(db)["state"]) == ([QUEUE], "held")
+
+
+def test_a_notice_another_worker_queued_and_the_dispatcher_consumed_is_not_queued_again(monkeypatch):
+    """This worker read the pending intent. Before its write lands, another worker hands the notice off and the
+    dispatcher sends it and removes the key: the queue is empty again, exactly as this worker read it. Only the
+    intent, no longer pending, stops a second notice."""
+    db = _interrupted_at_final_notice(monkeypatch)
+    sent, real, attempted = [], db.subscriptions.update_one, []
+
+    async def update_one(query, update, upsert=False):
+        if _adds_the_notice(update):
+            attempted.append(update)
+            if len(attempted) == 1:
+                _run_in_thread(lambda: (_pass(db, 33), _dispatch(db, sent)))
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    assert _pass(db, 33) == "ok"
+    assert len(attempted) == 2 and len(sent) == 1
+    assert (_stored(db)["queued"], _stored(db)["state"]) == (0, "queued")
+    _dispatch(db, sent)
+    assert len(sent) == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Round two (Finance QA and the acting lead, 5 Dec 2026): a pass works only on the period it started from, and a
+# subscription that settles or moves on around recovery's barn stamp leaves the barn true
+# ---------------------------------------------------------------------------------------------------------------------
+PERIOD_B = (START + timedelta(days=40)).isoformat()
+DAY_B = 40 + 32          # 32 days into period B: final notice again
+
+
+def _period_b_reached_final_notice(db):
+    """Period B as its own pass leaves it: the plan was paid, fell behind again from START + 40 days, and reached
+    final notice (its stage write and barn stamp landed) with its notice not yet queued. Fully eligible and pending."""
+    _row(db).update({"status": "past_due", "dunning_stage": dunning.STAGE_FINAL_NOTICE,
+                     "dunning_started_at": PERIOD_B, PERIOD: PERIOD_B, STATE: "pending", "pending_emails": []})
+    db.barns.rows[0].update(dunning_stage=dunning.STAGE_FINAL_NOTICE, dunning_restricted=False)
+
+
+@pytest.mark.parametrize("a_pass", ["its first transition", "its recovery"])
+def test_an_older_period_pass_never_hands_off_a_newer_periods_intent(monkeypatch, a_pass):
+    """A period A pass reaches the notice handoff; just before the handoff's first read, the same subscription is
+    at a fully eligible, pending period B. The A pass leaves B's intent, queue and barn as they are; B's own pass
+    then queues B's notice once, and a repeat of it changes nothing."""
+    db = _world()
+    day = 32
+    if a_pass == "its recovery":
+        _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
+        assert _pass(db, 32) == "failed" and _stored(db)["state"] == "pending"
+        day = 33
+    real, swapped = dunning._hand_off_final_notice, []
+
+    async def hand_off(*args, **kwargs):
+        if not swapped:
+            swapped.append(1)
+            _period_b_reached_final_notice(db)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(dunning, "_hand_off_final_notice", hand_off)
+    _pass(db, day)
+    assert swapped, "the A pass reached the handoff"
+    stored = _stored(db)
+    assert (stored["state"], stored["period"], stored["started"], stored["queued"], stored["barn"]) == (
+        "pending", PERIOD_B, PERIOD_B, 0, "final_notice")
+    assert _row(db)["pending_emails"] == [] and not db.barns.rows[0].get("dunning_restricted")
+    monkeypatch.setattr(dunning, "_hand_off_final_notice", real)
+    applied = _committed_notice_writes(db, monkeypatch)
+    assert _pass(db, DAY_B) == "ok"
+    assert (_stored(db)["queued"], _stored(db)["state"], _stored(db)["period"]) == (1, "queued", PERIOD_B)
+    assert _pass(db, DAY_B + 1) == "ok"
+    assert (_stored(db)["queued"], _stored(db)["state"], len(applied)) == (1, "queued", 1)
+    _no_money(db)
+
+
+def _meanwhile(db, change):
+    """The same subscription, changed by its own real paths while recovery is stamping the barn."""
+    if change in ("paid", "a newer period"):
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id=SUB, status="active",
+                                               now=START + timedelta(days=33)))
+    if change == "a newer period":
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id=SUB, status="past_due",
+                                               now=START + timedelta(days=40)))
+    if change == "an ended debt settled":
+        assert asyncio.run(dunning._settle(db, dict(_row(db)), (START + timedelta(days=33)).isoformat()))
+
+
+@pytest.mark.parametrize("change, barn_after", [
+    ("paid", ("none", False)), ("a newer period", ("warning", False)), ("an ended debt settled", ("none", False))])
+def test_a_subscription_that_settles_or_moves_on_around_the_recovery_stamp_leaves_the_barn_true(
+        monkeypatch, change, barn_after):
+    """The pass that reached final notice stopped before stamping the barn; the next pass recovers the notice and
+    stamps the barn first. Around that stamp the same subscription is paid, starts a newer period, or (ended
+    owing) has its debt settled, each by its own real path, which writes the barn as it should be. The barn ends
+    as that path left it, by the same lift or stamp the transition path uses, and no notice is queued."""
+    ended = change == "an ended debt settled"
+    status = "canceled" if ended else "past_due"
+    db = _world(**({"status": "canceled", "dunning_ended_owing": True} if ended else {}))
+    _interrupt(db, monkeypatch, lambda update: True, commit=False, collection="barns")
+    assert _pass(db, 32, status=status) == "failed"
+    assert (_stored(db)["stage"], _stored(db)["barn"], _stored(db)["state"]) == ("final_notice", "warning", "pending")
+    real, hooked = db.barns.update_one, []
+
+    async def barn_write(query, update, upsert=False):
+        if not hooked:
+            hooked.append(1)
+            _run_in_thread(lambda: _meanwhile(db, change))   # lands before this pass's stamp is written
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
+    _pass(db, 33, status=status)
+    assert hooked, "recovery stamped the barn"
+    barn = db.barns.rows[0]
+    assert (barn.get("dunning_stage"), bool(barn.get("dunning_restricted"))) == barn_after
+    assert _stored(db)["queued"] == 0 and _stored(db)["state"] != "queued"
+    assert not _row(db).get("dunning_fee_assessing") and not _row(db).get("dunning_fee_invoice_item_id")
+
+
+def test_a_notice_waits_while_the_barn_could_not_be_brought_up(monkeypatch):
+    """Recovery's stamp could not land (``_stamp_barn`` gives up after its attempts when other writers keep
+    changing the barn). The notice is not queued over a barn still behind; the next pass brings it up and queues."""
+    db = _world()
+    _interrupt(db, monkeypatch, lambda update: True, commit=False, collection="barns")
+    assert _pass(db, 32) == "failed"
+    real = dunning._stamp_barn
+
+    async def could_not_land(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(dunning, "_stamp_barn", could_not_land)
+    assert _pass(db, 33) == "ok"
+    assert (_stored(db)["barn"], _stored(db)["queued"], _stored(db)["state"]) == ("warning", 0, "pending")
+    monkeypatch.setattr(dunning, "_stamp_barn", real)
+    assert _pass(db, 34) == "ok"
+    assert (_stored(db)["barn"], _stored(db)["queued"], _stored(db)["state"]) == ("final_notice", 1, "queued")
+
+
+def test_a_paid_plan_never_has_its_barn_stamped_by_a_recovery_that_started_after_the_payment(monkeypatch):
+    """This pass read the pending intent; before its recovery begins, the plan is paid and its barn lifted. Recovery
+    reads its own period first and finds nothing to recover, so the barn is never stamped final notice again, not
+    even for a moment."""
+    db = _world()
+    _interrupt(db, monkeypatch, lambda update: True, commit=False, collection="barns")
+    assert _pass(db, 32) == "failed"
+    real_recover, real_write, stamped = dunning._recover_final_notice, db.barns.update_one, []
+
+    async def paid_first(*args, **kwargs):
+        _run_in_thread(lambda: _meanwhile(db, "paid"))
+        return await real_recover(*args, **kwargs)
+
+    async def barn_write(query, update, upsert=False):
+        if ((update or {}).get("$set") or {}).get("dunning_stage") == dunning.STAGE_FINAL_NOTICE:
+            stamped.append(update)
+        return await real_write(query, update, upsert=upsert)
+
+    monkeypatch.setattr(dunning, "_recover_final_notice", paid_first)
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
+    _pass(db, 33)
+    assert stamped == []
+    assert (_stored(db)["barn"], _stored(db)["queued"]) == ("none", 0)
+
+
+def test_a_settled_ended_debts_lift_after_a_stale_stamp_stays_owed_until_it_is_made(monkeypatch):
+    """The ended debt is settled around recovery's stamp, and putting the barn right then fails once. The lift is
+    marked owed first, as the transition path marks it, so the tick's owed-lift pass makes it later; the barn is
+    not left at final notice with nothing owing its lift."""
+    db = _world(status="canceled", dunning_ended_owing=True)
+    _interrupt(db, monkeypatch, lambda update: True, commit=False, collection="barns")
+    assert _pass(db, 32, status="canceled") == "failed"
+    real, state = db.barns.update_one, {"settled": False, "stamped": False, "failed": False}
+
+    async def barn_write(query, update, upsert=False):
+        stage = ((update or {}).get("$set") or {}).get("dunning_stage")
+        if not state["settled"]:
+            state["settled"] = True
+            # The settle and its own lift run whole, before this pass's stamp (the settle's lift succeeds).
+            _run_in_thread(lambda: _meanwhile(db, "an ended debt settled"))
+        elif stage == dunning.STAGE_NONE and state["stamped"] and not state["failed"]:
+            state["failed"] = True     # the first lift after this pass's stale stamp landed is interrupted
+            raise TimeoutError("the lift after the stale stamp is interrupted")
+        written = await real(query, update, upsert=upsert)
+        if stage == dunning.STAGE_FINAL_NOTICE and written.matched_count:
+            state["stamped"] = True
+        return written
+
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
+    assert _pass(db, 33, status="canceled") == "failed"
+    assert state["failed"] and _row(db).get("dunning_lift_pending") is True
+    assert asyncio.run(dunning._lift_owed(db, SUB, raise_errors=False)) is True      # the tick's owed-lift pass
+    barn = db.barns.rows[0]
+    assert (barn.get("dunning_stage"), bool(barn.get("dunning_restricted"))) == ("none", False)
+    assert not _row(db).get("dunning_lift_pending") and _stored(db)["queued"] == 0
