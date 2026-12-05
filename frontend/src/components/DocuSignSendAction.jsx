@@ -87,7 +87,8 @@ function needsBoardingRefresh(err, request) {
   const code = err?.response?.data?.detail?.code;
   if (request.boarding_offer.recovery || [403, 404].includes(err?.response?.status)) return true;
   if (["already_sent", "send_in_progress", "send_superseded", "docusign_outcome_unknown",
-    "boarding_attempt_account_changed", "boarding_reconfirm_required", "boarding_offers_paused"].includes(code)) return true;
+    "boarding_attempt_account_changed", "boarding_reconfirm_required", "boarding_offers_paused",
+    "boarding_mode_changed", "docusign_send_off", "docusign_send_misconfigured"].includes(code)) return true;
   // The same sign-in error can occur before a new send or while checking an
   // earlier attempt. Only a fresh list can tell the panel which choices remain.
   return !err?.response || err.response.status === 408 || (err.response.status >= 500 && code !== "docusign_rejected");
@@ -140,7 +141,9 @@ export default function DocuSignSendAction({ request, action, mode, onSent, onUn
     setSending(true);
     setError(null);
     try {
-      const command = checkOnly ? { boarding_recovery_only: true } : {};
+      const command = {};
+      if (checkOnly) command.boarding_recovery_only = true;
+      else if (request.boarding_offer) command.boarding_confirmed_mode = mode;
       const { data } = await api.post(`/document-signatures/requests/${encodeURIComponent(request.id)}/docusign-send`, command);
       const linked = request.boarding_offer?.recovery || (request.boarding_offer && data?.status === "draft");
       toast.success(linked ? "Boarding envelope linked to this request" : outcome(data, testMode));
@@ -177,6 +180,9 @@ export default function DocuSignSendAction({ request, action, mode, onSent, onUn
         <div ref={panel} tabIndex={-1} role="group" aria-label={`${label}: ${name}`}
           className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
           <div className="text-[13px] text-equine-ink">{confirmText(request, checkOnly)}</div>
+          {request.boarding_offer && !checkOnly && mode === "live" && (
+            <div className="text-[12.5px] text-equine-inkMuted">For a new send, DocuSign emails each named signer their signing link.</div>
+          )}
           {testMode && !checkOnly && (
             <div className="text-[12.5px] text-equine-inkMuted">
               Test mode: DocuSign's emails go to the test inbox, not to the people named.

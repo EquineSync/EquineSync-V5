@@ -144,7 +144,7 @@ test("ordinary Send confirms the exact dates and named signing pair", async () =
   expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(within(confirmation).getByRole("button", { name: "Send now" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(
-    `/document-signatures/requests/${id}/docusign-send`, {},
+    `/document-signatures/requests/${id}/docusign-send`, { boarding_confirmed_mode: "sandbox" },
   ));
 });
 
@@ -214,7 +214,7 @@ test("an unconfirmed boarding send refreshes the choices before the manager retr
   const pendingSend = screen.queryByRole("button", { name: "Send now" });
   if (pendingSend) expect(pendingSend).toBeDisabled();
   expect(api.post).toHaveBeenCalledTimes(1);
-  expect(api.post).toHaveBeenNthCalledWith(1, sendPath, {});
+  expect(api.post).toHaveBeenNthCalledWith(1, sendPath, { boarding_confirmed_mode: "sandbox" });
 
   await act(async () => { releaseRefresh(); });
   if (!screen.queryByRole("group", label)) {
@@ -228,7 +228,7 @@ test("an unconfirmed boarding send refreshes the choices before the manager retr
   expect(api.post).toHaveBeenCalledTimes(1);
   fireEvent.click(within(retry).getByRole("button", { name: "Send now" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
-  expect(api.post).toHaveBeenNthCalledWith(2, sendPath, {});
+  expect(api.post).toHaveBeenNthCalledWith(2, sendPath, { boarding_confirmed_mode: "sandbox" });
 });
 
 test("an unavailable boarding refresh keeps the old confirmation closed until the request is read again", async () => {
@@ -269,7 +269,8 @@ function boardingSendRow(id, offer = {}) {
 
 test("paused boarding shows a check-only action and asks before a fresh send", async () => {
   const row = boardingSendRow("fictional-check-only", { recovery: true, fresh_offer: null });
-  const resumed = boardingSendRow(row.id, { countersigner_name: "Fictional Current Manager" });
+  const freshOffer = boardingSendRow(row.id, { countersigner_name: "Fictional Current Manager" }).boarding_offer;
+  const resumed = { ...row, boarding_offer: { ...row.boarding_offer, fresh_offer: freshOffer } };
   const listPath = "/document-signatures/requests";
   const sendPath = `${listPath}/${row.id}/docusign-send`;
   wireBoarding(false, [row]);
@@ -295,12 +296,13 @@ test("paused boarding shows a check-only action and asks before a fresh send", a
   fireEvent.click(await screen.findByRole("button", send));
   const fresh = screen.getByRole("group", send);
   expect(fresh).toHaveTextContent("Fictional Adult Owner");
-  expect(fresh).toHaveTextContent("Fictional Current Manager");
+  expect(fresh).toHaveTextContent(/earlier attempt.*Fictional First Manager/i);
+  expect(fresh).toHaveTextContent(/if a new send is needed.*Fictional Current Manager/i);
   expect(fresh).toHaveTextContent("2025-10-01");
   expect(fresh).toHaveTextContent("2026-12-31");
   expect(api.post).toHaveBeenCalledTimes(1);
   fireEvent.click(within(fresh).getByRole("button", { name: "Send now" }));
-  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, {}));
+  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, { boarding_confirmed_mode: "sandbox" }));
 });
 
 test("a boarding account-change refusal reloads this request before another deliberate send", async () => {
@@ -334,7 +336,7 @@ test("a boarding account-change refusal reloads this request before another deli
   expect(retry).toHaveTextContent(/if a new send is needed.*Fictional Current Manager countersigns/i);
   expect(api.post).toHaveBeenCalledTimes(1);
   fireEvent.click(within(retry).getByRole("button", { name: "Send now" }));
-  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, {}));
+  await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, { boarding_confirmed_mode: "sandbox" }));
 });
 
 test("a provider-created boarding row offers no initial Send beside an unissued draft", async () => {
@@ -423,6 +425,38 @@ test.each(["live", "sandbox"])("boarding refresh asks for current recipients and
   expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(within(panel).getByRole("button", { name: "Send now" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(sendPath, { boarding_confirmed_mode: mode }));
+});
+
+test("an older mode reply cannot reopen boarding after the current mode read fails", async () => {
+  const row = boardingSendRow("fictional-mode-refusal");
+  const send = { name: /Send for signature/ };
+  const modePath = "/document-signatures/docusign-send/mode";
+  wireBoarding(true, [row]);
+  render(<FormsSignatures />);
+  fireEvent.click(await screen.findByRole("button", send));
+
+  const read = api.get.getMockImplementation();
+  let finishOlderRead;
+  api.get.mockImplementation(path => path === modePath
+    ? new Promise(resolve => { finishOlderRead = () => resolve({ data: {
+      mode: "sandbox", document_types: [row.document_type],
+    } }); })
+    : read(path));
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "boarding_mode_changed", message: "Review the current delivery mode and recipients before sending.",
+  } } } });
+  fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+  await waitFor(() => expect(finishOlderRead).toEqual(expect.any(Function)));
+  expect(screen.queryByRole("group", send)).toBeNull();
+
+  api.get.mockImplementation(path => path === modePath ? Promise.reject(new Error("Fictional mode unavailable")) : read(path));
+  await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
+  expect(screen.queryByRole("button", send)).toBeNull();
+  await act(async () => { finishOlderRead(); });
+  expect(document.getElementById(`document-request-${row.id}`)).toHaveTextContent(row.display_name);
+  expect(screen.queryByRole("button", send)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {

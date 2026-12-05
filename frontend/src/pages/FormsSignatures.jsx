@@ -87,15 +87,18 @@ export default function FormsSignatures() {
       throw error;
     });
     try {
-      const [typesRes, templatesRes, requestsRes] = await Promise.all([
+      const [typesRes, templatesRes, requestsRes, modeRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
         observeManagedRefusal(api.get("/document-signatures/templates")),
         observeManagedRefusal(api.get("/document-signatures/requests")),
+        // The optional mode route is unavailable when sending is off.
+        api.get("/document-signatures/docusign-send/mode").catch(() => null),
       ]);
       if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
+      setSendMode(modeRes?.data || null);
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setBoardingTermsOn(requestsRes.data.boarding_agreement_terms_enabled === true);
       setListVersion((version) => version + 1);
@@ -129,9 +132,6 @@ export default function FormsSignatures() {
     api.get("/document-signatures/providers")
       .then((r) => setProviderReadiness(r.data))
       .catch(() => setProviderReadiness(null));
-    api.get("/document-signatures/docusign-send/mode")
-      .then((r) => setSendMode(r.data))
-      .catch(() => setSendMode(null));
   }, []);
 
   const stats = useMemo(() => Object.fromEntries(STATUSES.map((status) => [

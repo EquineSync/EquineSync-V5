@@ -711,11 +711,10 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
     if found is None:
         if boarding_recovery_only:
-            # Only an authoritative empty lookup (or no outstanding attempt)
-            # reaches here. Release this claim before the manager reads the fresh plan.
+            # Check ends here. Keep the original attempts for another lookup
+            # when the manager next confirms a plan.
             released = await db[collection].update_one(mine, {
-                "$unset": {f"{SEND_FIELD}.state": "", f"{SEND_FIELD}.claimed_at": "", f"{SEND_FIELD}.attempt_id": ""},
-                "$set": {f"{SEND_FIELD}.uncertain": []}})
+                "$unset": {f"{SEND_FIELD}.state": "", f"{SEND_FIELD}.claimed_at": "", f"{SEND_FIELD}.attempt_id": ""}})
             if not released.matched_count:
                 raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
             message = ("No earlier envelope was found." if uncertain else "There is no earlier attempt to check.")

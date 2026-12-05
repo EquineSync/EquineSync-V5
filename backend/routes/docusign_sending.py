@@ -33,6 +33,7 @@ class DocuSignSendIn(BaseModel):
     # Where the document type needs the barn's countersignature; the sender when omitted.
     facility_countersigner_user_id: Optional[str] = None
     boarding_recovery_only: bool = False
+    boarding_confirmed_mode: Optional[str] = None
 
 
 def _refusal(refused) -> Dict[str, Any]:
@@ -121,6 +122,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         try:
             if doc.get("boarding_term") is not None:
+                if not body.boarding_recovery_only and body.boarding_confirmed_mode != send_mode:
+                    raise envelopes.SendRefused(409, "boarding_mode_changed",
+                                                "Review the current delivery mode and recipients before sending.")
                 written = await envelopes.send(db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, send_mode=send_mode,
                                                prepare_boarding_issue=prepare_boarding_issue, extra_update={},
                                                boarding_recovery_only=body.boarding_recovery_only)
