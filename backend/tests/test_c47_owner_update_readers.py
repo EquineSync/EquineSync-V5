@@ -21,7 +21,7 @@ from fastapi import FastAPI
 BARN = "barn-r13"
 PEOPLE = {
     "mgr": {"role": "barn_manager"},          # management without a training program: may not message minors
-    "tr": {"role": "trainer"},                # any trainer may
+    "tr": {"role": "trainer"},                # any trainer may; the horses' own trainer (FF-11-R005, FF11-2)
     "kid": {"role": "horse_owner", "full_name": "Tia Rider", "birthdate": "2011-05-01", "minor_status": "minor_13_to_17"},
     "adult": {"role": "horse_owner", "birthdate": "1980-01-01", "minor_status": "adult"},
     "mom": {"role": "parent", "birthdate": "1980-01-01", "minor_status": "adult"},
@@ -38,8 +38,8 @@ def _scenario(callback, *, c47=True, link=None, seed=None):
         for uid, extra in PEOPLE.items():
             await db.users.insert_one({"id": uid, "barn_id": BARN, "email": f"{uid}@example.test", "account_status": "active",
                                        "role_status": "active", "full_name": uid.title(), **extra})
-        await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Halo", "owner_id": "kid"},
-                                     {"id": "h2", "barn_id": BARN, "name": "Mercury", "owner_id": "adult"}])
+        await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Halo", "trainer_id": "tr", "owner_id": "kid"},
+                                     {"id": "h2", "barn_id": BARN, "name": "Mercury", "trainer_id": "tr", "owner_id": "adult"}])
         await db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "user_id": "kid", "birthdate": "2011-05-01",
                                               "minor_status": "minor_13_to_17"})
         await db.guardian_links.insert_one({"id": "gl-mom", "barn_id": BARN, "student_profile_id": "sp-kid",
@@ -262,7 +262,7 @@ def test_an_owner_who_is_also_a_guardian_reads_both_and_only_the_childs_are_labe
 
 def test_a_guardian_reads_the_horse_their_child_leases_and_two_wards_are_both_named():
     async def seed(db):
-        await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Comet", "owner_id": "adult",
+        await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Comet", "trainer_id": "tr", "owner_id": "adult",
                                     "lessee_user_ids": ["kid"]})
         await db.horse_access_grants.insert_one({"id": "lease-h3", "horse_id": "h3", "barn_id": BARN, "grant_type": "lessee",
                                                  "grantee_user_id": "kid", "status": "active", "ends_at": None})
@@ -279,7 +279,7 @@ def test_a_guardian_reads_the_horse_their_child_leases_and_two_wards_are_both_na
 
 def test_a_guardian_never_reads_care_updates_their_child_could_not():
     async def seed(db):
-        await db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dot", "owner_id": "rkid"})
+        await db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dot", "trainer_id": "tr", "owner_id": "rkid"})
         await _ward(db, "rkid", "sp-rkid")
 
     async def check(db, as_):
@@ -311,7 +311,7 @@ def test_training_counts_every_ward_who_owns_the_horse_whatever_their_role_and_n
     owns the horse counts, two wards are both read, and a ward who only leases it gives the guardian nothing."""
     async def seed(db):
         await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["rkid"]}})
-        await db.horses.insert_one({"id": "h5", "barn_id": BARN, "name": "Echo", "owner_id": "adult", "lessee_user_ids": ["sib"]})
+        await db.horses.insert_one({"id": "h5", "barn_id": BARN, "name": "Echo", "trainer_id": "tr", "owner_id": "adult", "lessee_user_ids": ["sib"]})
         await db.horse_access_grants.insert_one({"id": "lease-h5", "horse_id": "h5", "barn_id": BARN, "grant_type": "lessee",
                                                  "grantee_user_id": "sib", "status": "active", "ends_at": None})
         await _ward(db, "rkid", "sp-rkid")
@@ -399,7 +399,7 @@ def test_a_ward_linked_only_through_a_rider_row_is_found():
         await db.users.insert_one({"id": "rr", "barn_id": BARN, "email": "rr@example.test", "account_status": "active",
                                    "role_status": "active", "role": "horse_owner", "full_name": "Ria Rider",
                                    "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
-        await db.horses.insert_one({"id": "h6", "barn_id": BARN, "name": "Fable", "owner_id": "rr"})
+        await db.horses.insert_one({"id": "h6", "barn_id": BARN, "name": "Fable", "trainer_id": "tr", "owner_id": "rr"})
         await db.student_profiles.insert_one({"id": "sp-rr", "barn_id": BARN, "birthdate": "2012-05-01",
                                               "minor_status": "minor_13_to_17"})
         await db.riders.insert_many([{"id": "r-rr", "barn_id": BARN, "user_id": "rr", "student_profile_id": "sp-rr"},
@@ -444,7 +444,7 @@ def test_a_rider_row_alone_never_makes_a_ward_of_someone_with_their_own_profile_
             # account's own and name mom: only the rule tested here keeps her out.
             await db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"birthdate": "2018-05-01",
                                                                             "minor_status": "under_13"}})
-        await db.horses.insert_one({"id": "h7", "barn_id": BARN, "name": "Gale", "owner_id": "other"})
+        await db.horses.insert_one({"id": "h7", "barn_id": BARN, "name": "Gale", "trainer_id": "tr", "owner_id": "other"})
         await db.riders.insert_one({"id": "r-mis", "barn_id": BARN, "user_id": "other", "student_profile_id": "sp-kid"})
 
     async def check(db, as_):

@@ -104,6 +104,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1}):
             raise HTTPException(404, "Horse not found")
 
+    async def _require_publisher(user, horse_id: str) -> None:
+        """FF-11-R005, FF11-2 (founder, 15 Nov 2026: "The horse's own trainers and barn management"): only they
+        publish an update about the horse. Checked before the update's state, so anyone else learns nothing of it."""
+        from core import barn_scope
+        if barn_scope.role_of(user) in barn_scope.BARN_MANAGEMENT_ROLES:
+            return
+        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}),
+                                         {"_id": 0, "id": 1, **{field: 1 for field in fd08.TRAINER_FIELDS}})
+        if not horse or not fd08.is_assigned_trainer(user, horse):
+            raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
+
     async def _owner_horse_ids(user) -> list[str]:
         uid = user["id"]
         horses = await db.horses.find(
@@ -309,6 +320,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not doc:
             raise HTTPException(404, "Owner update not found")
         await _require_horse(user, doc["horse_id"])
+        await _require_publisher(user, doc["horse_id"])
         if doc["status"] != "draft":
             # 7A only publishes from draft. (Sensitive -> pending_review is 7B.)
             raise HTTPException(409, "Only draft updates can be published")
@@ -372,6 +384,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not doc:
             raise HTTPException(404, "Owner update not found")
         await _require_horse(user, doc["horse_id"])
+        await _require_publisher(user, doc["horse_id"])   # approving publishes
         if doc["status"] != "pending_review":
             raise HTTPException(409, "Only updates pending review can be approved")
         if doc.get("sensitive") and doc.get("author_user_id") == user["id"]:
