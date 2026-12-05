@@ -269,7 +269,7 @@ function AgreementTerms({ v }) {
   const partialAllowance = {
     by_day: "Partial periods are counted by day, rounded up.",
     by_week: v.allowance_period === "monthly"
-      ? "Each Monday–Sunday week in a partial month counts for one quarter of the monthly allowance. The total rounds up to a whole lesson, up to the monthly allowance."
+      ? "Each Monday–Sunday week in a partial month counts for one quarter of the monthly allowance. The total rounds up to a whole number, up to the monthly allowance."
       : "Partial weeks are counted by day, rounded up.",
     full: "Each partial period includes the full allowance.",
     custom: `Each partial period includes ${v.custom_count} ${v.allowance_unit}.`,
