@@ -1,0 +1,417 @@
+"""FF-40-R003 staging pilot. One trainer, barn and Google consent per connection generation.
+
+There is no calendar-event writer, token refresh worker or scheduler in this slice. A current
+signed-in owner can disconnect after losing the trainer role. Deactivated/deleted accounts cannot
+sign in; the separate Gmail deletion hook has no authority over this Calendar grant. Before pilot
+activation, staging custody must own provider-side removal for a disabled synthetic account and
+verify it before retiring the exact barn/user/generation record. An interrupted exchange whose
+worker cannot acknowledge cleanup keeps its generation reserved for that same custody process.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+from uuid import uuid4
+
+import httpx
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
+from core import training_features
+from core.calendar_import_authority import actor_role, current_people
+from core.tenancy import resolve_barn_id
+
+COLLECTION = "google_calendar_sync_connections"
+STAGING_SERVICE = "srv-dac5ttp5efls73flnsgg"
+STAGING_HOST = "equinesync-api-app-development.onrender.com"
+STAGING_DATABASE = "equinesync_gate_d_app_development"
+CALLBACK = "https://equine-sync-v5-git-main-equine-sync.vercel.app/lessons/calendar-sync/google/callback"
+SCOPE = "https://www.googleapis.com/auth/calendar.app.created"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+CALENDARS_URL = "https://www.googleapis.com/calendar/v3/calendars"
+REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+_transport = None  # Synthetic provider transport in tests only.
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _staging(db):
+    return (os.environ.get("RENDER_SERVICE_ID") == STAGING_SERVICE and
+            os.environ.get("RENDER_EXTERNAL_HOSTNAME") == STAGING_HOST and
+            os.environ.get("DB_NAME") == STAGING_DATABASE and db.name == STAGING_DATABASE)
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _changed():
+    return HTTPException(409, "This Calendar connection has changed. Check it again in Lessons.")
+
+
+def _provider_error():
+    return HTTPException(502, "Calendar setup was not confirmed. Check the connection in Lessons before trying again.")
+
+
+@dataclass(frozen=True, repr=False)
+class Settings:
+    client: str
+    secret: str = field(repr=False)
+    kid: str
+    keys: dict = field(repr=False)
+
+
+def _settings():
+    """The Calendar client and key ring are independent of inbox import and private links."""
+    try:
+        keys = {kid: base64.b64decode(raw, validate=True)
+                for kid, raw in json.loads(os.environ["GOOGLE_CALENDAR_SYNC_KEYRING_JSON"]).items()}
+        kid = os.environ["GOOGLE_CALENDAR_SYNC_ACTIVE_KEY_ID"]
+        client = os.environ["GOOGLE_CALENDAR_SYNC_CLIENT_ID"].strip()
+        secret = os.environ["GOOGLE_CALENDAR_SYNC_CLIENT_SECRET"].strip()
+        if client and secret and kid in keys and all(k and len(v) == 32 for k, v in keys.items()):
+            return Settings(client, secret, kid, keys)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _allowed(barn, uid):
+    if not training_features.enabled("google_calendar_sync"):
+        return False
+    try:
+        pairs = json.loads(os.environ.get("GOOGLE_CALENDAR_SYNC_PILOT_JSON", "[]"))
+        return isinstance(pairs, list) and {"barn_id": barn, "user_id": uid} in pairs
+    except ValueError:
+        return False
+
+
+def _owner_scope(user):
+    uid, barn = user.get("id"), resolve_barn_id(user)
+    if not uid or not barn:
+        raise HTTPException(403, "This connection is available only to its trainer.")
+    return {"_id": _digest(json.dumps([barn, uid])), "barn_id": barn, "user_id": uid}
+
+
+async def _is_trainer(db, user, scope):
+    barn, uid = scope["barn_id"], scope["user_id"]
+    if user.get("home_barn_id") != barn:
+        return False
+    people = await current_people(db, barn, [uid])
+    # The retained source user still carries its actual home barn, including when current_people
+    # projects a guest membership's effective role. Recheck home standing after provider round trips.
+    return uid in people and resolve_barn_id(people[uid]) == barn and actor_role(user, people) == "trainer"
+
+
+async def _scope(db, user):
+    scope = _owner_scope(user)
+    if not await _is_trainer(db, user, scope):
+        raise HTTPException(403, "Starting or completing a connection requires current trainer access.")
+    return scope
+
+
+def _config_for(scope):
+    cfg = _settings() if _allowed(scope["barn_id"], scope["user_id"]) else None
+    if not cfg:
+        raise HTTPException(404, "Google Calendar setup is unavailable.")
+    return cfg
+
+
+def _aad(row, field_name, kid):
+    return json.dumps(["google-calendar-sync-v1", kid, row["barn_id"], row["user_id"], row["id"], field_name]).encode()
+
+
+def _seal(cfg, row, field_name, plain):
+    nonce = secrets.token_bytes(12)
+    data = AESGCM(cfg.keys[cfg.kid]).encrypt(nonce, plain.encode(), _aad(row, field_name, cfg.kid))
+    return {"kid": cfg.kid, "nonce": nonce, "data": data}
+
+
+def _open(cfg, row, field_name):
+    try:
+        blob = row[field_name]
+        return AESGCM(cfg.keys[blob["kid"]]).decrypt(blob["nonce"], blob["data"],
+                                                      _aad(row, field_name, blob["kid"])).decode()
+    except (AttributeError, InvalidTag, KeyError, ValueError, TypeError):
+        raise _changed() from None
+
+
+def _view(row):
+    if not row or row["status"] == "disconnected":
+        return None
+    status = row["status"]
+    if status in {"exchanging", "creating"}:
+        status = "needs_disconnect"
+    result = {"id": row["id"], "status": status}
+    if status == "disconnecting":
+        result["can_retry_disconnect"] = row["retry_after"].replace(tzinfo=timezone.utc) <= _now()
+    return result
+
+
+async def read(db, user):
+    if not _staging(db):
+        return {"available": False, "connection": None}
+    scope = _owner_scope(user)
+    row = await db[COLLECTION].find_one(scope, {"id": 1, "status": 1, "retry_after": 1})
+    can_connect = (_allowed(scope["barn_id"], scope["user_id"]) and _settings() is not None
+                   and await _is_trainer(db, user, scope))
+    return {"available": can_connect, "connection": _view(row)}
+
+
+async def start(db, user):
+    if not _staging(db):
+        raise HTTPException(404)
+    scope = await _scope(db, user)
+    cfg = _config_for(scope)
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    row = {**scope, "id": str(uuid4()), "status": "pending", "state_hash": _digest(state),
+           "expires": _now() + timedelta(minutes=10)}
+    row["verifier"] = _seal(cfg, row, "verifier", verifier)
+    # Built-in unique _id serializes both first use and simultaneous starts against an expired attempt.
+    try:
+        await db[COLLECTION].replace_one({**scope, "$or": [{"status": "disconnected"},
+            {"status": "pending", "expires": {"$lte": _now()}}]}, row, upsert=True)
+    except DuplicateKeyError:
+        raise _changed() from None
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    args = {"client_id": cfg.client, "redirect_uri": CALLBACK, "response_type": "code", "scope": SCOPE,
+            "access_type": "offline", "prompt": "consent", "state": state,
+            "code_challenge_method": "S256", "code_challenge": challenge}
+    return {"authorize_url": "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(args)}
+
+
+async def _post(url, **kwargs):
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, transport=_transport) as client:
+        # HTTPX bounds individual reads. Also bound the total provider exchange while this generation is reserved.
+        return await asyncio.wait_for(client.post(url, **kwargs), timeout=20)
+
+
+async def _revoke(token):
+    if not token:
+        return False
+    try:
+        return (await _post(REVOKE_URL, data={"token": token})).status_code == 200
+    except (httpx.HTTPError, asyncio.TimeoutError):
+        return False
+
+
+_PRIVATE_FIELDS = {field: "" for field in ("grant", "calendar_id", "verifier", "expires", "state_hash")}
+_CLEANUP_STATES = ["disconnecting", "cleanup_unconfirmed"]
+
+
+def _cutoff(awaiting_exchange=False):
+    return {"$set": {"status": "disconnecting", "awaiting_exchange": awaiting_exchange,
+                     "retry_after": _now() + timedelta(minutes=1)}, "$unset": _PRIVATE_FIELDS}
+
+
+async def _finish_removal(coll, key, confirmed, *, acknowledge_create=False):
+    # A waiting owner may have recorded an unconfirmed result at the deadline, but the same generation
+    # still owns any response. No fresh consent can replace it while either cleanup state remains.
+    await coll.update_one({**key, "status": {"$in": _CLEANUP_STATES}},
+                          {"$set": {"status": "needs_disconnect" if acknowledge_create else "disconnected",
+                                    "revocation_confirmed": confirmed},
+                           "$unset": {"retry_after": "", "awaiting_exchange": ""}})
+
+
+async def _dispose_failed_completion(coll, key, token, *, uncertain_create=False):
+    # One party takes revocation. Either this callback still owns setup, or the owner removed it
+    # while its exchange was running. A remover which already took a stored grant handles revocation itself.
+    prior = await coll.find_one_and_update({**key, "$or": [
+        {"status": {"$in": ["exchanging", "creating"]}},
+        {"status": {"$in": _CLEANUP_STATES}, "awaiting_exchange": True},
+    ]}, _cutoff())
+    if prior:
+        confirmed = await _revoke(token)
+        await _finish_removal(coll, key, confirmed,
+                              acknowledge_create=uncertain_create and prior["status"] == "creating")
+        return confirmed
+    return None
+
+
+def _unconfirmed_revoke():
+    return HTTPException(502, {"code": "calendar_revocation_unconfirmed",
+                               "message": "Calendar access stopped locally. Check your Google Account permissions."})
+
+
+def _owns_exchange(key):
+    return {**key, "$or": [{"status": "exchanging"},
+                           {"status": {"$in": _CLEANUP_STATES}, "awaiting_exchange": True}]}
+
+
+async def _dispose_exchange(coll, key, token):
+    # Until storage is acknowledged, this callback is the ONLY party that can revoke or release its
+    # provider exchange. A failed authority read must not make a cleanup write a prerequisite to revoke.
+    confirmed = await _revoke(token)
+    try:
+        old = await coll.find_one_and_update(_owns_exchange(key), _cutoff())
+        if old:
+            await _finish_removal(coll, key, confirmed)
+    except PyMongoError:
+        pass  # The same generation stays reserved for custody when its receipt cannot be recorded.
+    return confirmed
+
+
+async def _store_exchange(coll, key, envelope):
+    writing = {**key, "status": "exchanging"}
+    try:
+        result = await coll.update_one(writing, {"$set": {"grant": envelope}})
+        if not result.matched_count:
+            raise _changed()
+    except PyMongoError:
+        try:
+            if await coll.find_one({**writing, "grant": envelope}, {"_id": 1}):
+                return
+        except PyMongoError:
+            pass
+        raise HTTPException(503, "Calendar setup could not be saved. Check the connection in Lessons.") from None
+
+
+async def _unresolved_exchange(coll, key):
+    # An uncertain Google exchange can grant access without returning a usable token. Local retries
+    # cannot establish revocation, so retain the exact generation for provider-side custody.
+    update = {"$set": {"status": "cleanup_unconfirmed", "awaiting_exchange": False},
+              "$unset": {**_PRIVATE_FIELDS, "retry_after": ""}}
+    try:
+        await coll.update_one(_owns_exchange(key), update)
+    except PyMongoError:
+        pass  # The original exchanging/disconnecting state already prevents a new consent.
+    return HTTPException(502, {"code": "calendar_grant_unconfirmed",
+                               "message": "Google consent could not be confirmed. Check your Google Account permissions."})
+
+
+async def complete(db, user, code, state):
+    if not _staging(db):
+        raise HTTPException(404)
+    scope = await _scope(db, user)
+    cfg = _config_for(scope)
+    coll = db[COLLECTION]
+    row = await coll.find_one_and_update({**scope, "state_hash": _digest(state), "status": "pending",
+                                          "expires": {"$gt": _now()}},
+        {"$set": {"status": "exchanging"}, "$unset": {"verifier": "", "state_hash": "", "expires": ""}})
+    if not row:
+        raise _changed()
+    key = {**scope, "id": row["id"]}
+    token = None
+    durable_grant = False
+    exchange_unresolved = False
+    uncertain_create = False
+    try:
+        form = {"grant_type": "authorization_code", "code": code, "client_id": cfg.client,
+                "client_secret": cfg.secret, "code_verifier": _open(cfg, row, "verifier"), "redirect_uri": CALLBACK}
+        exchange_unresolved = True
+        response = await _post(TOKEN_URL, data=form)
+        body = response.json()
+        if response.status_code != 200:
+            if (response.status_code in (400, 401) and isinstance(body, dict) and
+                    body.get("error") in ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
+                                          "unsupported_grant_type", "invalid_scope")):
+                exchange_unresolved = False
+            raise _provider_error()
+        if not isinstance(body, dict):
+            raise _provider_error()
+        access, refresh = body.get("access_token"), body.get("refresh_token")
+        token = access if isinstance(access, str) else None
+        if isinstance(refresh, str) and refresh:
+            token = refresh
+        if token:
+            exchange_unresolved = False
+        if (not isinstance(access, str) or not access or not isinstance(refresh, str) or not refresh or
+                body.get("token_type", "").lower() != "bearer" or set((body.get("scope") or "").split()) != {SCOPE}):
+            raise _provider_error()
+        await _scope(db, user)
+        _config_for(scope)
+        await _store_exchange(coll, key, _seal(cfg, row, "grant", refresh))
+        durable_grant = True
+        saved = await coll.update_one({**key, "status": "exchanging"}, {"$set": {"status": "creating"}})
+        if not saved.matched_count:
+            raise _changed()
+        # Google assigns the calendar ID. Never repeat this POST on replay, timeout or lost acknowledgement.
+        uncertain_create = True
+        response = await _post(CALENDARS_URL, headers={"Authorization": "Bearer " + access}, json={"summary": "EquineSync"})
+        calendar = response.json().get("id") if response.status_code in (200, 201) else None
+        if not isinstance(calendar, str) or not calendar.strip():
+            raise _provider_error()
+        uncertain_create = False
+        await _scope(db, user)
+        _config_for(scope)
+        try:
+            saved = await coll.update_one({**key, "status": "creating"},
+                                         {"$set": {"status": "connected", "calendar_id": calendar}})
+            if not saved.matched_count:
+                raise _changed()
+        except PyMongoError:
+            if not await coll.find_one({**key, "status": "connected", "calendar_id": calendar}, {"_id": 1}):
+                raise _changed() from None
+        return {"connection": {"id": row["id"], "status": "connected"}}
+    except (HTTPException, PyMongoError, httpx.HTTPError, asyncio.TimeoutError, ValueError, TypeError, AttributeError) as err:
+        if exchange_unresolved:
+            raise await _unresolved_exchange(coll, key) from None
+        if durable_grant:
+            confirmed = await _dispose_failed_completion(coll, key, token, uncertain_create=uncertain_create)
+        else:
+            confirmed = await _dispose_exchange(coll, key, token)
+        if token and confirmed is False:
+            raise _unconfirmed_revoke() from None
+        if isinstance(err, PyMongoError):
+            raise HTTPException(503, "Calendar setup could not be saved. Check the connection in Lessons.") from None
+        if isinstance(err, HTTPException):
+            raise
+        raise _provider_error() from None
+
+
+async def disconnect(db, user, cid):
+    if not _staging(db):
+        raise HTTPException(404)
+    key = {**_owner_scope(user), "id": cid}
+    coll = db[COLLECTION]
+    # Read for decryption, then atomically remove both the encrypted capability and the usable calendar ID
+    # before contacting Google. Matching the observed status makes a simultaneous completion retry the cutoff.
+    while True:
+        row = await coll.find_one(key)
+        if not row:
+            raise _changed()
+        status = row["status"]
+        if status == "disconnected":
+            return {"disconnected": True, "revocation_confirmed": row.get("revocation_confirmed") is True}
+        if status == "cleanup_unconfirmed":
+            return {"disconnected": True, "revocation_confirmed": False}
+        if status == "disconnecting":
+            # A timeout is an observation, never evidence that the other worker lost the token. Retain the
+            # generation until its actual completion or a separately authorized provider-side reconciliation.
+            cutoff = await coll.update_one({**key, "status": status, "retry_after": {"$lte": _now()}},
+                                           {"$set": {"status": "cleanup_unconfirmed"}})
+            if not cutoff.matched_count:
+                raise _changed()
+            return {"disconnected": True, "revocation_confirmed": False}
+        if status == "needs_disconnect" and "revocation_confirmed" in row:
+            acknowledged = await coll.update_one({**key, "status": status}, {"$set": {"status": "disconnected"}})
+            if acknowledged.matched_count:
+                return {"disconnected": True, "revocation_confirmed": row["revocation_confirmed"]}
+            continue
+        token = None
+        if row.get("grant"):
+            try:
+                token = _open(_settings(), row, "grant")
+            except HTTPException:
+                pass  # Even with a missing key the local cutoff applies.
+        result = await coll.update_one({**key, "status": status},
+                                       _cutoff(awaiting_exchange=status == "exchanging"))
+        if result.matched_count:
+            break
+    if status == "exchanging":
+        return {"disconnected": True, "revocation_confirmed": False}
+    confirmed = await _revoke(token)
+    await _finish_removal(coll, key, confirmed)
+    return {"disconnected": True, "revocation_confirmed": confirmed}

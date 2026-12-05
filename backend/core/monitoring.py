@@ -82,7 +82,7 @@ def _private_calendar_request(event=None) -> bool:
             if path.startswith(("http://", "https://")):
                 path = path.split("/", 3)[3] if path.count("/") >= 3 else ""
                 path = "/" + path
-            if path.startswith(_CALENDAR_IMPORT_PATH + "/"):
+            if path.startswith((_CALENDAR_IMPORT_PATH + "/", "/api/calendar-sync/google/")):
                 return True
     return False
 
