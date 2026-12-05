@@ -1909,7 +1909,7 @@ def test_ordinary_sends_reserve_distinct_requests_at_same_time_and_hold_delayed_
 
 @pytest.mark.parametrize("case", [
     "successor-evidence", "successor-unknown", "absent", "rejected", "processing", "same-clock", "unkeyed",
-    "pre-envelope", "old-notice-complete", "later-notice-complete", "recurring-notice",
+    "pre-envelope", "old-notice-complete", "old-notice-finishes-late", "later-notice-complete", "recurring-notice",
     "competing-processing", "competing-complete", "competing-rejected",
 ])
 def test_current_invoice_list_uses_proven_historical_send_generation(billing, monkeypatch, case):
@@ -1918,8 +1918,10 @@ def test_current_invoice_list_uses_proven_historical_send_generation(billing, mo
 
     client, db, headers, notify = billing
     issuer, payer = headers["active"], headers["payer"]
+    late_old_notice = case == "old-notice-finishes-late"
+    old_receipt_pending = case == "old-notice-complete" or late_old_notice
     later_has_notice = case in {
-        "successor-evidence", "pre-envelope", "old-notice-complete", "later-notice-complete",
+        "successor-evidence", "pre-envelope", "old-notice-complete", "old-notice-finishes-late", "later-notice-complete",
         "recurring-notice", "competing-processing", "competing-complete", "competing-rejected",
     }
     ambiguous = case in {"competing-processing", "competing-complete"}
@@ -1981,11 +1983,11 @@ def test_current_invoice_list_uses_proven_historical_send_generation(billing, mo
     old_cache.pop("requested_at", None)
     old_notice = historical_notice(command)
     assert old_notice["status"] == "complete"
-    if case == "old-notice-complete":
-        # Stop the historical outer receipt at the point after the notice finished.
-        db.invoice_send_attempts.update_one({**send_scope, **command}, {
+    if old_receipt_pending:
+        # Project the outer receipt as interrupted before its completion write.
+        assert db.invoice_send_attempts.update_one({**send_scope, **command, "status": "complete"}, {
             "$set": {"status": "processing"}, "$unset": {"response": "", "completed_at": ""},
-        })
+        }).modified_count == 1
         original = None
     db.invoices.update_one(invoice_scope, {"$set": {"last_delivery": old_cache}})
     old_staff, old_payer = rows()
@@ -1999,7 +2001,8 @@ def test_current_invoice_list_uses_proven_historical_send_generation(billing, mo
 
     if case != "same-clock":
         sent_at += timedelta(seconds=5)
-        assert first_time < datetime.fromisoformat(old_notice["completed_at"]) < sent_at
+        if not late_old_notice:
+            assert first_time < datetime.fromisoformat(old_notice["completed_at"]) < sent_at
 
     def interrupted_send(request, *, finish_notice=False):
         async def stop(store, invoice, **kwargs):
@@ -2076,6 +2079,27 @@ def test_current_invoice_list_uses_proven_historical_send_generation(billing, mo
 
     claim = db.invoice_send_attempts.find_one({**send_scope, **later_command})
     old_claim = db.invoice_send_attempts.find_one({**send_scope, **command})
+    if late_old_notice:
+        # The historical notifier could publish A's pointer after B's invoice write.
+        # Keep A's bound notice and channel facts, shifting only its finish time.
+        finish = (sent_at + timedelta(seconds=2)).isoformat()
+        assert db.invoice_notice_attempts.update_one({
+            **send_scope, **command, "_id": old_notice["_id"], "status": "complete",
+        }, {"$set": {"completed_at": finish}}).modified_count == 1
+        assert old_claim["status"] == "processing" and "response" not in old_claim
+        later_notice = db.invoice_notice_attempts.find_one({**send_scope, **later_command})
+        assert old_notice["actor_id"] == old_claim["command"]["actor_id"]
+        assert later_notice["actor_id"] == claim["command"]["actor_id"]
+        assert old_notice["binding"] == later_notice["binding"] == {
+            k: later.get(k) for k in invoice_notices.BINDING
+        }
+        assert claim["response"] == later
+        assert (
+            datetime.fromisoformat(old_claim["created_at"]) < datetime.fromisoformat(old_notice["created_at"])
+            < datetime.fromisoformat(claim["response"]["sent_at"]) < datetime.fromisoformat(finish)
+        )
+        assert old_cache["emails"] == 1 and not old_cache["inbox"]
+        assert later_delivery["inbox"] and later_delivery["emails"] == 0
     if case == "absent":
         assert claim is None
     else:
@@ -2108,6 +2132,8 @@ def test_current_invoice_list_uses_proven_historical_send_generation(billing, mo
         if later_has_notice and not ambiguous:
             assert delivery["request_id"] == later_command["request_id"]
             assert delivery["in_app"] == later_delivery["in_app"]
+            if late_old_notice:
+                assert not delivery["emails"] and not staff.get("email_delivery")
             assert staff["delivery_state"] == personal["delivery_state"] == "sent"
         else:
             if ambiguous:
@@ -2128,8 +2154,8 @@ def test_current_invoice_list_uses_proven_historical_send_generation(billing, mo
         if receipt is not None:
             for params in ({}, {"receipt_only": "true"}):
                 assert ok(client.post(f"{url}/send", headers=issuer, json=request, params=params)) == receipt
-    pending_receipt = {
-        "old-notice-complete": old_command, "later-notice-complete": later_command, "competing-processing": competitor,
+    pending_receipt = old_command if old_receipt_pending else {
+        "later-notice-complete": later_command, "competing-processing": competitor,
     }.get(case)
     if pending_receipt:
         for params in ({}, {"receipt_only": "true"}):
