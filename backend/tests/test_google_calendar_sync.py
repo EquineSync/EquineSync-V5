@@ -902,10 +902,11 @@ def test_late_insert_receipt_survives_store_interruption(client, pilot, monkeypa
     provider = sync._transport
 
     async def wait_for_cutoff(req):
+        response = await provider.handle_async_request(req)
         if req.url.path == "/calendar/v3/calendars":
             started.set()
             assert await asyncio.to_thread(release.wait, 8)
-        return await provider.handle_async_request(req)
+        return response
 
     monkeypatch.setattr(sync, "_transport", httpx.MockTransport(wait_for_cutoff))
     cls = type(app_db[sync.COLLECTION])
