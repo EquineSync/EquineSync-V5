@@ -22,6 +22,7 @@ from core import leasee_grants as owners
 from core import horse_transfer_continuity as continuity
 from core.horse_ledger_grants import is_removed_custodian
 from core import transfer_grant_review  # FF-07-R004 gap 3
+from core import emergency_vet_record
 from core import hlc_notices  # FF-07-R008: stage notices, minor rules applied
 from core.tenancy import barn_filter, resolve_barn_id
 from routes.admin_portal._helpers import _redact_stripe_in_string
@@ -783,13 +784,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         as_read = {**continuity._horse_guard(horse), "ownership_transfer_last_id": horse.get("ownership_transfer_last_id")}
 
         async def apply(session):
+            care = await emergency_vet_record.transfer_updates_for(
+                db, horse, horse_updates, transfer_id, horse_updates["ownership_transfer_last_at"], session=session)
             claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
                 {"id": transfer_id, "to_owner_user_id": transfer.get("to_owner_user_id"),
                  "status": {"$in": ["pending_acceptance", "barn_approved"]}}, accepted_row, session=session)
             if claimed.matched_count == 0:
                 raise ready
             await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive, session=session)
-            moved = await db.horses.update_one(as_read, {"$set": horse_updates}, session=session)
+            moved = await db.horses.update_one(as_read, {"$set": {**horse_updates, **care}}, session=session)
             if moved.matched_count != 1:
                 raise changed
 

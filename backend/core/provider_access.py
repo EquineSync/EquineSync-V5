@@ -246,7 +246,8 @@ def provider_horse_view(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> 
     """The horse as a provider receives it: FD-27 redactions, then without the barn's access bookkeeping, and without
     anyone's account id: the trainer's, the owners' (whatever the owner_identity redaction; owners' names still follow
     it), a guardian's, or whoever listed the horse. Internal checks still read the stored row."""
-    shown = redact_for_grants(horse, grants)
+    from core.emergency_vet_record import for_horse_response
+    shown = redact_for_grants(for_horse_response(horse), grants)
     kept = {k: v for k, v in (shown or {}).items() if k not in BARN_ACCESS_FIELDS and k not in HORSE_ACCOUNT_FIELDS}
     return strip_account_ids(kept)
 

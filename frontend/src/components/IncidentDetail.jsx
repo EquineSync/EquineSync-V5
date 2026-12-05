@@ -11,7 +11,7 @@ import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
 import { can } from "../lib/permissions";
-import { authorizationSummary } from "./EmergencyVetAuthorizationCard";
+import { authorizationSummary, effectiveAuthorization } from "./EmergencyVetAuthorizationCard";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[13.5px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
@@ -53,7 +53,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
     .catch((err) => setError(err?.response?.data?.detail || "Could not load the incident.")), [incidentId, read]);
   useEffect(() => { load(); }, [load]);
   // G1 WS-E (HLF-116): the owner's emergency vet authorization, read here where the vet decision is made
-  useEffect(() => { if (data?.horse_id) read(`/horses/${data.horse_id}/emergency-authorization`).then((r) => setAuthorization(r.data)).catch(() => setAuthorization(null)); }, [data?.horse_id, read]);
+  useEffect(() => { if (data?.horse_id) read(`/horses/${data.horse_id}/emergency-authorization`).then((r) => setAuthorization(effectiveAuthorization(r.data))).catch(() => setAuthorization(null)); }, [data?.horse_id, read]);
 
   // Open care on the incident's horse, for staff to say what the incident stopped. Turnout stays on its board.
   useEffect(() => {
