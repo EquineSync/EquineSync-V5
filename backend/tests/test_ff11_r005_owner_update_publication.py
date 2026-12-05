@@ -239,6 +239,27 @@ def test_the_email_audience_is_the_audience_recorded_at_publish():
     _scenario(check)
 
 
+def test_the_daily_digest_carries_only_updates_published_to_its_reader():
+    async def check(db, as_):
+        from datetime import datetime, timedelta, timezone
+        from core import owner_update_email as oue
+        for who in ("own", "own2"):
+            chosen = await as_(who).put("/api/notifications/owner-update-email", json={"cadence": "daily"})
+            assert chosen.status_code == 200, chosen.text
+        earlier = await _published(as_)
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+        later = await _published(as_, body="Mercury had his feet trimmed.")
+        since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        until = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
+
+        async def digest(uid):
+            prefs = await db.notification_preferences.find_one({"user_id": uid}, {"_id": 0})
+            return [row["owner_update_id"] for row in await oue.digest_updates(db, uid, prefs, since, until)]
+        assert await digest("own2") == [later["id"]]   # never the update published before them
+        assert await digest("own") == [earlier["id"], later["id"]]
+    _scenario(check, email=True)
+
+
 # ---------------- Published exactly as reviewed ----------------
 
 def test_the_preview_shows_the_exact_copy_its_version_and_who_will_read_it():
