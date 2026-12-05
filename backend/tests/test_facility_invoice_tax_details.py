@@ -1937,6 +1937,7 @@ def test_repaired_only_governed_fresh_resend_requires_current_facility_issuer(bi
     issuer = headers["active"]
     source(db)
     url, original = round4_send(client, issuer, request_id="tc-resend-authority-draft")
+    notify.side_effect = [{"emails": 0, "inbox": False} for _ in range(2)]
     issued = ok(client.post(url, headers=issuer, json=original))
     prior = {"request_id": "tc-valid-deliberate-resend"}
     resent = ok(client.post(url, headers=issuer, json=prior))
