@@ -148,17 +148,24 @@ def _unique_by(rows, field):
     return index
 
 
-def _with_completed_transport(attempt, rows):
-    """Fill a lagging dispatch copy from the same recipient's frozen Send outcome."""
-    original = attempt.get('original_delivery')
-    if (attempt.get('status') != 'complete' or not isinstance(original, dict)
-            or original.get('protocol') != attempt['protocol'] or original.get('request_id') != attempt['request_id']):
+async def _with_recorded_transport(db, attempt, rows):
+    """Fill lagging dispatch copies from outcomes recorded on this exact notice."""
+    if attempt.get('status') == 'complete':
+        delivery = attempt.get('original_delivery')
+        if (not isinstance(delivery, dict) or delivery.get('protocol') != attempt['protocol']
+                or delivery.get('request_id') != attempt['request_id']):
+            return rows
+    elif attempt.get('status') == 'processing':
+        # finish() saves the per-recipient channel outcomes before freezing the receipt.
+        delivery = attempt.get('delivery')
+    else:
         return rows
-    email = original.get('email')
+    email = delivery.get('email') if isinstance(delivery, dict) else None
     outcomes = email.get('outcomes') if isinstance(email, dict) else None
     if not isinstance(outcomes, list) or not outcomes:
         return rows
-    incomplete = [row for row in rows if row.get('transport_status') in (None, 'pending', 'unknown')]
+    incomplete = [row for row in rows if row.get('transport_status') in (None, 'pending', 'unknown')
+                  and not (row.get('correlation_held') or row.get('delivered_at') or row.get('bounced_at'))]
     if not incomplete:
         return rows
 
@@ -168,6 +175,7 @@ def _with_completed_transport(attempt, rows):
     outcome_by_message = _unique_by(outcomes, 'provider_id')
     outcome_by_recipient = _unique_by(outcomes, 'user_id')
     recovered = {}
+    acceptance_candidates = []
     for row in incomplete:
         recipient = row.get('recipient_user_id')
         digest = row.get('recipient_digest')
@@ -180,13 +188,24 @@ def _with_completed_transport(attempt, rows):
         status = outcome.get('status')
         if status == 'provider_accepted':
             message = outcome.get('provider_id')
-            if (not isinstance(message, str) or outcome_by_message.get(message) is not outcome
-                    or row.get('provider_id') not in (None, message)
-                    or (message in dispatch_by_message and dispatch_by_message[message] is not row)):
-                continue
-        elif status not in ('disabled', 'sandbox', 'failed') or row.get('provider_id'):
-            continue
-        recovered[row['_id']] = {**row, 'transport_status': status}
+            if isinstance(message, str) and message:
+                acceptance_candidates.append((row, outcome))
+        elif status in ('disabled', 'sandbox', 'failed') and not row.get('provider_id'):
+            recovered[row['_id']] = {**row, 'transport_status': status}
+
+    if acceptance_candidates:
+        messages = {outcome['provider_id'] for _, outcome in acceptance_candidates}
+        bindings = await db.invoice_email_messages.find(
+            {'_id': {'$in': list(messages)}}, {'_id': 1, 'dispatch_id': 1}
+        ).to_list(length=len(messages))
+        bound_dispatch = {binding['_id']: binding.get('dispatch_id') for binding in bindings}
+        for row, outcome in acceptance_candidates:
+            message = outcome['provider_id']
+            if message in bound_dispatch and bound_dispatch[message] != row['_id']:
+                recovered[row['_id']] = {**row, 'correlation_held': True}
+            elif (outcome_by_message.get(message) is outcome and row.get('provider_id') in (None, message)
+                  and (message not in dispatch_by_message or dispatch_by_message[message] is row)):
+                recovered[row['_id']] = {**row, 'transport_status': 'provider_accepted'}
     return [recovered.get(row['_id'], row) for row in rows]
 
 
@@ -203,7 +222,7 @@ async def bound_dispatches(db, attempt):
             row.get('notice_attempt_id') != attempt['_id'] or row.get('protocol') != PROTOCOL or
             any(row.get(k) != attempt[k] for k in ('barn_id', 'invoice_id', 'request_id')) for row in rows):
         return None
-    return _with_completed_transport(attempt, rows)
+    return await _with_recorded_transport(db, attempt, rows)
 
 
 def recover_transport(delivery, attempt, rows):
