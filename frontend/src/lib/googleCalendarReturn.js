@@ -1,7 +1,7 @@
 // Read this before analytics or error reporting initializes. Keep the one-time
 // values only until AuthProvider confirms which signed-in workspace is present.
 export const CALLBACK_PATH = "/lessons/calendar-sync/google/callback";
-const STAGING_ORIGIN = "https://equine-sync-v5-git-main-equine-sync.vercel.app";
+export const STAGING_ORIGIN = "https://equine-sync-v5-git-main-equine-sync.vercel.app";
 
 export function captureGoogleCalendarReturn(location, history) {
   if (location.pathname !== CALLBACK_PATH) return null;

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { STAGING_ORIGIN } from "../lib/googleCalendarReturn";
 import { Card } from "./Primitives";
 
 const CONNECTION = "/calendar-sync/google/connection";
@@ -22,6 +23,7 @@ function googleConsentUrl(value) {
 
 export default function GoogleCalendarSync({ scope, cleanupOnly = false, openConsent = url => window.location.assign(url) }) {
   const [status, setStatus] = useState(null);
+  const hadStatus = useRef(false);
   const [busy, setBusy] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [message, setMessage] = useState("");
@@ -35,14 +37,16 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
     let mounted = true;
     api.get(CONNECTION, requestConfig).then(({ data }) => {
       if (mounted && current()) {
+        hadStatus.current = data?.available === true || Boolean(data?.connection);
         setStatus(data);
         setMustCheck(false);
       }
     }).catch(error => {
       if (!mounted || !current()) return;
       const refused = [401, 403, 404].includes(error?.response?.status);
-      setMustCheck(!refused);
-      if (refused) { setStatus(null); setMessage(""); }
+      const retry = !refused && (hadStatus.current || window.location.origin === STAGING_ORIGIN);
+      setMustCheck(retry);
+      if (!retry) { hadStatus.current = false; setStatus(null); setMessage(""); }
       else setStatus(previous => previous || {});
     });
     return () => { mounted = false; };
@@ -94,12 +98,14 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
     <Card className="mb-6">
       <section aria-label="Google Calendar sync" className="space-y-2">
         <h2 className="font-semibold">Google Calendar sync</h2>
-        {mustCheck || (status.connection?.status === "cleanup_unconfirmed" && !status.connection.can_retry_disconnect) ||
+        {mustCheck || status.connection?.status === "awaiting_calendar" || (status.connection?.status === "cleanup_unconfirmed" && !status.connection.can_retry_disconnect) ||
           (status.connection?.status === "disconnecting" && !status.connection.can_retry_disconnect) ? (
           <>
             <p>{status.connection?.status === "cleanup_unconfirmed"
               ? "Calendar sync stopped. Google’s revocation could not be confirmed. Check the app in your Google Account permissions."
-              : "Check the current Google Calendar connection before continuing."}</p>
+              : status.connection?.status === "awaiting_calendar"
+                ? "Calendar access has stopped. Waiting for Google’s calendar creation result."
+                : "Check the current Google Calendar connection before continuing."}</p>
             <button type="button" className="btn-secondary" onClick={() => setReadVersion(version => version + 1)}>
               Check connection
             </button>
