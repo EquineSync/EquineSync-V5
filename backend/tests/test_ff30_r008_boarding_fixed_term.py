@@ -2914,3 +2914,178 @@ def test_registered_boarding_draft_can_correct_a_refused_profile_selection(ordin
         assert await db.document_requests.count_documents({}) == 1 and not ds.created
 
     ordinary_boarding(scenario, terms=True, recover_drafts=True)
+
+
+@pytest.mark.parametrize("gated", [True, False], ids=["gated", "legacy"])
+def test_dated_expiry_follows_envelope_status_order(ordinary_boarding, monkeypatch, gated):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await send(api, rid))
+        eid = (await stored(db, rid))["provider_envelope_id"]
+        if not gated:
+            monkeypatch.setenv("COMMS_FEATURES", "docusign_send,boarding_agreement_terms")
+        await status_callback(api, eid, "delivered", "2025-10-01T13:00:00Z")
+
+        await status_callback(api, eid, "expired", "2025-10-01T12:30:00Z", event_name="envelope-updated")
+        viewed = await stored(db, rid)
+        assert viewed["local_status"] == "viewed"
+        assert viewed["provider_status_changed_at"] == "2025-10-01T13:00:00Z"
+
+        when = "2025-10-01T15:00:00Z"
+        first = await status_callback(api, eid, "expired", when, event_name="envelope-updated")
+        assert first["status"] == "expired"
+        expired = await stored(db, rid)
+        assert expired["provider_status_changed_at"] == when
+        assert expired.get("accepted_boarding_term") is None
+        await status_callback(api, eid, "expired", "2025-10-01T16:00:00Z", event_name="envelope-updated")
+        await status_callback(api, eid, "expired", None, event_name="envelope-updated")
+        await status_callback(api, eid, "unrecognized", None, event_name="envelope-updated")
+        after = await stored(db, rid)
+        for key in ("local_status", "provider_status", "provider_status_changed_at", "provider_event_at"):
+            assert after[key] == expired[key]
+
+    ordinary_boarding(scenario, terms=True)
+
+
+@pytest.mark.parametrize("gated", [True, False], ids=["gated", "legacy"])
+def test_late_expiry_preserves_the_accepted_boarding_agreement(ordinary_boarding, ds, monkeypatch, gated):
+    async def scenario(db, api, template_id, _version, provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        response_json(await send(api, rid))
+        sent = await stored(db, rid)
+        eid = sent["provider_envelope_id"]
+        [body] = ds.created
+        provider_completion(provider, rid, eid, body)
+        fields = sent["docusign_send"]["sent"]["execution_proof"]["appearance"]["signature_fields"]
+        provider.document = specimen_completion(body, fields)
+        arrival = datetime(2025, 10, 1, 15, 1, tzinfo=timezone.utc)
+        monkeypatch.setattr("routes.document_signatures._now_iso", arrival.isoformat)
+        monkeypatch.setattr(copies, "_now", lambda now=None: now or arrival)
+        monkeypatch.setenv("COMMS_FEATURES", f"{COMMS_WITH_TERMS},docusign_signed_copies")
+        await completed_callback(api, eid)
+        await copies.drain()
+        accepted = await stored(db, rid)
+        assert accepted["provider_completion_evidence"] == "signed_copy_verified"
+        assert {key: accepted["accepted_boarding_term"][key] for key in TERM} == TERM
+
+        monkeypatch.setenv("COMMS_FEATURES", COMMS_WITH_TERMS if gated else "docusign_send,boarding_agreement_terms")
+        late = await status_callback(api, eid, "expired", "2025-10-01T16:00:00Z", event_name="envelope-updated")
+        assert late["status"] == "completed"
+        after = await stored(db, rid)
+        for key in ("local_status", "provider_status", "provider_status_changed_at", "provider_completion_evidence",
+                    "accepted_boarding_term", receipts.RECEIPTS_FIELD):
+            assert after[key] == accepted[key]
+        item = await review_on(api, monkeypatch, "2026-12-04")
+        assert (item["agreement_term"]["request_id"], item["agreement_term"]["status"]) == (rid, "in_force")
+
+    ordinary_boarding(scenario, terms=True)
+
+
+def test_dated_recipient_notifications_are_not_envelope_progress():
+    # Pure classification of the ordinary fixture. No webhook or provider transport.
+    from core import signature_webhook_gate as gate
+    from core.document_workflows import provider_status_to_local_status
+
+    at = "2025-10-01T13:00:00Z"
+    for name in ("recipient-authenticationfailed", "recipient-delivered"):
+        status, when = gate.boarding_observation(event("sent", at, name=name))
+        assert provider_status_to_local_status(status) not in gate.RANK, name
+        assert when is None
+
+    assert gate.boarding_observation(event("declined", at, name="recipient-declined")) == ("declined", at)
+    summary_only = event("completed", COMPLETED_AT)
+    del summary_only["event"]
+    assert gate.boarding_observation(summary_only) == ("completed", COMPLETED_AT)
+
+
+def test_registered_boarding_draft_can_replace_a_countersigner_after_role_change(ordinary_boarding, ds, monkeypatch):
+    from core import input_recovery as recovery
+    from core.quick_add_commands import COLLECTION
+    from test_input_recovery import encrypted
+
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        monkeypatch.setenv("APP_ENV", "test")
+        monkeypatch.setenv("INPUT_RECOVERY_ENABLED", "true")
+        monkeypatch.setenv("INPUT_RECOVERY_ACTIVE_KEY_ID", "test-v1")
+        monkeypatch.setenv("INPUT_RECOVERY_KEYRING_JSON", json.dumps({"test-v1": recovery.b64(bytes(range(32)))}))
+        monkeypatch.setenv("INPUT_RECOVERY_RETENTION_POLICY_ID", "test-only-not-production-authority")
+        opened = response_json(await api.post("/api/recovery-drafts/open", json={"adapter": "quick_add_document_request"}))
+        draft_url = f'/api/recovery-drafts/{opened["draft_id"]}'
+        form = {"template_id": template_id, "subject_user_id": OWNER,
+                "facility_countersigner_user_id": COUNTERSIGNER["id"],
+                "boarding_effective_from": TERM["effective_from"], "boarding_effective_through": TERM["effective_through"]}
+        command = {"template_id": template_id, "subject_user_id": OWNER, "boarding_term": TERM,
+                   "facility_countersigner_user_id": COUNTERSIGNER["id"]}
+        saved = await api.put(draft_url, json=encrypted(
+            opened, {"form": form, "submission": None}, write_id="fictional-countersigner-draft"))
+        assert response_json(saved)["revision"] == 1
+
+        # The selected person remains active at this barn and no longer manages it.
+        await db.users.update_one({"id": COUNTERSIGNER["id"], "barn_id": BARN}, {"$set": {"role": "trainer"}})
+        action = "fictional-countersigner-submit"
+        submission = {"state": "unknown", "request_id": action, "started_at": SENT_AT.isoformat()}
+        held = await api.put(draft_url, json=encrypted(
+            opened, {"form": form, "submission": submission}, revision=1, write_id=action))
+        assert response_json(held)["revision"] == 2
+
+        refusal = response_json(await api.post(REQUESTS, json=command, headers={"X-Editor-Request-ID": action}), 422)
+        assert refusal["detail"] == {"code": "countersigner_not_barn_management",
+                                     "message": "The barn's countersigner is one of this barn's managers."}
+        assert await db.document_requests.count_documents({}) == 0 and not ds.created
+        assert refusal.get("code") == "quick_add_rejected"
+        assert await db[COLLECTION].find_one({"request_id": action}) is None
+
+        corrected = {**form, "facility_countersigner_user_id": MANAGER["id"]}
+        saved = await api.put(draft_url, json=encrypted(
+            opened, {"form": corrected, "submission": None}, revision=2, write_id="fictional-replacement-draft"))
+        assert response_json(saved)["revision"] == 3
+        retry = "fictional-replacement-submit"
+        held = await api.put(draft_url, json=encrypted(
+            opened, {"form": corrected, "submission": {**submission, "request_id": retry}}, revision=3, write_id=retry))
+        assert response_json(held)["revision"] == 4
+
+        command["facility_countersigner_user_id"] = MANAGER["id"]
+        headers = {"X-Editor-Request-ID": retry}
+        created = response_json(await api.post(REQUESTS, json=command, headers=headers))
+        row = await stored(db, created["id"])
+        assert row["boarding_term"] == TERM and row["required_signer_user_ids"] == [OWNER, MANAGER["id"]]
+        receipt = await db[COLLECTION].find_one({"request_id": retry})
+        assert receipt["state"] == "completed" and receipt["result"]["id"] == created["id"]
+        assert response_json(await api.post(REQUESTS, json=command, headers=headers))["id"] == created["id"]
+        assert await db.document_requests.count_documents({}) == 1 and not ds.created
+
+    ordinary_boarding(scenario, terms=True, recover_drafts=True)
+
+
+@pytest.mark.parametrize("lookup", ["empty", "voided"])
+def test_boarding_check_reports_only_no_recoverable_envelope(ordinary_boarding, ds, monkeypatch, lookup):
+    async def scenario(db, api, template_id, _version, _provider, _store):
+        rid = await create_request(api, template_id, TERM)
+        path = f"{REQUESTS}/{rid}/docusign-send"
+        ds.create_result = RuntimeError("Fictional send response unavailable")
+        response_json(await api.post(path, json=CONFIRMED_SANDBOX), 502)
+        [body] = ds.created
+        [original] = (await stored(db, rid))["docusign_send"]["uncertain"]
+        monkeypatch.setattr(envelopes, "_now", lambda: SENT_AT + timedelta(minutes=11))
+        monkeypatch.setenv("COMMS_FEATURES", COMMS)
+
+        rows = ([{"envelopeId": "fictional-voided-boarding", "status": "voided", "customFields": body["customFields"]}]
+                if lookup == "voided" else [])
+        page = {"envelopes": rows, "resultSetSize": str(len(rows)), "totalSetSize": str(len(rows))}
+        lookup_http(monkeypatch, json.dumps(page).encode(), request_id=rid)
+
+        def unexpected_issue(*args, **kwargs):
+            pytest.fail("The non-issuing Check reached the local create adapter")
+
+        monkeypatch.setattr(envelopes, "create_envelope", unexpected_issue)
+        detail = response_json(await api.post(path, json={"boarding_recovery_only": True}), 409)["detail"]
+        assert detail["code"] == "boarding_reconfirm_required"
+        row = await stored(db, rid)
+        assert not row.get("provider_envelope_id") and row["docusign_send"]["uncertain"] == [original]
+        assert len(ds.created) == 1
+        assert detail["message"].strip().rstrip(".").lower() == "no recoverable envelope was found"
+        [refreshed] = response_json(await api.get(REQUESTS))["requests"]
+        assert refreshed["id"] == rid and refreshed["boarding_offer"]["recovery"] is True
+        assert refreshed["boarding_offer"]["fresh_offer"] is None
+
+    ordinary_boarding(scenario, terms=True)

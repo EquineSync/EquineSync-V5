@@ -589,3 +589,40 @@ test("an enabled boarding recovery lets the manager check the earlier offer sepa
   fireEvent.click(within(panel).getByRole("button", { name: "Send now" }));
   await waitFor(() => expect(api.post).toHaveBeenNthCalledWith(2, sendPath, { boarding_confirmed_mode: "sandbox" }));
 });
+
+
+test.each(["enabled", "paused"])("boarding Check reports only the lookup result and refreshes %s actions", async state => {
+  const enabled = state === "enabled";
+  const row = boardingSendRow("fictional-check-result");
+  const fresh = { ...row.boarding_offer, countersigner_name: "Fictional Current Manager" };
+  const earlier = { ...row, boarding_offer: { ...row.boarding_offer, recovery: true, fresh_offer: enabled ? fresh : null } };
+  const listPath = "/document-signatures/requests";
+  const check = { name: /check earlier envelope/i };
+  const send = { name: /send for signature/i };
+  const message = "No recoverable envelope was found.";
+  const { toast } = jest.requireMock("sonner");
+  wireBoarding(enabled, [earlier]);
+  render(<FormsSignatures />);
+  fireEvent.click(await screen.findByRole("button", check));
+  const panel = screen.getByRole("group", check);
+  expect(panel).toHaveTextContent("Fictional First Manager");
+  expect(panel).not.toHaveTextContent("Fictional Current Manager");
+
+  api.get.mockClear();
+  api.post.mockRejectedValueOnce({
+    response: { status: 409, data: { detail: { code: "boarding_reconfirm_required", message } } },
+  });
+  fireEvent.click(within(panel).getByRole("button", check));
+
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(message));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(`${listPath}/${row.id}/docusign-send`, { boarding_recovery_only: true });
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(listPath));
+  await waitFor(() => expect(screen.getByRole("button", check)).toBeEnabled());
+  expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+  if (enabled) {
+    expect(screen.getByRole("button", send)).toBeEnabled();
+  } else {
+    expect(screen.queryByRole("button", send)).toBeNull();
+  }
+});
