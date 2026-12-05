@@ -53,8 +53,11 @@ def remove(client, cid, *, acknowledge=None):
     return client.delete(PATH + "/connection", headers=headers)
 
 
-def assert_cleanup_reserved(client, database, cid):
-    assert client.get(PATH + "/connection", headers=h()).json()["connection"] == {"id": cid, "status": "cleanup_unconfirmed"}
+def assert_cleanup_reserved(client, database, cid, *, calendar_may_exist=False):
+    expected = {"id": cid, "status": "cleanup_unconfirmed"}
+    if calendar_may_exist:
+        expected["calendar_may_exist"] = True
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"] == expected
     assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": False}
     assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
     row = database[sync.COLLECTION].find_one({"id": cid})
@@ -152,7 +155,7 @@ def test_provider_timeout_after_insert_does_not_repeat_or_expose_stored_grant(cl
     assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
     conn = client.get(PATH + "/connection", headers=h()).json()["connection"]
     if revoke_status == 503:
-        assert_cleanup_reserved(client, pilot, conn["id"])
+        assert_cleanup_reserved(client, pilot, conn["id"], calendar_may_exist=True)
     else:
         assert conn["status"] == "needs_disconnect"
         monkeypatch.setenv("TRAINING_FEATURES", "")
@@ -833,3 +836,160 @@ def test_lost_dispatch_ack_survives_owner_timeout_before_original_worker_can_sen
         assert response.status_code == 503
     assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": True}
     assert calls.count("/revoke") == 1
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_exchange_claim_before_provider_send(client, pilot, monkeypatch, committed):
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+
+    calls = pilot_provider(monkeypatch)
+    query = begin(client)
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.find_one_and_update
+
+    async def lose_claim(collection, where, change, *args, **kw):
+        if collection.name == sync.COLLECTION and change.get("$set", {}).get("status") == "exchanging":
+            if committed:
+                await write(collection, where, change, *args, **kw)
+            raise AutoReconnect("synthetic interrupted claim")
+        return await write(collection, where, change, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "find_one_and_update", lose_claim)
+        assert complete(client, query).status_code == 503
+    assert calls == []
+    if committed:
+        assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+        assert complete(client, query).status_code == 409
+        query = begin(client)
+    assert complete(client, query).status_code == 200
+    assert calls == ["/token", "/calendar/v3/calendars"]
+
+
+def test_role_loss_after_grant_is_stored_prevents_calendar_insert(client, pilot, monkeypatch):
+    from core.db import db as app_db
+
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+    calls = pilot_provider(monkeypatch)
+
+    async def end_training(collection, where, change, *args, **kw):
+        result = await write(collection, where, change, *args, **kw)
+        if collection.name == sync.COLLECTION and change.get("$set", {}).get("status") == "creating":
+            pilot.users.update_one({"id": "trainer_cal"}, {"$set": {"role": "groom"}})
+        return result
+
+    monkeypatch.setattr(cls, "update_one", end_training)
+    assert complete(client, begin(client)).status_code == 403
+    assert calls == ["/token", "/revoke"]
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+
+
+@pytest.mark.parametrize("result_write", ["lost_ack", "not_applied", "unavailable"])
+def test_late_insert_receipt_survives_store_interruption(client, pilot, monkeypatch, result_write):
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+
+    q = begin(client)
+    cid = client.get(PATH + "/connection", headers=h()).json()["connection"]["id"]
+
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    started, release = threading.Event(), threading.Event()
+    calls = pilot_provider(monkeypatch)
+    provider = sync._transport
+
+    async def wait_for_cutoff(req):
+        if req.url.path == "/calendar/v3/calendars":
+            started.set()
+            assert await asyncio.to_thread(release.wait, 8)
+        return await provider.handle_async_request(req)
+
+    monkeypatch.setattr(sync, "_transport", httpx.MockTransport(wait_for_cutoff))
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+    attempts = []
+
+    async def interrupted(collection, where, change, *args, **kw):
+        if collection.name == sync.COLLECTION and "retained_calendar_id" in change.get("$set", {}):
+            attempts.append(True)
+            if result_write == "lost_ack":
+                await write(collection, where, change, *args, **kw)
+                raise AutoReconnect("synthetic outcome acknowledgement lost")
+            if result_write == "unavailable" or len(attempts) == 1:
+                raise AutoReconnect("synthetic receipt store unavailable")
+        return await write(collection, where, change, *args, **kw)
+
+    monkeypatch.setattr(cls, "update_one", interrupted)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        callback = pool.submit(complete, client, q)
+        try:
+            assert started.wait(5)
+            assert remove(client, cid).json()["revocation_confirmed"]
+        finally:
+            release.set()
+        response = callback.result(timeout=8)
+    conn = client.get(PATH + "/connection", headers=h()).json()["connection"]
+    assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]
+    assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+    if result_write == "unavailable":
+        assert response.status_code == 503 and conn["status"] == "awaiting_calendar"
+        assert "acknowledgement_id" not in conn
+        assert "staging" in response.json()["detail"]["message"].lower()
+    else:
+        assert response.status_code == 409
+        assert conn["calendar_may_exist"] and conn["status"] == "needs_disconnect"
+        assert "synthetic-calendar" not in str(conn)
+        assert pilot[sync.COLLECTION].find_one({"id": cid})["retained_calendar_id"] == "synthetic-calendar"
+        assert remove(client, cid, acknowledge=conn["acknowledgement_id"]).json()["revocation_confirmed"]
+
+
+def test_cutoff_rereads_recorded_no_insert_outcome(client, pilot, monkeypatch):
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+
+    q = begin(client)
+    cid = client.get(PATH + "/connection", headers=h()).json()["connection"]["id"]
+    calls = pilot_provider(monkeypatch)
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+    # The first withdrawal has read the admitted insert. The original callback records its
+    # definite no-send before that withdrawal's cutoff can commit.
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    started, cutoff_read, outcome_saved, removed = (threading.Event() for _ in range(4))
+
+    async def interrupt(collection, where, change, *args, **kw):
+        if collection.name != sync.COLLECTION:
+            return await write(collection, where, change, *args, **kw)
+        fields = change.get("$set", {})
+        if fields.get("status") == "create_sent":
+            await write(collection, where, change, *args, **kw)
+            started.set()
+            assert await asyncio.to_thread(cutoff_read.wait, 8)
+            raise AutoReconnect("synthetic admission acknowledgement lost")
+        if fields.get("status") == "revoke_ready" and where.get("status") == "create_sent":
+            cutoff_read.set()
+            assert await asyncio.to_thread(outcome_saved.wait, 8)
+        res = await write(collection, where, change, *args, **kw)
+        if fields.get("calendar_may_exist") is False:
+            outcome_saved.set()
+            assert await asyncio.to_thread(removed.wait, 8)
+        return res
+
+    monkeypatch.setattr(cls, "update_one", interrupt)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        callback = pool.submit(complete, client, q)
+        assert started.wait(5)
+        try:
+            removal = remove(client, cid)
+        finally:
+            removed.set()
+        assert callback.result(timeout=8).status_code == 503
+    assert removal.status_code == 200
+    assert calls == ["/token", "/revoke"]
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+    assert begin(client)["state"] != q["state"]

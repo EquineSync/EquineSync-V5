@@ -152,3 +152,14 @@ test("only the displayed settled creation acknowledgment accompanies the explici
     ...requestConfig, headers: {"If-Match": "generation", "X-Calendar-Acknowledgement": "settled-receipt"},
   }));
 });
+
+test.each([false, true])("an unsettled revoke also shows the possible calendar (retryable %s)", async retry => {
+  api.get.mockResolvedValue({data: {available: false, connection: {
+    id: "generation", status: "cleanup_unconfirmed", calendar_may_exist: true, can_retry_disconnect: retry,
+  }}});
+  render(<GoogleCalendarSync scope={scope} cleanupOnly />);
+  expect(await screen.findByText(/Google may have created a calendar/)).toBeVisible();
+  expect(screen.getByText(/revocation could not be confirmed|retry disconnect to ask google to revoke/i)).toBeVisible();
+  expect(screen.queryByRole("button", {name: /^(acknowledge calendar result|connect google calendar)$/i})).toBeNull();
+  expect(screen.getByRole("button", {name: retry ? "Disconnect Google Calendar" : "Check connection"})).toBeVisible();
+});

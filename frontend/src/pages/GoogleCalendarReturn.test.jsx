@@ -1,13 +1,13 @@
 import React, { StrictMode } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import GoogleCalendarReturn from "./GoogleCalendarReturn";
 import { useAuth } from "../context/AuthContext";
-import { api } from "../lib/api";
+import { api, sessionIdentity, subscribeAuthorityChanges } from "../lib/api";
 import { captureGoogleCalendarReturn, CALLBACK_PATH, takeGoogleCalendarReturn } from "../lib/googleCalendarReturn";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
-jest.mock("../lib/api", () => ({ activeBarn: { get: () => "pilot-barn" }, api: { post: jest.fn() } }));
+jest.mock("../lib/api", () => ({ activeBarn: { get: () => "pilot-barn" }, sessionIdentity: { boundUser: jest.fn() }, subscribeAuthorityChanges: jest.fn(), api: { post: jest.fn(), get: jest.fn() } }));
 jest.mock("../lib/googleCalendarReturn", () => ({
   ...jest.requireActual("../lib/googleCalendarReturn"), takeGoogleCalendarReturn: jest.fn(),
 }));
@@ -16,7 +16,7 @@ const trainer = { user: { id: "pilot-trainer", role: "trainer" }, loading: false
 const payload = { state: "synthetic-state-long", code: "synthetic-code" };
 const page = () => <StrictMode><MemoryRouter><GoogleCalendarReturn /></MemoryRouter></StrictMode>;
 
-beforeEach(() => { jest.resetAllMocks(); useAuth.mockReturnValue(trainer); });
+beforeEach(() => { jest.resetAllMocks(); useAuth.mockReturnValue(trainer); sessionIdentity.boundUser.mockReturnValue(trainer.user.id); subscribeAuthorityChanges.mockReturnValue(() => {}); });
 
 test("removes the query and fragment while retaining only one code and state for the fixed staging callback", () => {
   const location = { origin: "https://equine-sync-v5-git-main-equine-sync.vercel.app", pathname: CALLBACK_PATH,
@@ -73,4 +73,36 @@ test("an unresolved consent response asks for a Google permissions check", async
   api.post.mockRejectedValue({ response: { data: { detail: { code: "calendar_grant_unconfirmed" } } } });
   render(page());
   expect(await screen.findByText(/Google consent could not be confirmed/)).toBeInTheDocument();
+});
+
+test.each(["confirmed", "response discarded", "credentials replaced"])("returning from auth validation handles %s", async outcome => {
+  let finish, fail, signal;
+  subscribeAuthorityChanges.mockImplementation(fn => { signal = fn; return () => {}; });
+  takeGoogleCalendarReturn.mockReturnValueOnce(payload);
+  api.post.mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
+  api.get.mockResolvedValue({data: {connection: {id: "generation", status: "connected"}}});
+  const {rerender} = render(page());
+  expect(api.post).toHaveBeenCalledTimes(1);
+  useAuth.mockReturnValue({user: null, loading: true});
+  if (outcome === "credentials replaced") {
+    sessionIdentity.boundUser.mockReturnValue(null);
+    act(() => { if (signal) signal(); });
+  }
+  rerender(page());
+  expect(screen.getByText(/checking your sign-in/i)).toBeVisible();
+  await act(async () => {
+    if (outcome === "response discarded") fail(new Error("earlier session"));
+    else finish({data: {connection: {id: "generation", status: "connected"}}});
+  });
+  sessionIdentity.boundUser.mockReturnValue(trainer.user.id);
+  useAuth.mockReturnValue(trainer);
+  rerender(page());
+  if (outcome === "credentials replaced") {
+    expect(await screen.findByText(/setup was not confirmed/)).toBeVisible();
+    expect(api.get).not.toHaveBeenCalled();
+  } else {
+    expect(await screen.findByText(/calendar is connected/i)).toBeVisible();
+    expect(api.get).toHaveBeenCalledTimes(outcome === "response discarded" ? 1 : 0);
+  }
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
