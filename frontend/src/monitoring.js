@@ -12,7 +12,7 @@ const apiUrl = process.env.REACT_APP_BACKEND_URL;
 export const sentryEnabled = Boolean(dsn) && globalThis.location?.pathname !== CALLBACK_PATH;
 export const sentryProofEnabled = process.env.REACT_APP_SENTRY_PROOF_ENABLED === "true";
 
-const sensitiveKeyPattern = /(authorization|cookie|password|token|secret|api[_-]?key|stripe|docusign|storage)/i;
+const sensitiveKeyPattern = /(authorization|cookie|credential|nonce|password|token|secret|api[_-]?key|stripe|docusign|storage)/i;
 
 const scrub = (value) => {
   if (Array.isArray(value)) return value.map(scrub);
@@ -30,9 +30,12 @@ const scrub = (value) => {
 export const redactOAuthUrl = (value) => (typeof value === "string" && (value.includes("/inbox/gmail/callback") || value.includes("/calendar-sync/google/callback") || value.startsWith("https://accounts.google.com/o/oauth2/"))
   ? value.split("?")[0] : value);
 // Calendar import requests and errors can contain a provider credential or a private calendar file.
-const calendarImportRequest = value => typeof value === "string" && (value.includes("/calendar-import/") || value.includes("/calendar-sync/google/"));
+const googleSignInRequest = value => typeof value === "string" && (
+  value.includes("/auth/google/") || value.includes("accounts.google.com/gsi/")
+);
+const privateRequest = value => googleSignInRequest(value) || (typeof value === "string" && (value.includes("/calendar-import/") || value.includes("/calendar-sync/google/")));
 const redactCrumb = (crumb) => {
-  if (calendarImportRequest(crumb?.data?.url)) return null;
+  if (privateRequest(crumb?.data?.url)) return null;
   if (crumb?.data) {
     ["from", "to", "url"].forEach((key) => { if (key in crumb.data) crumb.data[key] = redactOAuthUrl(crumb.data[key]); });
   }
@@ -61,6 +64,8 @@ if (sentryEnabled) {
       Sentry.replayIntegration({
         maskAllText: true,
         blockAllMedia: true,
+        // Replay network and resource entries are independent of tracing and breadcrumbs.
+        beforeAddRecordingEvent: event => googleSignInRequest(event.data?.payload?.description) ? null : event,
       }),
     ],
     tracesSampler: sampleTrace,
@@ -72,7 +77,7 @@ if (sentryEnabled) {
     replaysSessionSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE || 0),
     replaysOnErrorSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE || 1.0),
     beforeSend(event, hint) {
-      if (calendarImportRequest(event.request?.url) || calendarImportRequest(hint?.originalException?.config?.url)) return null;
+      if (privateRequest(event.request?.url) || privateRequest(hint?.originalException?.config?.url)) return null;
       event.extra = scrub(event.extra || {});
       event.contexts = scrub(event.contexts || {});
       if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
@@ -81,9 +86,9 @@ if (sentryEnabled) {
     },
     beforeBreadcrumb: redactCrumb,
     beforeSendTransaction(event) {
-      if (calendarImportRequest(event.request?.url) || calendarImportRequest(event.transaction)) return null;
+      if (privateRequest(event.request?.url) || privateRequest(event.transaction)) return null;
       if (event.spans) event.spans = event.spans.filter(span =>
-        ![span.description, span.data?.url, span.data?.["url.full"]].some(calendarImportRequest));
+        ![span.description, span.data?.url, span.data?.["url.full"]].some(privateRequest));
       if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
       return event;
     },

@@ -114,7 +114,7 @@ async def login_state(db, profile: Dict[str, Any], *, as_of: Optional[date] = No
     if not login_ids:
         return None
     accounts = [account for account in await db.users.find({"id": {"$in": login_ids}}, {"_id": 0, "password_hash": 0}).to_list(20)
-                if not _ended(account)]
+                if not ended_login_status(account)]
     if not accounts:
         return None                     # only ended logins: nothing anyone can sign in with
     for account in accounts:
@@ -123,11 +123,15 @@ async def login_state(db, profile: Dict[str, Any], *, as_of: Optional[date] = No
     return "active"
 
 
-def _ended(account: Dict[str, Any]) -> bool:
+def ended_login_status(account: Dict[str, Any]) -> Optional[str]:
     """A login nobody can use: deleted, disabled (the flag core.auth refuses a token for, or the status), or
     suspended."""
-    return bool(account.get("deleted_at")) or bool(account.get("disabled")) or str(
-        account.get("account_status") or "active").strip().lower() in {"deleted", "disabled", "suspended"}
+    status = str(account.get("account_status") or "").strip().lower()
+    if status in {"deleted", "disabled", "suspended"}:
+        return status
+    if account.get("deleted_at"):
+        return "deleted"
+    return "disabled" if account.get("disabled") else None
 
 
 async def refuse_if_guardian_managed(db, user: Optional[Dict[str, Any]], *, status_code: int = 401) -> None:

@@ -54,6 +54,8 @@ async def list_collection(coll, query=None, sort_field=None, limit=LIST_LIMIT):
 USER_SECRET_FIELDS = frozenset({
     "_id",
     "password_hash",
+    "_google_account_key",
+    "_google_link_generation",
     "mfa_secret",
     "mfa_pending_secret",
     "mfa_recovery_hashes",
