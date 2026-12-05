@@ -396,7 +396,7 @@ def test_link_from_secondary_barn_compares_the_stored_home_role(client, isolated
     here = {**actor, "X-Active-Barn": "secondary"}
     observed = client.get("/api/auth/me", headers=here)
     assert observed.status_code == 200
-    assert (observed.json()["role"], observed.json()["home_role"]) == ("trainer", "horse_owner")
+    assert (observed.json()["role"], observed.json()["barn_id"]) == ("trainer", "secondary")
     result = client.post(BASE + "/link", headers=here, json=provider(_challenge(client, here)))
     assert result.status_code == 200 and result.json() == {"linked": True}
     assert db.users.find_one({"id": "owner"})["role"] == "horse_owner"
