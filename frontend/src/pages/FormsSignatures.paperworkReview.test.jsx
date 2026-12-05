@@ -5,10 +5,11 @@ import { api } from "../lib/api";
 import FormsSignatures from "./FormsSignatures";
 
 let mockRole;
+let mockPlatformRole;
 let mockActiveBarn;
 let mockAuthorityListener;
 jest.mock("../context/AuthContext", () => ({
-  useAuth: () => ({ user: { id: "manager-1", barn_id: "barn-1", role: mockRole } }),
+  useAuth: () => ({ user: { id: "manager-1", barn_id: "barn-1", role: mockRole, platform_role: mockPlatformRole } }),
 }));
 jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
@@ -90,6 +91,7 @@ function requestReview(id) {
 beforeEach(() => {
   jest.clearAllMocks();
   mockRole = "barn_manager";
+  mockPlatformRole = undefined;
   mockActiveBarn = null;
 });
 
@@ -253,4 +255,20 @@ test("the review names the signed-text version and any superseded template versi
   expect(within(boarding).getAllByText(/Signed-text version signed-text-v7/)).toHaveLength(2);
   expect(within(waiver).getByText("Completed on template versions 1, 2.")).toBeVisible();
   expect(within(waiver).getByText(/waiver-template.*version 3/)).toBeVisible();
+});
+
+test("a platform-role change clears and reopens review for the same authorized manager", async () => {
+  wire();
+  const { rerender } = render(<FormsSignatures />);
+  requestReview(subject);
+  await screen.findByRole("heading", { name: "Boarding agreement" });
+
+  mockPlatformRole = "support";
+  rerender(<FormsSignatures />);
+  expect(screen.getByLabelText("Barn member user ID")).toHaveValue("");
+  expect(screen.queryByRole("heading", { name: "Boarding agreement" })).not.toBeInTheDocument();
+
+  wire(async () => ({ data: { ...review, items: [{ ...review.items[0], display_name: "Fresh boarding review" }] } }));
+  requestReview(subject);
+  expect(await screen.findByRole("heading", { name: "Fresh boarding review" })).toBeVisible();
 });
