@@ -1304,6 +1304,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 notice = await store.invoice_notice_attempts.find_one({
                     "_id": attempt_key, "request_id": request_id, "invoice_id": invoice_id,
                     "barn_id": attempt["barn_id"], "actor_id": command["actor_id"], "protocol": invoice_notices.PROTOCOL,
+                    "$or": [{"sent_at": result["sent_at"]}, {"sent_at": {"$exists": False}}],
                 })
                 if notice and notice.get("binding") == {k: result.get(k) for k in invoice_notices.BINDING}:
                     delivery = notice.get("original_delivery") or invoice_notices.projection(notice)
@@ -1442,9 +1443,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             invoice = {**existing, **update}
             if governed:
                 invoice["owner_name"] = reviewed_invoice["reviewed_invoice"]["owner_name"]
+            if governed or tax_resend:
                 receipt = clean(evidence.public_invoice(invoice))
-                receipt.update(delivery_state="notification_unknown", delivery=None)
                 receipt.pop("last_delivery", None)
+                receipt.pop("email_delivery", None)
+                receipt.update(delivery_state="notification_unknown", delivery=None)
                 await attempts.update_one({"_id": attempt_key}, {"$set": {"status": "issued", "issued_response": receipt}})
             return invoice, None
 

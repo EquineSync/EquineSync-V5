@@ -5,6 +5,7 @@ import re
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from bson.int64 import Int64
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError, PyMongoError
@@ -140,8 +141,8 @@ async def atomic(db, operation):
 
     try:
         async with await db.client.start_session() as session:
-            # An insert racing the original command may report E11000 instead
-            # of a write conflict. Read its committed receipt in a fresh snapshot.
+            # A concurrent command insert or first scope upsert can report
+            # E11000. Recheck the receipt and scope in a fresh transaction.
             for attempt in range(2):
                 try:
                     return await session.with_transaction(commit, read_concern=ReadConcern("snapshot"),
@@ -156,6 +157,13 @@ async def atomic(db, operation):
 def scope(actor):
     barn = resolve_barn_id(actor)
     return {"barn_id": barn, "issuer_kind": "facility", "issuer_id": barn}
+
+
+async def fence_tax_scope(db, actor):
+    # Publication and first issue share this counter across both barn profile stores.
+    barn = resolve_barn_id(actor)
+    key = f"facility_invoice_tax:{barn}"
+    await db.counters.update_one({"_id": key, "id": key, "barn_id": barn}, {"$inc": {"seq": 1}}, upsert=True)
 
 
 async def active(db, actor):
@@ -187,7 +195,7 @@ def valid_terms(row):
         return False
     rate = row.get("rate_basis_points")
     return (all(isinstance(row.get(k), str) and row[k].strip() for k in LABELS)
-            and row.get("currency") == "USD" and type(rate) is int and 0 <= rate <= 9007199254740991
+            and row.get("currency") == "USD" and type(rate) in (int, Int64) and 0 <= rate <= 9007199254740991
             and (row.get("treatment") == "taxable" and rate > 0
                  or row.get("treatment") in ("zero", "exempt") and rate == 0))
 
@@ -230,6 +238,7 @@ async def publish(db, user, command):
                 raise HTTPException(409, "This publication request was already used with different details")
             return public_version(previous)
         await fence_issuer(store, actor)
+        await fence_tax_scope(store, actor)
         prior = await active(store, actor)
         if (prior["version"] if prior else None) != command.expected_version:
             raise HTTPException(409, "The tax version changed. Reopen facility tax settings.")
@@ -277,10 +286,12 @@ def cents(value):
 
 
 async def review(db, actor, invoice, compute_facility_money, *, for_issue=False):
+    if for_issue:
+        await fence_tax_scope(db, actor)
     row = await active(db, actor)
     day = invoice.get("issue_date")
     if (not row or not valid_terms(row) or not valid_period(row, day) or not row.get("id")
-            or type(row.get("version")) is not int or row["version"] < 1 or not row.get("approved_by_user_id")
+            or type(row.get("version")) not in (int, Int64) or row["version"] < 1 or not row.get("approved_by_user_id")
             or row.get("approved_by_role") not in billing_responsibility.ISSUER_ROLES or not row.get("approved_at")
             or invoice.get("issuer_kind", "facility") != "facility" or invoice.get("issuer_id", actor["barn_id"]) != actor["barn_id"]
             or invoice.get("currency", "USD") != row["currency"]):

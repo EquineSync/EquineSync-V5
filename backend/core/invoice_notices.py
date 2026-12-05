@@ -237,10 +237,22 @@ async def repair(db, attempt, actor):
         raise HTTPException(409, 'This notice has no safely repeatable inbox identity')
     scope = {'id': attempt['invoice_id'], 'barn_id': attempt['barn_id'], **attempt['binding'],
              'last_delivery.request_id': attempt['request_id'], 'status': {'$in': ['open', 'overdue']}}
+    if 'sent_at' in attempt:
+        scope['sent_at'] = attempt['sent_at']
+
     async def apply(session):
         invoice = await db.invoices.find_one(scope, session=session)
         if not invoice or not invoice.get('sent_at'):
             raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
+        if 'sent_at' not in attempt:
+            # An ordinary Send claims its request with the same timestamp it writes
+            # to the invoice. A newer claim can precede replacement of the old pointer.
+            superseding = await db.invoice_send_attempts.find_one({
+                'barn_id': attempt['barn_id'], 'invoice_id': attempt['invoice_id'],
+                'created_at': invoice['sent_at'], 'request_id': {'$ne': attempt['request_id']},
+            }, {'_id': 1}, session=session)
+            if superseding:
+                raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
         # A write conflict with reassignment/new sending aborts this transaction.
         locked = await db.invoices.update_one(scope, {'$inc': {'notice_repair_revision': 1}}, session=session)
         if locked.matched_count != 1:
