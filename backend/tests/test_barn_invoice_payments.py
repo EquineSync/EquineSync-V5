@@ -77,7 +77,7 @@ def _project(doc: Dict[str, Any], projection: Dict[str, Any] | None) -> Dict[str
         return deepcopy(doc)
     if projection == {"_id": 0}:
         return deepcopy({k: v for k, v in doc.items() if k != "_id"})
-    included = {k for k, v in projection.items() if v and k != "_id"}
+    included = {k for k, v in projection.items() if v}
     return {k: doc.get(k) for k in included if k in doc}
 
 
