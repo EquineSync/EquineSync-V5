@@ -40,9 +40,10 @@ def build_router(*, db, get_current_user, require_active_facility):
         return await sync.complete(db, user, body.code, body.state, recheck_facility=recheck_facility)
 
     @router.delete("/connection")
-    async def disconnect(if_match: str = Header(default=""), user=Depends(get_current_user)):
+    async def disconnect(if_match: str = Header(default=""), x_calendar_acknowledgement: str | None = Header(default=None),
+                         user=Depends(get_current_user)):
         if not if_match or len(if_match) > 80:
             raise HTTPException(409, "Check the current Calendar connection before disconnecting.")
-        return await sync.disconnect(db, user, if_match.strip('"'))
+        return await sync.disconnect(db, user, if_match.strip('"'), acknowledgement=x_calendar_acknowledgement)
 
     return router

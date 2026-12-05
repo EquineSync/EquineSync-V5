@@ -63,16 +63,16 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
         const { data } = await api.post("/calendar-sync/google/connect/start", {}, requestConfig);
         if (current()) openConsent(googleConsentUrl(data?.authorize_url));
       } else {
-        const { data } = await api.delete(CONNECTION, {
-          ...requestConfig,
-          headers: { ...requestConfig.headers, "If-Match": status.connection.id },
-        });
+        const headers = { ...requestConfig.headers, "If-Match": status.connection.id };
+        if (operation === "acknowledge") headers["X-Calendar-Acknowledgement"] = status.connection.acknowledgement_id;
+        const { data } = await api.delete(CONNECTION, { ...requestConfig, headers });
         if (!current()) return;
         if (data?.disconnected !== true) throw new Error("Disconnect was not confirmed");
         setConfirmDisconnect(false);
         setMustCheck(true);
         setReadVersion(version => version + 1);
-        if (data.cancelled_before_exchange === true) setMessage("Google Calendar setup canceled before connection.");
+        if (operation === "acknowledge") setMessage("Calendar result acknowledged.");
+        else if (data.cancelled_before_exchange === true) setMessage("Google Calendar setup canceled before connection.");
         else if (data.revocation_confirmed) setMessage("Google Calendar disconnected.");
         else setMessage("Calendar sync stopped. Google’s revocation could not be confirmed. Check the app in your Google Account permissions.");
       }
@@ -80,7 +80,8 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
       if (!current()) return;
       if ([401, 403, 404].includes(error?.response?.status)) setStatus(null);
       else {
-        setMessage(operation === "connect" ? "Could not start Google Calendar consent. Try again." :
+        if (operation === "acknowledge") setMessage("Could not confirm the acknowledgment. Check the calendar result again.");
+        else setMessage(operation === "connect" ? "Could not start Google Calendar consent. Try again." :
           "Could not confirm the disconnect. Check the connection and try again.");
         setConfirmDisconnect(false);
         setMustCheck(true);
@@ -114,7 +115,11 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
           <>
             <p>{status.connection.calendar_may_exist ? "Google may have created a calendar. Check your Google calendars before clearing this setup." :
               CONNECTION_MESSAGES[status.connection.status] || CONNECTION_MESSAGES.needs_disconnect}</p>
-            {confirmDisconnect ? (
+            {status.connection.acknowledgement_id ? (
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => act("acknowledge")}>
+                Acknowledge calendar result
+              </button>
+            ) : confirmDisconnect ? (
               <>
                 <p>{pendingConsent ? "Cancel this Google Calendar setup?" :
                   "Disconnect to remove EquineSync’s access. Your Google calendar and its events will stay."}</p>

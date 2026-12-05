@@ -148,6 +148,12 @@ def _open(cfg, row, field_name, *, stored_as=None):
         raise _changed() from None
 
 
+def _acknowledgement_id(row):
+    # Older, already-settled pilot rows predate the random receipt. Each generation has exactly one
+    # creation outcome, so the owner can still acknowledge a retained pre-upgrade result.
+    return row.get("acknowledgement_id") or _digest("calendar-creation-result-v1:" + row["id"])
+
+
 def _view(row):
     if not row or row["status"] == "disconnected":
         return None
@@ -159,6 +165,8 @@ def _view(row):
     result = {"id": row["id"], "status": status}
     if status == "revoke_ready":
         return {"id": row["id"], "status": "disconnecting", "can_retry_disconnect": True}
+    if row["status"] == "needs_disconnect" and row.get("revocation_confirmed") is True and not row.get("create_in_flight"):
+        result["acknowledgement_id"] = _acknowledgement_id(row)
     if row.get("calendar_may_exist") and status == "needs_disconnect":
         result["calendar_may_exist"] = True
     if (status == "cleanup_unconfirmed" and row.get("retry_allowed")
@@ -174,7 +182,8 @@ async def read(db, user):
     if not _staging(db):
         return {"available": False, "connection": None}
     scope = _owner_scope(user)
-    row = await db[COLLECTION].find_one(scope, {"id": 1, "status": 1, "retry_after": 1, "retry_allowed": 1, "calendar_may_exist": 1, "create_in_flight": 1})
+    row = await db[COLLECTION].find_one(scope, {"id": 1, "status": 1, "retry_after": 1, "retry_allowed": 1, "calendar_may_exist": 1, "create_in_flight": 1,
+                                                "acknowledgement_id": 1, "revocation_confirmed": 1})
     can_connect = (_allowed(scope["barn_id"], scope["user_id"]) and _settings() is not None
                    and await _is_trainer(db, user, scope) and not await read_only_for(db, user))
     return {"available": can_connect, "connection": _view(row)}
@@ -244,6 +253,8 @@ async def _finish_removal(coll, key, confirmed, *, grant_issued, acknowledge_cre
     else:
         status = "disconnected"
     fields = {"status": status, "revocation_confirmed": confirmed}
+    if status == "needs_disconnect":
+        fields["acknowledgement_id"] = str(uuid4())
     unset = {"awaiting_exchange": "", "revoke_attempt": ""}
     if confirmed or not grant_issued:
         unset.update({"retry_after": "", "retry_allowed": "", "revoke_envelope": ""})
@@ -290,14 +301,17 @@ async def _run_revoke_receipt(coll, key, row):
             return None
     except PyMongoError:
         try:
-            sent_by_us = await coll.find_one({**key, "status": "disconnecting", "revoke_attempt": attempt}, {"_id": 1})
+            # A timeout observer can report uncertainty while this exact caller is still handling its
+            # write acknowledgement. That observer cannot take over an admitted provider call.
+            sent_by_us = await coll.find_one({**key, "status": {"$in": _CLEANUP_STATES},
+                                              "revoke_attempt": attempt}, {"_id": 1})
         except PyMongoError:
             sent_by_us = None
         if not sent_by_us:
             # This worker has not contacted Google. Return only its own unsent admission to the ready
             # queue if storage can acknowledge that decision. A changed/replaced attempt is untouched.
             try:
-                await coll.update_one({**key, "status": {"$in": ["revoke_claimed", "disconnecting"]},
+                await coll.update_one({**key, "status": {"$in": ["revoke_claimed", *_CLEANUP_STATES]},
                                        "revoke_attempt": attempt},
                                       {"$set": {"status": "revoke_ready"}, "$unset": {"revoke_attempt": ""}})
             except PyMongoError:
@@ -486,7 +500,7 @@ async def complete(db, user, code, state, *, recheck_facility):
         raise _provider_error() from None
 
 
-async def disconnect(db, user, cid):
+async def disconnect(db, user, cid, *, acknowledgement=None):
     if not _staging(db):
         raise HTTPException(404)
     key = {**_owner_scope(user), "id": cid}
@@ -498,6 +512,10 @@ async def disconnect(db, user, cid):
         if not row:
             raise _changed()
         status = row["status"]
+        if acknowledgement is not None:
+            if (status not in {"needs_disconnect", "disconnected"} or row.get("create_in_flight") or
+                    row.get("revocation_confirmed") is not True or acknowledgement != _acknowledgement_id(row)):
+                raise _changed()
         if status == "disconnected":
             receipt = {"disconnected": True, "revocation_confirmed": row.get("revocation_confirmed") is True}
             if row.get("cancelled_before_exchange"):
@@ -531,10 +549,13 @@ async def disconnect(db, user, cid):
                 raise _changed()
             return {"disconnected": True, "revocation_confirmed": False}
         if status == "needs_disconnect" and "revocation_confirmed" in row:
-            if row.get("create_in_flight"):
+            if row.get("create_in_flight") or (row["revocation_confirmed"] is True and acknowledgement is None):
+                # This could be the original DELETE arriving late. Only the separate user action on
+                # the settled receipt can clear its warning and admit a new consent.
                 return {"disconnected": True, "revocation_confirmed": row["revocation_confirmed"] is True}
             next_status = "disconnected" if row["revocation_confirmed"] is True else "cleanup_unconfirmed"
-            acknowledged = await coll.update_one({**key, "status": status, "create_in_flight": {"$ne": True}},
+            acknowledged = await coll.update_one({**key, "status": status, "create_in_flight": {"$ne": True},
+                                                  "acknowledgement_id": row.get("acknowledgement_id")},
                                                  {"$set": {"status": next_status}})
             if acknowledged.matched_count:
                 return {"disconnected": True, "revocation_confirmed": row["revocation_confirmed"]}
