@@ -84,9 +84,10 @@ test.each(['lock', 'account'])('a deferred proposal cannot repopulate or complet
 
 test('payer reviews exact price/allowance/source and explicitly accepts without payment', async () => {
   mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
-  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure:{hash:'quote-hash',quote:{buyer_price_cents:32100}}, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: saved.reviewed_terms }] }] } });
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure:{hash:'quote-hash',quote:{buyer_price_cents:32100}}, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', proration_method: 'custom', custom_count: 0, effective_from: '2026-10-14', reviewed_terms: saved.reviewed_terms }] }] } });
   api.post.mockResolvedValue({ data: { status: 'accepted' } });
   render(page()); await screen.findByText('Agreement source-123 (v1)');
+  expect(screen.getByText('Each partial period includes 0 lessons.')).toBeInTheDocument();
   expect(screen.getByText(/300 USD per monthly/)).toBeInTheDocument();
   expect(screen.getByText(/including the platform service fee: \$321.00 per monthly/)).toBeInTheDocument();
   expect(screen.getByText('Accept responsibility')).toBeDisabled();

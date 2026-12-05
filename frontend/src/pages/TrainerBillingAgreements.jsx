@@ -266,9 +266,18 @@ function Workspace({ user, barnId }) {
 }
 
 function AgreementTerms({ v }) {
+  const partialAllowance = {
+    by_day: "Partial periods are counted by day, rounded up.",
+    by_week: v.allowance_period === "monthly"
+      ? "Each Monday–Sunday week in a partial month counts for one quarter of the monthly allowance. The total rounds up to a whole lesson, up to the monthly allowance."
+      : "Partial weeks are counted by day, rounded up.",
+    full: "Each partial period includes the full allowance.",
+    custom: `Each partial period includes ${v.custom_count} ${v.allowance_unit}.`,
+  };
   return <>
     <p>Agreement {v.source_reference} ({v.source_version})</p>
     <p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
+    {v.allowance_count > 0 && v.proration_method && <p>{partialAllowance[v.proration_method]}</p>}
     <p>{v.pricing_disclosure?.quote ? `Regular payment price including the platform service fee: ${centsToMoney(v.pricing_disclosure.quote.buyer_price_cents)} per ${v.cadence.replaceAll("_", " ")}. A bank-transfer discount may be offered when available; final payment requires current readiness.` : "This version needs explicit service amount and fee-inclusive pricing review before it can authorize an invoice."}</p>
     <p>{v.effective_from}{v.effective_through ? ` through ${v.effective_through}` : " onward"}</p>
     <p className="whitespace-pre-wrap my-2">{v.reviewed_terms}</p>
