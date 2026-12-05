@@ -20,7 +20,7 @@ EVIDENCE = "facility_tax_exemption_evidence"
 LABELS = ("jurisdiction_code", "jurisdiction_label", "category_code", "category_label")
 TERMS = (*LABELS, "treatment", "rate_basis_points", "currency")
 SUBJECT = ("horse_id", "rider_id", "student_profile_id")
-CALCULATION = "facility-single-rate-after-discount-v1"
+CALCULATION = "facility-single-rate-after-discount-v2"
 
 
 class Publication(BaseModel):
@@ -276,7 +276,7 @@ def cents(value):
     return int(Decimal(str(value)) * 100)
 
 
-async def review(db, actor, invoice, compute_money, *, for_issue=False):
+async def review(db, actor, invoice, compute_facility_money, *, for_issue=False):
     row = await active(db, actor)
     day = invoice.get("issue_date")
     if (not row or not valid_terms(row) or not valid_period(row, day) or not row.get("id")
@@ -301,9 +301,7 @@ async def review(db, actor, invoice, compute_money, *, for_issue=False):
                 or not isinstance(row.get("exemption_label"), str) or not row["exemption_label"].strip()):
             hold()
         details["exemption_label"] = row["exemption_label"]
-    subtotal, discount, rate, tax, total = compute_money(items, invoice.get("discount"), row["rate_basis_points"] / 100)
-    details.update(taxable_base_cents=0 if evidence else cents(subtotal) - cents(discount),
-                   tax_cents=cents(tax), total_cents=cents(total))
+    money = compute_facility_money(items, invoice.get("discount"), details)
     fields = ("id", "owner_id", *SUBJECT, "payer_assignment_id", "payer_assignment_version", "billing_agreement_id",
               "issue_date", "due_date", "notes", "items", "service_from", "service_through", "status",
               "draft_source_version", "responsibility_version", "guardian_guard_scope_reference", "guardian_state_token", "billing_policy_version")
@@ -316,7 +314,7 @@ async def review(db, actor, invoice, compute_money, *, for_issue=False):
                   "effective_from": row["effective_from"], "effective_through": row["effective_through"]}
     if evidence:
         provenance.update(exemption_reference=evidence["reference"], exemption_digest=evidence["digest"])
-    version = invoice_documents.digest([provenance, {k: invoice.get(k) for k in fields}, discount, subtotal, details])
+    version = invoice_documents.digest([provenance, {k: invoice.get(k) for k in fields},
+                                        money["discount"], money["subtotal"], money["tax_details"]])
     provenance["review_version"] = version
-    money = dict(subtotal=subtotal, discount=discount, tax_rate=rate, tax_amount=tax, total=total, tax_details=details)
     return money, provenance

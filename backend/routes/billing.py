@@ -778,6 +778,13 @@ def _normalize_line(li: LineItem) -> dict:
     return d
 
 
+def _subtotal_and_discount(items, discount_value):
+    subtotal_value = sum((_finite_decimal(li["amount"], "Line amount") for li in items), Decimal(0))
+    subtotal = _exact_usd_amount(subtotal_value, "Subtotal")
+    disc = _money(min(float(discount_value), subtotal))  # existing legacy clamp/rounding contract
+    return subtotal_value, subtotal, disc
+
+
 def compute_money(items, discount, tax_rate):
     """Pure, server-authoritative money math over already-normalized line items.
 
@@ -792,9 +799,7 @@ def compute_money(items, discount, tax_rate):
         raise HTTPException(422, "Discount cannot be negative")
     if tax_rate_value < 0:
         raise HTTPException(422, "Tax rate cannot be negative")
-    subtotal_value = sum((_finite_decimal(li["amount"], "Line amount") for li in items), Decimal(0))
-    subtotal = _exact_usd_amount(subtotal_value, "Subtotal")
-    disc = _money(min(float(discount_value), subtotal))  # existing legacy clamp/rounding contract
+    subtotal_value, subtotal, disc = _subtotal_and_discount(items, discount_value)
     rate = float(tax_rate_value)
     if not math.isfinite(rate):
         raise HTTPException(422, "Tax rate must be a valid finite number")
@@ -803,16 +808,39 @@ def compute_money(items, discount, tax_rate):
     return subtotal, disc, rate, tax_amount, total
 
 
-def _compute_invoice(body: InvoiceIn, *, reviewed_tax=False):
-    """Server-authoritative totals. Returns (items, subtotal, discount, tax_rate, tax_amount, total)."""
+def _facility_tax_money(items, discount, terms):
+    discount_value = _finite_decimal(discount if discount is not None else 0, "Discount")
+    if discount_value < 0:
+        raise HTTPException(422, "Discount cannot be negative")
+    subtotal_value, subtotal, disc = _subtotal_and_discount(items, discount_value)
+    base_cents = facility_tax.cents(subtotal_value) - facility_tax.cents(disc)
+    basis_points = terms["rate_basis_points"]
+    # The base and rate are nonnegative. Half the denominator rounds an exact tie up.
+    tax_cents = (base_cents * basis_points + 5_000) // 10_000
+    total_cents = base_cents + tax_cents
+    return {
+        "subtotal": subtotal, "discount": disc, "tax_rate": basis_points / 100,
+        "tax_amount": _exact_usd_amount(Decimal(tax_cents).scaleb(-2), "Tax amount"),
+        "total": _exact_usd_amount(Decimal(total_cents).scaleb(-2), "Total"),
+        "tax_details": {**terms, "taxable_base_cents": 0 if terms["treatment"] == "exempt" else base_cents,
+                        "tax_cents": tax_cents, "total_cents": total_cents},
+    }
+
+
+def _invoice_items(body: InvoiceIn):
     items = [_normalize_line(li) for li in body.items]
     default = service_periods.period(body.model_dump())
     if default:
         items = [{**default, **line} for line in items]
     if not items:
         raise HTTPException(422, "An invoice needs at least one line item")
-    subtotal, discount, tax_rate, tax_amount, total = compute_money(items, body.discount, 0 if reviewed_tax else body.tax_rate)
-    return items, subtotal, discount, tax_rate, tax_amount, total
+    return items
+
+
+def _compute_invoice(body: InvoiceIn):
+    """Server-authoritative totals. Returns (items, subtotal, discount, tax_rate, tax_amount, total)."""
+    items = _invoice_items(body)
+    return (items, *compute_money(items, body.discount, body.tax_rate))
 
 
 async def ensure_billing_indexes(db) -> None:
@@ -1145,7 +1173,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             invoice["responsibility_version"] = invoice_documents.digest(bound)
             if for_issue:
                 await facility_tax.fence_responsibility(store, actor, bound)
-        return await facility_tax.review(store, actor, invoice, compute_money, for_issue=for_issue)
+        return await facility_tax.review(store, actor, invoice, _facility_tax_money, for_issue=for_issue)
 
     def first_issue_input(body, items):
         return {**body.model_dump(mode="json"), "items": items, "issue_date": body.issue_date or _today_iso()}
@@ -1212,7 +1240,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         actor = await facility_tax.issuer(db, user)
         if body.status == "draft" or body.status not in _VALID_STATUS:
             raise HTTPException(422, "Review a first issuance with its intended status")
-        items = _compute_invoice(body, reviewed_tax=True)[0]
+        items = _invoice_items(body)
         money, proof = await resolve_tax(db, actor, first_issue_input(body, items))
         response.headers["Cache-Control"] = "no-store, private"
         return {"tax_details": money["tax_details"], "tax_review_version": proof["review_version"]}
@@ -1819,19 +1847,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         async def create_document(*, invoice_id, receipt_key, payload_hash):
             # The governed transaction gets here only for a fresh canonical
             # command. Exact receipts survive later payer and source changes.
-            tax_money, tax_proof = {}, None
+            tax_proof = None
             first_basis = ordinary_basis
-            items, subtotal, discount, tax_rate, tax_amount, total = ordinary_money or _compute_invoice(body, reviewed_tax=True)
             if governed:
+                items = _invoice_items(body)
                 if not facility_tax.enabled() or not body.tax_review_version:
                     facility_tax.hold()
                 first_basis = await invoice_aging.reviewed_basis(db, user["barn_id"], body.aging_basis_version)
                 await facility_tax.fence_issuer(db, user)
                 tax_input = first_issue_input(body, items)
-                tax_money, tax_proof = await resolve_tax(db, user, tax_input, for_issue=True)
+                money, tax_proof = await resolve_tax(db, user, tax_input, for_issue=True)
                 if tax_proof["review_version"] != body.tax_review_version:
                     facility_tax.hold()
-                total = tax_money["total"]
+            else:
+                items, subtotal, discount, tax_rate, tax_amount, total = ordinary_money
+                money = dict(subtotal=subtotal, discount=discount, tax_rate=tax_rate, tax_amount=tax_amount, total=total)
             if delegated:
                 await draft.require(db, user)
                 await draft.validate_payer(db, user, {**binding, "issue_date": body.issue_date or _today_iso()})
@@ -1840,7 +1870,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc = {
                 "id": invoice_id,
                 "invoice_number": await next_invoice_number(db, barn_id_for_number),
-                "issue_date": body.issue_date or _today_iso(),
+                "issue_date": tax_input["issue_date"] if governed else (body.issue_date or _today_iso()),
                 **(service_periods.period(body.model_dump()) or {}),
                 "sent_at": None,
                 "viewed_at": None,
@@ -1852,11 +1882,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "student_profile_id": body.student_profile_id,
                 "billing_agreement_id": body.billing_agreement_id,
                 "items": items,
-                "subtotal": subtotal,
-                "discount": discount,
-                "tax_rate": tax_rate,
-                "tax_amount": tax_amount,
-                "total": total,  # server-computed; client-supplied total ignored
+                **money,
                 "due_date": body.due_date,
                 "status": body.status,
                 "notes": body.notes,
@@ -1865,8 +1891,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "guardian_guard_state_token": body.guardian_state_token,
                 "guardian_guard_policy_version": body.billing_policy_version or "billing-payment-v1",
             }
-            if tax_proof:
-                doc.update(tax_money, issue_date=tax_input["issue_date"])
             stamp_barn(user, doc)
             if first_basis is not None:
                 doc["aging_basis"] = invoice_aging.snapshot(first_basis, actor_id=user["id"])
@@ -1894,7 +1918,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     db, doc, actor_id=user["id"], command_id=receipt_key or invoice_id,
                     **({"tax_provenance": tax_proof} if governed else {}))
             from core import financial_evidence as evidence
-            creation_cents = tax_money["tax_details"]["total_cents"] if governed else _cents(total)
+            creation_cents = money["tax_details"]["total_cents"] if governed else _cents(money["total"])
             doc['creation_evidence'] = evidence.envelope(doc, action='invoice.created', operation_id=receipt_key or invoice_id, user=user,
                 links={'request_id':body.request_id}, amount_cents=creation_cents, effective_at=doc['created_at'], state='completed')
             await db.invoices.insert_one(doc)
@@ -1902,7 +1926,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 action="invoice.created", user=user, request=request,
                 resource_type="invoice", resource_id=invoice_id, **({"_db": db} if governed else {}),
                 metadata={
-                    "amount": total,
+                    "amount": money["total"],
                     "status": doc.get("status"),
                     "line_item_count": len(items),
                     "invoice_number": doc.get("invoice_number"),
