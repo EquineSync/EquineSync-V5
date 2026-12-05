@@ -1,6 +1,6 @@
 // B7-5 (screen audit, 4 Nov 2026): a guardian's tack and recurring orders were only on /my-horses, which refuses a parent.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 let mockUser;
@@ -12,7 +12,6 @@ jest.mock("../components/CuratedTimeline", () => () => null);
 jest.mock("../components/OwnerDigestCard", () => () => null);
 jest.mock("../components/OwnerUpdatesFeed", () => () => null);
 jest.mock("../components/OwnerBillingCard", () => () => null);
-jest.mock("../components/TrainerPackagesShop", () => () => null);
 jest.mock("../components/OwnerUpcomingCard", () => () => null);
 jest.mock("../components/LeaseeGrantsPanel", () => ({ MyLeaseeAccessCard: () => null }));
 jest.mock("../components/HorseLedgerAccessPanel", () => ({ MyLedgerAccessCard: () => null }));
@@ -71,4 +70,21 @@ test("an owner keeps them on My Horses, so the portal doesn't show them twice", 
   expect(screen.queryByTestId("orders-list")).toBeNull();
   await screen.findByTestId("timeline-horse-h1");
   expect(screen.queryByTestId("guardian-horse-open")).toBeNull();
+});
+
+test("the owner portal shop explains shared lesson credits for the rider and trainer", async () => {
+  mockUser = { id: "owner1", barn_id: "barn", role: "horse_owner", full_name: "Olive" };
+  const usualGet = api.get.getMockImplementation();
+  api.get.mockImplementation((url, ...args) => url === "/trainer-packages"
+    ? Promise.resolve({ data: [{ id: "pkg1", name: "Four lessons", lesson_credits: 4, price: 100 }] })
+    : usualGet(url, ...args));
+
+  render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
+  const shop = within(screen.getByTestId("trainer-packages-shop"));
+  await shop.findByText("Four lessons");
+  expect(shop.getByText(
+    "When a package covers a lesson, one credit is used when that rider’s lesson with the trainer is completed. " +
+    "A rider's credits are shared: any of them can be used for the rider's lessons with that trainer, whoever bought them.",
+    { exact: false },
+  )).toBeVisible();
 });

@@ -1,6 +1,6 @@
 import React from "react";
 import { PageHeader } from "../components/Primitives";
-import TrainerPackagesShop from "../components/TrainerPackagesShop";
+import TrainerPackagesShop, { LESSON_PACKAGE_DESCRIPTION } from "../components/TrainerPackagesShop";
 
 // F-25-6 (2 Oct 2026): a buying surface reachable from the menu for every
 // account that may buy a trainer's lesson package: owners and parents for the
@@ -8,8 +8,8 @@ import TrainerPackagesShop from "../components/TrainerPackagesShop";
 export default function LessonPackages() {
   return (
     <div data-testid="lesson-packages-page">
-      <PageHeader eyebrow="Lessons" title="Lesson packages" subtitle="Buy a block of lesson credits from a trainer in your barn. One credit is used each time a lesson is completed." />
-      <TrainerPackagesShop />
+      <PageHeader eyebrow="Lessons" title="Lesson packages" subtitle={LESSON_PACKAGE_DESCRIPTION} />
+      <TrainerPackagesShop showDescription={false} />
     </div>
   );
 }
