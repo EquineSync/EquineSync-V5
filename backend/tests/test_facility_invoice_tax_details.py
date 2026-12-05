@@ -1703,9 +1703,10 @@ def ordinary_send_with_unwritten_bell(billing, monkeypatch, key):
     return url, command, basis, sent, attempt
 
 
-def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt):
+def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt, *, historical_preflight=False):
     client, _, headers, _ = billing
     transaction_queries = {"find_one": [], "update_one": []}
+    command_reads = []
 
     def observe(name):
         method = getattr(AsyncIOMotorCollection, name)
@@ -1716,6 +1717,10 @@ def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt):
                 query = args[0] if args else kwargs.get("filter")
                 if query and query.get("id") == attempt["invoice_id"]:
                     transaction_queries[name].append((session, dict(query)))
+            if (historical_preflight and name == "find_one" and collection.name == "invoice_send_attempts"
+                    and session is not None and session.in_transaction):
+                query = args[0] if args else kwargs.get("filter")
+                command_reads.append((session, dict(query)))
             return await method(collection, *args, **kwargs)
         return call
 
@@ -1732,6 +1737,11 @@ def observe_ordinary_bell_repair(billing, monkeypatch, url, command, attempt):
     assert reads and writes and any(reader is writer for reader, _ in reads for writer, _ in writes)
     original_scope = {"id": attempt["invoice_id"], "barn_id": BARN, "last_delivery.request_id": attempt["request_id"]}
     assert all(all(query.get(key) == value for key, value in original_scope.items()) for _, query in reads + writes)
+    if historical_preflight:
+        command_scope = {"invoice_id": attempt["invoice_id"], "barn_id": BARN, "created_at": attempt["sent_at"],
+                         "request_id": {"$ne": attempt["request_id"]}}
+        return any(query == command_scope and any(session is reader for reader, _ in reads)
+                   for session, query in command_reads)
     return all(query.get("sent_at") == attempt["sent_at"] for _, query in reads + writes)
 
 
@@ -1766,28 +1776,44 @@ def test_ordinary_inbox_repair_keeps_original_notice_generation(billing, monkeyp
         assert "sent_at" not in db.invoice_notice_attempts.find_one({"_id": attempt["_id"]})
 
 
-def test_repaired_only_ordinary_inbox_repair_refuses_superseded_generation(billing, monkeypatch):
+@pytest.mark.parametrize("generation", ["current", "historical-no-timestamp"])
+def test_repaired_only_ordinary_inbox_repair_refuses_superseded_generation(billing, monkeypatch, generation):
     from routes import billing as routes
 
     client, db, headers, notify = billing
     mail = AsyncMock(side_effect=AssertionError("No local repair mail transport"))
     monkeypatch.setattr(routes, "mailer_send", mail)
     control_url, control_command, _, _, control_attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "guard")
-    if not observe_ordinary_bell_repair(billing, monkeypatch, control_url, control_command, control_attempt):
-        pytest.skip("Superseded refusal requires both repair timestamp predicates")
+    historical = generation == "historical-no-timestamp"
+    if historical:
+        assert db.invoice_notice_attempts.update_one(
+            {"_id": control_attempt["_id"]}, {"$unset": {"sent_at": ""}},
+        ).modified_count == 1
+    guard_observed = observe_ordinary_bell_repair(
+        billing, monkeypatch, control_url, control_command, control_attempt, historical_preflight=historical,
+    )
+    guard = "historical Send claim lookup" if historical else "transactional repair timestamp predicates"
+    assert guard_observed, f"Missing {guard} in the current-generation repair preflight"
 
     url, command, _, _, attempt = ordinary_send_with_unwritten_bell(billing, monkeypatch, "superseded")
     later = datetime.fromisoformat(attempt["sent_at"]) + timedelta(seconds=1)
+    if historical:
+        assert db.invoice_notice_attempts.update_one(
+            {"_id": attempt["_id"]}, {"$unset": {"sent_at": ""}},
+        ).modified_count == 1
     issuer = headers["active"]
+    later_request = {"request_id": "tc-bell-later-generation"}
     # The later ordinary Send reaches its notifier without a new channel observation.
     notify.side_effect = None
     with monkeypatch.context() as clock:
         clock.setattr(routes, "_now_utc", lambda: later)
-        resent = ok(client.post(f"{url}/send", headers=issuer, json={"request_id": "tc-bell-later-generation"}))
+        resent = ok(client.post(f"{url}/send", headers=issuer, json=later_request))
     assert resent["sent_at"] != attempt["sent_at"]
     current = db.invoices.find_one({"id": attempt["invoice_id"], "barn_id": BARN})
     assert current["sent_at"] == resent["sent_at"]
     assert current["last_delivery"]["request_id"] == command["request_id"]
+    later_claim = db.invoice_send_attempts.find_one({"invoice_id": attempt["invoice_id"], "barn_id": BARN, **later_request})
+    assert later_claim and later_claim["created_at"] == current["sent_at"]
 
     before = round4_notice_snapshot(db)
     refused = client.post(f"{url}/notifications/inbox/reconcile", headers=issuer, json=command)
