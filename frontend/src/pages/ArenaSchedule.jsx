@@ -419,7 +419,7 @@ const Metric = ({ label, value, tone }) => (
   <Card hover={false} className="p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
-      <div className="min-w-0 break-words font-display text-3xl text-equine-ink leading-none">{value}</div>
+      <div className={`min-w-0 break-words font-display text-equine-ink leading-none ${tone ? "text-[22px] sm:text-3xl" : "text-3xl"}`}>{value}</div>
       {tone && <StatusPill tone={tone}>{String(value).toLowerCase()}</StatusPill>}
     </div>
   </Card>
