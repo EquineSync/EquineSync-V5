@@ -438,8 +438,9 @@ def _default_prefs(user_id: str) -> dict:
         "sms_consent_source": None,
         "sms_consent_language": SMS_CONSENT_LANGUAGE,
         "digest_enabled": True,
-        "inbox_rules": DEFAULT_INBOX_RULES,
-        "email_rules": DEFAULT_EMAIL_RULES,
+        # Fresh sorted lists: Mongo can store them, JSON gets a stable order, and no caller shares the module's sets.
+        "inbox_rules": _storable_rules(DEFAULT_INBOX_RULES),
+        "email_rules": _storable_rules(DEFAULT_EMAIL_RULES),
     }
 
 
@@ -1405,12 +1406,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         }
         sent["user_id"] = user["id"]
         sent["updated_at"] = _iso(_now())
-        # The default rules hold categories as sets, which Mongo cannot store.
-        new_row = {
-            key: _storable_rules(value) if key in ("inbox_rules", "email_rules") else value
-            for key, value in _default_prefs(user["id"]).items()
-            if key not in sent
-        }
+        new_row = {key: value for key, value in _default_prefs(user["id"]).items() if key not in sent}
         await db.notification_preferences.update_one(
             {"user_id": user["id"]}, {"$set": sent, "$setOnInsert": new_row}, upsert=True,
         )
