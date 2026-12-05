@@ -5,6 +5,7 @@ import hashlib
 from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from core.lesson_allowance import valid_part_period_terms
 from core import trainer_billing_authority as tba
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
@@ -37,6 +38,10 @@ class BindingIn(Strict):
     allowance_count: int = Field(ge=0, le=10000, strict=True)
     allowance_unit: str = Field(min_length=1, max_length=100)
     allowance_period: Literal['not_included', 'weekly', 'monthly', 'contract_term']
+    # Omit legacy defaults from the proposal fingerprint so old receipts still replay.
+    proration_method: Literal['by_day', 'by_week', 'full', 'custom'] = Field(
+        default='by_day', exclude_if=lambda method: method == 'by_day')
+    custom_count: Optional[int] = Field(None, strict=True, ge=0, exclude_if=lambda count: count is None)
     effective_from: date
     effective_through: Optional[date] = None
     issuer_review_confirmed: bool
@@ -51,6 +56,8 @@ class BindingIn(Strict):
             raise ValueError('Amendments require their existing program')
         if (self.allowance_period == 'not_included') != (self.allowance_count == 0):
             raise ValueError('Specify the allowance or explicitly record none')
+        if not valid_part_period_terms(self.proration_method, self.custom_count, self.allowance_period, self.allowance_count):
+            raise ValueError('Choose a part-period method for this allowance and a count from zero to the full count for custom')
         return self
 
 

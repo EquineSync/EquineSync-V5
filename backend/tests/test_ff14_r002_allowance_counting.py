@@ -85,14 +85,16 @@ def ctx(app_client, isolated_app_database, monkeypatch):
     def call(method, path, payload=None, role="trainer"):
         return client.request(method, "/api" + path, headers=headers[role], **({"json": payload} if payload is not None else {}))
 
-    def agreement(count=2, period="weekly", start="2026-01-01", through="2026-12-31", beneficiary=None):
-        terms = {"request_id": key + "-" + uuid4().hex, "program_name": "Synthetic contract", "payer_user_id": payer,
+    def proposal(count=2, period="weekly", start="2026-01-01", through="2026-12-31", beneficiary=None, **part_terms):
+        return {"request_id": key + "-" + uuid4().hex, "program_name": "Synthetic contract", "payer_user_id": payer,
                  "beneficiary": beneficiary or {"kind": "rider", "id": rider}, "source_reference": "SYNTHETIC-R002",
                  "source_version": "1", "reviewed_terms": "Synthetic monthly price includes private lessons for this named rider.",
                  "price_cents": 30000, "currency": "USD", "cadence": "monthly", "allowance_count": count,
                  "allowance_unit": "private lessons", "allowance_period": period, "effective_from": start,
-                 "effective_through": through, "issuer_review_confirmed": True}
-        response = call("POST", "/billing/trainer-bindings", terms)
+                 "effective_through": through, "issuer_review_confirmed": True, **part_terms}
+
+    def agreement(**terms):
+        response = call("POST", "/billing/trainer-bindings", proposal(**terms))
         assert response.status_code == 200, response.text
         row = response.json()
         response = call("POST", f"/billing/trainer-bindings/agreements/{row['agreement_id']}/respond",
@@ -132,7 +134,7 @@ def ctx(app_client, isolated_app_database, monkeypatch):
     def uses(**query):
         return list(db[USES].find({"barn_id": barn, **query}, {"_id": 0}))
 
-    return SimpleNamespace(client=client, db=db, call=call, agreement=agreement, amend=amend, package=package, lesson=lesson,
+    return SimpleNamespace(client=client, db=db, call=call, proposal=proposal, agreement=agreement, amend=amend, package=package, lesson=lesson,
                            complete=complete, stored=stored, uses=uses, headers=headers, barn=barn, trainer=trainer,
                            payer=payer, rider=rider, key=key)
 
@@ -1470,7 +1472,85 @@ def test_the_period_count_version_and_a_first_partial_period():
     open_term = {**term, "effective_through": None}
     assert allowance.period_count([open_term], open_term, date(2026, 1, 1), None, date(2026, 2, 2))[1] == 4  # whole
     assert allowance.proration_method(v1) == "by_day"
-    assert allowance.prorated_count(8, 21, 30, v1) == 6  # the lead's example: 8 a month from 10 Nov, 5.6 rounds up
-    assert allowance.prorated_count(4, 15, 30, v1) == 2 and allowance.prorated_count(1, 1, 30, v1) == 1
-    assert allowance.prorated_count(5, 7, 7, v1) == 5
+    def nov(n):
+        return date(2026, 11, n)
+
+    assert allowance.prorated_count(8, nov(10), nov(30), nov(1), nov(30), v1) == 6  # the lead's example: 8 a month from 10 Nov, 5.6 rounds up
+    assert allowance.prorated_count(4, nov(1), nov(15), nov(1), nov(30), v1) == 2
+    assert allowance.prorated_count(1, nov(1), nov(1), nov(1), nov(30), v1) == 1
+    assert allowance.prorated_count(5, monday, sunday, monday, sunday, v1) == 5
     assert allowance.round_share(20, 7) == 3 and allowance.round_share(1, 30) == 1 and allowance.round_share(14, 7) == 2
+
+
+@pytest.mark.parametrize(("terms", "expected"), [
+    ({"proration_method": "by_week"}, 4),
+    ({}, 2),
+    ({"proration_method": "by_day"}, 2),
+    ({"proration_method": "full"}, 8),
+    ({"proration_method": "custom", "custom_count": 3}, 3),
+    ({"proration_method": "custom", "custom_count": 0}, 0),
+    ({"proration_method": "custom", "custom_count": 8}, 8),
+], ids=["week", "legacy", "day", "full", "custom", "custom-zero", "custom-full"])
+def test_accepted_part_period_terms_govern_the_first_and_last_month(ctx, terms, expected):
+    agreement = ctx.agreement(count=8, period="monthly", start="2026-11-25", through="2027-01-06", **terms)
+    version, = ctx.db.trainer_billing_agreements.find_one({"id": agreement})["versions"]
+    assert version["status"] == "accepted" and version["source_hash"] == version["accepted_source_hash"]
+    assert all(version.get(k) == v for k, v in terms.items())
+    for day, quantity in [("2026-11-25", expected), ("2026-12-10", 8), ("2027-01-06", expected)]:
+        lesson = ctx.lesson(day + "T10:00:00-06:00")
+        ok(ctx.complete(lesson))
+        if quantity:
+            assert one_use(ctx, lesson)["count"] == quantity
+        else:
+            assert state(ctx, lesson) == "none_left" and not ctx.uses(lesson_id=lesson)
+
+
+def test_invalid_custom_counts_never_create_a_proposal(ctx):
+    for custom in (None, -1, 9, True, 2.5, "3"):
+        body = ctx.proposal(count=8, period="monthly", proration_method="custom", custom_count=custom)
+        assert ctx.call("POST", "/billing/trainer-bindings", body).status_code == 422
+    body = ctx.proposal(count=8, period="monthly", proration_method="full", custom_count=3)
+    assert ctx.call("POST", "/billing/trainer-bindings", body).status_code == 422
+    assert ctx.db.trainer_billing_agreements.count_documents({"barn_id": ctx.barn}) == 0
+
+
+def test_kind_change_uses_each_accepted_versions_own_method(ctx):
+    from core import lesson_allowance
+    # March 2099: a dated future amendment is reachable via the ordinary proposal route.
+    first = ctx.agreement(count=8, period="monthly", start="2099-03-01", through="2099-03-31",
+                          proration_method="custom", custom_count=3)
+    row = ctx.db.trainer_billing_agreements.find_one({"id": first})
+    ctx.agreement(count=6, period="weekly", start="2099-03-18", through="2099-03-31",
+                  program_id=row["program_id"], agreement_id=first, proration_method="full")
+    versions = ctx.db.trainer_billing_agreements.find_one({"id": first})["versions"]
+    for day, version, quantity in [(date(2099, 3, 15), versions[0], 3), (date(2099, 3, 18), versions[1], 6)]:
+        bounds = lesson_allowance.period_bounds(version["allowance_period"], day, version)
+        counted, actual, _, _ = lesson_allowance.period_count(versions, version, *bounds, day)
+        assert counted == version and actual == quantity
+
+
+def test_by_week_rounds_once_and_caps_a_long_partial_month():
+    from core import lesson_allowance as allowance
+    for first, last, expected in [(25, 30, 3), (2, 30, 5)]:
+        version = {"version": 1, "status": "accepted", "allowance_period": "monthly",
+                   "allowance_count": 5, "proration_method": "by_week",
+                   "effective_from": date(2026, 11, first).isoformat(),
+                   "effective_through": date(2026, 11, last).isoformat()}
+        day = date(2026, 11, first)
+        bounds = allowance.period_bounds("monthly", day, version)
+        assert allowance.period_count([version], version, *bounds, day)[1] == expected
+
+
+def test_part_period_proposal_receipt_binds_the_terms(ctx):
+    body = ctx.proposal(count=8, period="monthly")
+    first = ok(ctx.call("POST", "/billing/trainer-bindings", body))
+    explicit_default = {**body, "proration_method": "by_day"}
+    assert ok(ctx.call("POST", "/billing/trainer-bindings", explicit_default))["agreement_id"] == first["agreement_id"]
+    custom = {**body, "proration_method": "custom", "custom_count": 3}
+    assert ctx.call("POST", "/billing/trainer-bindings", custom).status_code == 409
+    custom["request_id"] += "-custom"
+    result = ok(ctx.call("POST", "/billing/trainer-bindings", custom))
+    visible = ok(ctx.call("GET", "/billing/trainer-bindings", role="rider"))["agreements"]
+    pending, = next(row for row in visible if row["id"] == result["agreement_id"])["versions"]
+    assert (pending["status"], pending["proration_method"], pending["custom_count"]) == ("pending", "custom", 3)
+    assert ctx.call("POST", "/billing/trainer-bindings", {**custom, "custom_count": 4}).status_code == 409
