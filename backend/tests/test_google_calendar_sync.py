@@ -1046,3 +1046,100 @@ def test_owner_can_cancel_unsent_exchange_after_claim_is_persisted(client, pilot
     assert calls == []
     assert complete(client, fresh).status_code == 200
     assert calls == ["/token", "/calendar/v3/calendars"]
+
+
+@pytest.mark.parametrize(("response_code", "body", "confirmed"), [
+    (400, {"error": "invalid_token"}, True),
+    (400, {"error": "invalid_request"}, False),
+    (401, {"error": "invalid_token"}, False),
+    (400, ["invalid_token"], False),
+    (400, None, False),
+])
+def test_retry_of_stored_refresh_token_interprets_exact_revocation_result(client, pilot, monkeypatch,
+                                                                         response_code, body, confirmed):
+    from datetime import timedelta
+    sent = []
+
+    def provider(path):
+        if path == "/revoke":
+            sent.append(path)
+            if len(sent) == 1:
+                raise httpx.ReadTimeout("synthetic lost revoke response")
+            return httpx.Response(response_code, json=body) if body is not None else httpx.Response(400, text="invalid_token")
+
+    calls = pilot_provider(monkeypatch, on_request=provider)
+    cid = complete(client, begin(client)).json()["connection"]["id"]
+    assert remove(client, cid).json()["revocation_confirmed"] is False
+    later = sync._now() + timedelta(seconds=61)
+    monkeypatch.setattr(sync, "_now", lambda: later)
+    assert remove(client, cid).json()["revocation_confirmed"] is confirmed
+    assert calls == ["/token", "/calendar/v3/calendars", "/revoke", "/revoke"]
+    if confirmed:
+        assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+        assert begin(client)
+    else:
+        assert_cleanup_reserved(client, pilot, cid)
+
+
+def test_expired_access_only_exchange_never_proves_refresh_grant_cleanup(client, pilot, monkeypatch):
+    from datetime import timedelta
+    sent = []
+
+    def provider(req):
+        sent.append(req.url.path)
+        if req.url.path == "/token":
+            return httpx.Response(200, json={"scope": sync.SCOPE, "access_token": "fixture-access", "token_type": "Bearer"})
+        assert req.url.path == "/revoke" and parse_qs(req.content.decode()) == {"token": ["fixture-access"]}
+        return httpx.Response(400, json={"error": "invalid_token"})
+
+    monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
+    query = begin(client)
+    cid = client.get(PATH + "/connection", headers=h()).json()["connection"]["id"]
+    assert complete(client, query).json()["detail"]["code"] == "calendar_revocation_unconfirmed"
+    later = sync._now() + timedelta(seconds=61)
+    monkeypatch.setattr(sync, "_now", lambda: later)
+    assert remove(client, cid).json()["revocation_confirmed"] is False
+    assert_cleanup_reserved(client, pilot, cid)
+    assert sent == ["/token", "/revoke", "/revoke"]
+
+
+@pytest.mark.parametrize("storage", ["not_applied", "applied_ack_lost", "unavailable"])
+def test_disconnect_records_single_provider_success_across_final_write_failure(client, pilot, monkeypatch, storage):
+    from core.db import db as app_db
+    from datetime import timedelta
+    from pymongo.errors import AutoReconnect
+    calls = pilot_provider(monkeypatch)
+    cid = complete(client, begin(client)).json()["connection"]["id"]
+    cls = type(app_db[sync.COLLECTION])
+    write = cls.update_one
+    failures = 0
+
+    async def interrupt_receipt(collection, where, change, *args, **kw):
+        nonlocal failures
+        if collection.name == sync.COLLECTION and change.get("$set", {}).get("revocation_confirmed") is True:
+            if storage != "not_applied" or not failures:
+                failures += 1
+                if storage == "applied_ack_lost":
+                    await write(collection, where, change, *args, **kw)
+                raise AutoReconnect("synthetic final revoke receipt interrupted")
+        return await write(collection, where, change, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "update_one", interrupt_receipt)
+        result = remove(client, cid)
+    assert failures
+    if storage == "unavailable":
+        assert result.status_code == 503 and "staging" in str(result.json()["detail"]).lower()
+        assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+        later = sync._now() + timedelta(seconds=61)
+        monkeypatch.setattr(sync, "_now", lambda: later)
+        assert remove(client, cid).json()["revocation_confirmed"] is False
+        assert_cleanup_reserved(client, pilot, cid)
+    else:
+        assert result.status_code == 200
+        assert result.json() == {"disconnected": True, "revocation_confirmed": True}
+        assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+        assert "revoke_envelope" not in pilot[sync.COLLECTION].find_one({"id": cid})
+        assert remove(client, cid).json()["revocation_confirmed"] is True
+        assert begin(client)
+    assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]
