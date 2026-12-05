@@ -120,7 +120,9 @@ def test_consent_creates_only_one_secondary_then_disconnects_locally_first(clien
 def test_cancelling_consent_fences_its_old_return(client, pilot):
     q = begin(client)
     pending = client.get(PATH + "/connection", headers=h()).json()["connection"]
-    assert remove(client, pending["id"]).json()["disconnected"]
+    cancelled = {"disconnected": True, "revocation_confirmed": False, "cancelled_before_exchange": True}
+    assert remove(client, pending["id"]).json() == cancelled
+    assert remove(client, pending["id"]).json() == cancelled
     next_q = begin(client)
     assert next_q["state"] != q["state"]
     assert complete(client, q).status_code == 409
@@ -422,3 +424,116 @@ def test_exchange_without_a_token_retains_uncertainty_except_definitive_rejectio
         assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": False}
         assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
     assert calls == ["/token"]
+
+
+@pytest.mark.parametrize("revoke_status", [200, 503])
+def test_disconnect_retires_persisted_exchange_after_callback_stops(client, pilot, monkeypatch, revoke_status):
+    begin(client)
+    records = pilot[sync.COLLECTION]
+    row = records.find_one()
+    token = "interrupted-synthetic-refresh"
+    # Exact saved state between durable refresh storage and admission of the calendar-creation step.
+    records.update_one({"_id": row["_id"]}, {"$set": {"status": "exchanging",
+        "grant": sync._seal(sync._settings(), row, "grant", token)},
+        "$unset": {"verifier": "", "state_hash": "", "expires": ""}})
+    calls = []
+
+    def provider(req):
+        calls.append(req.url.path)
+        assert parse_qs(req.content.decode()) == {"token": [token]}
+        cutoff = records.find_one({"id": row["id"]})
+        assert cutoff["status"] == "disconnecting" and "grant" not in cutoff
+        return httpx.Response(revoke_status)
+
+    monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
+    receipt = {"disconnected": True, "revocation_confirmed": revoke_status == 200}
+    assert remove(client, row["id"]).json() == receipt
+    assert remove(client, row["id"]).json() == receipt
+    assert calls == ["/revoke"]
+    if revoke_status == 503:
+        assert_cleanup_reserved(client, pilot, row["id"])
+    else:
+        assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+
+
+@pytest.mark.parametrize("lost_ack", [False, True])
+def test_disconnect_claims_stored_exchange_while_callback_is_waiting_for_write_ack(client, pilot, monkeypatch, lost_ack):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from core.db import db as app_db
+    from pymongo.errors import AutoReconnect
+
+    stored, resume = threading.Event(), threading.Event()
+    revoking, release_revoke = threading.Event(), threading.Event()
+    cls = type(app_db[sync.COLLECTION])
+    original = cls.update_one
+    calls = []
+
+    async def store(collection, key, delta, *args, **kwargs):
+        result = await original(collection, key, delta, *args, **kwargs)
+        if collection.name == sync.COLLECTION and "grant" in delta.get("$set", {}):
+            stored.set()
+            assert await asyncio.to_thread(resume.wait, 8)
+            if lost_ack:
+                raise AutoReconnect("synthetic lost grant-write acknowledgement")
+        return result
+
+    async def provider(req):
+        calls.append(req.url.path)
+        if req.url.path == "/token":
+            return httpx.Response(200, json={"scope": sync.SCOPE, "token_type": "Bearer",
+                "refresh_token": "fixture-refresh", "access_token": "fixture-access"})
+        assert req.url.path == "/revoke"
+        revoking.set()
+        assert await asyncio.to_thread(release_revoke.wait, 8)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(cls, "update_one", store)
+    monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
+    q = begin(client)
+    cid = client.get(PATH + "/connection", headers=h()).json()["connection"]["id"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        callback = pool.submit(complete, client, q)
+        try:
+            assert stored.wait(5)
+            removal = pool.submit(remove, client, cid)
+            assert revoking.wait(5)
+            assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+            release_revoke.set()
+            assert removal.result(timeout=5).json() == {"disconnected": True, "revocation_confirmed": True}
+            new_attempt = begin(client)
+        finally:
+            release_revoke.set()
+            resume.set()
+        assert callback.result(timeout=5).status_code in (409, 503)
+    assert new_attempt["state"] != q["state"]
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"]["status"] == "pending"
+    assert calls == ["/token", "/revoke"]
+
+
+def test_read_only_facility_allows_only_owner_calendar_disconnect(client, pilot, monkeypatch):
+    from core.tenancy import READ_ONLY_DETAIL
+    calls = []
+
+    def provider(req):
+        calls.append(req.url.path)
+        if req.url.path == "/token":
+            return httpx.Response(200, json={"scope": sync.SCOPE, "token_type": "Bearer",
+                "refresh_token": "fixture-refresh", "access_token": "fixture-access"})
+        return httpx.Response(200, json={"id": "synthetic-calendar"})
+
+    monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
+    q = begin(client)
+    conn = complete(client, q).json()["connection"]
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    pilot.barns.update_one({"id": BARN}, {"$set": {"dunning_read_only": True}})
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"] == conn
+    for response in [client.post(PATH + "/connect/start", headers=h()), complete(client, q)]:
+        assert response.status_code == 403 and response.json()["detail"] == READ_ONLY_DETAIL
+    assert client.delete(PATH + "/connection", headers={"If-Match": conn["id"]}).status_code == 401
+    assert client.delete(PATH + "/connection", headers={**h("trainer_two"), "If-Match": conn["id"]}).status_code == 409
+    assert remove(client, "another-generation").status_code == 409
+    assert remove(client, conn["id"]).json() == {"disconnected": True, "revocation_confirmed": True}
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+    assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]

@@ -105,3 +105,14 @@ test("a consent response after leaving the workspace cannot navigate", async () 
   await endConsentRequest({ data: { authorize_url: consent } });
   expect(openConsent).not.toHaveBeenCalled();
 });
+
+test("canceling pending consent reports the unexchanged setup without a Google revocation warning", async () => {
+  api.get.mockResolvedValueOnce({ data: { available: true, connection: { id: "pending", status: "pending" } } })
+    .mockResolvedValueOnce({ data: { available: true, connection: null } });
+  api.delete.mockResolvedValueOnce({ data: { disconnected: true, revocation_confirmed: false, cancelled_before_exchange: true } });
+  render(<GoogleCalendarSync scope={scope} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel Google Calendar setup" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  expect(await screen.findByText("Google Calendar setup canceled before connection.")).toBeInTheDocument();
+  expect(screen.queryByText(/could not be confirmed|check the app in your google account/i)).not.toBeInTheDocument();
+});
