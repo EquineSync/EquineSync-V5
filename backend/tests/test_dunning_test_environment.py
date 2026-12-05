@@ -148,7 +148,7 @@ class _Timer:
 
 
 class _Probe:
-    def __init__(self, flag, tick_raises, decision_sweep=None):
+    def __init__(self, flag, tick_raises, decision_sweep=None, *, core_modules=None):
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
         self.estimate_index_calls = []
@@ -266,6 +266,8 @@ class _Probe:
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
                                    at_startup=ensure("lesson_allowance")))
+        if core_modules:
+            vars(core).update(core_modules)
         imports = {
             "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task, gather=asyncio.gather),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,

@@ -179,11 +179,12 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
     """
 
     group_retry = None
+    calendar_expiry = None
     safeguarding_retry = None
 
     @app.on_event("startup")
     async def on_startup():
-        nonlocal group_retry, safeguarding_retry
+        nonlocal group_retry, safeguarding_retry, calendar_expiry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -825,6 +826,32 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
 
+        # CAL-10: index and sweep only when private calendar links are in use.
+        async def _calendar_link_expiry_loop():
+            from core import training_features
+
+            prepared = False
+            while True:
+                try:
+                    if (training_features.enabled(training_features.CALENDAR_IMPORT)
+                            and training_features.enabled(training_features.CALENDAR_PRIVATE_LINKS)):
+                        from core import calendar_link_connections
+                        if not prepared:
+                            await calendar_link_connections.prepare_expiry(db)
+                            prepared = True
+                        counts = await calendar_link_connections.sweep_expired(db)
+                        if counts["errors"]:
+                            logger.warning("Calendar link expiry pass reported %d errors", counts["errors"])
+                            runtime_state.mark_job_failure("calendar_link_expiry")
+                except Exception:
+                    # A storage exception can contain private record data.
+                    logger.error("Calendar link expiry sweep failed")
+                    runtime_state.mark_job_failure("calendar_link_expiry")
+                await asyncio.sleep(24 * 60 * 60)
+
+        if os.environ.get("DISABLE_CALENDAR_LINK_EXPIRY", "").lower() not in ("1", "true", "yes"):
+            calendar_expiry = asyncio.create_task(_calendar_link_expiry_loop())
+
         async def _safeguarding_decision_retry_loop():
             while True:
                 await asyncio.sleep(60)
@@ -1448,6 +1475,10 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        if calendar_expiry is not None:
+            calendar_expiry.cancel()
+            await asyncio.gather(calendar_expiry, return_exceptions=True)
+
         if safeguarding_retry is not None:
             safeguarding_retry.cancel()
             await asyncio.gather(safeguarding_retry, return_exceptions=True)

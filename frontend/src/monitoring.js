@@ -27,7 +27,10 @@ const scrub = (value) => {
 // address; they never leave in events, breadcrumbs or transactions.
 export const redactOAuthUrl = (value) => (typeof value === "string" && value.includes("/inbox/gmail/callback")
   ? value.split("?")[0] : value);
+// Calendar import requests and errors can contain a provider credential or a private calendar file.
+const calendarImportRequest = value => typeof value === "string" && value.includes("/calendar-import/");
 const redactCrumb = (crumb) => {
+  if (calendarImportRequest(crumb?.data?.url)) return null;
   if (crumb?.data) {
     ["from", "to", "url"].forEach((key) => { if (key in crumb.data) crumb.data[key] = redactOAuthUrl(crumb.data[key]); });
   }
@@ -66,15 +69,19 @@ if (sentryEnabled) {
     ],
     replaysSessionSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE || 0),
     replaysOnErrorSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE || 1.0),
-    beforeSend(event) {
+    beforeSend(event, hint) {
+      if (calendarImportRequest(event.request?.url) || calendarImportRequest(hint?.originalException?.config?.url)) return null;
       event.extra = scrub(event.extra || {});
       event.contexts = scrub(event.contexts || {});
       if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
-      (event.breadcrumbs || []).forEach(redactCrumb);
+      if (event.breadcrumbs) event.breadcrumbs = event.breadcrumbs.map(redactCrumb).filter(Boolean);
       return event;
     },
     beforeBreadcrumb: redactCrumb,
     beforeSendTransaction(event) {
+      if (calendarImportRequest(event.request?.url) || calendarImportRequest(event.transaction)) return null;
+      if (event.spans) event.spans = event.spans.filter(span =>
+        ![span.description, span.data?.url, span.data?.["url.full"]].some(calendarImportRequest));
       if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
       return event;
     },
