@@ -50,6 +50,15 @@ def remove(client, cid):
     return client.delete(PATH + "/connection", headers={**h(), "If-Match": cid})
 
 
+def assert_cleanup_reserved(client, database, cid):
+    assert client.get(PATH + "/connection", headers=h()).json()["connection"] == {"id": cid, "status": "cleanup_unconfirmed"}
+    assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": False}
+    assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
+    row = database[sync.COLLECTION].find_one({"id": cid})
+    assert row["status"] == "cleanup_unconfirmed"
+    assert not {"grant", "calendar_id", "verifier", "state_hash"}.intersection(row)
+
+
 def test_off_and_wrong_environment_never_start(client, pilot, monkeypatch):
     for name, value in [("RENDER_SERVICE_ID", "other"), ("RENDER_EXTERNAL_HOSTNAME", "other"),
                         ("DB_NAME", "production"), ("TRAINING_FEATURES", ""), ("GOOGLE_CALENDAR_SYNC_PILOT_JSON", "[]")]:
@@ -60,7 +69,7 @@ def test_off_and_wrong_environment_never_start(client, pilot, monkeypatch):
     assert client.post(PATH + "/connect/start", headers=h("manager_cal")).status_code != 200
 
 
-@pytest.mark.parametrize("revoke_status", [200, 503])
+@pytest.mark.parametrize("revoke_status", [200, 503, "missing_key"])
 def test_consent_creates_only_one_secondary_then_disconnects_locally_first(client, pilot, monkeypatch, revoke_status):
     q = begin(client)
     assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
@@ -95,10 +104,17 @@ def test_consent_creates_only_one_secondary_then_disconnects_locally_first(clien
     assert remove(client, "different-connection").status_code == 409
     row = pilot[sync.COLLECTION].find_one()
     assert "refresh-example" not in str(row) and "access-example" not in str(row)
+    if revoke_status == "missing_key":
+        # A valid replacement ring still admits a fresh consent, but cannot open the old grant.
+        monkeypatch.setenv("GOOGLE_CALENDAR_SYNC_ACTIVE_KEY_ID", "b")
+        monkeypatch.setenv("GOOGLE_CALENDAR_SYNC_KEYRING_JSON", json.dumps({"b": base64.b64encode(b"b" * 32).decode()}))
     assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": revoke_status == 200}
     assert remove(client, cid).json() == {"disconnected": True, "revocation_confirmed": revoke_status == 200}
-    assert calls == ["/token", "/calendar/v3/calendars", "/revoke"]
-    assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+    if revoke_status == 200:
+        assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
+    else:
+        assert_cleanup_reserved(client, pilot, cid)
+    assert calls == ["/token", "/calendar/v3/calendars"] + ([] if revoke_status == "missing_key" else ["/revoke"])
 
 
 def test_cancelling_consent_fences_its_old_return(client, pilot):
@@ -111,7 +127,8 @@ def test_cancelling_consent_fences_its_old_return(client, pilot):
     assert remove(client, pending["id"]).status_code == 409
 
 
-def test_provider_timeout_after_insert_does_not_repeat_or_expose_stored_grant(client, pilot, monkeypatch):
+@pytest.mark.parametrize("revoke_status", [200, 503])
+def test_provider_timeout_after_insert_does_not_repeat_or_expose_stored_grant(client, pilot, monkeypatch, revoke_status):
     paths = []
 
     def provider(req):
@@ -121,7 +138,7 @@ def test_provider_timeout_after_insert_does_not_repeat_or_expose_stored_grant(cl
                                              "refresh_token": "fixture-refresh", "access_token": "fixture-access"})
         if req.url.path == "/calendar/v3/calendars":
             raise httpx.ReadTimeout("simulated lost response")
-        return httpx.Response(200)
+        return httpx.Response(revoke_status)
 
     monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
     q = begin(client)
@@ -129,10 +146,13 @@ def test_provider_timeout_after_insert_does_not_repeat_or_expose_stored_grant(cl
     assert complete(client, q).status_code == 409
     assert client.post(PATH + "/connect/start", headers=h()).status_code == 409
     conn = client.get(PATH + "/connection", headers=h()).json()["connection"]
-    assert conn["status"] == "needs_disconnect"
-    monkeypatch.setenv("TRAINING_FEATURES", "")
-    assert client.get(PATH + "/connection", headers=h()).json() == {"available": False, "connection": conn}
-    assert remove(client, conn["id"]).json() == {"disconnected": True, "revocation_confirmed": True}
+    if revoke_status == 503:
+        assert_cleanup_reserved(client, pilot, conn["id"])
+    else:
+        assert conn["status"] == "needs_disconnect"
+        monkeypatch.setenv("TRAINING_FEATURES", "")
+        assert client.get(PATH + "/connection", headers=h()).json() == {"available": False, "connection": conn}
+        assert remove(client, conn["id"]).json() == {"disconnected": True, "revocation_confirmed": True}
     assert paths == ["/token", "/calendar/v3/calendars", "/revoke"]
 
 
@@ -206,12 +226,16 @@ def test_a_more_powerful_grant_cannot_create_a_calendar(client, pilot, monkeypat
                                          "refresh_token": "fixture-refresh", "token_type": "Bearer"})
 
     monkeypatch.setattr(sync, "_transport", httpx.MockTransport(provider))
-    result = complete(client, begin(client))
+    q = begin(client)
+    cid = client.get(PATH + "/connection", headers=h()).json()["connection"]["id"]
+    result = complete(client, q)
     assert result.status_code == 502
     if revoke_status == 503:
         assert result.json()["detail"]["code"] == "calendar_revocation_unconfirmed"
+        assert_cleanup_reserved(client, pilot, cid)
+    else:
+        assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
     assert paths == ["/token", "/revoke"]
-    assert client.get(PATH + "/connection", headers=h()).json()["connection"] is None
     assert "grant" not in pilot[sync.COLLECTION].find_one()
 
 

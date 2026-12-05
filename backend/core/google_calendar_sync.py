@@ -216,12 +216,17 @@ def _cutoff(awaiting_exchange=False):
                      "retry_after": _now() + timedelta(minutes=1)}, "$unset": _PRIVATE_FIELDS}
 
 
-async def _finish_removal(coll, key, confirmed, *, acknowledge_create=False):
+async def _finish_removal(coll, key, confirmed, *, grant_issued, acknowledge_create=False):
     # A waiting owner may have recorded an unconfirmed result at the deadline, but the same generation
     # still owns any response. No fresh consent can replace it while either cleanup state remains.
+    if grant_issued and not confirmed:
+        status = "cleanup_unconfirmed"
+    elif acknowledge_create:
+        status = "needs_disconnect"
+    else:
+        status = "disconnected"
     await coll.update_one({**key, "status": {"$in": _CLEANUP_STATES}},
-                          {"$set": {"status": "needs_disconnect" if acknowledge_create else "disconnected",
-                                    "revocation_confirmed": confirmed},
+                          {"$set": {"status": status, "revocation_confirmed": confirmed},
                            "$unset": {"retry_after": "", "awaiting_exchange": ""}})
 
 
@@ -234,7 +239,7 @@ async def _dispose_failed_completion(coll, key, token, *, uncertain_create=False
     ]}, _cutoff())
     if prior:
         confirmed = await _revoke(token)
-        await _finish_removal(coll, key, confirmed,
+        await _finish_removal(coll, key, confirmed, grant_issued=True,
                               acknowledge_create=uncertain_create and prior["status"] == "creating")
         return confirmed
     return None
@@ -257,7 +262,7 @@ async def _dispose_exchange(coll, key, token):
     try:
         old = await coll.find_one_and_update(_owns_exchange(key), _cutoff())
         if old:
-            await _finish_removal(coll, key, confirmed)
+            await _finish_removal(coll, key, confirmed, grant_issued=bool(token) or "grant" in old)
     except PyMongoError:
         pass  # The same generation stays reserved for custody when its receipt cannot be recorded.
     return confirmed
@@ -396,7 +401,8 @@ async def disconnect(db, user, cid):
                 raise _changed()
             return {"disconnected": True, "revocation_confirmed": False}
         if status == "needs_disconnect" and "revocation_confirmed" in row:
-            acknowledged = await coll.update_one({**key, "status": status}, {"$set": {"status": "disconnected"}})
+            next_status = "disconnected" if row["revocation_confirmed"] is True else "cleanup_unconfirmed"
+            acknowledged = await coll.update_one({**key, "status": status}, {"$set": {"status": next_status}})
             if acknowledged.matched_count:
                 return {"disconnected": True, "revocation_confirmed": row["revocation_confirmed"]}
             continue
@@ -413,5 +419,5 @@ async def disconnect(db, user, cid):
     if status == "exchanging":
         return {"disconnected": True, "revocation_confirmed": False}
     confirmed = await _revoke(token)
-    await _finish_removal(coll, key, confirmed)
+    await _finish_removal(coll, key, confirmed, grant_issued="grant" in row or status in {"creating", "connected"})
     return {"disconnected": True, "revocation_confirmed": confirmed}
