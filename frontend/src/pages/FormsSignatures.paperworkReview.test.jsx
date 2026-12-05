@@ -197,3 +197,60 @@ test("a response for a different member or barn is never rendered", async () => 
   expect(await screen.findByRole("alert")).toHaveTextContent(/could not be confirmed/i);
   expect(screen.queryByText(/boarding-request/)).not.toBeInTheDocument();
 });
+
+test("the absence messages apply to this review and the current template", async () => {
+  wire(async () => ({ data: {
+    ...review,
+    items: [{
+      ...review.items[1],
+      sources: [...review.items[1].sources, {
+        kind: "document_request", id: "older-request", template_id: "older-template", status: "draft",
+      }],
+    }],
+  } }));
+  render(<FormsSignatures />);
+  requestReview(subject);
+  expect(await screen.findByText("No request is on file for the current template.")).toBeVisible();
+  expect(screen.getByText(/older-request/)).toBeVisible();
+
+  wire(async () => ({ data: {
+    ...review, items: [], uncertain: ["no_active_templates_in_barn"],
+    summary: { required: 0, matched: 0, gaps: 0, unsettled: 0, with_uncertainty: 0 },
+  } }));
+  fireEvent.click(screen.getByRole("button", { name: "Review paperwork" }));
+  expect(await screen.findByText("No active templates were found for this review.")).toBeVisible();
+});
+
+test("the review names the signed-text version and any superseded template versions", async () => {
+  const term = {
+    effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none",
+    status: "in_force", request_id: "boarding-request", version_id: "signed-text-v7",
+  };
+  wire(async () => ({ data: { ...review, items: [
+    {
+      ...review.items[0],
+      agreement_term: term,
+      uncertain: [],
+      sources: [review.items[0].sources[0], {
+        ...review.items[0].sources[1], agreement_term: term, provider_completion_evidence: "signed_copy_verified",
+      }],
+    },
+    {
+      ...review.items[1],
+      reason: "completed_only_on_superseded_version",
+      template: { id: "waiver-template", version: 3 },
+      superseded_versions: [1, 2],
+      sources: [{ kind: "document_template", id: "waiver-template", version: 3 }, {
+        kind: "document_request", id: "old-waiver", status: "completed", template_id: "older-waiver-template",
+      }],
+    },
+  ] } }));
+  render(<FormsSignatures />);
+  requestReview(subject);
+
+  const boarding = (await screen.findByRole("heading", { name: "Boarding agreement" })).closest("article");
+  const waiver = screen.getByRole("heading", { name: "Liability waiver" }).closest("article");
+  expect(within(boarding).getAllByText(/Signed-text version signed-text-v7/)).toHaveLength(2);
+  expect(within(waiver).getByText("Completed on template versions 1, 2.")).toBeVisible();
+  expect(within(waiver).getByText(/waiver-template.*version 3/)).toBeVisible();
+});
