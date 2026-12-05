@@ -90,10 +90,12 @@ horizontal lockup and a back with the contact lines. The files are
 Everything stays inside a safe line 0.25 in from the edge; the builder refuses a front
 whose logo crosses it (the horse is 0.36 in tall).
 
-**The backs are placeholders.** They read `[Name]`, `[Title]`, `[Phone]`,
-`[Email]` and the web address, with a dashed box where a QR code goes. The
-founder has not yet given the card text or the address the QR code should
-point to, so no card is ready to print.
+**The backs carry the founder's details** (15 Nov 2026, in their words; see
+`copy/business-card.md`): their name, title, phone and email, and the web address.
+The QR code is still a dashed box reading `[QR code: address to come]`. The founder
+asked for it to link to the founder's story page, which isn't published yet, so no
+address is set. No card is ready to print until that address is in and a printed
+proof is approved.
 
 `print/print-colours.json` has **draft** print values for every core, accent and
 extended colour. Both are converted from sRGB:
