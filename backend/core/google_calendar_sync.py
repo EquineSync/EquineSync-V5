@@ -220,26 +220,35 @@ async def _post(url, **kwargs):
         return await asyncio.wait_for(client.post(url, **kwargs), timeout=20)
 
 
-async def _revoke(token):
+async def _revoke(token, *, stored_refresh=False):
     if not token:
         return False
     try:
-        return (await _post(REVOKE_URL, data={"token": token})).status_code == 200
-    except (httpx.HTTPError, asyncio.TimeoutError):
-        return False
+        response = await _post(REVOKE_URL, data={"token": token})
+        if response.status_code == 200:
+            return True
+        if response.status_code == 400 and stored_refresh:
+            # Google also returns invalid_token for an expired access token. Only a known
+            # refresh token proves the retained refresh authority is already unusable.
+            body = response.json()
+            return isinstance(body, dict) and body.get("error") == "invalid_token"
+    except (httpx.HTTPError, asyncio.TimeoutError, ValueError):
+        pass
+    return False
 
 
 _PRIVATE_FIELDS = {field: "" for field in ("grant", "calendar_id", "verifier", "expires", "state_hash")}
 _CLEANUP_STATES = ["disconnecting", "cleanup_unconfirmed"]
 
 
-def _cutoff(awaiting_exchange=False, *, envelope=None, status="disconnecting", calendar_may_exist=False):
+def _cutoff(awaiting_exchange=False, *, envelope=None, refresh_token=False, status="disconnecting", calendar_may_exist=False):
     fields = {"status": status, "awaiting_exchange": awaiting_exchange, "retry_allowed": False,
               "retry_after": _now() + timedelta(minutes=1)}
     if envelope is not None:
         # Copy ciphertext only. The original grant AAD binds purpose, key, user, barn and generation.
         # Only the revoker opens a revoke_envelope; setup and calendar actions do not read this field.
         fields["revoke_envelope"] = envelope
+        fields["revoke_is_refresh"] = refresh_token
     if calendar_may_exist:
         fields["calendar_may_exist"] = True
     return {"$set": fields, "$unset": _PRIVATE_FIELDS}
@@ -259,23 +268,47 @@ async def _finish_removal(coll, key, confirmed, *, grant_issued, acknowledge_cre
         fields["acknowledgement_id"] = str(uuid4())
     unset = {"awaiting_exchange": "", "revoke_attempt": ""}
     if confirmed or not grant_issued:
-        unset.update({"retry_after": "", "retry_allowed": "", "revoke_envelope": ""})
+        unset.update({"retry_after": "", "retry_allowed": "", "revoke_envelope": "", "revoke_is_refresh": ""})
     else:
         fields.update({"retry_after": _now() + timedelta(minutes=1), "retry_allowed": retry_available})
     observed = {**key, "status": {"$in": _CLEANUP_STATES}}
     if attempt:
         observed["revoke_attempt"] = attempt
-    if status == "needs_disconnect":
-        # If the callback already recorded a definite no-send, there is no creation to acknowledge.
-        warning = await coll.update_one({**observed, "calendar_may_exist": {"$ne": False}},
-                                        {"$set": fields, "$unset": unset})
-        if warning.matched_count:
-            return
-        observed["calendar_may_exist"] = False
-        fields.update(status="disconnected")
-        del fields["acknowledgement_id"]
-    await coll.update_one(observed, {"$set": fields, "$unset": unset})
+        fields["finished_revoke_attempt"] = attempt
 
+    async def write_result():
+        if status == "needs_disconnect":
+            # If the callback already recorded a definite no-send, there is no creation to acknowledge.
+            warning = await coll.update_one({**observed, "calendar_may_exist": {"$ne": False}},
+                                            {"$set": fields, "$unset": unset})
+            if warning.matched_count:
+                return True
+            released = {**fields, "status": "disconnected"}
+            del released["acknowledgement_id"]
+            result = await coll.update_one({**observed, "calendar_may_exist": False},
+                                           {"$set": released, "$unset": unset})
+        else:
+            result = await coll.update_one(observed, {"$set": fields, "$unset": unset})
+        return bool(result.matched_count)
+
+    if not attempt:
+        await write_result()
+        return
+    for _ in range(2):
+        try:
+            if await write_result():
+                return
+        except PyMongoError:
+            pass
+        try:
+            if await coll.find_one({**key, "finished_revoke_attempt": attempt,
+                                    "revocation_confirmed": confirmed}, {"_id": 1}):
+                return
+        except PyMongoError:
+            pass
+    # The provider call has finished. An unrecorded outcome leaves the admission reserved;
+    # the timeout observer may report uncertainty, but cannot claim this attempt for another revoke.
+    raise HTTPException(503, "The Calendar revocation result could not be verified. Contact staging support.")
 
 
 async def _run_revoke_receipt(coll, key, row):
@@ -332,7 +365,7 @@ async def _run_revoke_receipt(coll, key, row):
         token = _open(_settings(), row, "grant", stored_as="revoke_envelope")
     except HTTPException:
         token = None
-    confirmed = await _revoke(token)
+    confirmed = await _revoke(token, stored_refresh=row.get("revoke_is_refresh") is True)
     await _finish_removal(coll, key, confirmed, grant_issued=True,
                           acknowledge_create=bool(row.get("calendar_may_exist")), attempt=attempt)
     return confirmed
@@ -344,7 +377,7 @@ async def _dispose_after_storage_attempt(coll, key, envelope, *, uncertain_creat
     prior = await coll.find_one_and_update({**key, "$or": [
         {"status": {"$in": ["exchanging", "creating", "create_sent"]}},
         {"status": {"$in": _CLEANUP_STATES}, "awaiting_exchange": True},
-    ]}, _cutoff(envelope=envelope, status="revoke_ready", calendar_may_exist=uncertain_create),
+    ]}, _cutoff(envelope=envelope, refresh_token=True, status="revoke_ready", calendar_may_exist=uncertain_create),
                                        return_document=ReturnDocument.AFTER)
     if prior:
         return await _run_revoke_receipt(coll, key, prior)
@@ -361,13 +394,13 @@ def _owns_exchange(key):
                            {"status": {"$in": _CLEANUP_STATES}, "awaiting_exchange": True}]}
 
 
-async def _dispose_exchange(coll, key, token, cfg):
+async def _dispose_exchange(coll, key, token, cfg, *, refresh_token):
     # Before storage is attempted, this callback is the ONLY party that can revoke or release its
     # provider exchange. A failed authority read must not make a cleanup write a prerequisite to revoke.
     confirmed = await _revoke(token)
     try:
         envelope = _seal(cfg, key, "grant", token) if token and not confirmed else None
-        old = await coll.find_one_and_update(_owns_exchange(key), _cutoff(envelope=envelope))
+        old = await coll.find_one_and_update(_owns_exchange(key), _cutoff(envelope=envelope, refresh_token=refresh_token))
         if old:
             await _finish_removal(coll, key, confirmed, grant_issued=bool(token) or "grant" in old)
     except PyMongoError:
@@ -485,6 +518,7 @@ async def complete(db, user, code, state, *, recheck_facility):
         raise _changed()
     key = {**scope, "id": row["id"]}
     token = None
+    is_refresh = False
     storage_attempted = False
     exchange_unresolved = False
     dispatch_attempted = False
@@ -509,6 +543,7 @@ async def complete(db, user, code, state, *, recheck_facility):
         token = access if isinstance(access, str) else None
         if isinstance(refresh, str) and refresh:
             token = refresh
+            is_refresh = True
         if token:
             exchange_unresolved = False
         if (not isinstance(access, str) or not access or not isinstance(refresh, str) or not refresh or
@@ -573,7 +608,7 @@ async def complete(db, user, code, state, *, recheck_facility):
                 raise HTTPException(503, {"code": "calendar_grant_unconfirmed",
                                           "message": "Google consent could not be confirmed. Check your Google Account permissions."}) from None
         else:
-            confirmed = await _dispose_exchange(coll, key, token, cfg)
+            confirmed = await _dispose_exchange(coll, key, token, cfg, refresh_token=is_refresh)
         if token and confirmed is False:
             raise _unconfirmed_revoke() from None
         if isinstance(err, PyMongoError):
@@ -656,7 +691,7 @@ async def disconnect(db, user, cid, *, acknowledgement=None):
             observed["create_in_flight"] = row.get("create_in_flight")
             observed["calendar_may_exist"] = row.get("calendar_may_exist")
         envelope = row.get("grant")
-        cutoff = _cutoff(awaiting_exchange=awaiting_exchange, envelope=envelope,
+        cutoff = _cutoff(awaiting_exchange=awaiting_exchange, envelope=envelope, refresh_token=True,
                          status="revoke_ready" if envelope else "disconnecting",
                          calendar_may_exist=status == "create_sent" and row.get("calendar_may_exist") is not False)
         try:
