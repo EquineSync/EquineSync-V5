@@ -161,13 +161,13 @@ def _view(row):
     if status in {"exchanging", "creating", "create_sent"}:
         status = "needs_disconnect"
     if status == "needs_disconnect" and row.get("create_in_flight") and row.get("calendar_may_exist"):
-        return {"id": row["id"], "status": "awaiting_calendar"}
+        return {"id": row["id"], "status": "awaiting_calendar", "calendar_may_exist": True}
     result = {"id": row["id"], "status": status}
     if status == "revoke_ready":
-        return {"id": row["id"], "status": "disconnecting", "can_retry_disconnect": True}
+        result.update(status="disconnecting", can_retry_disconnect=True)
     if row["status"] == "needs_disconnect" and row.get("revocation_confirmed") is True and not row.get("create_in_flight"):
         result["acknowledgement_id"] = _acknowledgement_id(row)
-    if row.get("calendar_may_exist") and status == "needs_disconnect":
+    if row.get("calendar_may_exist"):
         result["calendar_may_exist"] = True
     if (status == "cleanup_unconfirmed" and row.get("retry_allowed")
             and row["retry_after"].replace(tzinfo=timezone.utc) <= _now()):
@@ -263,6 +263,15 @@ async def _finish_removal(coll, key, confirmed, *, grant_issued, acknowledge_cre
     observed = {**key, "status": {"$in": _CLEANUP_STATES}}
     if attempt:
         observed["revoke_attempt"] = attempt
+    if status == "needs_disconnect":
+        # If the callback already recorded a definite no-send, there is no creation to acknowledge.
+        warning = await coll.update_one({**observed, "calendar_may_exist": {"$ne": False}},
+                                        {"$set": fields, "$unset": unset})
+        if warning.matched_count:
+            return
+        observed["calendar_may_exist"] = False
+        fields.update(status="disconnected")
+        del fields["acknowledgement_id"]
     await coll.update_one(observed, {"$set": fields, "$unset": unset})
 
 
@@ -392,15 +401,61 @@ async def _unresolved_exchange(coll, key):
                                "message": "Google consent could not be confirmed. Check your Google Account permissions."})
 
 
+async def _claim_exchange(coll, scope, state):
+    attempt = str(uuid4())
+    try:
+        return await coll.find_one_and_update({**scope, "state_hash": _digest(state), "status": "pending",
+                                               "expires": {"$gt": _now()}},
+            {"$set": {"status": "exchanging", "exchange_attempt": attempt},
+             "$unset": {"verifier": "", "state_hash": "", "expires": ""}})
+    except PyMongoError:
+        # Only this worker could exchange this claim, and it has not called Google. If the write
+        # didn't commit, the pending verifier is untouched. A concurrent owner cutoff may be waiting.
+        try:
+            await coll.update_one(_owns_exchange({**scope, "exchange_attempt": attempt}),
+                                  {"$set": {"status": "disconnected", "cancelled_before_exchange": True,
+                                            "revocation_confirmed": False},
+                                   "$unset": {"exchange_attempt": "", "awaiting_exchange": "", "retry_after": "",
+                                              "retry_allowed": ""}})
+        except PyMongoError:
+            pass  # No provider call. If storage stays unavailable the generation remains reserved.
+        raise HTTPException(503, "Calendar consent was interrupted. Check the connection in Lessons.") from None
+
+
+async def _record_creation_outcome(coll, key, may_exist, calendar):
+    outcome = {"calendar_may_exist": may_exist}
+    if isinstance(calendar, str) and calendar.strip():
+        outcome["retained_calendar_id"] = calendar
+    for _ in range(2):
+        try:
+            # Only the insert owner can settle this marker. An acknowledged no-match means the
+            # dispatch never won admission, was already settled, or its generation has retired.
+            await coll.update_one({**key, "create_in_flight": True},
+                                  {"$set": outcome, "$unset": {"create_in_flight": ""}})
+            break
+        except PyMongoError:
+            try:
+                if await coll.find_one({**key, **outcome, "create_in_flight": {"$ne": True}}, {"_id": 1}):
+                    break
+            except PyMongoError:
+                pass
+    else:
+        return False
+    if not may_exist:
+        # If revocation finished first, withdraw only this generation's now-disproved warning.
+        await coll.update_one({**key, "status": "needs_disconnect", "revocation_confirmed": True,
+                               "calendar_may_exist": False, "create_in_flight": {"$ne": True}},
+                              {"$set": {"status": "disconnected"}, "$unset": {"acknowledgement_id": ""}})
+    return True
+
+
 async def complete(db, user, code, state, *, recheck_facility):
     if not _staging(db):
         raise HTTPException(404)
     scope = await _scope(db, user)
     cfg = _config_for(scope)
     coll = db[COLLECTION]
-    row = await coll.find_one_and_update({**scope, "state_hash": _digest(state), "status": "pending",
-                                          "expires": {"$gt": _now()}},
-        {"$set": {"status": "exchanging"}, "$unset": {"verifier": "", "state_hash": "", "expires": ""}})
+    row = await _claim_exchange(coll, scope, state)
     if not row:
         raise _changed()
     key = {**scope, "id": row["id"]}
@@ -447,6 +502,8 @@ async def complete(db, user, code, state, *, recheck_facility):
         # Dispatch is admitted once in Mongo. A prior withdrawal wins this CAS. Once admitted, Google
         # can finish even if the owner withdraws before the HTTP response. Keep a visible receipt for that possibility.
         await recheck_facility()
+        await _scope(db, user)
+        _config_for(scope)
         dispatch_attempted = True
         dispatch = await coll.update_one({**key, "status": "creating"},
                                         {"$set": {"status": "create_sent", "create_in_flight": True}})
@@ -475,15 +532,15 @@ async def complete(db, user, code, state, *, recheck_facility):
             raise await _unresolved_exchange(coll, key) from None
         if storage_attempted:
             try:
+                outcome_saved = True
                 if dispatch_attempted:
                     # This callback exclusively owns the insert result. A successful revoke can stop local
                     # access immediately, but cannot make a still-running calendar insert disappear.
-                    outcome = {"calendar_may_exist": uncertain_create}
-                    if isinstance(calendar, str) and calendar.strip():
-                        outcome["retained_calendar_id"] = calendar
-                    await coll.update_one({**key, "create_in_flight": True},
-                                          {"$set": outcome, "$unset": {"create_in_flight": ""}})
+                    outcome_saved = await _record_creation_outcome(coll, key, uncertain_create, calendar)
                 confirmed = await _dispose_after_storage_attempt(coll, key, envelope, uncertain_create=uncertain_create)
+                if not outcome_saved:
+                    raise HTTPException(503, {"code": "calendar_result_unconfirmed",
+                                              "message": "Calendar creation could not be recorded. Staging support must check this connection."})
             except PyMongoError:
                 # We cannot establish whether the remover already owns the stored token. Never revoke
                 # blindly across a replacement consent. The generation must be checked in staging custody.
@@ -566,10 +623,15 @@ async def disconnect(db, user, cid, *, acknowledgement=None):
             # Storage adds the envelope without changing status. If it landed since our read, reread
             # and take the durable grant for removal instead of discarding the only copy.
             observed["grant"] = {"$exists": not awaiting_exchange}
+        if status == "create_sent":
+            # A live admission and a definite no-send can have the same status. A concurrent outcome
+            # write invalidates this snapshot, so the owner rereads before committing a cutoff.
+            observed["create_in_flight"] = row.get("create_in_flight")
+            observed["calendar_may_exist"] = row.get("calendar_may_exist")
         envelope = row.get("grant")
         cutoff = _cutoff(awaiting_exchange=awaiting_exchange, envelope=envelope,
                          status="revoke_ready" if envelope else "disconnecting",
-                         calendar_may_exist=status == "create_sent")
+                         calendar_may_exist=status == "create_sent" and row.get("calendar_may_exist") is not False)
         try:
             result = await coll.update_one(observed, cutoff)
         except PyMongoError:

@@ -99,13 +99,16 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
     <Card className="mb-6">
       <section aria-label="Google Calendar sync" className="space-y-2">
         <h2 className="font-semibold">Google Calendar sync</h2>
+        {status.connection?.calendar_may_exist && (
+          <p>Google may have created a calendar. Check your Google calendars before clearing this setup.</p>
+        )}
         {mustCheck || status.connection?.status === "awaiting_calendar" || (status.connection?.status === "cleanup_unconfirmed" && !status.connection.can_retry_disconnect) ||
           (status.connection?.status === "disconnecting" && !status.connection.can_retry_disconnect) ? (
           <>
             <p>{status.connection?.status === "cleanup_unconfirmed"
               ? "Calendar sync stopped. Google’s revocation could not be confirmed. Check the app in your Google Account permissions."
               : status.connection?.status === "awaiting_calendar"
-                ? "Calendar access has stopped. Waiting for Google’s calendar creation result."
+                ? "Calendar access has stopped. The creation result is pending. If it stays pending, contact staging support."
                 : "Check the current Google Calendar connection before continuing."}</p>
             <button type="button" className="btn-secondary" onClick={() => setReadVersion(version => version + 1)}>
               Check connection
@@ -113,8 +116,9 @@ export default function GoogleCalendarSync({ scope, cleanupOnly = false, openCon
           </>
         ) : status.connection ? (
           <>
-            <p>{status.connection.calendar_may_exist ? "Google may have created a calendar. Check your Google calendars before clearing this setup." :
-              CONNECTION_MESSAGES[status.connection.status] || CONNECTION_MESSAGES.needs_disconnect}</p>
+            {!status.connection.acknowledgement_id && (
+              <p>{CONNECTION_MESSAGES[status.connection.status] || CONNECTION_MESSAGES.needs_disconnect}</p>
+            )}
             {status.connection.acknowledgement_id ? (
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => act("acknowledge")}>
                 Acknowledge calendar result
