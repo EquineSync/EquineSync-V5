@@ -2914,3 +2914,152 @@ def test_round5_owner_portal_retains_eligible_issued_invoice_beyond_first_candid
         assert [row["id"] for row in invoices] == [
             *(f"tc-overflow-eligible-{i}" for i in reversed(range(98))), issued["id"], "tc-overflow-linked",
         ]
+
+
+def test_invoice_list_overlapping_second_send_keeps_captured_payer_notice(billing, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCursor
+    from core import invoice_notices
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    url, first = round4_send(client, issuer, request_id="tc-list-overlap-draft")
+    second = {"request_id": "tc-list-overlap-second"}
+    notify.side_effect = notify.original_notifier
+    transport = AsyncMock(side_effect=[
+        {"status": "provider_accepted", "id": "tc-list-overlap-mail-a"},
+        {"status": "dev_logged"},
+    ])
+    monkeypatch.setattr(routes, "mailer_send", transport)
+    first_receipt = ok(client.post(url, headers=issuer, json=first))
+    invoice_id = first_receipt["id"]
+    assert first_receipt["delivery"]["request_id"] == first["request_id"]
+    assert first_receipt["delivery"]["email"]["status"] == "provider_accepted"
+
+    captured, resume = Event(), Event()
+    original_to_list = AsyncIOMotorCursor.to_list
+
+    async def pause_after_page_read(cursor, length=None):
+        rows = await original_to_list(cursor, length=length)
+        if cursor.collection.name == "invoices" and length == 500 and not captured.is_set():
+            [invoice] = rows
+            assert (invoice["id"], invoice["owner_id"], invoice["last_delivery"]["request_id"]) == (
+                invoice_id, "payer", first["request_id"])
+            captured.set()
+            assert await asyncio.to_thread(resume.wait, 30), "List was never released after Send B"
+        return rows
+
+    with monkeypatch.context() as gate, ThreadPoolExecutor(max_workers=1) as worker:
+        gate.setattr(AsyncIOMotorCursor, "to_list", pause_after_page_read)
+        in_flight = worker.submit(client.get, INVOICES, headers=issuer)
+        try:
+            assert captured.wait(30), "List never captured the invoice after Send A"
+            second_receipt = ok(client.post(url, headers=issuer, json=second))
+            assert second_receipt["delivery"]["request_id"] == second["request_id"]
+            assert second_receipt["delivery"]["email"]["status"] == "disabled"
+            current = db.invoices.find_one({"id": invoice_id, "barn_id": BARN})
+            assert current["last_delivery"]["request_id"] == second["request_id"]
+        finally:
+            resume.set()
+        [earlier_row] = ok(in_flight.result(timeout=30))
+
+    [fresh_row] = ok(client.get(INVOICES, headers=issuer))
+    for row, request_id, email, evidence in (
+        (earlier_row, first["request_id"], "provider_accepted", "awaiting_receipt"),
+        (fresh_row, second["request_id"], "disabled", "not_sent"),
+    ):
+        assert (row["id"], row["barn_id"], row["owner_id"]) == (invoice_id, BARN, "payer")
+        delivery = row["last_delivery"]
+        assert (delivery["request_id"], delivery["email"]["status"]) == (request_id, email)
+        [outcome] = delivery["email"]["outcomes"]
+        assert (outcome["user_id"], outcome["status"]) == ("payer", email)
+        assert (row["email_delivery"]["request_id"], row["email_delivery"]["status"]) == (request_id, evidence)
+        attempt_id = invoice_notices.key(BARN, invoice_id, request_id)
+        bell_id = "invoice-notice:" + attempt_id
+        assert delivery["in_app"] == {"status": "created", "notification_id": bell_id}
+        bell = db.notifications.find_one({"id": bell_id})
+        assert (bell["user_id"], bell["barn_id"], bell["event_id"], bell["invoice_notice_attempt"]) == (
+            "payer", BARN, invoice_id, attempt_id)
+    assert notify.await_count == transport.await_count == 2
+
+
+@pytest.mark.parametrize("page_size", [4, 12])
+def test_invoice_list_batches_initial_exact_notice_reads(billing, monkeypatch, page_size):
+    from core import invoice_notices
+    from routes import billing as routes
+
+    client, db, headers, _ = billing
+    monkeypatch.setattr(routes, "mailer_send", AsyncMock(return_value={
+        "status": "provider_accepted", "id": "tc-list-batch-email",
+    }))
+    _, command, _, sent, notice = ordinary_send_with_unwritten_bell(
+        billing, monkeypatch, "list-batch", deliveries=({"user_id": "payer", "address": "payer@example.invalid"},),
+    )
+    invoice_scope = {"id": sent["id"], "barn_id": BARN}
+    assert db.invoices.update_one(invoice_scope, {"$set": {
+        "last_delivery": invoice_notices.pending(command["request_id"], sent["sent_at"]),
+    }, "$unset": {"email_delivery": ""}}).matched_count == 1
+
+    # A Send can reserve its request on the invoice before starting a notice.
+    # These current timestamps keep the missing notices off the historical path.
+    due = date.fromisoformat(sent["due_date"])
+    misses = [
+        {"id": f"tc-list-batch-{i}", "barn_id": BARN, "owner_id": "payer", "status": "open",
+         "issue_date": sent["issue_date"], "due_date": (due + timedelta(days=i)).isoformat(),
+         "total": sent["total"], "sent_at": sent["sent_at"],
+         "last_delivery": invoice_notices.pending(f"tc-list-request-{i}", sent["sent_at"])}
+        for i in range(1, page_size)
+    ]
+    db.invoices.insert_many(misses)
+    expected_ids = {notice["_id"]} | {
+        invoice_notices.key(BARN, row["id"], row["last_delivery"]["request_id"]) for row in misses
+    }
+    assert db.invoice_notice_attempts.count_documents({"_id": {"$in": list(expected_ids)}}) == 1
+
+    bulk, point = [], []
+    real_find = AsyncIOMotorCollection.find
+    real_find_one = AsyncIOMotorCollection.find_one
+
+    def record_find(collection, *args, **kwargs):
+        if collection.name == "invoice_notice_attempts":
+            bulk.append(args[0] if args else kwargs["filter"])
+        return real_find(collection, *args, **kwargs)
+
+    async def record_find_one(collection, *args, **kwargs):
+        if collection.name == "invoice_notice_attempts":
+            point.append(args[0] if args else kwargs["filter"])
+        return await real_find_one(collection, *args, **kwargs)
+
+    with monkeypatch.context() as lookup:
+        lookup.setattr(AsyncIOMotorCollection, "find", record_find)
+        lookup.setattr(AsyncIOMotorCollection, "find_one", record_find_one)
+        invoices = ok(client.get(INVOICES, headers=headers["active"]))
+
+    assert [(row["id"], row["due_date"]) for row in invoices] == [
+        *((row["id"], row["due_date"]) for row in reversed(misses)),
+        (sent["id"], sent["due_date"]),
+    ]
+    for row, expected in zip(invoices[:-1], reversed(misses)):
+        assert row["last_delivery"] == expected["last_delivery"]
+        assert row["delivery_state"] == "notification_pending"
+        assert not row.get("email_delivery")
+    observed = invoices[-1]
+    assert observed["last_delivery"]["email"]["status"] == "provider_accepted"
+    assert observed["email_delivery"]["request_id"] == command["request_id"]
+    assert observed["email_delivery"]["status"] == "awaiting_receipt"
+
+    # Only the initial notice collection is recorded. Bell, dispatch, and
+    # historical Send evidence use separate reads and have their own tests.
+    assert not point, f"Expected no single-notice reads, observed {len(point)} for {page_size} invoices"
+    assert len(bulk) == 1, f"Expected one bulk notice read for a single barn/payer group, observed {len(bulk)}"
+
+    def exact_ids(query):
+        if "_id" in query:
+            value = query["_id"]
+            return set(value["$in"]) if isinstance(value, dict) else {value}
+        if "$or" in query:
+            return set().union(*(exact_ids(branch) for branch in query["$or"]))
+        pytest.fail("Initial notice read must select exact notice IDs")
+
+    assert exact_ids(bulk[0]) == expected_ids

@@ -92,6 +92,10 @@ class _Cursor:
         self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
         return self
 
+    def batch_size(self, count):
+        # All fake rows are already in memory. This wire-batch hint is chainable.
+        return self
+
     def limit(self, count):
         self.rows = self.rows[:count] if count else self.rows
         return self

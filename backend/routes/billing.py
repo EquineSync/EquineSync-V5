@@ -1078,7 +1078,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if access == "payer":
             # A draft is the barn's unsent work; the payer never sees it.
             rows = [r for r in rows if await br.can_read_personal(db, user, r)]
-        return await _with_names(rows, payer=access == "payer")
+        return await _with_names(rows, payer=access == "payer", batch_notices=True)
 
     @router.get("/billing/my-invoices")
     async def my_invoices(user=Depends(get_current_user)):
@@ -1087,7 +1087,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(403, billing_access.REFUSAL)
         return await _with_names(await br.personal_invoices(db, user), payer=True)
 
-    async def _with_names(rows: List[Dict[str, Any]], *, payer=False) -> List[Dict[str, Any]]:
+    async def _with_names(rows: List[Dict[str, Any]], *, payer=False, batch_notices=False) -> List[Dict[str, Any]]:
         """Founder notes, 30 Sep 2026: the list groups by owner or by horse and
         reads names, not ids. One bounded lookup per collection."""
         owner_ids = sorted({r.get("owner_id") for r in rows if r.get("owner_id")})
@@ -1096,14 +1096,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"id": {"$in": owner_ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(length=1000)} if owner_ids else {}
         horses = {h["id"]: (h.get("name") or h["id"]) for h in await db.horses.find(
             {"id": {"$in": horse_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(length=1000)} if horse_ids else {}
+        rows = [r for r in rows if not tba.program_bound(r)]
+        prefetched = await invoice_notices.prefetch_list_attempts(db, rows) if batch_notices else None
         out = []
         for r in rows:
-            if tba.program_bound(r):
-                continue
             r = dict(r)
             r["owner_name"] = owners.get(r.get("owner_id")) or (None if payer else r.get("owner_name"))
             r["horse_name"] = horses.get(r.get("horse_id")) or r.get("horse_name")
-            await invoice_notices.list_delivery(db, r)
+            await invoice_notices.list_delivery(db, r, prefetched)
             r["delivery_state"] = invoice_delivery_state(r)
             out.append(r)
         enriched = await enrich_invoices(db, out)
