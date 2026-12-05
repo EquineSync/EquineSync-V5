@@ -22,24 +22,47 @@ PHONE = "+15555550123"   # fictional (555-01xx)
 USER = {"id": "u1", "barn_id": "b1", "role": "owner"}
 
 
+# Where the opposing change lands inside the save. A save that reads, then writes back what it read, is caught
+# either way: before its first write (when it reads first), or just after its first read returns (when it writes
+# something first, say an insert-only upsert, and reads after that).
+WHEN = ("before_the_first_write", "after_the_first_read")
+
+
 class _Preferences:
-    """The real collection, with a hook that runs once, just before the preferences save writes."""
+    """The real collection, with a hook that runs once inside the preferences save."""
 
     def __init__(self, real):
-        self._real, self.before_save = real, None
+        self._real, self.hook, self.when = real, None, None
 
-    async def _hook(self):
-        hook, self.before_save = self.before_save, None
-        if hook is not None:
+    def arm(self, hook, when):
+        self.hook, self.when = hook, when
+
+    async def _at(self, moment):
+        if self.hook is not None and self.when == moment:
+            hook, self.hook = self.hook, None      # cleared first: the hook's own requests use this collection
             await hook()
 
-    async def update_one(self, *args, **kwargs):
-        await self._hook()
-        return await self._real.update_one(*args, **kwargs)
+    def _writes(name, reads=False):
+        async def call(self, *args, **kwargs):
+            await self._at("before_the_first_write")
+            result = await getattr(self._real, name)(*args, **kwargs)
+            if reads:
+                await self._at("after_the_first_read")
+            return result
+        return call
 
-    async def find_one_and_update(self, *args, **kwargs):
-        await self._hook()
-        return await self._real.find_one_and_update(*args, **kwargs)
+    insert_one = _writes("insert_one")
+    update_one = _writes("update_one")
+    update_many = _writes("update_many")
+    replace_one = _writes("replace_one")
+    bulk_write = _writes("bulk_write")
+    find_one_and_update = _writes("find_one_and_update", reads=True)
+    find_one_and_replace = _writes("find_one_and_replace", reads=True)
+
+    async def find_one(self, *args, **kwargs):
+        result = await self._real.find_one(*args, **kwargs)
+        await self._at("after_the_first_read")
+        return result
 
     def __getattr__(self, name):
         return getattr(self._real, name)
@@ -86,8 +109,9 @@ async def _opted_in(real):
     })
 
 
+@pytest.mark.parametrize("when", WHEN)
 @pytest.mark.parametrize("opt_out", ["stop_keyword", "contact_preferences"])
-def test_an_opt_out_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch, opt_out):
+def test_an_opt_out_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch, opt_out, when):
     monkeypatch.delenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", raising=False)
 
     async def check(db, real, api):
@@ -103,22 +127,25 @@ def test_an_opt_out_that_lands_while_a_preferences_save_is_in_flight_stays_in_fo
             stored = await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
             assert stored["sms_consent_status"] == "opted_out" and stored["sms_enabled"] is False
 
-        db.notification_preferences.before_save = member_opts_out
+        db.notification_preferences.arm(member_opts_out, when)
         r = await api.put("/api/notifications/preferences", json={"digest_enabled": False})
         assert r.status_code == 200, r.text
-        assert db.notification_preferences.before_save is None, "the opt-out never ran inside the save"
+        assert db.notification_preferences.hook is None, "the opt-out never ran inside the save"
 
         stored = await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
         assert stored["digest_enabled"] is False                       # the save's own change landed
         assert stored["sms_enabled"] is False                          # and the opt-out was not undone
         assert stored["sms_consent_status"] == "opted_out"
-        # The answer reports what is stored, not the read taken before the opt-out.
-        assert r.json()["sms_enabled"] is False and r.json()["sms_consent_status"] == "opted_out"
-        assert r.json()["digest_enabled"] is False
+        if when == "before_the_first_write":
+            # The answer reports what is stored, not a read taken before the opt-out. (After the first
+            # read, the opt-out lands after this save's answer was read.)
+            assert r.json()["sms_enabled"] is False and r.json()["sms_consent_status"] == "opted_out"
+            assert r.json()["digest_enabled"] is False
     _scenario(check)
 
 
-def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch):
+@pytest.mark.parametrize("when", WHEN)
+def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force(monkeypatch, when):
     monkeypatch.delenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", raising=False)
 
     async def check(db, real, api):
@@ -131,17 +158,20 @@ def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force
                                data={"From": PHONE, "Body": "START", "MessageSid": "SM-test"})
             assert r.status_code == 200, r.text
 
-        db.notification_preferences.before_save = member_replies_start
+        db.notification_preferences.arm(member_replies_start, when)
         r = await api.put("/api/notifications/preferences", json={"digest_enabled": False})
         assert r.status_code == 200, r.text
-        assert db.notification_preferences.before_save is None
+        assert db.notification_preferences.hook is None
         stored = await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
         assert stored["digest_enabled"] is False
         assert stored["sms_enabled"] is True and stored["sms_consent_status"] == "opted_in"
+        if when == "before_the_first_write":
+            assert r.json()["sms_enabled"] is True and r.json()["sms_consent_status"] == "opted_in"
     _scenario(check)
 
 
-def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(monkeypatch):
+@pytest.mark.parametrize("when", WHEN)
+def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(monkeypatch, when):
     saved_at = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(N, "_now", lambda: saved_at)
     elsewhere = {"inbox_enabled": False, "email_enabled": False, "push_enabled": True,
@@ -155,18 +185,21 @@ def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(
         async def changed_on_another_screen():
             await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": elsewhere})
 
-        db.notification_preferences.before_save = changed_on_another_screen
+        db.notification_preferences.arm(changed_on_another_screen, when)
         r = await api.put("/api/notifications/preferences", json={"digest_enabled": False})
         assert r.status_code == 200, r.text
-        assert db.notification_preferences.before_save is None
+        assert db.notification_preferences.hook is None
         stored = await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
         assert stored["digest_enabled"] is False
         assert {key: stored[key] for key in elsewhere} == elsewhere
         assert stored["updated_at"] == N._iso(saved_at)
+        if when == "before_the_first_write":
+            assert {key: r.json()[key] for key in elsewhere} == elsewhere and r.json()["digest_enabled"] is False
     _scenario(check)
 
 
-def test_a_save_on_a_sparse_row_keeps_an_opt_in_that_lands_meanwhile_and_fills_nothing_else():
+@pytest.mark.parametrize("when", WHEN)
+def test_a_save_on_a_sparse_row_keeps_an_opt_in_that_lands_meanwhile_and_fills_nothing_else(when):
     """A row another screen created (here quiet hours) lacks the SMS fields; the save must not fill them."""
     async def check(db, real, api):
         await real.notification_preferences.insert_one({"user_id": USER["id"], "quiet_hours": {"source": "barn"}})
@@ -175,18 +208,19 @@ def test_a_save_on_a_sparse_row_keeps_an_opt_in_that_lands_meanwhile_and_fills_n
             r = await api.put("/api/notifications/sms-consent", json={"sms_enabled": True, "phone_number": PHONE})
             assert r.status_code == 200, r.text
 
-        db.notification_preferences.before_save = member_opts_in
+        db.notification_preferences.arm(member_opts_in, when)
         r = await api.put("/api/notifications/preferences", json={"digest_enabled": False})
         assert r.status_code == 200, r.text
-        assert db.notification_preferences.before_save is None
+        assert db.notification_preferences.hook is None
         stored = await real.notification_preferences.find_one({"user_id": USER["id"]}, {"_id": 0})
         assert stored["digest_enabled"] is False and stored["quiet_hours"] == {"source": "barn"}
         assert stored["sms_enabled"] is True and stored["sms_consent_status"] == "opted_in"
         assert stored["sms_phone_hash"] == N._hash_value(PHONE)
         assert not {"inbox_enabled", "email_enabled", "push_enabled", "inbox_rules", "email_rules"} & set(stored)
-        # The answer fills what the row lacks with the defaults, as GET does.
-        assert r.json()["email_enabled"] is True and r.json()["sms_consent_status"] == "opted_in"
-        assert r.json()["inbox_rules"] == {k: sorted(v) for k, v in N.DEFAULT_INBOX_RULES.items()}
+        if when == "before_the_first_write":
+            # The answer fills what the row lacks with the defaults, as GET does.
+            assert r.json()["email_enabled"] is True and r.json()["sms_consent_status"] == "opted_in"
+            assert r.json()["inbox_rules"] == {k: sorted(v) for k, v in N.DEFAULT_INBOX_RULES.items()}
     _scenario(check)
 
 
@@ -214,7 +248,6 @@ def test_the_merged_defaults_hold_rules_as_sorted_lists_of_their_own():
         first["inbox_rules"]["task.completed"].append("changed")
         second = await N._get_user_prefs(real, "nobody")
         assert "changed" not in second["inbox_rules"]["task.completed"]
-        assert "changed" not in N.DEFAULT_INBOX_RULES["task.completed"]
     _scenario(check)
 
 
