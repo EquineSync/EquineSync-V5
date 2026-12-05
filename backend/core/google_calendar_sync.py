@@ -158,6 +158,8 @@ def _view(row):
     if not row or row["status"] == "disconnected":
         return None
     status = row["status"]
+    if status == "exchange_claimed":
+        status = "pending"  # The owner can still cancel without a Google token request.
     if status in {"exchanging", "creating", "create_sent"}:
         status = "needs_disconnect"
     if status == "needs_disconnect" and row.get("create_in_flight") and row.get("calendar_may_exist"):
@@ -401,25 +403,48 @@ async def _unresolved_exchange(coll, key):
                                "message": "Google consent could not be confirmed. Check your Google Account permissions."})
 
 
+def _cancel_before_exchange():
+    return {"$set": {"status": "disconnected", "cancelled_before_exchange": True, "revocation_confirmed": False},
+            "$unset": {**_PRIVATE_FIELDS, "exchange_attempt": "", "awaiting_exchange": "", "retry_after": "", "retry_allowed": ""}}
+
+
 async def _claim_exchange(coll, scope, state):
     attempt = str(uuid4())
     try:
-        return await coll.find_one_and_update({**scope, "state_hash": _digest(state), "status": "pending",
-                                               "expires": {"$gt": _now()}},
-            {"$set": {"status": "exchanging", "exchange_attempt": attempt},
+        row = await coll.find_one_and_update({**scope, "state_hash": _digest(state), "status": "pending",
+                                              "expires": {"$gt": _now()}},
+            {"$set": {"status": "exchange_claimed", "exchange_attempt": attempt},
              "$unset": {"verifier": "", "state_hash": "", "expires": ""}})
     except PyMongoError:
-        # Only this worker could exchange this claim, and it has not called Google. If the write
-        # didn't commit, the pending verifier is untouched. A concurrent owner cutoff may be waiting.
+        # No dispatch is possible from this state. Even if this compensation also loses storage,
+        # the authenticated owner can cancel this exact unsent generation when the database returns.
         try:
-            await coll.update_one(_owns_exchange({**scope, "exchange_attempt": attempt}),
-                                  {"$set": {"status": "disconnected", "cancelled_before_exchange": True,
-                                            "revocation_confirmed": False},
-                                   "$unset": {"exchange_attempt": "", "awaiting_exchange": "", "retry_after": "",
-                                              "retry_allowed": ""}})
+            await coll.update_one({**scope, "status": "exchange_claimed", "exchange_attempt": attempt},
+                                  _cancel_before_exchange())
         except PyMongoError:
-            pass  # No provider call. If storage stays unavailable the generation remains reserved.
+            pass
         raise HTTPException(503, "Calendar consent was interrupted. Check the connection in Lessons.") from None
+    if row:
+        row["exchange_attempt"] = attempt
+    return row
+
+
+async def _admit_exchange(coll, key, attempt):
+    claimed = {**key, "status": "exchange_claimed", "exchange_attempt": attempt}
+    try:
+        dispatch = await coll.update_one(claimed, {"$set": {"status": "exchanging"}})
+    except PyMongoError:
+        # Only this callback knows it has not sent a token request. Clear an acknowledged or
+        # unacknowledged admission by its nonce, including an owner already waiting for the exchange.
+        try:
+            await coll.update_one({**key, "exchange_attempt": attempt, "$or": [
+                {"status": {"$in": ["exchange_claimed", "exchanging"]}},
+                {"status": {"$in": _CLEANUP_STATES}, "awaiting_exchange": True}]}, _cancel_before_exchange())
+        except PyMongoError:
+            pass  # An ambiguous dispatch admission remains fenced, like an interrupted provider call.
+        raise HTTPException(503, "Calendar consent was interrupted. Check the connection in Lessons.") from None
+    if not dispatch.matched_count:
+        raise _changed()
 
 
 async def _record_creation_outcome(coll, key, may_exist, calendar):
@@ -468,6 +493,7 @@ async def complete(db, user, code, state, *, recheck_facility):
     try:
         form = {"grant_type": "authorization_code", "code": code, "client_id": cfg.client,
                 "client_secret": cfg.secret, "code_verifier": _open(cfg, row, "verifier"), "redirect_uri": CALLBACK}
+        await _admit_exchange(coll, key, row["exchange_attempt"])
         exchange_unresolved = True
         response = await _post(TOKEN_URL, data=form)
         body = response.json()
@@ -578,10 +604,11 @@ async def disconnect(db, user, cid, *, acknowledgement=None):
             if row.get("cancelled_before_exchange"):
                 receipt["cancelled_before_exchange"] = True
             return receipt
-        if status == "pending":
-            cancelled = await coll.update_one({**key, "status": "pending"},
-                {"$set": {"status": "disconnected", "revocation_confirmed": False, "cancelled_before_exchange": True},
-                 "$unset": _PRIVATE_FIELDS})
+        if status in {"pending", "exchange_claimed"}:
+            observed = {**key, "status": status}
+            if status == "exchange_claimed":
+                observed["exchange_attempt"] = row["exchange_attempt"]
+            cancelled = await coll.update_one(observed, _cancel_before_exchange())
             if cancelled.matched_count:
                 return {"disconnected": True, "revocation_confirmed": False, "cancelled_before_exchange": True}
             continue
