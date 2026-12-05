@@ -72,7 +72,7 @@ class FakeDocuSign:
             raise self.create_result
         return {"envelope_id": f"env-{len(self.created)}", "status": "sent"}
 
-    def find(self, env, *, request_id, since, timeout=15):
+    def find(self, env, *, request_id, since, timeout=15, undated_attempt_ids=(), require_request_echo=False):
         self.lookups.append(request_id)
         if self.lookup_error:
             raise self.lookup_error
@@ -253,6 +253,8 @@ def test_an_attempt_that_stopped_is_adopted_never_sent_twice(on_mongo, ds):
         ds.create_result = RuntimeError("timeout after DocuSign accepted it")
         r = await send(api)
         assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_outcome_unknown"
+        assert r.json()["detail"]["message"] == (
+            "DocuSign did not confirm the send. Try again in ten minutes to check for the earlier envelope.")
         first = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
         assert first["docusign_send"]["state"] == "claimed" and first["provider_envelope_id"] is None
         [uncertain] = first["docusign_send"]["uncertain"]
