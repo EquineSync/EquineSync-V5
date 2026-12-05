@@ -1167,10 +1167,16 @@ def build_webhook_router(*, db=None) -> APIRouter:
             provider_status = docusign_webhook_status(payload)
             changed_at = webhook_gate.status_changed_at(payload)
         local_status = provider_status_to_local_status(provider_status)
+        event = str(payload.get("event") or "").strip().lower()
+        # An open offer keeps its envelope progress when a recipient needs attention.
+        # No-status notices and conflicts with a terminal state keep their existing handling below.
+        recipient_attention = (dated and event.startswith("recipient-") and local_status == webhook_gate.ATTENTION
+                               and event not in webhook_gate.NO_STATUS_EVENTS
+                               and webhook_gate.current_status(doc) not in webhook_gate.TERMINAL)
         # Both webhook modes record the same observations for an attached dated
         # offer. Provider copy work remains behind its existing two switches.
         ordered_boarding = dated and (local_status in webhook_gate.TERMINAL or local_status in {"draft", "sent", "viewed"}
-                                      or provider_status in webhook_gate.AUTORESPONDED_EVENTS)
+                                      or provider_status in webhook_gate.AUTORESPONDED_EVENTS or recipient_attention)
         if gated or ordered_boarding:
             result = await _ordered_webhook_update(request, doc, match_filter, payload, provider_status, local_status,
                                                    changed_at=changed_at, dated=dated, gated=gated)
@@ -1194,8 +1200,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if copy_due:
                 docusign_signed_copies.check_soon(database, doc)   # checked after this answers
             return result
-        if local_status == webhook_gate.ATTENTION and \
-                str(payload.get("event") or "").strip().lower() in webhook_gate.NO_STATUS_EVENTS:
+        if local_status == webhook_gate.ATTENTION and event in webhook_gate.NO_STATUS_EVENTS:
             # The event leaves the envelope's status as it is (see signature_webhook_gate).
             return {"accepted": True, "matched": True, "status": doc.get("local_status") or doc.get("status"),
                     "outcome": webhook_gate.NO_STATUS_CHANGE}
