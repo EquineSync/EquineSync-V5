@@ -138,6 +138,58 @@ async def read_email_outcomes(db, attempt, delivery):
     return recover_transport(delivery, attempt, rows), delivery_projection(attempt, rows)
 
 
+def _unique_by(rows, field):
+    """Index recorded identities, leaving repeated identities ambiguous."""
+    index = {}
+    for row in rows:
+        value = row.get(field) if isinstance(row, dict) else None
+        if isinstance(value, str) and value:
+            index[value] = None if value in index else row
+    return index
+
+
+def _with_completed_transport(attempt, rows):
+    """Fill a lagging dispatch copy from the same recipient's frozen Send outcome."""
+    original = attempt.get('original_delivery')
+    if (attempt.get('status') != 'complete' or not isinstance(original, dict)
+            or original.get('protocol') != attempt['protocol'] or original.get('request_id') != attempt['request_id']):
+        return rows
+    email = original.get('email')
+    outcomes = email.get('outcomes') if isinstance(email, dict) else None
+    if not isinstance(outcomes, list) or not outcomes:
+        return rows
+    incomplete = [row for row in rows if row.get('transport_status') in (None, 'pending', 'unknown')]
+    if not incomplete:
+        return rows
+
+    by_recipient = _unique_by(rows, 'recipient_user_id')
+    by_address = _unique_by(rows, 'recipient_digest')
+    dispatch_by_message = _unique_by(rows, 'provider_id')
+    outcome_by_message = _unique_by(outcomes, 'provider_id')
+    outcome_by_recipient = _unique_by(outcomes, 'user_id')
+    recovered = {}
+    for row in incomplete:
+        recipient = row.get('recipient_user_id')
+        digest = row.get('recipient_digest')
+        if (not isinstance(recipient, str) or by_recipient.get(recipient) is not row
+                or not isinstance(digest, str) or by_address.get(digest) is not row):
+            continue
+        outcome = outcome_by_recipient.get(recipient)
+        if not outcome:
+            continue
+        status = outcome.get('status')
+        if status == 'provider_accepted':
+            message = outcome.get('provider_id')
+            if (not isinstance(message, str) or outcome_by_message.get(message) is not outcome
+                    or row.get('provider_id') not in (None, message)
+                    or (message in dispatch_by_message and dispatch_by_message[message] is not row)):
+                continue
+        elif status not in ('disabled', 'sandbox', 'failed') or row.get('provider_id'):
+            continue
+        recovered[row['_id']] = {**row, 'transport_status': status}
+    return [recovered.get(row['_id'], row) for row in rows]
+
+
 async def bound_dispatches(db, attempt):
     """Only the prepared recipient set for this exact notice can supply evidence."""
     ids = attempt.get('email_dispatch_ids')
@@ -151,7 +203,7 @@ async def bound_dispatches(db, attempt):
             row.get('notice_attempt_id') != attempt['_id'] or row.get('protocol') != PROTOCOL or
             any(row.get(k) != attempt[k] for k in ('barn_id', 'invoice_id', 'request_id')) for row in rows):
         return None
-    return rows
+    return _with_completed_transport(attempt, rows)
 
 
 def recover_transport(delivery, attempt, rows):

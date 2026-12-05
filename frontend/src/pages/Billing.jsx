@@ -123,7 +123,7 @@ export const deliveryLabel = (inv) => {
       not_sent: 'Email not sent', partial: 'Mixed email outcomes' })[inv.email_delivery.status];
     if (email) {
       const channels = `${inboxNoticeLabel(inv.last_delivery)} · ${email}`;
-      label = state === 'sent' || state?.startsWith('notification_') ? channels : `${label} · ${channels}`;
+      label = state?.startsWith('notification_') ? channels : `${label} · ${channels}`;
     }
   }
   if (!head || state === 'overdue') return label;
