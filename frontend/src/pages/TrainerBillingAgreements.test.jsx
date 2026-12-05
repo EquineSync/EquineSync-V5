@@ -34,6 +34,78 @@ test('restored review keeps exact raw input but never approval or submission', a
   expect(screen.queryByLabelText('Reviewed terms')).not.toBeInTheDocument();
 });
 
+test.each([
+  ['by_week', undefined], ['by_day', undefined], ['full', undefined], ['custom', 0], ['custom', 8],
+])('trainer proposes a monthly allowance using %s with custom count %s', async (method, custom) => {
+  api.post.mockResolvedValue({ data: { state: 'complete' } });
+  render(page());
+  await screen.findByText('Record reviewed agreement');
+  const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill('Program name', 'Winter program');
+  fill('Adult payer', 'payer');
+  fill('Services for', 'rider:rider');
+  fill('Source agreement reference', 'winter-001');
+  fill('Source version', '1');
+  fill('Trainer service amount', '300');
+  fill('Allowance period', 'monthly');
+  fill('Included allowance count', '8');
+  fill('Reviewed terms', 'Eight lessons per month for the named rider.');
+  expect(screen.getByLabelText('Partial-period method')).toHaveValue('by_day');
+  fill('Partial-period method', method);
+  if (custom !== undefined) fill('Partial-period count (lessons)', String(custom));
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  fireEvent.click(screen.getByText('Record for adult review'));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const [route, proposal, context] = api.post.mock.calls[0];
+  expect(route).toBe('/billing/trainer-bindings');
+  expect(context).toMatchObject({ _expectedUser: 'trainer', _expectedBarn: 'barn' });
+  expect(proposal).toMatchObject({ allowance_period: 'monthly', allowance_unit: 'lessons', allowance_count: 8 });
+  expect(proposal.proration_method ?? 'by_day').toBe(method);
+  if (custom === undefined) expect(proposal).not.toHaveProperty('custom_count');
+  else expect(proposal.custom_count).toBe(custom);
+});
+
+test('restoring a custom horse-session count requires confirmation and excludes it from a full proposal', async () => {
+  const form = { ...saved, allowance_period: 'monthly', allowance_unit: 'training sessions',
+    proration_method: 'custom', custom_count: '1', subject: 'horse:horse' };
+  api.get.mockResolvedValue({ data: { ...workspace, beneficiaries: [{ kind: 'horse', id: 'horse', name: 'Horse' }] } });
+  api.post.mockResolvedValue({ data: { state: 'complete' } });
+  render(page()); await screen.findByText('Record reviewed agreement');
+  restore({ form, pendingCreate: null });
+  expect(screen.getByLabelText('Partial-period count (training sessions)')).toHaveValue(1);
+  expect(screen.getByLabelText(/I reviewed the source/)).not.toBeChecked();
+  fireEvent.change(screen.getByLabelText('Partial-period method'), { target: { value: 'full' } });
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  fireEvent.click(screen.getByText('Record for adult review'));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const proposal = api.post.mock.calls[0][1];
+  expect(proposal).toMatchObject({ proration_method: 'full', allowance_unit: 'training sessions' });
+  expect(proposal).not.toHaveProperty('custom_count');
+});
+
+test('changing the allowance period drops a method the new period cannot use', async () => {
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  const method = screen.getByLabelText('Partial-period method');
+  fireEvent.change(method, { target: { value: 'by_week' } });
+  fireEvent.change(screen.getByLabelText('Allowance period'), { target: { value: 'contract_term' } });
+  expect(method).toHaveValue('by_day');
+  expect(method.querySelector('option[value="by_week"]')).toBeNull();
+  fireEvent.change(method, { target: { value: 'full' } });
+  fireEvent.change(screen.getByLabelText('Allowance period'), { target: { value: 'not_included' } });
+  expect(screen.queryByLabelText('Partial-period method')).toBeNull();
+  expect(mockOptions.value.form).not.toHaveProperty('proration_method');
+});
+
+test('an out-of-range custom count cannot be proposed through draft submission', async () => {
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  fireEvent.change(screen.getByLabelText('Partial-period method'), { target: { value: 'custom' } });
+  fireEvent.change(screen.getByLabelText('Partial-period count (private lessons)'), { target: { value: '3' } });
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  await act(async () => { expect(await mockOptions.onSubmit()).toBe(false); });
+  expect(screen.getByRole('alert')).toHaveTextContent('from zero to the included allowance count');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test('storage failure prevents official proposal and keeps editable text', async () => {
   mockPreserve.mockRejectedValue(new Error('Storage failed'));
   render(page()); await screen.findByText('Record reviewed agreement'); restore();

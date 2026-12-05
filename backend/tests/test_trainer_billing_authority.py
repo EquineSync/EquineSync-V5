@@ -16,6 +16,16 @@ from routes.billing import build_router
 from routes.recurring_charges import build_router as recurring_router
 
 
+def test_trainer_proposal_draft_accepts_raw_partial_period_fields():
+    from core.input_recovery import validate_payload
+
+    for raw_count in ("", "0", "8"):
+        validate_payload("trainer_billing_binding", {
+            "form": {"proration_method": "custom", "custom_count": raw_count},
+            "pendingCreate": None,
+        })
+
+
 def terms(**changes):
     return {'request_id': 'binding-request-001', 'program_id': None, 'program_name': 'North trainer program', 'agreement_id': None,
         'payer_user_id': 'payer', 'beneficiary': {'kind': 'rider', 'id': 'rider'}, 'source_reference': 'signed-source-2026',
