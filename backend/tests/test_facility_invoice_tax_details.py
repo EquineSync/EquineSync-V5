@@ -126,6 +126,21 @@ def effects(db):
     )}
 
 
+def test_mongo_invoice_message_projection_preserves_explicit_id(mongo_db):
+    messages = mongo_db.invoice_email_messages
+    message = {"_id": "test-projection-message", "dispatch_id": "test-projection-dispatch", "extra": "omit"}
+    scope = {"_id": {"$in": [message["_id"]]}}
+    assert messages.insert_one(message).inserted_id == message["_id"]
+    assert messages.find_one(scope) == message
+    assert messages.find_one({"_id": "test-unmatched-message"}) is None
+    assert list(messages.find(scope, {"_id": 0, "dispatch_id": 1}).limit(1)) == [
+        {"dispatch_id": message["dispatch_id"]}
+    ]
+    assert list(messages.find(scope, {"_id": 1, "dispatch_id": 1}).limit(1)) == [
+        {"_id": message["_id"], "dispatch_id": message["dispatch_id"]}
+    ]
+
+
 @pytest.mark.parametrize("mode", ["direct", "send"])
 def test_facility_tax_review_issue_and_exact_replay_freeze_original(billing, mode):
     client, db, headers, notify = billing

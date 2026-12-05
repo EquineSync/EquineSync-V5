@@ -1404,3 +1404,25 @@ def test_fake_matcher_keeps_first_view_predicates_conjunctive():
     assert not _matches({"status": "open", "viewed_at": "2026-10-16T18:00:00+00:00"}, query)
     assert not _matches({"status": None}, {"status": {"$ne": None}})
     assert not _matches({}, {"status": {"$ne": None}})
+
+
+def test_fake_invoice_message_projection_honors_explicit_id():
+    import asyncio
+
+    async def verify():
+        messages = _FakeDB().invoice_email_messages
+        message = {"_id": "test-projection-message", "dispatch_id": "test-projection-dispatch", "extra": "omit"}
+        scope = {"_id": {"$in": [message["_id"]]}}
+        await messages.insert_one(message)
+        assert await messages.find_one(scope) == message
+        assert await messages.find_one({"_id": "test-unmatched-message"}) is None
+        assert await messages.find(scope, {"_id": 0, "dispatch_id": 1}).to_list(length=1) == [
+            {"dispatch_id": message["dispatch_id"]}
+        ]
+        # The shared fake historically omits implicit identity on field inclusion.
+        assert await messages.find_one(scope, {"dispatch_id": 1}) == {"dispatch_id": message["dispatch_id"]}
+
+        [projected] = await messages.find(scope, {"_id": 1, "dispatch_id": 1}).to_list(length=1)
+        assert projected == {"_id": message["_id"], "dispatch_id": message["dispatch_id"]}
+
+    asyncio.run(verify())
