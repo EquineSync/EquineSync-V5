@@ -43,8 +43,8 @@ GUARDED_PATHS=frozenset(DIRECT)|{FEATURE_RECORDS}
 # Paths whose POST route this process declared through QuickAddRoute.
 DECLARED=set()
 
-# These handlers have exactly one official record insert and no subsequent
-# domain effects. The Mongo primary key atomically binds that record to its
+# These handlers have one official record insert proving the completed domain
+# effect. A linked rider commits its provenance and notices in that same transaction. The Mongo primary key atomically binds that record to its
 # claimed command without storing form contents in the receipt.
 SINGLE_RECORDS={'quick_add_owner':'owners','quick_add_rider':'riders','quick_add_horse':'horses','quick_add_inventory':'inventory','quick_add_lesson':'lessons'}
 async def insert_record(db,collection,document,session=None):

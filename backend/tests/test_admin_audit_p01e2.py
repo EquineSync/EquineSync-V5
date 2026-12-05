@@ -48,6 +48,9 @@ POST_D08A_UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),
     ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
 })
 
 def test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_unresolved():
@@ -74,7 +77,7 @@ def test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_u
     assert ap._P01E_ROUTINE_READS <= ap.ROUTINE_READS and len(ap._P01E_ROUTINE_READS) == 13
     assert not (ap.FAIL_CLOSED_READS & ap.FAIL_CLOSED_ACTIONS) and not (ap.FAIL_CLOSED_READS & ap.ROUTINE_READS)
     # the routes main added after D-08a await a Founder class (FF-33-R004, FU-FIN-05, FF-33-R001)
-    assert ap.UNRESOLVED == POST_D08A_UNRESOLVED and len(ap.ALL_CLASSIFIED) == 4 + (18 + 2) + 13 + 77 + 3
+    assert ap.UNRESOLVED == POST_D08A_UNRESOLVED and len(ap.ALL_CLASSIFIED) == 4 + (18 + 2) + 13 + 77 + 6
     # the five D-08b packets plus the routes named on main as outside these routers
     # (#551's three provider-credential routes, then 26 more from later main features, then the
     # digest and weekly-recap run-now routes and the birthdate corrections route, then #1706's reopen)

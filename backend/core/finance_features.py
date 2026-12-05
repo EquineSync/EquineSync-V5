@@ -22,8 +22,13 @@ BARN_CREDIT = "barn_credit"  # FF-34-R004: an overpayment stays the payer's cred
 NONPAYMENT_READ_ONLY = "nonpayment_read_only"  # FF-35-R006: read-only from day 14 past due (replaces the day-60 block)
 CONNECT_RESYNC = "connect_resync"  # FF-33-R004: an operator re-reads a Connect account from Stripe
 CHECKOUT_LOOKUP = "checkout_lookup"  # FF-33-R001: an operator finds the session of a barn-invoice checkout whose Stripe reply was lost
+# FF-33-R001 PR 3: the same for a provider-invoice checkout, on a switch of its own (Q36 on #1714, FD-2026-09-20-13: each
+# surface goes live on its own evidence and its own dated PASS), so switching on the barn lookup never opens this one.
+PROVIDER_CHECKOUT_LOOKUP = "provider_checkout_lookup"
 CO_OWNER_PAYERS = "co_owner_payers"  # C98: any one co-owner designates or ends a provider payer
 EXPORT_PROVENANCE = "export_provenance"  # FF-36-R004: the accounting CSV names barn, created time and mapping version
+ESTIMATE_REVIEW = "estimate_review"  # FF-36-R001: party-specific planning review
+SHARED_EXPENSE_SPLIT = "shared_expense_split"  # FF-36-R002: trainer-approved event planning splits
 EXPENSE_CORRECTIONS = "expense_corrections"  # FF-36-R005: who entered an expense, review, and corrections that keep the original
 
 

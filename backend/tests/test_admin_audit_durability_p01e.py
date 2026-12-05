@@ -539,6 +539,9 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
         ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),
         ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),
         ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
+        ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),
+        ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
+        ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
     })
 
 

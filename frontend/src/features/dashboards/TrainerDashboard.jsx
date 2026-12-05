@@ -2,8 +2,11 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, CircleDot, ClipboardList, Dumbbell, GraduationCap, RefreshCw, Users } from "lucide-react";
 import { api, fmtDate, fmtTime } from "../../lib/api";
+import { readFailure } from "../../lib/readFailure";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
+import SignInAgain from "../../components/SignInAgain";
+import WidgetReadNote from "../../components/WidgetReadNote";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import TrainerWorkflowPanel from "../../components/TrainerWorkflowPanel";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
@@ -13,21 +16,40 @@ import TurnoutDesigneesCard from "../../components/TurnoutDesigneesCard";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
+// FF-01-R006 (R006-1c-5). The lead's ruling B (28 Nov 2026): "keep the page and its cards, marked "Not refreshed since
+// <time>", as ruling B says for a card's rows. "Trainer center unavailable" only when there is nothing yet to show (a
+// first load that fails). A 401 still clears everything, as always." The mark is the cards' own note, under the header.
+// The lead's ruling 2 on 1c-5 (29 Nov 2026): "A 403 or 404 on a refresh is the server's answer, not a failed read. Clear
+// the page and cards and show "Trainer center unavailable" with the server's detail. The refusal wins in both orders"
+// ... "If a refusal has no detail or only a bare "Not Found", use the page's own line." The cards' rule (the lead, 24
+// Nov 2026): a failed read never replaces an ended sign-in or a refusal.
+const PAGE_LINE = "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+// The server's words, when it sent words: never none, a bare "Not Found", or something that is not text.
+const saidBy = (err) => {
+  const detail = err?.response?.data?.detail;
+  return typeof detail === "string" && detail.trim() && detail.trim() !== "Not Found" ? detail : PAGE_LINE;
+};
+
 export default function TrainerDashboard() {
   const [data, setData] = useState(null);
+  // Why the newest load did not answer: { kind, detail, at }, kind as readFailure names it; null once one answers.
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
 
   const load = useCallback(async () => {
     setRefreshing(true);
-    setError(null);
     try {
       const response = await api.get("/trainer/operating-center");
       setData(response.data);
+      setError(null);
       setLastSyncedAt(new Date());
     } catch (err) {
-      setError(err?.response?.data?.detail || "We couldn't load your dashboard. Refresh the page, or try again in a moment.");
+      const kind = readFailure(err);
+      if (kind !== "failed") { setData(null); setLastSyncedAt(null); }
+      const detail = saidBy(err);
+      setError((previous) => (kind === "failed" && previous && previous.kind !== "failed" ? previous
+        : { kind, detail, at: new Date().toISOString() }));
     } finally {
       setRefreshing(false);
     }
@@ -35,7 +57,7 @@ export default function TrainerDashboard() {
 
   useEffect(() => { load(); }, [load]);
 
-  if (error) {
+  if (error && (error.kind === "signedOut" || !data)) {
     return (
       <div data-testid="dashboard-trainer">
         <PageHeader
@@ -45,11 +67,15 @@ export default function TrainerDashboard() {
           action={<RefreshButton onClick={load} refreshing={refreshing} />}
         />
         <Card hover={false}>
-          <div className="py-10 text-center">
-            <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ink mb-2">Trainer center unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
-          </div>
+          {error.kind === "signedOut" ? (
+            <div className="py-10 text-center"><SignInAgain testid="trainer-center" /></div>
+          ) : (
+            <div className="py-10 text-center">
+              <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
+              <div className="text-equine-ink mb-2">Trainer center unavailable</div>
+              <div className="text-[13px] text-equine-inkMuted">{error.detail}</div>
+            </div>
+          )}
         </Card>
       </div>
     );
@@ -66,11 +92,19 @@ export default function TrainerDashboard() {
         subtitle="Your assigned horses, upcoming lessons, training logs, active plans, and rider context in one working view."
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
-            <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" />
+            {/* FF-01-R006 (R006-1c-3): the zone of the barn the center reads, from its answer; none, the viewer's clock. */}
+            <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" timezone={data?.timezone} />
             <RefreshButton onClick={load} refreshing={refreshing} />
           </div>
         }
       />
+
+      {error && data && (
+        <div className="mb-6">
+          <WidgetReadNote read={{ status: "failed", rows: data, since: lastSyncedAt?.toISOString(), at: error.at, retrying: refreshing }}
+            timezone={data.timezone} testid="trainer-center" onRetry={load} />
+        </div>
+      )}
 
       {!data ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading trainer work...</div></Card>

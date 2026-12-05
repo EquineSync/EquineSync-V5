@@ -23,6 +23,7 @@ What an event becomes (the importer can pick the rider or horse before the commi
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 from collections import Counter
@@ -32,9 +33,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
+from core.calendar_import_authority import IMPORTING_MANAGEMENT, require_importer as _importer
+
 logger = logging.getLogger("equinesync.calendar_import")
 
-IMPORTING_MANAGEMENT = frozenset({"admin", "barn_manager"})   # hold training:write (core/permissions), as trainers do
 MAX_TEXT = 5_000_000          # characters of calendar text read
 MAX_EVENTS = 2000             # events read; the rest are reported, not read
 MAX_LINE = 20_000             # an unfolded line longer than this is unreadable
@@ -315,7 +317,8 @@ def _norm(text: str) -> str:
 
 def _words(text: str) -> str:
     """Letters and digits only, lower case, single-spaced and padded, so " name " finds whole words."""
-    return f" {_norm(re.sub(r'[^0-9A-Za-z]+', ' ', text or ''))} "
+    words = _norm(re.sub(r"[^0-9A-Za-z]+", " ", text or ""))
+    return f" {words} " if words else ""
 
 
 def _names_in(hay: str, people: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -348,11 +351,18 @@ def _pick(people: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
     return [{"id": p["id"], "name": p.get(key)} for p in people]
 
 
+def _has_option(row, name_field):
+    # The picker trims labels and IDs. JavaScript also treats a byte-order mark as whitespace.
+    return all(isinstance(row.get(key), str) and re.search(r"[^\s\ufeff]", row[key]) for key in ("id", name_field))
+
+
 async def _context(db, barn_id: str, trainer_id: str, viewer_id: Optional[str]) -> Dict[str, Any]:
     from core import horse_ledger_grants as hlg
     from core import training_programs as tp
+    from core.rider_access import is_live_record
     riders = await db.riders.find({"barn_id": barn_id, "deleted": {"$ne": True}},
-                                  {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
+                                  {"_id": 0, "id": 1, "full_name": 1, "deleted_at": 1, "archived_at": 1,
+                                   "status": 1}).to_list(None)
     # Horses still in work here: not archived, deleted, inactive or merged into another profile (as care_views reads),
     # and never one whose owner removed this trainer, or the person importing, from it (FD-27): its name isn't theirs
     # to see or match.
@@ -361,40 +371,13 @@ async def _context(db, barn_id: str, trainer_id: str, viewer_id: Optional[str]) 
                                    "status": {"$nin": ["deleted", "inactive", "archived"]},
                                    "lifecycle_state": {"$ne": "merged"}},
                                   {"_id": 0, "id": 1, "name": 1, **hlg.FENCE_FIELDS}).to_list(None)
-    horses = [{"id": h.get("id"), "name": h.get("name")} for h in horses
-              if not any(hlg.is_removed_custodian({"id": person}, h) for person in fenced)]
+    horses = [{"id": h["id"], "name": h["name"], "match": _words(h["name"])} for h in horses
+              if _has_option(h, "name") and not any(hlg.is_removed_custodian({"id": person}, h) for person in fenced)]
+    riders = [{"id": r["id"], "full_name": r["full_name"], "match": _words(r["full_name"]),
+               "first": _words(r["full_name"].split(" ")[0])} for r in riders
+              if is_live_record(r) and _has_option(r, "full_name")]
     barn = await tp._barn_doc(db, barn_id) or {}
-    riders = [{**r, "match": _words(r["full_name"]).strip() and _words(r["full_name"]),
-               "first": _words((r["full_name"] or "").split(" ")[0])} for r in riders if r.get("id") and r.get("full_name")]
-    horses = [{**h, "match": _words(h["name"]).strip() and _words(h["name"])} for h in horses if h.get("id") and h.get("name")]
-    for person in riders:
-        if not person["first"].strip():
-            person["first"] = ""
     return {"riders": riders, "horses": horses, "barn": barn}
-
-
-async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str, str]:
-    """(barn id, the trainer whose calendar this is). A trainer imports their own; barn management names a current
-    trainer here (founder: "trainers and management")."""
-    from core import barn_scope
-    from core import training_programs as tp
-    from core.barn_members import members  # call time: harnesses stub core modules
-    from core.tenancy import resolve_barn_id
-    barn_id = resolve_barn_id(user)
-    role = barn_scope.role_of(user)
-    if role == "trainer":
-        if trainer_user_id not in (None, "", user.get("id")):
-            raise HTTPException(403, "A trainer imports only their own calendar.")
-        return barn_id, user["id"]
-    # Management who book lessons and log training (admin, barn manager): a barn owner, who has neither, can't import
-    # what they couldn't then create.
-    if barn_scope.role_of(user) not in IMPORTING_MANAGEMENT:
-        raise HTTPException(403, "Only trainers and barn managers can import a calendar.")
-    if not isinstance(trainer_user_id, str) or not trainer_user_id:
-        raise HTTPException(422, "Choose whose calendar this is: a trainer at this barn.")
-    if trainer_user_id not in await members(db, barn_id, tp.TRAINER_ROLES, only=[trainer_user_id]):
-        raise HTTPException(422, "Choose a current trainer at this barn.")
-    return barn_id, trainer_user_id
 
 
 def trainers_records(trainer_id: str) -> List[Dict[str, str]]:
@@ -456,8 +439,12 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
             # The lesson's rider now: a substitute takes the lesson over, as the lesson readers read it.
             starts.add((row.get("substitute_rider_id") or row.get("rider_id"), when.astimezone(timezone.utc)))
     trained = set()
-    for row in await db.training.find({"barn_id": barn_id, "date": {"$gte": lo.astimezone(zone).date().isoformat()},
-                                       "$or": trainers_records(trainer_id)}, TRAINING_FIELDS).to_list(None):
+    # The event can move back into the import window after its original training session has aged out.
+    training_query = {"barn_id": barn_id, "$and": [
+        {"$or": trainers_records(trainer_id)},
+        {"$or": [{"date": {"$gte": lo.astimezone(zone).date().isoformat()}}, {"calendar_event_key": {"$type": "string"}}]},
+    ]}
+    for row in await db.training.find(training_query, TRAINING_FIELDS).to_list(None):
         if row.get("calendar_event_key"):
             keys.add(row["calendar_event_key"])
         if _trained(row, trainer_id):   # the horse and trainer it has now, as for lessons
@@ -520,6 +507,8 @@ async def _plan(db, user: Dict[str, Any], text: Any, trainer_user_id: Any, conne
         row["connection_id"] = connection_id
         if row["key"] in shared:   # every copy, so the commit (which keeps one row per key) answers as the preview
             row["status"], row["reasons"] = HELD, [SAME_ID]
+        elif row["status"] == ALREADY and row["kind"] in (LESSON, PAST_TRAINING) and row["key"] not in existing["keys"]:
+            row["can_choose_another_participant"] = True
     return {"barn_id": barn_id, "trainer_id": trainer_id, "ctx": ctx, "existing": existing, "zone": zone, "now": now,
             "today": today, "rows": rows, "problems": read["problems"]}
 
@@ -532,6 +521,8 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
     for row in plan["rows"]:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
     return {"trainer_user_id": plan["trainer_id"], "barn_timezone": str(plan["zone"].key),
+            "participant_options": {"riders": _pick(plan["ctx"]["riders"], "full_name"),
+                                    "horses": _pick(plan["ctx"]["horses"], "name")},
             "today": plan["today"].isoformat(), "rows": plan["rows"], "counts": counts, "problems": plan["problems"]}
 
 
@@ -564,6 +555,27 @@ def _result(key: str, status: str, reasons: List[str], **fields: Any) -> Dict[st
     return {"key": key, "status": status, "reasons": reasons, **fields}
 
 
+def reviewed_match(row):
+    """Baseline displayed before a person's optional rider/horse override, as used by both input modes."""
+    if row["kind"] == LESSON:
+        horses = row.get("horses") or []
+        horse_id = horses[0]["id"] if len(horses) == 1 else None
+    else:
+        horse_id = row.get("horse_id")
+    return {"start": row.get("start"), "rider_id": row.get("rider_id"), "horse_id": horse_id}
+
+
+def review_context(zone, rows):
+    # Bind the displayed candidates too: two different ambiguous matches can both resolve to null.
+    # A new booking affects occupancy, not inference. Event and directory order are insignificant.
+    records = []
+    for row in rows:
+        candidates = [sorted((p["id"], p["name"]) for p in row.get(field, [])) for field in ("riders", "horses")]
+        records.append(json.dumps([row["key"], row["kind"], reviewed_match(row), candidates],
+                                  sort_keys=True, separators=(",", ":")))
+    return hashlib.sha256(json.dumps([str(zone), sorted(records)], separators=(",", ":")).encode()).hexdigest()
+
+
 async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any = None, choices: Any = None,
                       connection_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
     """The writes a commit makes, re-read from the calendar text and today's records (a preview is never trusted):
@@ -589,15 +601,17 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             continue
         seen.add(key)
         row = rows.get(key)
+        if "reviewed_match" in choice and (row is None or choice["reviewed_match"] != reviewed_match(row)):
+            raise HTTPException(409, {"code": "calendar_preview_required",
+                                      "message": "The time or participant match changed. Preview the calendar again."})
         if row is None:
             results.append(_result(key, "not_found", ["This event isn't in the calendar file any more."]))
             continue
         # "Already here" for the rider or horse the preview matched says nothing of another the importer picks (the
         # pick is checked as itself below); an event already imported stays already here whatever is picked.
-        picks = {LESSON: "rider_id", PAST_TRAINING: "horse_id"}
-        picked = choice.get(picks.get(row["kind"], ""))
-        repicked = (row["status"] == ALREADY and key not in existing["keys"] and isinstance(picked, str)
-                    and picked != row.get(picks.get(row["kind"], "")))
+        participant = "rider_id" if row["kind"] == LESSON else "horse_id"
+        picked = choice.get(participant)
+        repicked = row.get("can_choose_another_participant") and isinstance(picked, str) and picked != row.get(participant)
         if row["status"] in (SKIPPED, HELD, ALREADY) and not repicked:   # first: a held standing lesson isn't "later"
             results.append(_result(key, row["status"], row["reasons"], kind=row["kind"]))
             continue
@@ -650,7 +664,10 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             actions.append({"key": key, "kind": PAST_TRAINING, "stamp": stamp, "fields": {
                 "horse_id": horse_id, "date": day, "trainer_id": trainer_id,
                 "notes": row.get("title") or "Imported from the trainer's calendar."}})
-    return {"trainer_id": trainer_id, "actions": actions, "results": results}
+    result = {"trainer_id": trainer_id, "actions": actions, "results": results}
+    if connection_id is not None:
+        result["review_context"] = review_context(plan["zone"], plan["rows"])
+    return result
 
 
 def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, Any], zone: ZoneInfo,
@@ -788,9 +805,9 @@ def _lesson_row(uid, start, local, now, riders, first_only, existing, when) -> D
         return _row(key, uid, SKIPPED, SKIPPED, ["A past lesson: only lessons still to come are imported."], **when)
     if start > now + timedelta(days=FUTURE_DAYS):
         return _row(key, uid, SKIPPED, SKIPPED, ["More than a year ahead."], **when)
-    if key in existing["keys"]:
-        return _row(key, uid, LESSON, ALREADY, ["Already imported from this calendar."], **when)
     rider_id, reasons, status = _rider_state(riders, first_only)
+    if key in existing["keys"]:
+        return _row(key, uid, LESSON, ALREADY, [ALREADY_IMPORTED], rider_id=rider_id, **when)
     if rider_id and (rider_id, start.astimezone(timezone.utc)) in existing["starts"]:
         return _row(key, uid, LESSON, ALREADY, ["This rider already has a lesson with this trainer at this time."],
                     rider_id=rider_id, **when)
@@ -808,9 +825,9 @@ def _standing_row(uid, weekday, local, until, today, riders, first_only, existin
     if until is not None and first > until:   # the series ends before this weekday comes round again
         return _row(key, uid, STANDING, SKIPPED, ["No weeks of this repeating lesson are left on this day."],
                     weekly=weekly, **when)
-    if key in existing["keys"]:
-        return _row(key, uid, STANDING, ALREADY, ["Already imported from this calendar."], weekly=weekly, **when)
     rider_id, reasons, status = _rider_state(riders, first_only)
+    if key in existing["keys"]:
+        return _row(key, uid, STANDING, ALREADY, [ALREADY_IMPORTED], rider_id=rider_id, weekly=weekly, **when)
     covered = _coverage(existing["held"].get((rider_id, weekday, weekly["start_time"]), []), weekly["starts_on"],
                         weekly["ends_on"]) if rider_id else "none"
     if covered == "all":
@@ -832,13 +849,13 @@ def _training_row(uid, start, local, now, today, horses, existing, when) -> Dict
         return _row(key, uid, SKIPPED, SKIPPED, ["Training more than a year ago."], **when)
     if not past and day > today + timedelta(days=FUTURE_DAYS):
         return _row(key, uid, SKIPPED, SKIPPED, ["More than a year ahead."], **when)
+    horse_id = horses[0]["id"] if len(horses) == 1 else None
     if key in existing["keys"]:
-        return _row(key, uid, kind, ALREADY, ["Already imported from this calendar."], **when)
-    if len(horses) != 1:
+        return _row(key, uid, kind, ALREADY, [ALREADY_IMPORTED], horse_id=horse_id, **when)
+    if horse_id is None:
         reason = "It names more than one horse here: pick the horse." if horses else \
             "No horse here matches this event: pick one, or add it."
         return _row(key, uid, kind, CHOOSE, [reason], horse_id=None, **when)
-    horse_id = horses[0]["id"]
     if (horse_id, day.isoformat()) in existing["trained"]:
         return _row(key, uid, kind, ALREADY, [ALREADY_TRAINED],
                     horse_id=horse_id, **when)

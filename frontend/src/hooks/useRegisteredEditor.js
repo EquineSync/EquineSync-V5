@@ -27,7 +27,7 @@ const scopeHeld = "This action's original context is unavailable. Keep the saved
 
 // Only explicit, server-registered commands may mutate domain records. Recovery
 // reads receipts; it never repeats a write whose outcome is uncertain.
-export default function useRegisteredEditor({ adapter, subjectId, recordId = null,
+export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
   onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
@@ -59,7 +59,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     setBusy(false); setPending(null); setRestored(false); setError(""); setForm(emptyForm);
     onLock?.();
   });
-  const identity = JSON.stringify([adapter, subjectId || scope.barnId, recordId, sourceVersion, routePrefix, domainProtocol]);
+  const identity = JSON.stringify([adapter, subjectId || scope.barnId, recordId, sourceVersion, routePrefix, domainProtocol, recoveryDraftId]);
   const initialIdentity = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
   // Reused drawers must remount for a new subject. Seal immediately so an old
@@ -97,6 +97,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     }
   }
   const recovery = useProtectedDraft({ adapter, subjectId: subjectId || scope.barnId, recordId, sourceVersion,
+    ...(recoveryDraftId ? { draftId: recoveryDraftId } : {}),
     enabled: enabled && !locked, value: recoveryValue, resetToken: epoch, label,
     dirty: hasPending(pendingCreate) || restored || (dirtyOverride === undefined ? JSON.stringify(form) !== formBaseline.current : Boolean(dirtyOverride)),
     onRestore: saved => {
@@ -190,7 +191,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     // provider_client_editor: a client request refused before anything was written, by the mail limit, by its re-run
     // checks or its own (own address, plan, changed records), or by a duplicate key on its insert.
     if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite" || adapter === "workspace_invite_action"
-        || adapter === "provider_client_editor")
+        || adapter === "provider_client_editor" || adapter === "paperwork_renewal")
         && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
       // The base stays the version the person last read: a stale one is refused before any claim, never written over.
       // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required

@@ -7,14 +7,14 @@ capability.
 
     GET  /admin/retention/policy               any platform role
     GET  /admin/retention/runs                 any platform role; SA PA AUD with the switch on (*)
-    POST /admin/retention/run  {apply: false}  any platform role (dry run)
-    POST /admin/retention/run  {apply: true}   super_admin, platform_admin
+    POST /admin/retention/run  {apply: false}  any platform role (dry run); SA PA with the switch on (*)
+    POST /admin/retention/run  {apply: true}   super_admin, platform_admin; super_admin with the switch on (*)
     GET  /admin/retention/legal-holds          any platform role; SA PA SUP AUD with the switch on (*)
     POST /admin/retention/legal-holds          super_admin only
     POST /admin/retention/legal-holds/{id}/lift  super_admin only
 
-(*) ``IDENTITY_FEATURES=platform_role_matrix`` (FF-42-R001 H1): the APG-01 matrix's
-roles, from ``core/platform_authority.py``.
+(*) ``IDENTITY_FEATURES=platform_role_matrix`` (FF-42-R001 H1 and H2): the APG-01
+matrix's roles, from ``core/platform_authority.py``.
 
 The register's SLA table says a legal hold is "lifted only by the founder";
 ``super_admin`` is the founder's platform role, so lifting is that role
@@ -34,6 +34,7 @@ from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require_platform_role
 
 _APPLY_ROLES = ("super_admin", "platform_admin")
+_RUN_KEY = "POST /api/admin/retention/run"
 # Placing a legal hold is critical (APG-01 D02/D05 matrix row 67, accepted 18 Oct 2026, R-483-02: "Legal-hold placement
 # super-admin only (PA SUP removed)"; the lead's ruling of 15 Nov from the I1 record). Reading holds stays wider.
 _HOLD_PLACE_ROLES = ("super_admin",)
@@ -95,7 +96,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/run")
     async def run_now(body: RunIn, request: Request, user=Depends(get_current_user)):
         if body.apply:
-            require_platform_role(user, *_APPLY_ROLES)
+            require_platform_role(user, *platform_authority.roles(_RUN_KEY, _APPLY_ROLES, step="apply"))  # FF-42-R001 H2
             privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
             # P01-E (D-08): an apply run purges data. Intent acknowledged first;
             # the outcome row carries the run's summary. Dry runs are unchanged
@@ -110,7 +111,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 )
                 act.note(run_id=(result or {}).get("id") if isinstance(result, dict) else None)
             return {**result, **act.summary()} if isinstance(result, dict) else result
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles(_RUN_KEY))  # FF-42-R001 H2: the dry run
         return await retention.run_retention_job(
             db, apply=body.apply, trigger="admin", actor=user, limit=body.limit,
         )

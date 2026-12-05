@@ -165,7 +165,7 @@ class _NoteBody(BaseModel):
 
 
 
-def register(router, ctx) -> None:
+def register(router, ctx, *, release_reinstated_notices) -> None:
     """Register this surface's routes onto `router` with the
     shared `ctx` (db, get_current_user, plus any cross-surface
     helpers needed by this surface)."""
@@ -441,6 +441,11 @@ def register(router, ctx) -> None:
             "barn": barn,
             "horses": {"count": horses_count, "recent": horses_recent},
             "recent_audit": recent_audit,
+            # FF-42-R001 H2: whether this reader may approve / reject / suspend / reactivate, as those routes' own gate
+            # decides it (IDENTITY_FEATURES=platform_role_matrix), so the drawer offers no action the server refuses.
+            # It comes with the record the actions act on: there is no moment the drawer has one without the other.
+            "capabilities": {"users_write": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/portal/users/{user_id}/approve", sorted(_USER_FULL_MUTATION_ROLES))},
         }
 
     @router.get("/admin/portal/approvals")
@@ -463,7 +468,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/approve")
     async def approve_user(user_id: str, body: _ApproveBody, request: Request,
                            user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/approve"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc: Dict[str, Any] = {
             "role_status": "active",
@@ -486,7 +491,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/reject")
     async def reject_user(user_id: str, body: _NoteBody, request: Request,
                           user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reject"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         note = _normalise_note(body.review_note)
         set_doc = {
@@ -519,7 +524,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/suspend")
     async def suspend_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/suspend"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "suspended",
@@ -570,7 +575,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reactivate"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "active",
@@ -588,8 +593,7 @@ def register(router, ctx) -> None:
         # never fails the reactivation, and a no-op reactivation releases nothing.
         if not result.get("_noop"):
             try:
-                from core import rider_assessments
-                await rider_assessments.release_held_notices_for_guardian(db, user, user_id, request=request)
+                await release_reinstated_notices(user, user_id, request)
             except Exception:
                 logger.exception("admin.user.reactivate: held assessment notices not looked at again")
         return result

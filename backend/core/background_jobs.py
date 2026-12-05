@@ -105,6 +105,11 @@ JOBS: Tuple[JobSpec, ...] = (
             "held as refund due for the trainer to confirm) only while TRAINING_FEATURES names packages and "
             "credit_expiry; with packages alone it only resends notices still owed; no-op without packages.",
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("calendar_link_expiry", "_calendar_link_expiry_loop", "DISABLE_CALENDAR_LINK_EXPIRY", True,
+            "Removes calendar links unused for 12 months and queues an in-app notice for the supplier. "
+            "Requires CALENDAR_LINK_RETENTION_ENABLED and continues after public imports are disabled.",
+            "Training owner", (DATA_DELETE, DATA_WRITE, OUTBOUND_MESSAGE), "on startup and every 24 hours",
+            failure_signal="failed rows or a failed pass counted on readiness; held notices do not count as errors"),
     JobSpec("group_waitlist_booking", "_group_waitlist_booking_loop", "DISABLE_GROUP_WAITLIST_RETRY", True,
             "Retries pending places on group waitlists and records each booked family's in-app notice. "
             "Requires lessons, group_lessons and lesson_notices.", "Training owner",
@@ -113,6 +118,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
             "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
             "lesson_notices.", "Training owner", (DATA_WRITE,), "every 15 minutes after a 7 min warm-up"),
+    JobSpec("safeguarding_decision_retry", "_safeguarding_decision_retry_loop", "DISABLE_SAFEGUARDING_DECISION_RETRY", True,
+            "Recovers audits and assessment notice rechecks owed by committed safeguarding decisions.",
+            "Facilities owner", (DATA_WRITE,), "every minute",
+            failure_signal="readiness failure count by job name; a fixed error message if the pass raises"),
     JobSpec("handover_notice_retry", "_handover_notice_retry_loop", "DISABLE_HANDOVER_NOTICE_RETRY", True,
             "Delivers in-app training hand-over notices still owed (a write that failed, or a request that ended before "
             "delivery), oldest first in a bounded batch, with their fixed ids; finds nothing while no hand-over owes one "
@@ -149,7 +158,7 @@ JOBS: Tuple[JobSpec, ...] = (
     JobSpec("deletion_removal_retry", "_deletion_removal_retry_loop", "DISABLE_DELETION_REMOVAL_RETRY", True,
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "
             "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
-            "promises it).",
+            "promises it). It also closes a deleted provider's licence checks the deletion could not (board #1708).",
             "Identity owner", (DATA_DELETE, DATA_WRITE, PROVIDER_CALL), "hourly after an 11 min warm-up"),
     JobSpec("provider_credential_queue_notices", "_provider_credential_queue_notice_loop",
             "DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", True,

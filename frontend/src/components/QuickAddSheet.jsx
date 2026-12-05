@@ -59,6 +59,7 @@ function QuickAddEditor({
   queueKind,
   queueMeta,
   renderWarnings,
+  submissionBlockReason,
   renderTop,
   submitLabel = "Add",
   testidPrefix,
@@ -98,6 +99,7 @@ function QuickAddEditor({
     if (!open) {
       appliedInitialRef.current = null;
       setEdited(false);
+      setError(null);
       return undefined;
     }
     // Skip if these initialValues (by value) were already applied during this open cycle.
@@ -160,8 +162,10 @@ function QuickAddEditor({
     }catch(e){if(current())setError(e?.response?.data?.detail?.message || e?.message || "The action is not yet confirmed.");return false;}
     finally{if(current()){attemptGate.current=false;setSaving(false);}}
   };
+  const blocked = submissionBlockReason?.(form);
   const submit = async (e) => {
     e?.preventDefault();
+    if (blocked) return false;
     if (attemptGate.current || scope.locked || !recovery.ready || saving || submission?.state === "unknown") { setError("This submission needs reconciliation before another attempt. Your input is retained."); return false; }
     for (const f of fields) {
       if (f.required && (form[f.key] === undefined || form[f.key] === "")) {
@@ -332,15 +336,17 @@ function QuickAddEditor({
           </div>
 
           </fieldset>
-          {error && (
-            <div
-              data-testid={`${prefix}-error`}
-              className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-[12.5px] leading-relaxed"
-            >
-              <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
+          <div role="alert">
+            {error && (
+              <div
+                data-testid={`${prefix}-error`}
+                className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-[12.5px] leading-relaxed"
+              >
+                <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+          </div>
 
           {/* Soft, informational notes computed from the current form
               state. Used for scheduling-conflict awareness — never
@@ -349,6 +355,7 @@ function QuickAddEditor({
             prefix,
           })}
 
+          {blocked && !submission && <p role="status" className="text-sm text-equine-inkMuted">{blocked}</p>}
           {submission?.state === "unknown" && <button type="button" className="btn-secondary" disabled={saving || scope.locked || !submission.request_id} onClick={check}>Check saved action</button>}
           <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
             <button
@@ -361,7 +368,7 @@ function QuickAddEditor({
             </button>
             <button
               type="submit"
-              disabled={scope.locked || !recovery.ready || saving || submission?.state === "unknown"}
+              disabled={Boolean(blocked) || scope.locked || !recovery.ready || saving || submission?.state === "unknown"}
               data-testid={`${prefix}-submit`}
               className="btn-primary tap-44"
             >

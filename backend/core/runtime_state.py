@@ -46,6 +46,7 @@ INDEX_BLOCKS = (
     "billing_dedup",        # Phase 9B-2 recurring-invoice partial unique index
     "stripe_id_uniqueness", # Phase 15.B / 15R-C unique indexes on Stripe-keyed collections
     "horse_ledger",         # HorseOps-1A ledger indexes
+    "estimate_review",      # FF-36-R001 event estimate review indexes
     "owner_digest",         # Phase-C owner digest indexes (only when the digest is enabled)
     "retention",            # FD-2026-09-09-20 legal-hold / retention-run indexes (only when the job is enabled)
 )
@@ -64,7 +65,8 @@ JOB_NAMES = (
     "provider_dormancy", "liveness_db_watchdog", "package_credit_expiry", "payment_recovery",
     "facility_authority_notice", "lesson_notice_retry", "group_waitlist_booking", "horse_merge_sweep", "sale_arrival_sweep",
     "rider_health_purge_retry", "handover_notice_retry", "deletion_removal_retry", "docusign_signed_copy_retry",
-    "provider_credential_queue_notices",
+    "provider_credential_queue_notices", "safeguarding_decision_retry",
+    "calendar_link_expiry",
 )
 
 # Sentinel for a block that was deliberately not run because its feature is

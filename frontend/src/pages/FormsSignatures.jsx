@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileSignature, PenLine, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
-import DocuSignSendAction, { SENDABLE_MODES, canSend, copiesNotSent } from "../components/DocuSignSendAction";
+import DocuSignSendAction, { SENDABLE_MODES, sendActions, copiesNotSent } from "../components/DocuSignSendAction";
+import SignedCopyStatus from "../components/SignedCopyStatus";
+import SignedCopyFooting from "../components/SignedCopyFooting";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -20,6 +22,13 @@ const ADD_FIELDS = [
 const TEMPLATE_STATUS = ["draft", "active", "archived"];
 const MINOR_STATUSES = ["adult", "minor_13_to_17", "under_13", "unknown"];
 
+function isDocumentSetupRefused(error) {
+  // Only the document management gate can establish this reason.
+  const path = error?.config?.url;
+  const managedRead = path === "/document-signatures/templates" || path === "/document-signatures/requests";
+  return managedRead && error.response?.status === 403 && error.response?.data?.detail === "Admin/Manager only";
+}
+
 export default function FormsSignatures() {
   const [records, setRecords] = useState([]);
   const [documentTypes, setDocumentTypes] = useState({});
@@ -32,7 +41,23 @@ export default function FormsSignatures() {
   const [requests, setRequests] = useState([]);
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): a request can say why it's asked for and when it's due.
   const [contextsOn, setContextsOn] = useState(false);
-  const [listsFailed, setListsFailed] = useState(false);
+  const [boardingTermsOn, setBoardingTermsOn] = useState(false);
+  const [documentSetup, setDocumentSetup] = useState({ pending: true, failure: null });
+  const requestExplanationId = useId();
+  const listsFailed = Boolean(documentSetup.failure);
+  const listsCurrent = !documentSetup.pending && !listsFailed;
+  const requestDisabled = templates.length === 0;
+  let requestExplanation;
+  if (requestDisabled) {
+    if (documentSetup.pending) requestExplanation = "Checking for document templates…";
+    else if (documentSetup.failure === "refused") {
+      requestExplanation = "This account can’t access document setup. Contact your barn’s management if you need a request.";
+    } else if (listsFailed) {
+      requestExplanation = "Document setup couldn’t be loaded. Use Refresh to try again.";
+    } else {
+      requestExplanation = "Register a document template before creating a request.";
+    }
+  }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -41,31 +66,56 @@ export default function FormsSignatures() {
   const [savingId, setSavingId] = useState(null);
   const [providerReadiness, setProviderReadiness] = useState(null);
   // FF-30-R006: null while sending for signature is switched off here (the route answers 404).
-  const [sendMode, setSendMode] = useState(null);
-  const sendingOn = Boolean(sendMode && SENDABLE_MODES.includes(sendMode.mode));
-  // Counts successful loads of the request list: a send action that just sent stays gone until the next one.
+  const [modeRead, setModeRead] = useState(null);
   const [listVersion, setListVersion] = useState(0);
+  const sendMode = modeRead?.version === listVersion ? modeRead.data : null;
+  const sendingOn = SENDABLE_MODES.includes(sendMode?.mode);
+  // A pending command belongs to its request even if a refresh temporarily removes the row.
+  const [sendingRequests, setSendingRequests] = useState(() => new Set());
+  const setRequestSending = (id, pending) => setSendingRequests(previous => {
+    const next = new Set(previous);
+    if (pending) next.add(id);
+    else next.delete(id);
+    return next;
+  });
 
-  // Only the latest load is applied: an earlier one that finishes later (it started before a send) never puts older
-  // rows back, or moves listVersion on with them.
+  // Only the latest load can publish either the request list or its delivery mode.
   const latestLoad = useRef(0);
   const loadDocumentWorkflow = useCallback(async () => {
     const mine = ++latestLoad.current;
+    setDocumentSetup(previous => ({ ...previous, pending: true }));
+    let knownRefusal = false;
+    const observeManagedRefusal = read => read.catch(error => {
+      // Another read may have already shown the generic failure for this load.
+      if (mine === latestLoad.current && isDocumentSetupRefused(error)) {
+        knownRefusal = true;
+        setDocumentSetup({ pending: false, failure: "refused" });
+      }
+      throw error;
+    });
     try {
+      const modeRequest = api.get("/document-signatures/docusign-send/mode").catch(() => null);
       const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
-        api.get("/document-signatures/templates"),
-        api.get("/document-signatures/requests"),
+        observeManagedRefusal(api.get("/document-signatures/templates")),
+        observeManagedRefusal(api.get("/document-signatures/requests")),
       ]);
       if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
-      setListVersion((version) => version + 1);
-      setListsFailed(false);
+      setBoardingTermsOn(requestsRes.data.boarding_agreement_terms_enabled === true);
+      setListVersion(mine);
+      setDocumentSetup({ pending: false, failure: null });
+      // Forms and document setup can finish while the optional mode read is pending.
+      modeRequest.then(reply => {
+        if (mine === latestLoad.current) setModeRead({ version: mine, data: reply?.data || null });
+      });
     } catch {
-      if (mine === latestLoad.current) setListsFailed(true);
+      if (mine === latestLoad.current) {
+        setDocumentSetup({ pending: false, failure: knownRefusal ? "refused" : "unavailable" });
+      }
     }
   }, []);
 
@@ -91,9 +141,6 @@ export default function FormsSignatures() {
     api.get("/document-signatures/providers")
       .then((r) => setProviderReadiness(r.data))
       .catch(() => setProviderReadiness(null));
-    api.get("/document-signatures/docusign-send/mode")
-      .then((r) => setSendMode(r.data))
-      .catch(() => setSendMode(null));
   }, []);
 
   const stats = useMemo(() => Object.fromEntries(STATUSES.map((status) => [
@@ -102,6 +149,16 @@ export default function FormsSignatures() {
   ])), [records]);
   const documentTypeOptions = useMemo(() => Object.keys(documentTypes).sort(), [documentTypes]);
   const templateOptions = useMemo(() => templates.map((template) => template.id), [templates]);
+  const showsBoardingTerm = form => boardingTermsOn && Boolean(form.subject_user_id) && templates.some(template =>
+    template.id === form.template_id && template.document_type === "boarding_facility_services_agreement");
+  const hasBoardingDates = form => Boolean(form.boarding_effective_from || form.boarding_effective_through);
+  const showBoardingDates = form => showsBoardingTerm(form) || hasBoardingDates(form);
+  const boardingDraftMessage = form => {
+    if (!hasBoardingDates(form) || showsBoardingTerm(form)) return null;
+    return boardingTermsOn
+      ? "These dates require an adult owner's boarding agreement. Restore that selection or clear both dates to continue."
+      : "New fixed-term boarding offers are paused. Keep these dates for later or clear both to create an undated request.";
+  };
   const listedTemplates = templates.filter((template, index) => allTemplates || index < 5 || shownTemplates.current.has(template.id));
   listedTemplates.forEach((template) => shownTemplates.current.add(template.id));
 
@@ -195,7 +252,7 @@ export default function FormsSignatures() {
             </button>
           </div>
           {templates.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted py-4">No document templates registered yet.</div>
+            listsCurrent && <div className="text-[13px] text-equine-inkMuted py-4">No document templates registered yet.</div>
           ) : (
             <div className="space-y-3">
               {listedTemplates.map((template) => (
@@ -230,17 +287,29 @@ export default function FormsSignatures() {
               {sendMode && !sendingOn && (
                 <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="docusign-send-unavailable">Sending for signature isn't set up here yet.</div>
               )}
+              {requestDisabled && (
+                <p id={requestExplanationId} role="status" className="mt-2 text-[12.5px] text-equine-inkMuted">
+                  {requestExplanation}
+                </p>
+              )}
             </div>
-            <button onClick={() => setRequestOpen(true)} disabled={templates.length === 0} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="document-request-add">
+            <button
+              onClick={() => setRequestOpen(true)}
+              disabled={requestDisabled}
+              aria-describedby={requestDisabled ? requestExplanationId : undefined}
+              className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50"
+              data-testid="document-request-add"
+            >
               <Plus className="w-4 h-4" /> Request
             </button>
           </div>
           {requests.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
+            listsCurrent && <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
           ) : (
             <div className="space-y-3">
-              {(allRequests ? requests : requests.slice(0, 5)).map((request) => (
-                <div key={request.id} id={`document-request-${request.id}`} tabIndex={-1} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
+              {(allRequests ? requests : requests.slice(0, 5)).map((request) => {
+                const actions = sendActions(request, sendMode, boardingTermsOn);
+                return <div key={request.id} id={`document-request-${request.id}`} tabIndex={-1} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-medium text-equine-ink truncate">{request.display_name}</div>
@@ -252,17 +321,19 @@ export default function FormsSignatures() {
                     </div>
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
-                  {canSend(request, sendMode) && (
-                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion} />
-                  )}
+                  <SignedCopyStatus doc={request} side="staff" />
+                  <SignedCopyFooting doc={request} />
+                  <DocuSignSendAction request={request} actions={actions} mode={sendMode?.mode} boardingTermsOn={boardingTermsOn}
+                    sending={sendingRequests.has(request.id)} onSendingChange={setRequestSending} onSent={afterSend}
+                    listVersion={listVersion} onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent} />
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
                       {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `
                         + `${copiesNotSent(request)} guardian${copiesNotSent(request) === 1 ? "'s copy" : "s' copies"} couldn't be sent.`}
                     </div>
                   )}
-                </div>
-              ))}
+                </div>;
+              })}
               {requests.length > 5 && !allRequests && (
                 <button type="button" className="underline min-h-11" onClick={() => setAllRequests(true)}>Show all {requests.length} requests</button>
               )}
@@ -375,6 +446,8 @@ export default function FormsSignatures() {
           { key: "minor_status", label: "Minor status", kind: "select", opts: MINOR_STATUSES },
           { key: "guardian_user_ids", label: "Guardian user IDs", placeholder: "Comma-separated, if required", full: true },
           { key: "facility_countersigner_user_id", label: "Facility countersigner", placeholder: "Optional user ID", full: true },
+          { key: "boarding_effective_from", label: "Boarding effective date (adult horse owner)", type: "date", showWhen: showBoardingDates },
+          { key: "boarding_effective_through", label: "Boarding end date (no continuation)", type: "date", showWhen: showBoardingDates },
           { key: "expires_at", label: "Expires at", type: "date" },
           ...(contextsOn ? [
             { key: "purpose", label: "Purpose (shown to the signer)", placeholder: "Why the barn needs this, 200 characters at most", full: true },
@@ -384,15 +457,19 @@ export default function FormsSignatures() {
         ]}
         endpoint="/document-signatures/requests"
         initialValues={{ minor_status: "unknown" }}
-        transform={({ purpose, due_at, ...form }) => ({
-          ...form,
-          // A purpose or due date restored from a draft is sent only while the form shows those fields.
-          ...(contextsOn ? { purpose, due_at } : {}),
-          guardian_user_ids: String(form.guardian_user_ids || "")
-            .split(",")
-            .map((item) => item.trim())
-            .filter(Boolean),
-        })}
+        submissionBlockReason={boardingDraftMessage}
+        transform={draft => {
+          const { purpose, due_at, boarding_effective_from, boarding_effective_through, ...form } = draft;
+          return {
+            ...form,
+            ...(hasBoardingDates(draft) ? {
+              boarding_term: { effective_from: boarding_effective_from, effective_through: boarding_effective_through,
+                continuation: "none" },
+            } : {}),
+            ...(contextsOn ? { purpose, due_at } : {}),
+            guardian_user_ids: String(form.guardian_user_ids || "").split(",").map(item => item.trim()).filter(Boolean),
+          };
+        }}
         submitLabel="Create request"
         testidPrefix="document-request-add"
         onCreated={loadDocumentWorkflow}

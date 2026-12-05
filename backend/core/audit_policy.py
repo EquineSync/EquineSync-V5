@@ -217,9 +217,15 @@ UNRESOLVED: frozenset = frozenset({
     # decision (D-08); until it is made they stay unresolved, as main has them.
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),                # FF-33-R004, FINANCE_FEATURES=connect_resync
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),          # FU-FIN-05, FINANCE_FEATURES=barn_credit
-    # FF-33-R001, FINANCE_FEATURES=checkout_lookup (added on main after D-08a): its writes already run
-    # under audit.required_action; its Stripe read and refusals come before the intent and write nothing.
+    # FF-33-R001 (added on main after D-08a): barn invoices (FINANCE_FEATURES=checkout_lookup) and provider
+    # invoices (FINANCE_FEATURES=provider_checkout_lookup). Their writes already run under
+    # audit.required_action; their Stripe reads and refusals come before the intent and write nothing.
     ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),
+    # FF-33-R001, Q33 on #1670 (added on main after D-08a): the settle step for a checkout either lookup
+    # bound, behind that lookup's switch. It records its intent and outcome once it has usable evidence.
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
 })
 
 # The five routes outside the routers P01-E wires. Their routers carry neither
@@ -249,9 +255,9 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("GET", "/api/admin/provider-credentials"),
     ("GET", "/api/admin/provider-credentials/{credential_id}"),
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
-    # Q24-3 (the lead, 15 Nov 2026): a super admin reopens a final decline. It steps up in its handler (it is not on
-    # the D-03 step-up inventory, which is the Founder's to extend), and its audit row is the plain fail-open
-    # audit.record after the write.
+    # Q24-3 (the lead, 15 Nov 2026): a super admin reopens a final decline. It is on the D-03 step-up inventory
+    # (access_change; the lead's ruling, 24 Nov 2026) and steps up in its handler too. Its audit row is the plain
+    # fail-open audit.record after the write.
     ("POST", "/api/admin/provider-credentials/{credential_id}/reopen"),
     # routes/identity_duplicates.py (FF-02-R008), behind IDENTITY_FEATURES=duplicate_review.
     # Reads name candidate accounts; the decision records keep-separate or an alias

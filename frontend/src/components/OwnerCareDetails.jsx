@@ -1,10 +1,12 @@
 import React from "react";
 import { fmtDate } from "../lib/api";
 import { CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "./ClinicalCorrection";
+import { AskForCorrection } from "./ClinicalCorrectionRequests";
 
 // FF-06-R008-A: a corrected entry shows its label and history (the reason, and who under 14d); one recorded on the
 // wrong horse reads as removed, with none of its content (the server sends it so).
 const CLINICAL_FIELDS = [...VET_FIELDS, ...INJURY_FIELDS];
+const CLINICAL_STORES = { vet_records_recent: "vet_records", injuries_active: "injuries" };
 
 // Only known care display fields are rendered. Receiving a larger record never
 // turns arbitrary note, contact, billing, actor, or internal keys into UI fields.
@@ -31,29 +33,34 @@ function RecordedBy({ by }) {
   const parts = [by.name || "Individual recorder unknown", ROLE_LABELS[by.role], by.org, by.recorded_at && fmtDate(by.recorded_at)].filter(Boolean);
   return <p className={cls} data-testid="owner-care-recorded-by">Recorded by: {parts.join(" · ")}</p>;
 }
-function Value({ value }) {
+// FF-06-R008-B: ``collection`` names the store a list of clinical entries came from, so the owner side may ask for a
+// correction of each (drawn only where the server says they may ask).
+function Value({ value, collection }) {
   if (!present(value)) return <span>Not recorded</span>;
-  if (Array.isArray(value)) return <ul className="space-y-1">{value.map((item, index) => <li key={index}><Value value={item} /></li>)}</ul>;
+  // A clinical entry is keyed by its own id, so a refresh that reorders the list never hands one entry's open form to another.
+  if (Array.isArray(value)) return <ul className="space-y-1">{value.map((item, index) => <li key={collection && item?.id ? `${collection}:${item.id}` : index}><Value value={item} collection={collection} /></li>)}</ul>;
   if (typeof value === "object") {
     if (isRemoved(value)) return <span data-testid="owner-care-removed">{REMOVED_LINE}</span>;
     const entries = Object.entries(ITEM_FIELDS).filter(([key]) => present(value[key]));
     const body = entries.length ? <dl className="space-y-1">{entries.map(([key, label]) => <div key={key} className="flex flex-wrap gap-x-2"><dt>{label}:</dt><dd><Value value={value[key]} /></dd></div>)}</dl> : <span>Details are recorded. Ask the barn to review the current instructions.</span>;
     const corrected = value.correction_state ? <div><CorrectionLabel row={value} /><CorrectionHistory row={value} fields={CLINICAL_FIELDS} /></div> : null;
-    if (Object.prototype.hasOwnProperty.call(value, "attribution")) return <div>{body}<RecordedBy by={value.attribution} />{corrected}</div>;
-    return corrected ? <div>{body}{corrected}</div> : body;
+    const ask = collection ? <AskForCorrection row={value} collection={collection} /> : null;
+    if (Object.prototype.hasOwnProperty.call(value, "attribution")) return <div>{body}<RecordedBy by={value.attribution} />{corrected}{ask}</div>;
+    return corrected || ask ? <div>{body}{corrected}{ask}</div> : body;
   }
   return <span>{typeof value === "boolean" ? value ? "Yes" : "No" : String(value)}</span>;
 }
-function Rows({ record, fields }) {
+function Rows({ record, fields, collections }) {
   const entries = Object.entries(fields).filter(([key]) => present(record?.[key]));
-  return entries.length ? <dl className="space-y-3">{entries.map(([key, label]) => <div key={key} className="grid gap-1 sm:grid-cols-[180px_1fr] text-sm"><dt className="text-equine-inkMuted">{label}</dt><dd className="min-w-0 break-words"><Value value={record[key]} /></dd></div>)}</dl> : <p className="text-sm text-equine-inkMuted">No care details are available in this section.</p>;
+  return entries.length ? <dl className="space-y-3">{entries.map(([key, label]) => <div key={key} className="grid gap-1 sm:grid-cols-[180px_1fr] text-sm"><dt className="text-equine-inkMuted">{label}</dt><dd className="min-w-0 break-words"><Value value={record[key]} collection={collections?.[key]} /></dd></div>)}</dl> : <p className="text-sm text-equine-inkMuted">No care details are available in this section.</p>;
 }
 function Section({ name, children }) {
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-5 space-y-3" data-testid={`owner-care-detail-${name}`}><h3 className="font-display text-2xl">{TITLES[name] || name}</h3>{children}</section>;
 }
 export function OwnerCareSection({ name, sections }) {
   if (!sections || typeof sections !== "object") return <p role="status">Care details are not available. Ask the barn to review the current instructions.</p>;
-  if (name === "health") return <Section name="Health"><Rows record={sections.health} fields={{ medications: "Recorded medications", vet_records_recent: "Recent veterinary records", injuries_active: "Active injuries", wellness_latest: "Latest wellness record", allergies_legacy: "Allergies" }} /></Section>;
+  if (name === "health") return <Section name="Health"><Rows record={sections.health} fields={{ medications: "Recorded medications", vet_records_recent: "Recent veterinary records", injuries_active: "Active injuries", wellness_latest: "Latest wellness record", allergies_legacy: "Allergies" }}
+    collections={CLINICAL_STORES} /></Section>;
   if (!Object.prototype.hasOwnProperty.call(FIELDS, name)) return null;
   return <Section name={name}><Rows record={name === "identity" ? sections[name] : sections[name]?.structured} fields={FIELDS[name]} />
     {sections[name]?.legacy && <p className="text-sm text-equine-inkMuted">Earlier text instructions are recorded. Ask the barn to review the current plan.</p>}

@@ -219,6 +219,18 @@ def test_who_may_join(client, db, group, user, rider, status):
     assert db.lessons.count_documents({}) == 0
 
 
+@pytest.mark.parametrize("role", ["groom", "working_student"])
+def test_work_roles_keep_the_staff_direct_booking_refusal(client, db, group, role, monkeypatch):
+    uid = "work_group"
+    monkeypatch.setitem(ROLES, uid, role)
+    db.users.insert_one({"id": uid, "role": role, "barn_id": BARN, "email": f"{uid}@example.test",
+                         "account_status": "active", "role_status": "active", "minor_status": "adult", "email_verified": True})
+    response = join(client, group, rider="r_a", user=uid)
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Staff book lessons directly; requests come from riders and their families."
+    assert db.lessons.count_documents({}) == 0
+
+
 def test_a_rider_not_on_the_list_cannot_join_or_see_the_group(client, db, group):
     ok(patch(client, group, eligible=[{"rider_id": "r_b", "starts_on": None}]))
     refused = join(client, group)

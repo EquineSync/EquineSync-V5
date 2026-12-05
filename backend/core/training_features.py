@@ -19,6 +19,7 @@ LESSONS = "lessons"  # FF-15 lesson scheduling additions
 GROUP_LESSONS = "group_lessons"
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
+AGREEMENT_CHANGES = "agreement_changes"  # FF-14-R008-a: withdraw an unanswered trainer amendment
 PACKAGES = "packages"  # FF-14 lesson packages; expiring credits also need ``credit_expiry``
 # FF-14-R006 (lead, 16 Nov 2026): lesson credits expire only while this is on (core/package_terms.in_force), and then
 # for every purchase whose terms say they expire (founder, 16 Nov: "All expiring purchases"); needs ``packages`` too.
@@ -43,6 +44,7 @@ SECONDARY_TRAINERS = "secondary_trainers"
 SESSION_LOGGING_RESTRICTED = "session_logging_restricted"
 # Founder, 15 Nov 2026: calendar import of current lesson and training schedules (core/calendar_import); off until built.
 CALENDAR_IMPORT = "calendar_import"
+CALENDAR_PRIVATE_LINKS = "calendar_private_links"  # requires calendar_import, separate founder activation
 # FF-15-R005/R006 (lead, 16 Nov 2026): the Lessons page screens for recording what happened after a lesson and for a
 # horse's lesson impact; the APIs they use stay as they are under ``lessons``. Needs ``lessons`` too.
 LESSON_REVIEW_SCREENS = "lesson_review_screens"
@@ -54,3 +56,7 @@ ALLOWANCE_COUNTING = "allowance_counting"
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
     return feature in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def calendar_link_retention_enabled() -> bool:
+    return os.environ.get("CALENDAR_LINK_RETENTION_ENABLED", "").strip().lower() in ("1", "true", "yes")

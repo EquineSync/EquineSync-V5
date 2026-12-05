@@ -82,7 +82,7 @@ class _Collection:
         self.rows = list(rows or [])
         self.writes = 0
 
-    async def find_one(self, query, projection=None):
+    async def find_one(self, query, projection=None, *, session=None):
         for row in self.rows:
             if _matches(row, query):
                 return _project(row, projection)
@@ -91,11 +91,11 @@ class _Collection:
     def find(self, query=None, projection=None):
         return _Cursor([r for r in self.rows if _matches(r, query or {})], projection)
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, *, session=None):
         self.writes += 1
         self.rows.append(dict(doc))
 
-    async def update_one(self, query, update):
+    async def update_one(self, query, update, *, session=None):
         self.writes += 1
         for row in self.rows:
             if _matches(row, query):
@@ -104,8 +104,27 @@ class _Collection:
         return SimpleNamespace(matched_count=0)
 
 
+class _Session:
+    """Run the happy-path callback here. The replica tests exercise rollback and replay."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    async def with_transaction(self, callback, **options):
+        return await callback(self)
+
+
+class _Client:
+    async def start_session(self):
+        return _Session()
+
+
 class _FakeDB:
     def __init__(self):
+        self.client = _Client()
         self.horses = _Collection([
             {"id": "horse-1", "barn_id": "barn-1", "name": "Valencia", "owner_id": "owner-1", "status": "active"},
         ])

@@ -5,7 +5,7 @@ Each entry is keyed ``METHOD path`` exactly as in
 matrix's target, before any D-04 delegation:
 
 - ``execute``: the platform roles that may run the route once P01-H enforces it.
-  For the 62 rows the matrix lists as changes, that is not today's gate;
+  For the 65 rows the matrix lists as changes, that is not today's gate;
 - ``apply``: where the matrix gives a route's apply step roles of its own (the
   retention run), the roles that may apply;
 - ``eligible``: the roles a later recorded D-04 delegation may add (ADM-031), as
@@ -28,13 +28,23 @@ and its companion document to one another.
 
 Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
 
-- H1 (``ENFORCED``): the 25 read and double-gate rows. Each of those routes asks
+- H1 (``H1``): the 25 read and double-gate rows. Each of those routes asks
   ``roles(key, today)`` for the roles its own gate checks. With the switch on,
   that is the entry's ``execute`` set; with it off, it is ``today``, the route's
   own set, unchanged. With the switch on, the legacy routes' barn-role gate
   (``admin:access``) no longer applies (``barn_role_gate_applies``), so the
   platform role alone decides.
-- Every other route keeps the gate it has until H2 and H3.
+- H2 (``H2``): the 15 critical-access, editor-alias and retention-run rows, the
+  same way. The retention run's apply asks ``roles(key, today, step="apply")``
+  for the entry's ``apply`` set. An editor alias's command gate asks with its
+  own row (``core.admin_editor_commands.command_roles``), which records the same
+  roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
+  its source and receipt reads keep the adapter's roles, as their rows record.
+- H3 (``H3``): the 25 money-action, financial-repair, financial-policy-and-batch
+  and KYC-and-reminder rows, the same way. Each asks only for its ``execute``
+  set: a role the row records as ``eligible`` runs nothing, as above.
+- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 65 rows. A
+  route outside it keeps the gate it has, and may not ask ``roles``.
 """
 from __future__ import annotations
 
@@ -169,6 +179,11 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override": _a("SA"),
     "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup": _a("SA", eligible="PA BA"),
+    # FF-33-R001 PR 3, behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714).
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup": _a("SA", eligible="PA BA"),
+    # FF-33-R001, Q33 on #1670: the settle step for a checkout each lookup bound, behind that lookup's own switch.
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/kyc/reminders/run": _a("SA BA"),
     "GET /api/admin/billing/barn-platform-fee": _a("SA PA BA AUD", section="billing"),
@@ -217,7 +232,7 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
 
 # H1: the rows the design note's first enforcement PR decides (the section reads, the reads the auditor gains, and
 # the barn-role double gate), listed in the companion document's change table under those three groups.
-ENFORCED = frozenset({
+H1 = frozenset({
     # Section reads (rule 1)
     "GET /api/admin/portal/users", "GET /api/admin/portal/users/{user_id}", "GET /api/admin/portal/approvals",
     "GET /api/admin/portal/facilities", "GET /api/admin/portal/facilities/{barn_id}",
@@ -235,6 +250,59 @@ ENFORCED = frozenset({
     "POST /api/seed",
 })
 
+# H2: the critical access actions, their editor aliases (each alias's row records the same roles as its canonical
+# handler's, F-PM-2, and test_platform_authority_h2 holds them equal) and the retention run: the companion document's
+# critical-access, editor-alias and retention-apply groups.
+H2 = frozenset({
+    # Critical access (rule 5)
+    "POST /api/admin/portal/users/{user_id}/approve", "POST /api/admin/portal/users/{user_id}/reject",
+    "POST /api/admin/portal/users/{user_id}/suspend", "POST /api/admin/portal/users/{user_id}/reactivate",
+    "POST /api/admin/portal/facilities/{barn_id}/disable", "POST /api/admin/portal/facilities/{barn_id}/reenable",
+    "POST /api/admin/review-queue/{user_id}/approve", "POST /api/admin/review-queue/{user_id}/reject",
+    # Editor aliases (rule 8)
+    "POST /api/editor-commands/admin_user_action_editor/approve", "POST /api/editor-commands/admin_user_action_editor/reject",
+    "POST /api/editor-commands/admin_user_action_editor/suspend",
+    "POST /api/editor-commands/admin_user_action_editor/reactivate",
+    "POST /api/editor-commands/admin_facility_status_editor/disable",
+    "POST /api/editor-commands/admin_facility_status_editor/reenable",
+    # Retention apply (rule 5): its dry run runs for ``execute``, its apply for ``apply``
+    "POST /api/admin/retention/run",
+})
+
+# H3: the companion document's money-action, financial-repair, financial-policy-and-batch and KYC-and-reminder
+# groups. A row's ``eligible`` roles (BA on the money actions; PA BA on eight repairs) run nothing: only ``execute``
+# is asked, until a recorded D-04 delegation exists (ADM-031).
+H3 = frozenset({
+    # Money actions (rule 3, F-PM-3)
+    "POST /api/admin/billing/subscriptions/{subscription_id}/refund",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/void",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/credit",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/void",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/refund",
+    "POST /api/admin/billing/operations/{operation_id}/reconcile",
+    # Financial repair (rule 4)
+    "POST /api/admin/billing/payouts/backfill", "POST /api/admin/billing/resync",
+    "POST /api/admin/billing/subscriptions/{subscription_id}/resync",
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-lookup",
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup",  # FF-33-R001 PR 3, born enforced
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33 on #1670: born enforced
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33: born enforced
+    "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
+    "POST /api/admin/provider-invoices/run",
+    "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
+    # Financial policy and batches (rules 5, 6)
+    "POST /api/admin/billing/dunning/tick", "PUT /api/admin/billing/providers/{user_id}/fee-tier",
+    "PUT /api/admin/billing/practices/{practice_id}/fee-tier", "PUT /api/admin/billing/barns/{barn_id}/platform-fee",
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override",
+    # KYC and reminders (rule 7)
+    "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review", "POST /api/admin/billing/kyc/reminders/run",
+    "POST /api/admin/care-reminders/run",
+})
+
+# Every row the switch decides: all 65 of the change table's.
+ENFORCED = H1 | H2 | H3
+
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether ``IDENTITY_FEATURES`` names ``platform_role_matrix``."""
@@ -242,24 +310,33 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 
-def target(key: str) -> Tuple[str, ...]:
-    """The matrix's ``execute`` roles for a route H1 enforces, whatever the
-    switch says: for a caller that has already read it. Any other key raises
-    ``KeyError``."""
+def target(key: str, step: str = "execute") -> Tuple[str, ...]:
+    """The matrix's roles for a route the switch decides, whatever the switch
+    says: for a caller that has already read it. ``step`` is ``execute`` (who
+    runs the route) or ``apply`` (who applies, for a row that records an apply
+    step of its own: the retention run). Any other key, or an ``apply`` the row
+    doesn't record, raises ``KeyError``."""
     if key not in ENFORCED:
         raise KeyError(key)
-    return tuple(sorted(AUTHORITY[key].execute))
+    entry = AUTHORITY[key]
+    if step == "apply":
+        if not entry.apply:
+            raise KeyError(f"{key} records no apply step")
+        return tuple(sorted(entry.apply))
+    if step != "execute":
+        raise ValueError(step)
+    return tuple(sorted(entry.execute))
 
 
-def roles(key: str, today: Sequence[str] = ()) -> Tuple[str, ...]:
+def roles(key: str, today: Sequence[str] = (), step: str = "execute") -> Tuple[str, ...]:
     """The platform roles the route ``key``'s own gate checks.
 
-    With the switch on, the matrix's ``execute`` set; with it off, ``today``, the
-    route's own set, exactly as it passed it (empty means any platform role, as
-    ``require_platform_role`` reads it). Only a route H1 enforces may ask: any
-    other key raises ``KeyError``, so a route can't be wired to the table by
-    mistake."""
-    matrix = target(key)
+    With the switch on, the matrix's roles for ``step``; with it off, ``today``,
+    the route's own set, exactly as it passed it (empty means any platform role,
+    as ``require_platform_role`` reads it). Only a route the switch decides may
+    ask: any other key raises ``KeyError``, so a route can't be wired to the
+    table by mistake."""
+    matrix = target(key, step)
     return matrix if enabled() else tuple(today)
 
 

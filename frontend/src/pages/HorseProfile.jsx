@@ -1,3 +1,5 @@
+import { HorseProfileUpdatePreviews } from "../components/TrainingProgramUpdatePreviews";
+import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdates";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { TackSetupsCard } from "../components/TackSetupsCard";
 import EquipmentComparisonCard from "../components/EquipmentComparisonCard";
@@ -33,9 +35,11 @@ import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
 import MedicationOrderEntry from "../components/MedicationOrderEntry";
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
+import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
@@ -83,6 +87,7 @@ function HorseProfileBody({id,user}) {
   const [failedLists, setFailedLists] = useState({});
   const retry = () => setAttempt((n) => n + 1);  // reads only: a retry never repeats a write
   const [tab, setTab] = useState("Overview");
+  const [publicationRevision, setPublicationRevision] = useState(0);
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
   // FF-07-R009 (lead L1): Share Passport opens the reviewed share in Ledger access, and the page lands on it there.
@@ -294,22 +299,30 @@ function HorseProfileBody({id,user}) {
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
       {/* FF-06-R008-A: each entry's label and history, and Correct or Mark where the server allows it. */}
-      {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
+      {tab === "Health" && <StaffCorrectionRequestsProvider><List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => isRemoved(v) ? <Row title={REMOVED_LINE} /> : <Row title={<>{v.title}<CorrectionLabel row={v} /></>} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)}>
         <CorrectionHistory row={v} fields={VET_FIELDS} />
         <CorrectionActions row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
-      </Row>} />}
-      {tab === "Injuries" && <List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => isRemoved(i) ? <Row title={REMOVED_LINE} /> : <Row title={<>{i.title}<CorrectionLabel row={i} /></>} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>}>
+        <RowCorrectionRequests row={v} kind="vet-records" fields={VET_FIELDS} replacements={vet} onSaved={retry} />
+      </Row>} /></StaffCorrectionRequestsProvider>}
+      {tab === "Injuries" && <StaffCorrectionRequestsProvider><List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => isRemoved(i) ? <Row title={REMOVED_LINE} /> : <Row title={<>{i.title}<CorrectionLabel row={i} /></>} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>}>
         <CorrectionHistory row={i} fields={INJURY_FIELDS} />
         <CorrectionActions row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
-      </Row>} />}
+        <RowCorrectionRequests row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
+      </Row>} /></StaffCorrectionRequestsProvider>}
       {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
       {tab === "Training" && <>
         {/* FF-13-R001 (D1): the horse's training programs, and End for whoever may end one; hidden while programs are off. */}
         <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 empty:hidden">
           <TrainingEnrollmentsPanel key={id} horseId={id} />
         </section>
+        <TrainingWeekPanel horseId={id} user={user} scope={scope} />
         {/* FF-48-R005 PR D: rides its riders added from their own device (day and length only); hidden while off. */}
         <RiderRideEntriesPanel key={`rides-added-${id}`} horseId={id} />
+      </>}
+      {canManage && <HorseProfileUpdatePreviews horseId={id} active={tab === "Training"}
+        onPublished={() => setPublicationRevision(value => value + 1)} />}
+      {tab === "Training" && <>
+        {user?.id && <TrainingProgramOwnerUpdates horseId={id} refreshVersion={publicationRevision} silentInitialRefusal />}
         <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
       </>}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}

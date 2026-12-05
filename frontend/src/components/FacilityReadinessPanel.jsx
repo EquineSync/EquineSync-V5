@@ -3,8 +3,9 @@ import { CircleDot, LockKeyhole, PlugZap } from "lucide-react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { FACILITY_READINESS_AREAS, readinessStatusFor } from "../lib/operationalProof";
-import { failureKind } from "../lib/readFailure";
+import { readFailure } from "../lib/readFailure";
 import { Card, StatusPill } from "./Primitives";
+import SignInAgain from "./SignInAgain";
 
 // FF-01-R003 (R003-2b): "Readiness cards state configured / awaiting review / unavailable, with an as-of time.
 // Operational readiness is never inferred from setup completeness." The server reads each area's own source
@@ -43,7 +44,7 @@ const AsOf = ({ testid, label, at }) => (
 );
 
 export default function FacilityReadinessPanel({ progress, steps = [], testid = "facility-readiness-panel" }) {
-  // loading | answered (with data) | failed (with at) | refused
+  // loading | answered (with data) | failed (with at) | refused | signedOut
   const [read, setRead] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   // A change of person or barn (or a seal before a barn switch) clears what was shown; capture() then refuses every
@@ -57,7 +58,11 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
       .then((r) => { if (current()) setRead({ status: "answered", data: r?.data || {} }); })
       .catch((err) => {
         if (!current()) return;
-        setRead(failureKind(err) === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
+        // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended. What the panel showed is
+        // cleared (no areas, no "Checked" time, no Try again), as on a refusal, and it says to sign in again.
+        const kind = readFailure(err);
+        if (kind === "signedOut") { setRead({ status: "signedOut" }); return; }
+        setRead(kind === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });
       });
   }, [capture, requestConfig, attempt]);
 
@@ -101,7 +106,8 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
           Readiness isn't available to you.
         </p>
       )}
-      {read.status !== "refused" && <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+      {read.status === "signedOut" && <SignInAgain testid={testid} />}
+      {read.status !== "refused" && read.status !== "signedOut" && <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         {FACILITY_READINESS_AREAS.map((area) => {
           const setup = readinessStatusFor(area, progress, steps);
           const isSource = SOURCE_AREAS.includes(area.id);

@@ -373,6 +373,13 @@ api_router.include_router(build_horse_moves_router(
     get_current_user=get_current_user,
 ), dependencies=PAYWALL_DEPS)
 
+# FF-06-R008-B: the owner side asks for a clinical correction, behind HLC_FEATURES=clinical_corrections.
+from routes.clinical_correction_requests import build_router as build_clinical_correction_requests_router  # noqa: E402
+api_router.include_router(build_clinical_correction_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
 from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
 api_router.include_router(build_training_programs_router(
@@ -461,6 +468,10 @@ api_router.include_router(build_inbox_gmail_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+from routes.event_estimate_reviews import build_router as build_event_estimate_reviews_router
+api_router.include_router(build_event_estimate_reviews_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-17-R006: event cost estimates and an optional private adult budget.
 from routes.training_event_costs import build_router as build_training_event_costs_router  # noqa: E402

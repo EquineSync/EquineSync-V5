@@ -27,7 +27,7 @@ def run(check):
 
     async def main():
         connection = AsyncIOMotorClient(uri, directConnection=True, serverSelectionTimeoutMS=3000)
-        name = "equinesync_training_cancelled_projection_" + uuid4().hex[:16]
+        name = "codex_training_cancelled_projection_" + uuid4().hex[:16]
         try:
             await check(connection[name])
         finally:
@@ -38,6 +38,8 @@ def run(check):
 
 
 async def fixture(db, monkeypatch):
+    # This router-only app skips the lifespan that provisions the event collection.
+    await db.create_collection("lesson_training_events")
     # Keep the real auth dependency: a signed token resolves current user,
     # active facility membership and delegated rights on every request.
     monkeypatch.setattr(auth, "db", db)
