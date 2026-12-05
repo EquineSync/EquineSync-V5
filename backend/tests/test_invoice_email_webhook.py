@@ -155,7 +155,11 @@ def test_multiple_recipients_latest_attempt_and_reassignment_never_share_evidenc
         assert view['status']=='partial' and view['delivered']==1 and view['awaiting_receipt']==1
         assert (await evidence.project_current(db,{**invoice,'owner_id':'another'})) is None
         assert (await evidence.project_current(db,{**invoice,'barn_id':'foreign'})) is None
-        newer,_=await invoice_notices.begin(db,invoice,actors['facility'],'newer-send')
+        pending = invoice_notices.pending('newer-send', invoice['sent_at'])
+        await db.invoices.update_one({'id': invoice['id'], 'barn_id': invoice['barn_id']},
+                                     {'$set': {'last_delivery': pending}})
+        newer,fresh=await invoice_notices.begin(db,{**invoice, 'last_delivery': pending},actors['facility'],'newer-send')
+        assert fresh
         await evidence.prepare(db,newer,[{'user_id':'payer','address':'synthetic@example.invalid'}],0)
         current=await db.invoices.find_one({'id':invoice['id']})
         assert (await evidence.project_current(db,current))['delivered']==0

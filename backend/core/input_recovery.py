@@ -206,7 +206,9 @@ FORM_FIELDS.update({
     "quick_add_lesson": {"rider_id", "horse_id", "start_time", "duration_min", "focus"},
     "quick_add_training": {"horse_id", "date", "discipline", "exercises", "notes", "rating", "homework"},
     "quick_add_document_template": {"document_type", "provider_template_id", "version", "status"},
-    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status", "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note"},
+    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status",
+                                   "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note",
+                                   "boarding_effective_from", "boarding_effective_through", "purpose", "due_at"},
 })
 for _adapter in FORM_FIELDS:
     if _adapter.startswith("quick_add_"):
@@ -376,7 +378,10 @@ def validate_payload(adapter, payload, context=None):
         if not isinstance(payload["attempts"], dict):
             fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
         for attempt in payload["attempts"].values():
-            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash", "aging_basis_version"})
+            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash", "aging_basis_version", "tax_review_version"})
+            if "tax_review_version" in attempt and (not isinstance(attempt["tax_review_version"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", attempt["tax_review_version"])):
+                fail(422, "recovery_schema_invalid", "Invalid invoice tax review reference.")
             if "aging_basis_version" in attempt and (not isinstance(attempt["aging_basis_version"], str) or not re.fullmatch(r"[0-9a-f]{64}", attempt["aging_basis_version"])):
                 fail(422, "recovery_schema_invalid", "Invalid invoice timezone review reference.")
     if adapter == "invoice_composer":
@@ -576,7 +581,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             await _check_experience(db, user, subject, kind)
 
 
-async def validate_subject_fields(db, user, row, payload):
+async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
     form = payload.get("form") or {}
@@ -641,10 +646,22 @@ async def validate_subject_fields(db, user, row, payload):
         if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     if adapter == "quick_add_document_request":
+        from core import boarding_agreement_terms
         from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
-        for key, collection in (("template_id", DOCUMENT_TEMPLATES_COLLECTION), ("subject_student_profile_id", "student_profiles"),
-                                ("subject_user_id", "users"), ("facility_countersigner_user_id", "users")):
+        template = None
+        if form.get("template_id"):
+            template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
+            if not template:
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+        for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
+                                ("facility_countersigner_user_id", "users")):
             if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
+                if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
+                        db, barn, form, template):
+                    continue
+                if proposed_edit and (boarding or template is None):
+                    fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
         if isinstance(guardians, str):
@@ -727,6 +744,8 @@ class RecoveryStore:
             if any(row.get(k) != context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")):
                 fail(409, "recovery_context_changed", "This private draft belongs to another context.")
             return await self._response(row, user, keys)
+        if context["adapter"] == comms_features.PAPERWORK_RENEWAL and not comms_features.enabled(comms_features.PAPERWORK_RENEWAL):
+            fail(404, "recovery_not_offered", "Paperwork renewal changes are unavailable.")
         scope = {k: context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")}
         scope.update(user_id=user["id"], barn_id=resolve_barn_id(user))
         scope_key = hashlib.sha256(canonical(scope)).hexdigest()
@@ -766,8 +785,15 @@ class RecoveryStore:
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
-        if adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
+        paperwork = adapter == comms_features.PAPERWORK_RENEWAL
+        if not paperwork and adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
             fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
+        if paperwork:
+            if subject_id != resolve_barn_id(user):
+                fail(403, "recovery_context_invalid", "Choose the current barn to review paperwork drafts.")
+            await authorize(self.db, user, {
+                "adapter": adapter, "subject_id": subject_id, "record_id": None, "source_version": "everyday-editor:v1",
+            })
         if adapter == "participant_reply" and subject_id is None:
             fail(422, "recovery_context_required", "Choose a current conversation before reviewing its saved replies.")
         # Participant recovery is contextual metadata only. A prior completed
@@ -784,7 +810,7 @@ class RecoveryStore:
                 from core import participant_replies
                 _, _, current_root = await participant_replies.state(self.db, user, subject_id)
                 participant_root_version = current_root["context_version"]
-        if subject_id is not None and adapter != "participant_reply":
+        if subject_id is not None and adapter != "participant_reply" and not paperwork:
             fail(422, "recovery_context_invalid", "Context filtering is not registered for this form.")
         query = {"user_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "state": "active"}
         if subject_id is not None:
@@ -800,6 +826,10 @@ class RecoveryStore:
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
+                if paperwork:
+                    from core.recovery_disposition import require_current_policy
+
+                    require_current_policy(row)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
                     # A stale binding may hold another reply only after the
@@ -872,7 +902,8 @@ class RecoveryStore:
         require_current_policy(row)
         # Exact retries remain scoped even when a referenced record's access
         # changed after the prior acknowledgement was lost.
-        await validate_subject_fields(self.db, user, row, self._decrypt_snapshot(row, _unwrap(row, keys)))
+        previous = self._decrypt_snapshot(row, _unwrap(row, keys))
+        await validate_subject_fields(self.db, user, row, previous)
         request_hash = hashlib.sha256(canonical(body)).hexdigest()
         if (row.get("last_write") or {}).get("write_id") == body["write_id"]:
             if row["last_write"]["hash"] != request_hash:
@@ -889,7 +920,7 @@ class RecoveryStore:
         # domain endpoint. Incomplete values are deliberately permitted.
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
-        await validate_subject_fields(self.db, user, row, payload)
+        await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.

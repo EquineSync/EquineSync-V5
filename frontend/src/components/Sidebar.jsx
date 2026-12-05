@@ -11,6 +11,7 @@ import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
+import { useEstimateReviewLink } from "./EventEstimateReview";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
@@ -212,6 +213,7 @@ export default function Sidebar({ onNavigate }) {
       { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)
     : sections;
   const { pathname } = useLocation();
+  const estimateReviews = useEstimateReviewLink(user, pathname);
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.
   const activeItem = shownSections.flatMap(section => section.items).reduce((current, entry) => {
@@ -348,6 +350,9 @@ export default function Sidebar({ onNavigate }) {
           </div>
           );
         })}
+        {estimateReviews && <Link to="/estimate-reviews" onClick={onNavigate}
+          className="block px-3 py-3 text-equine-ivory" aria-current={pathname === "/estimate-reviews" ? "page" : undefined}>
+          Estimate reviews</Link>}
       </nav>
 
       <div className="px-3 pb-5 pt-4 border-t border-white/[0.08]">

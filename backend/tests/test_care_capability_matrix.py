@@ -55,6 +55,7 @@ NON_CARE_ADAPTERS = {
     "care_editor_correction": "Horse lifecycle", "care_editor_reconcile": "Horse lifecycle",
     "document_editor_reason": "Documents", "document_editor_request": "Documents",
     "document_editor_scan": "Documents", "document_editor_upload": "Documents",
+    "paperwork_renewal": "Documents",
     "lesson_action": "Training", "lesson_completion": "Training", "training_action": "Training",
     "notification_barn_clock": "Communications", "notification_preferences": "Communications",
     "notification_sms_proof": "Communications",

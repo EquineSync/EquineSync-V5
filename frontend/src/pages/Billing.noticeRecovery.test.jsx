@@ -78,3 +78,74 @@ test('mixed recipient outcomes retain partial delivery and no recorded view',asy
  expect(screen.getByTestId('invoice-notice-notice')).toHaveTextContent('other recipients remain unconfirmed');
  expect(api.post).not.toHaveBeenCalled();
 });
+
+test.each([
+  ['no-address hold', 'created', 'held', 'original-request', /email.*held/i, /email.*held/i],
+  ['acceptance with pending inbox', 'pending', 'awaiting_receipt', 'original-request', /accepted|awaiting delivery/i, /accepted.*(awaiting|delivery is not confirmed)/i],
+  ['acceptance with held inbox', 'held', 'awaiting_receipt', 'original-request', /accepted|awaiting delivery/i, /accepted.*(awaiting|delivery is not confirmed)/i],
+  ['no recorded dispatch', 'created', null, null, /notice.*unknown/i, /email.*unknown/i],
+  ['acceptance for another Send', 'created', 'awaiting_receipt', 'older-request', /notice.*unknown/i, /email.*unknown/i],
+])('current invoice badge and detail agree on %s', async (scenario, inbox, emailStatus, requestId, badgeCopy, emailCopy) => {
+  const evidence = emailStatus && {
+    protocol: 'invoice-email-delivery-v1', request_id: requestId, status: emailStatus,
+    held: Number(emailStatus === 'held'), awaiting_receipt: Number(emailStatus === 'awaiting_receipt'),
+    delivered: 0, bounced: 0, conflicting: 0, not_sent: 0, unknown: 0,
+  };
+  const row = await show({
+    due_date: '2099-11-02',
+    last_delivery: {
+      ...delivery, inbox: inbox === 'created', in_app: { status: inbox },
+      email: { status: 'unknown' }, inbox_reconciliation_available: false,
+    },
+    ...(evidence ? { email_delivery: evidence } : {}),
+  });
+  const detail = within(row).getByTestId('invoice-notice-notice');
+  const header = within(within(row).getByTestId('invoice-expand-notice').parentElement);
+  const inboxCopy = { created: /in-app notice created/i, pending: /in-app notice pending/i, held: /in-app notice held/i };
+  expect(detail).toHaveTextContent(inboxCopy[inbox]);
+  expect(detail).toHaveTextContent(emailCopy);
+  expect(header.getByText(badgeCopy)).toBeVisible();
+  expect(row).not.toHaveTextContent(/sent and viewed|delivered to (?:the |a )?(?:recipient )?mail server|\bpaid\b/i);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['open and unviewed', 'sent', 'current', 'awaiting_receipt', /sent, not viewed/i],
+  ['past due and unviewed', 'sent', 'past_due', 'awaiting_receipt', /^overdue\b.*sent, not viewed/i],
+  ['delivered to a mail server and unviewed', 'sent', 'current', 'delivered', /sent, not viewed/i],
+  ['opened by the payer', 'viewed', 'current', 'awaiting_receipt', /sent and viewed/i],
+])('a completed Send keeps the recorded invoice status alongside channel outcomes when %s', async (
+  _scenario, deliveryState, agingState, emailStatus, expectedStatus,
+) => {
+  const row = await show({
+    delivery_state: deliveryState,
+    viewed_at: deliveryState === 'viewed' ? '2026-10-19T17:00:00Z' : null,
+    aging_projection: {
+      version: 'facility-invoice-aging-v1', basis: 'issuance_snapshot',
+      issuer_timezone: 'America/Chicago', due_date: '2026-11-02', state: agingState,
+    },
+    last_delivery: {
+      ...delivery, inbox: true, emails: 1, in_app: { status: 'created', notification_id: 'payer-bell' },
+      inbox_reconciliation_available: false,
+    },
+    email_delivery: {
+      protocol: 'invoice-email-delivery-v1', request_id: 'original-request', status: emailStatus,
+      awaiting_receipt: Number(emailStatus === 'awaiting_receipt'), delivered: Number(emailStatus === 'delivered'),
+      unknown: 0, held: 0, bounced: 0, conflicting: 0, not_sent: 0,
+    },
+  });
+  const channels = within(row).getByTestId('invoice-notice-notice');
+  expect(channels).toHaveTextContent(/in-app notice created/i);
+  if (emailStatus === 'delivered') {
+    expect(channels).toHaveTextContent(/delivered to the recipient mail server.*does not confirm.*viewed/i);
+  } else {
+    expect(channels).toHaveTextContent(/email accepted.*delivery is not confirmed/i);
+  }
+  const header = within(within(row).getByTestId('invoice-expand-notice').parentElement);
+  const badge = header.getByText(expectedStatus);
+  expect(badge).toBeVisible();
+  expect(badge).toHaveTextContent(/in-app notice created/i);
+  expect(badge).toHaveTextContent(emailStatus === 'delivered' ? /email delivered to.*mail server/i : /email accepted.*awaiting delivery/i);
+  if (deliveryState === 'sent') expect(header.queryByText(/sent and viewed/i)).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});

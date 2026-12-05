@@ -5,6 +5,7 @@ import hashlib
 from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from core.lesson_allowance import valid_part_period_terms
 from core import trainer_billing_authority as tba
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
@@ -37,6 +38,10 @@ class BindingIn(Strict):
     allowance_count: int = Field(ge=0, le=10000, strict=True)
     allowance_unit: str = Field(min_length=1, max_length=100)
     allowance_period: Literal['not_included', 'weekly', 'monthly', 'contract_term']
+    # Omit legacy defaults from the proposal fingerprint so old receipts still replay.
+    proration_method: Literal['by_day', 'by_week', 'full', 'custom'] = Field(
+        default='by_day', exclude_if=lambda method: method == 'by_day')
+    custom_count: Optional[int] = Field(None, strict=True, ge=0, exclude_if=lambda count: count is None)
     effective_from: date
     effective_through: Optional[date] = None
     issuer_review_confirmed: bool
@@ -51,6 +56,8 @@ class BindingIn(Strict):
             raise ValueError('Amendments require their existing program')
         if (self.allowance_period == 'not_included') != (self.allowance_count == 0):
             raise ValueError('Specify the allowance or explicitly record none')
+        if not valid_part_period_terms(self.proration_method, self.custom_count, self.allowance_period, self.allowance_count):
+            raise ValueError('Choose a part-period method for this allowance and a count from zero to the full count for custom')
         return self
 
 
@@ -58,6 +65,14 @@ class RespondIn(Strict):
     version: int = Field(gt=0)
     accept: bool
     confirmed: bool
+
+
+class WithdrawIn(Strict):
+    request_id: str = Field(min_length=12, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    revision: int = Field(gt=0, strict=True)
+    version: int = Field(gt=0, strict=True)
+    comparison_version: Optional[int] = Field(gt=0, strict=True)
+    confirmed: bool = Field(strict=True)
 
 
 class RevokeIn(Strict):
@@ -99,9 +114,10 @@ def build_router(*, db, get_current_user):
         return await tba.create_binding(db, user, body.model_dump(mode='json'))
 
     @router.get('/receipts/{request_id}')
-    async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
+    async def receipt(request_id: str, response: Response, user=Depends(get_current_user),
+                      operation: Literal['create_binding', 'withdraw_proposal'] = 'create_binding'):
         response.headers['Cache-Control'] = 'no-store'
-        return await tba.receipt(db, user, request_id)
+        return await tba.receipt(db, user, request_id, operation=operation)
 
     @router.get('/legacy-review')
     async def legacy(response: Response, after: str = '', limit: int = Query(50, ge=1, le=200), user=Depends(get_current_user)):
@@ -113,6 +129,11 @@ def build_router(*, db, get_current_user):
         if not body.confirmed:
             raise HTTPException(422, 'Review this exact version and explicitly confirm your response')
         return await tba.respond(db, user, agreement_id, body.version, body.accept)
+
+    @router.post('/agreements/{agreement_id}/withdraw')
+    async def withdraw(agreement_id: str, body: WithdrawIn, user=Depends(get_current_user)):
+        from core import trainer_agreement_changes
+        return await trainer_agreement_changes.withdraw(db, user, agreement_id, **body.model_dump())
 
     @router.post('/agreements/{agreement_id}/revoke')
     async def revoke(agreement_id: str, body: RevokeIn, user=Depends(get_current_user)):

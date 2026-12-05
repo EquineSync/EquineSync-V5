@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { TrainingEventsList, TrainingEventDetail, clearPrivateEventWork } from "./TrainingEvents";
 import { withTrainingEvents, TRAINING_EVENTS_ITEM } from "../components/Sidebar";
@@ -173,6 +173,24 @@ test("cancelling shows the impact first and confirms exactly that preview", asyn
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/cancel", expect.objectContaining({ preview_version: "pv1", reason: "Organiser cancelled" })]);
   expect(await screen.findByText(/^cancelled/)).toBeInTheDocument();
+});
+
+test("a refused oversized cancellation preview offers no completion action", async () => {
+  serve();
+  const get = api.get.getMockImplementation();
+  const path = "/training-events/tev_1/withdrawal-preview";
+  const previewRefusal = jest.fn().mockRejectedValue({
+    response: { status: 409, data: { detail: "This event has more than 5,000 active entries." } },
+  });
+  api.get.mockImplementation((url, config) => url === path ? previewRefusal() : get(url, config));
+  renderAt("/training-events/tev_1");
+  const review = await screen.findByRole("button", { name: "Cancel event" });
+  await act(async () => { fireEvent.click(review); });
+  expect(previewRefusal).toHaveBeenCalledTimes(1);
+  expect(api.get.mock.calls.map(([url]) => url)).toContain(path);
+  expect(screen.queryByRole("button", { name: "Cancel and withdraw these entries" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Cancel event" })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("while the server has not answered, the page does not claim the feature is off", async () => {
