@@ -2914,3 +2914,71 @@ def test_round5_owner_portal_retains_eligible_issued_invoice_beyond_first_candid
         assert [row["id"] for row in invoices] == [
             *(f"tc-overflow-eligible-{i}" for i in reversed(range(98))), issued["id"], "tc-overflow-linked",
         ]
+
+
+def test_invoice_list_overlapping_second_send_keeps_captured_payer_notice(billing, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCursor
+    from core import invoice_notices
+    from routes import billing as routes
+
+    client, db, headers, notify = billing
+    issuer = headers["active"]
+    source(db)
+    url, first = round4_send(client, issuer, request_id="tc-list-overlap-draft")
+    second = {"request_id": "tc-list-overlap-second"}
+    notify.side_effect = notify.original_notifier
+    transport = AsyncMock(side_effect=[
+        {"status": "provider_accepted", "id": "tc-list-overlap-mail-a"},
+        {"status": "dev_logged"},
+    ])
+    monkeypatch.setattr(routes, "mailer_send", transport)
+    first_receipt = ok(client.post(url, headers=issuer, json=first))
+    invoice_id = first_receipt["id"]
+    assert first_receipt["delivery"]["request_id"] == first["request_id"]
+    assert first_receipt["delivery"]["email"]["status"] == "provider_accepted"
+
+    captured, resume = Event(), Event()
+    original_to_list = AsyncIOMotorCursor.to_list
+
+    async def pause_after_page_read(cursor, length=None):
+        rows = await original_to_list(cursor, length=length)
+        if cursor.collection.name == "invoices" and length == 500 and not captured.is_set():
+            [invoice] = rows
+            assert (invoice["id"], invoice["owner_id"], invoice["last_delivery"]["request_id"]) == (
+                invoice_id, "payer", first["request_id"])
+            captured.set()
+            assert await asyncio.to_thread(resume.wait, 30), "List was never released after Send B"
+        return rows
+
+    with monkeypatch.context() as gate, ThreadPoolExecutor(max_workers=1) as worker:
+        gate.setattr(AsyncIOMotorCursor, "to_list", pause_after_page_read)
+        in_flight = worker.submit(client.get, INVOICES, headers=issuer)
+        try:
+            assert captured.wait(30), "List never captured the invoice after Send A"
+            second_receipt = ok(client.post(url, headers=issuer, json=second))
+            assert second_receipt["delivery"]["request_id"] == second["request_id"]
+            assert second_receipt["delivery"]["email"]["status"] == "disabled"
+            current = db.invoices.find_one({"id": invoice_id, "barn_id": BARN})
+            assert current["last_delivery"]["request_id"] == second["request_id"]
+        finally:
+            resume.set()
+        [earlier_row] = ok(in_flight.result(timeout=30))
+
+    [fresh_row] = ok(client.get(INVOICES, headers=issuer))
+    for row, request_id, email, evidence in (
+        (earlier_row, first["request_id"], "provider_accepted", "awaiting_receipt"),
+        (fresh_row, second["request_id"], "disabled", "not_sent"),
+    ):
+        assert (row["id"], row["barn_id"], row["owner_id"]) == (invoice_id, BARN, "payer")
+        delivery = row["last_delivery"]
+        assert (delivery["request_id"], delivery["email"]["status"]) == (request_id, email)
+        [outcome] = delivery["email"]["outcomes"]
+        assert (outcome["user_id"], outcome["status"]) == ("payer", email)
+        assert (row["email_delivery"]["request_id"], row["email_delivery"]["status"]) == (request_id, evidence)
+        attempt_id = invoice_notices.key(BARN, invoice_id, request_id)
+        bell_id = "invoice-notice:" + attempt_id
+        assert delivery["in_app"] == {"status": "created", "notification_id": bell_id}
+        bell = db.notifications.find_one({"id": bell_id})
+        assert (bell["user_id"], bell["barn_id"], bell["event_id"], bell["invoice_notice_attempt"]) == (
+            "payer", BARN, invoice_id, attempt_id)
+    assert notify.await_count == transport.await_count == 2
