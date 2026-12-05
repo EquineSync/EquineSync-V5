@@ -1690,7 +1690,7 @@ def ordinary_send_with_unwritten_bell(billing, monkeypatch, key, *, deliveries=(
 
     client, db, headers, notify = billing
     issuer = headers["active"]
-    monkeypatch.delenv("FINANCE_FEATURES")
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
     monkeypatch.setattr(routes, "resolve_delivery_recipients",
                         AsyncMock(return_value={"held": [], "deliveries": list(deliveries)}))
     notify.side_effect = notify.original_notifier
