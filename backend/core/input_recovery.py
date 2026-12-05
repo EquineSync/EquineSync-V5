@@ -206,7 +206,9 @@ FORM_FIELDS.update({
     "quick_add_lesson": {"rider_id", "horse_id", "start_time", "duration_min", "focus"},
     "quick_add_training": {"horse_id", "date", "discipline", "exercises", "notes", "rating", "homework"},
     "quick_add_document_template": {"document_type", "provider_template_id", "version", "status"},
-    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status", "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note"},
+    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status",
+                                   "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note",
+                                   "boarding_effective_from", "boarding_effective_through", "purpose", "due_at"},
 })
 for _adapter in FORM_FIELDS:
     if _adapter.startswith("quick_add_"):
@@ -576,7 +578,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             await _check_experience(db, user, subject, kind)
 
 
-async def validate_subject_fields(db, user, row, payload):
+async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
     form = payload.get("form") or {}
@@ -641,10 +643,22 @@ async def validate_subject_fields(db, user, row, payload):
         if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     if adapter == "quick_add_document_request":
+        from core import boarding_agreement_terms
         from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
-        for key, collection in (("template_id", DOCUMENT_TEMPLATES_COLLECTION), ("subject_student_profile_id", "student_profiles"),
-                                ("subject_user_id", "users"), ("facility_countersigner_user_id", "users")):
+        template = None
+        if form.get("template_id"):
+            template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
+            if not template:
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+        for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
+                                ("facility_countersigner_user_id", "users")):
             if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
+                if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
+                        db, barn, form, template):
+                    continue
+                if proposed_edit and (boarding or template is None):
+                    fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
         if isinstance(guardians, str):
@@ -885,7 +899,8 @@ class RecoveryStore:
         require_current_policy(row)
         # Exact retries remain scoped even when a referenced record's access
         # changed after the prior acknowledgement was lost.
-        await validate_subject_fields(self.db, user, row, self._decrypt_snapshot(row, _unwrap(row, keys)))
+        previous = self._decrypt_snapshot(row, _unwrap(row, keys))
+        await validate_subject_fields(self.db, user, row, previous)
         request_hash = hashlib.sha256(canonical(body)).hexdigest()
         if (row.get("last_write") or {}).get("write_id") == body["write_id"]:
             if row["last_write"]["hash"] != request_hash:
@@ -902,7 +917,7 @@ class RecoveryStore:
         # domain endpoint. Incomplete values are deliberately permitted.
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
-        await validate_subject_fields(self.db, user, row, payload)
+        await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.

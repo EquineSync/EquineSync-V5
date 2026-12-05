@@ -14,6 +14,7 @@ follow-up is a person's choice through the existing document request flow.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from core import boarding_agreement_terms
 from core.document_workflows import (
     ACKNOWLEDGEMENT_DOCUMENT_TYPES, DOCUMENT_REQUESTS_COLLECTION, DOCUMENT_TEMPLATES_COLLECTION,
 )
@@ -44,9 +45,13 @@ def _parse(value: Any) -> Optional[datetime]:
 
 
 def _request_source(row: Dict[str, Any]) -> Dict[str, Any]:
+    changed = row.get("provider_status_changed_at")
+    if row.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and row.get("boarding_term"):
+        from core.signature_webhook_gate import current_observation_time
+        changed = current_observation_time(row)
     return {"kind": "document_request", "id": row.get("id"), "template_id": row.get("template_id"),
             "status": row.get("local_status") or row.get("status"), "updated_at": row.get("updated_at"),
-            "status_changed_at": row.get("provider_status_changed_at"), "expires_at": row.get("expires_at")}
+            "status_changed_at": changed, "expires_at": row.get("expires_at")}
 
 
 def _current_versions(templates: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -73,6 +78,71 @@ def _status(row: Dict[str, Any]) -> str:
     return row.get("local_status") or row.get("status") or ""
 
 
+def _boarding_periods(item, completed, current_ids, now):
+    """Keep the evidence on each request. Only current-template completions
+    can satisfy the requirement. Independent requests have no succession order.
+    """
+    sources = {s["id"]: s for s in item["sources"] if s["kind"] == "document_request"}
+    periods = []
+    missing = False
+    for row in completed:
+        source = sources[row["id"]]
+        evidence = row.get("provider_completion_evidence")
+        if evidence in {"callback_only", "provider_lookup_only", "signed_copy_verified"}:
+            source["provider_completion_evidence"] = evidence
+        term = boarding_agreement_terms.review_term(row, now.date().isoformat())
+        if evidence == "signed_copy_verified" and not source["status_changed_at"] and row.get("boarding_term"):
+            copy = row.get("signed_copy") or {}
+            # Earlier copies can also be bound through the validated accepted fact.
+            same_envelope = row.get("provider_envelope_id") and copy.get("envelope_id") == row["provider_envelope_id"]
+            if copy.get("state") == "verified" and (same_envelope or ("envelope_id" not in copy and term)):
+                source["status_changed_at"] = copy.get("envelope_completed_at")
+        qualifications = []
+        if term:
+            source["agreement_term"] = term
+            if (row.get("signed_copy") or {}).get("mode") == "sandbox":
+                source["signed_copy_test"] = True
+        else:
+            qualifications.append("agreement_term_not_recorded")
+        if evidence == "callback_only":
+            qualifications.append("completion_evidence_callback_only")
+        elif evidence == "provider_lookup_only":
+            qualifications.append("completion_evidence_provider_lookup_only")
+        expires = _parse(row.get("expires_at"))
+        if expires and expires <= now:
+            qualifications.append("request_expiry_date_passed_meaning_unsettled")
+        if qualifications:
+            source["uncertain"] = qualifications
+        if row.get("template_id") in current_ids:
+            if term:
+                periods.append(term)
+            else:
+                missing = True
+            item["uncertain"].extend(q for q in qualifications if q not in item["uncertain"])
+    if missing:
+        item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+    if "completion_evidence_provider_lookup_only" in item["uncertain"]:
+        item.setdefault("uncertainty_messages", {})["completion_evidence_provider_lookup_only"] = (
+            "Provider lookup reports completion. Signed-copy verification is unconfirmed.")
+    covering = [term for term in periods if term["status"] == "in_force"]
+    if len(covering) > 1:
+        return {**item, "finding": "unsettled", "reason": "overlapping_boarding_terms"}
+    if covering:
+        return {**item, "agreement_term": covering[0], "finding": "match", "reason": "completed_on_current_version"}
+    if missing:
+        if not any(r.get("boarding_term") or r.get("accepted_boarding_term") for r in completed
+                   if r.get("template_id") in current_ids):
+            return {**item, "finding": "match", "reason": "completed_on_current_version"}
+        return {**item, "finding": "unsettled", "reason": "agreement_term_not_recorded"}
+    if not periods:
+        return None  # existing template-version rules decide
+    if len(periods) == 1:
+        term = periods[0]
+        reason = "agreement_term_ended" if term["status"] == "ended" else "agreement_term_not_started"
+        return {**item, "agreement_term": term, "finding": "gap", "reason": reason}
+    return {**item, "finding": "gap", "reason": "no_boarding_term_in_force"}
+
+
 def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
           minor_status: str, now: datetime, *, barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
     """A match, a gap, or unsettled when the records cannot decide."""
@@ -93,6 +163,11 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
         item["uncertain"].append("request_status_needs_attention")
     completed = [r for r in requests if _status(r) == "completed"]
     on_current = [r for r in completed if r.get("template_id") in current_ids]
+    if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE and any(
+            r.get("boarding_term") or r.get("accepted_boarding_term") for r in completed):
+        period = _boarding_periods(item, completed, current_ids, now)
+        if period:
+            return period
     if on_current:
         row = max(on_current, key=lambda r: str(r.get("provider_status_changed_at") or r.get("updated_at") or ""))
         if row.get("provider_completion_evidence") == "callback_only":
@@ -141,35 +216,74 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     return {**item, "finding": "gap", "reason": "no_request"}
 
 
+def boarding_request_matches_subject(row, *, subject_user_id, bound_student_profile_id):
+    named = row.get("subject_user_id")
+    if named not in (None, ""):
+        return named == subject_user_id
+    return bool(bound_student_profile_id and row.get("subject_student_profile_id") == bound_student_profile_id)
+
+
 async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
     """None when the subject is not a current member of this barn."""
     from core.account_memberships import MEMBERSHIP_COLLECTION, principal_is_current
+    from core.tenancy import resolve_barn_id
 
     now = now or datetime.now(timezone.utc)
     memberships = await db[MEMBERSHIP_COLLECTION].find(
         {"user_id": subject_user_id, "barn_id": barn_id, "membership_status": "active"}, {"_id": 0, "role": 1}).to_list(50)
     subject = await db.users.find_one({"id": subject_user_id}, {"_id": 0, "password_hash": 0})
-    if not memberships or not principal_is_current(subject):
+    if not principal_is_current(subject):
         return None
     roles = sorted({m.get("role") for m in memberships if m.get("role")})
+    # The owner role for boarding is the same current facility role used by Send.
+    # A direct membership can still describe a previous role.
+    boarding_type = boarding_agreement_terms.DOCUMENT_TYPE
+    from core import barn_members
+    owner_here = await barn_members.members(db, barn_id, ["horse_owner"], only=[subject_user_id])
+    if not memberships and (not owner_here or resolve_barn_id(subject) == barn_id):
+        return None
+    boarding_roles = sorted((set(roles) - {"horse_owner"}) | set(owner_here.values()))
     minor_status = normalize_minor_status((subject or {}).get("minor_status") or MINOR_STATUS_UNKNOWN)
-    templates = await db[DOCUMENT_TEMPLATES_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+    review_scope = {"barn_id": barn_id}
+    if not memberships:
+        review_scope["document_type"] = boarding_type
+    templates = await db[DOCUMENT_TEMPLATES_COLLECTION].find(review_scope, {"_id": 0}).to_list(500)
+    if len(templates) == 500:
+        templates = [t for t in templates if t.get("document_type") != boarding_type]
+        templates.extend(await db[DOCUMENT_TEMPLATES_COLLECTION].find(
+            {"barn_id": barn_id, "document_type": boarding_type}, {"_id": 0}).to_list(None))
     versions = {t.get("id"): int(t.get("version") or 1) for t in templates}
     current = _current_versions([t for t in templates if t.get("status") == "active"])
     required = {key: rows for key, rows in current.items()
-                if any(set(roles) & set(t.get("required_for_roles") or []) for t in rows)}
+                if any(set(boarding_roles if key == boarding_type else roles) & set(t.get("required_for_roles") or []) for t in rows)}
     renewal_days = await saved_days(db, barn_id) if BARN_RENEWAL_TYPES.intersection(required) else None
     # A minor's paperwork may name their student profile instead of their login.
     subjects = [{"subject_user_id": subject_user_id}]
-    if (subject or {}).get("student_profile_id"):
-        subjects.append({"subject_student_profile_id": subject["student_profile_id"]})
+    bound_profile = None
+    profile_id = (subject or {}).get("student_profile_id")
+    if profile_id:
+        subjects.append({"subject_student_profile_id": profile_id, "document_type": {"$ne": boarding_type}})
+        if boarding_type in required:
+            bound_profile = await boarding_agreement_terms.bound_owner_profile(db, barn_id, subject_user_id, profile_id)
+            if bound_profile:
+                subjects.append({"document_type": boarding_type, "subject_user_id": {"$in": [None, ""]},
+                                 "subject_student_profile_id": bound_profile})
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
-    requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-        {"barn_id": barn_id, "$or": subjects, "guardian_envelope_of": {"$exists": False}}, {"_id": 0}).to_list(500)
+    scope = {**review_scope, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
+    requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(scope, {"_id": 0}).to_list(500)
     items = []
     for key in sorted(required):
         mine = [r for r in requests if r.get("document_type") == key]
-        items.append(match(required[key], mine, versions, minor_status, now, barn_renewal_days=renewal_days))
+        clock = now
+        if key == boarding_agreement_terms.DOCUMENT_TYPE:
+            from core.barn_clock import barn_zone
+            clock = now.astimezone(await barn_zone(db, barn_id))
+            if len(requests) == 500:
+                mine = await db[DOCUMENT_REQUESTS_COLLECTION].find(
+                    {**scope, "document_type": key}, {"_id": 0}).to_list(None)
+            mine = [r for r in mine if boarding_request_matches_subject(
+                r, subject_user_id=subject_user_id, bound_student_profile_id=bound_profile)]
+        items.append(match(required[key], mine, versions, minor_status, clock, barn_renewal_days=renewal_days))
     uncertain = []
     if minor_status == MINOR_STATUS_UNKNOWN:
         uncertain.append("age_unknown")
