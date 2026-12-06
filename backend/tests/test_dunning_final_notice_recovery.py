@@ -1307,3 +1307,208 @@ def test_a_revoked_writer_resuming_never_hands_off_over_the_mark_of_the_worker_t
     assert (_row(db)["status"], _row(db)["dunning_stage"]) == ("active", "none")
     assert _access(db) == ("none", False, False), "a stale final-notice stamp outlasted the payment"
     assert (_row(db).get(MIRROR), _stored_queue(db)) == (None, 0)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The lead's round on 1c5a7061 (5 Dec 2026): two correctors of one mark, a read-only write that yields to a live mark,
+# and a holder's stage a correction could not put back.
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("moment", ["before its corrective stamp", "before its first barn write"])
+@pytest.mark.parametrize("first_corrector", ["a tick", "the pass's own correction"])
+def test_two_correctors_of_one_mark_never_leave_a_paid_barn_at_the_older_ones_corrective_stamp(
+        monkeypatch, first_corrector, moment):
+    """Item 1. An old period's mark outlived its pass; the plan was paid and fell behind again (a newer warning
+    period). The first corrector (the hourly tick, or the pass's own correction, which takes no lease) has read that
+    warning and is about to write on the barn: its corrective warning, or (earlier) its first barn write of any kind.
+    Meanwhile the plan is paid, its barn lifted, and a second corrector (another instance, or the admin endpoint) takes
+    the expired mark over, lifts the barn from the paid row and retires the mark. The first corrector's warning was read
+    from a row that no longer stands: it may not land, whatever barn state it reads next, and a later correction pass
+    leaves the paid barn lifted."""
+    db = _world()
+    _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
+    assert _pass(db, 32) == "failed"
+    old_mark = dict(_row(db).get(MIRROR) or {})
+    assert old_mark.get("period") == STARTED
+    _meanwhile(db, "a newer period")
+    assert (_row(db)["dunning_stage"], _mirror(_barn(db))) == ("warning", ("warning", False))
+    real, hooked = db.barns.update_one, []
+
+    async def barn_write(query, update, upsert=False):
+        warning = ((update or {}).get("$set") or {}).get("dunning_stage") == dunning.STAGE_WARNING
+        if (warning or moment == "before its first barn write") and not hooked:
+            hooked.append(1)
+            _run_in_thread(lambda: _pay(db, START + timedelta(days=41)))
+            _run_in_thread(lambda: asyncio.run(dunning.correct_final_notice_mirrors(
+                db, now=START + timedelta(days=41, minutes=1))))                          # the second corrector
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
+    now = START + timedelta(days=41)
+    if first_corrector == "a tick":
+        asyncio.run(dunning.correct_final_notice_mirrors(db, now=now))
+    else:
+        asyncio.run(dunning._correct_final_notice_mirror(db, SUB, now=now, own=old_mark))
+    assert hooked, "the first corrector was about to write its warning"
+    assert (_row(db)["status"], _row(db)["dunning_stage"], _row(db).get(MIRROR)) == ("active", "none", None)
+    assert _access(db) == ("none", False, False), "the older corrector's warning landed on the paid barn"
+    monkeypatch.setattr(db.barns, "update_one", real)
+    asyncio.run(dunning.correct_final_notice_mirrors(db, now=START + timedelta(days=42)))
+    asyncio.run(dunning.run_dunning_tick(db))
+    assert (_access(db), _row(db).get(MIRROR), _stored_queue(db)) == (("none", False, False), None, 0)
+
+
+def _reads_barn_access(projection):
+    return projection == {"_id": 0, "dunning_stage": 1, "dunning_read_only": 1}
+
+
+@pytest.mark.parametrize("moment", ["before the marked pass's stamp", "after the marked pass's confirmation"])
+def test_a_read_only_write_that_yields_to_a_live_mark_is_never_lost(monkeypatch, moment):
+    """Item 2. Pass X holds the mark for a pending notice (an instance with the read-only switch still off, e.g. mid
+    deploy). Pass Y, with the switch on, writes read-only on the row and then yields to X's live mark. X's stamp
+    carries no read-only, and X's own policy would confirm the barn without it: the notice is not handed off over a
+    barn that lacks the read-only the row as stored now carries. Whether Y wrote just before X's stamp or just after
+    X's confirmation, the notice stays pending, and the next pass (its switch on) stamps read-only and queues it once;
+    a later pass changes nothing."""
+    db = _world(**{"dunning_stage": dunning.STAGE_FINAL_NOTICE, PERIOD: STARTED, STATE: "pending"})
+    db.barns.rows[0].update(dunning_stage=dunning.STAGE_FINAL_NOTICE)
+    t = START + timedelta(days=33)
+    hooked = []
+
+    def y_writes_read_only_and_yields():
+        hooked.append(1)
+        monkeypatch.setattr(dunning, "read_only_enabled", lambda: True)          # Y runs with the switch on
+        _run_in_thread(lambda: _sync(db, t + timedelta(minutes=1)))
+        assert _row(db)["dunning_read_only"] is True and _row(db)[STATE] == "pending"
+
+    if moment == "before the marked pass's stamp":
+        real_write = db.barns.update_one
+
+        async def barn_write(query, update, upsert=False):
+            if _stamps_final_notice(update) and not hooked:
+                y_writes_read_only_and_yields()
+            return await real_write(query, update, upsert=upsert)
+        monkeypatch.setattr(db.barns, "update_one", barn_write)
+    else:
+        real_read = db.barns.find_one
+
+        async def barn_read(query, projection=None, *args, **kwargs):
+            found = await real_read(query, projection, *args, **kwargs)
+            if _reads_barn_access(projection) and not hooked:
+                y_writes_read_only_and_yields()                                   # X has just confirmed the barn
+            return found
+        monkeypatch.setattr(db.barns, "find_one", barn_read)
+    sub = dict(_row(db))
+    out = asyncio.run(dunning._recover_final_notice(db, sub, SUB, period=STARTED, subject=dunning._billing_subject(sub),
+                                                    barn_id=OLD_BARN, switched_on=False, read_only=False, now=t))
+    assert hooked
+    assert (_stored_queue(db), _row(db)[STATE]) == (0, "pending"), "queued over a barn without the row's read-only"
+    # Before the stamp: the confirmation finds the row's read-only and waits. After the confirmation: the handoff,
+    # fenced on the read-only flag it confirmed against, applies nothing.
+    assert out == ("waiting" if moment == "before the marked pass's stamp" else "raced")
+    _sync(db, t + timedelta(hours=1))
+    assert (_stored_queue(db), _row(db)[STATE], _access(db)) == (1, "queued", ("final_notice", False, True))
+    assert _row(db).get(MIRROR) is None
+    _sync(db, t + timedelta(days=5))
+    assert (_stored_queue(db), _access(db)) == (1, ("final_notice", False, True))
+    _no_money(db)
+
+
+@pytest.mark.parametrize("the_plan", ["a paid plan", "a settled ended debt"])
+def test_a_correction_whose_holder_restoration_loses_every_write_keeps_its_mark(monkeypatch, the_plan):
+    """Item 3. A stale final-notice stamp is on the barn of a plan that has since been paid (or, ended, settled). The
+    barn's own other plan, which it points at, is past due at warning, so the correction does not lift the barn: it
+    puts that plan's stage back (recovery's rule, or the settle's relift). Every write of that restoration loses its
+    compare-and-set: the barn is not yet right, so the mark stays. Once the writes can land, the next tick puts the
+    barn at the other plan's stage and clears the mark."""
+    ended = the_plan == "a settled ended debt"
+    db = _world(**{"status": "canceled" if ended else "active", "dunning_stage": dunning.STAGE_NONE,
+                   "dunning_started_at": None, "dunning_ended_owing": False, PERIOD: STARTED, STATE: "pending",
+                   MIRROR: {"barn_id": OLD_BARN, "period": STARTED, "at": (START + timedelta(days=32)).isoformat()}})
+    db.barns.rows[0].update(dunning_stage=dunning.STAGE_FINAL_NOTICE, subscription_id="sub_own")
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_own", dunning_stage=dunning.STAGE_WARNING,
+                                          dunning_started_at=(START + timedelta(days=20)).isoformat(),
+                                          pending_emails=[]))
+    real, lost = db.barns.update_one, []
+
+    async def barn_write(query, update, upsert=False):
+        if ((update or {}).get("$set") or {}).get("dunning_stage") == dunning.STAGE_WARNING:
+            lost.append(update)
+            return type("UpdateResult", (), {"matched_count": 0})()   # another writer won every time
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
+    asyncio.run(dunning.correct_final_notice_mirrors(db, now=START + timedelta(days=33)))
+    assert lost, "the holder's stage was put back"
+    assert _mirror(_barn(db)) == ("final_notice", False)
+    assert (_row(db).get(MIRROR) or {}).get("barn_id") == OLD_BARN, "the mark was retired with the restoration lost"
+    monkeypatch.setattr(db.barns, "update_one", real)
+    asyncio.run(dunning.correct_final_notice_mirrors(db, now=START + timedelta(days=33, hours=1)))
+    assert (_mirror(_barn(db)), _row(db).get(MIRROR), _stored_queue(db)) == (("warning", False), None, 0)
+    assert not _row(db).get("dunning_lift_pending")
+
+
+@pytest.mark.parametrize("the_plan", ["paid", "moved to another barn", "paid while its barn still showed warning"])
+def test_a_corrective_lift_never_lands_after_the_plan_falls_behind_and_a_newer_corrector_takes_over(
+        monkeypatch, the_plan):
+    """Item 1, the lifts. A stale stamp is on the barn of a plan that has since been paid (or whose debt moved to
+    another barn; or that was paid while its barn showed a newer period's warning, the payment's own lift interrupted).
+    The tick's correction reads that and is about to lift the barn. Meanwhile the plan is paid (which ends its hold on
+    the other barn), falls behind on its own barn (a newer warning period, which its own sync stamps there), and a
+    second corrector takes the expired mark over, stamps the warning and retires the mark. The first corrector's lift
+    was decided from a row that no longer stands: it may not land, however it reads the barn next, so the barn keeps
+    the warning its plan now owes. In the third case the barn showed warning all along, so the stale lift's
+    compare-and-set on the mirrors would still match: only the correction's fence refuses it."""
+    moved, warned = the_plan == "moved to another barn", the_plan == "paid while its barn still showed warning"
+    stale_mark = {"barn_id": OLD_BARN, "period": STARTED, "at": (START + timedelta(days=32)).isoformat()}
+    corrects_at, behind_at = START + timedelta(days=33), START + timedelta(days=40)
+    if moved:
+        db = _world(**{"dunning_stage": dunning.STAGE_FINAL_NOTICE, PERIOD: STARTED, STATE: "pending",
+                       dunning.HOLDS_BARN_FIELD: NEW_BARN, MIRROR: stale_mark})
+        db.barns.rows.append({"id": NEW_BARN, "status": "active", "dunning_stage": dunning.STAGE_FINAL_NOTICE,
+                              "dunning_restricted": False})
+        db.barns.rows[0].update(dunning_stage=dunning.STAGE_FINAL_NOTICE)      # the stale stamp
+    elif warned:
+        db = _world()
+        _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
+        assert _pass(db, 32) == "failed"
+        _meanwhile(db, "a newer period")
+        clean = db.barns.update_one
+        _interrupt(db, monkeypatch, lambda update: ((update or {}).get("$set") or {}).get("dunning_stage")
+                   == dunning.STAGE_NONE, commit=False, collection="barns")
+        with pytest.raises(TimeoutError):
+            _pay(db, START + timedelta(days=41))                               # its lift is interrupted
+        monkeypatch.setattr(db.barns, "update_one", clean)
+        assert (_row(db)["dunning_stage"], _mirror(_barn(db))) == ("none", ("warning", False))
+        assert (_row(db).get(MIRROR) or {}).get("period") == STARTED
+        corrects_at, behind_at = START + timedelta(days=42), START + timedelta(days=45)
+    else:
+        db = _world(**{"status": "active", "dunning_stage": dunning.STAGE_NONE, "dunning_started_at": None,
+                       PERIOD: STARTED, STATE: "pending", MIRROR: stale_mark})
+        db.barns.rows[0].update(dunning_stage=dunning.STAGE_FINAL_NOTICE)      # the stale stamp
+    real, hooked = db.barns.update_one, []
+
+    def the_plan_falls_behind_and_a_newer_corrector_takes_over():
+        if moved:
+            _pay(db, START + timedelta(days=34))                               # lifts the other barn, ends the hold
+        _row(db)["status"] = "past_due"
+        _sync(db, behind_at)                                                   # a newer period: warning, stamped
+        assert (_row(db)["dunning_stage"], _mirror(_barn(db))) == ("warning", ("warning", False))
+        asyncio.run(dunning.correct_final_notice_mirrors(db, now=behind_at + timedelta(minutes=1)))
+        assert _row(db).get(MIRROR) is None
+
+    async def barn_write(query, update, upsert=False):
+        if (((update or {}).get("$set") or {}).get("dunning_stage") == dunning.STAGE_NONE and query.get("id") == OLD_BARN
+                and not hooked):
+            hooked.append(1)
+            _run_in_thread(the_plan_falls_behind_and_a_newer_corrector_takes_over)
+        return await real(query, update, upsert=upsert)
+
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
+    asyncio.run(dunning.correct_final_notice_mirrors(db, now=corrects_at))
+    assert hooked, "the first corrector was about to lift the barn"
+    assert (_row(db)["status"], _row(db)["dunning_stage"], _row(db).get(MIRROR)) == ("past_due", "warning", None)
+    assert _access(db) == ("warning", False, False), "the older corrector's lift landed over the plan's new warning"
+    monkeypatch.setattr(db.barns, "update_one", real)
+    asyncio.run(dunning.correct_final_notice_mirrors(db, now=behind_at + timedelta(hours=1)))
+    _sync(db, behind_at + timedelta(hours=1))
+    assert (_access(db), _row(db).get(MIRROR), _stored_queue(db)) == (("warning", False, False), None, 0)
