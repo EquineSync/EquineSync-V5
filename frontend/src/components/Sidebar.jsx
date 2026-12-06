@@ -133,7 +133,7 @@ function SidebarView({ navigation, onNavigate }) {
     if (navigationType !== "POP") return;
     const origin = returnFocus.current.get(previousKey);
     if (origin?.from !== locationKey || origin.scope !== storageKey) return;
-    returnFocus.current.delete(previousKey);
+    // Forward can revisit this same destination entry before the next Back.
     if (origin.link.isConnected && !origin.link.closest("[hidden]")) origin.link.focus();
     else headerRefs.current[origin.section]?.focus();
   }, [locationKey, navigationType, onNavigate, pathname, storageKey]);

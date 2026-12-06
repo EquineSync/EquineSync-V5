@@ -21,7 +21,7 @@ jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
 let width, media, auth;
 function setWidth(next) { act(() => { width = next; media.forEach((entry) => { entry.matches = entry.media.startsWith("(min-width") ? width >= 1024 : width <= 1023; entry.listeners.forEach((fn) => fn(entry)); }); }); }
-function Location() { const location = useLocation(); const navigate = useNavigate(); return <><output data-testid="location">{location.pathname}</output><button onClick={() => navigate("/support")}>External navigation</button><button onClick={() => navigate(-1)}>Browser Back</button></>; }
+function Location() { const location = useLocation(); const navigate = useNavigate(); return <><output data-testid="location">{location.pathname}</output><button onClick={() => navigate("/support")}>External navigation</button><button onClick={() => navigate(-1)}>Browser Back</button><button onClick={() => navigate(1)}>Browser Forward</button></>; }
 function show(path = "/horses") { return render(<MemoryRouter initialEntries={[path]}><AppShell /><Location /></MemoryRouter>); }
 async function open() { const interaction = userEvent.setup(); await interaction.click(screen.getByRole("button", { name: "Open menu" })); return interaction; }
 function swipe(from, to) { fireEvent.touchStart(document, { touches: [{ clientX: from, clientY: 100 }], changedTouches: [{ clientX: from, clientY: 100 }] }); fireEvent.touchMove(document, { touches: [{ clientX: to, clientY: 103 }], changedTouches: [{ clientX: to, clientY: 103 }] }); fireEvent.touchEnd(document); }
@@ -229,4 +229,21 @@ test("the More drawer shares the Estimate reviews capability result with the bot
   const drawer = screen.getByRole("dialog", { name: "More" });
   expect(within(drawer).getByRole("link", { name: "Estimate reviews" })).toHaveAttribute("aria-current", "page");
   expect(api.get.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
+});
+
+test("desktop Back restores the sidebar link after visiting the same destination history entry again", async () => {
+  width = 1440;
+  auth.user = { ...auth.user, role: "barn_owner" };
+  show("/dashboard/facility");
+  const interaction = userEvent.setup();
+  const inventory = screen.getByRole("link", { name: "Inventory" });
+  const back = screen.getByRole("button", { name: "Browser Back" });
+  await interaction.click(inventory);
+  await interaction.click(back);
+  expect(inventory).toHaveFocus();
+  await interaction.click(screen.getByRole("button", { name: "Browser Forward" }));
+  expect(screen.getByTestId("location")).toHaveTextContent("/inventory");
+  await interaction.click(back);
+  expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/facility");
+  expect(inventory).toHaveFocus();
 });
