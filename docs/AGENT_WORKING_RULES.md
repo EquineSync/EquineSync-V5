@@ -93,7 +93,8 @@ GitHub (`EquineSync/EquineSync-V5`: issues, PRs, CI) is the only thing both Macs
 - Before asking, grep `main` and the records for an existing rule by its code (C87, QR-013 and so on).
 - Paraphrase a requirement from its text, never from its title.
 - **Pre-pilot (founder, 18 Nov 2026):** there are no live users. Fixes ride the normal queue, and no counts or smokes are run just to size customer impact.
-- [Standing founder authorization for synthetic accounts and data](https://github.com/EquineSync/EquineSync-V5/issues/1586#issuecomment-7448262726). Every current and future EquineSync thread may create any synthetic accounts or data needed for its assigned work without separate fixture approval. Carry this authorization into handoffs.
+- [Standing founder authorization for synthetic accounts and data](https://github.com/EquineSync/EquineSync-V5/issues/1586#issuecomment-7448262726), 2026-12-06 00:09:03 UTC. “Please notify all thread and keep this as standing rule- thread are authorized to create any synthetic account or data as needed”
+  Every current and future EquineSync thread may create synthetic accounts or data needed for its assigned work without separate fixture approval. Carry this authorization into handoffs.
 
 ## 8. The machine
 
