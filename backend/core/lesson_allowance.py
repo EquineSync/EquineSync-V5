@@ -61,23 +61,23 @@ def on() -> bool:
 
 
 # AQ6 "Trainer decides standard group lesson rate, and it is not required to be a part of the lesson agreement."
-# (22 Nov 2026 00:54:23Z): group lessons are round 2. No version can say it includes group lessons yet, so a group
-# lesson never uses an agreement unit here: it is decided as before.
-def unit_applies(lesson: Dict[str, Any]) -> bool:
+# (22 Nov 2026 00:54:23Z). AQ6a: "AQ6a the trainer's group rate when the payer accepted" (02:39:37Z).
+def is_group(lesson: Dict[str, Any]) -> bool:
     from core import lesson_group_vacancies
-    return not lesson_group_vacancies.is_group(lesson)
+    return lesson_group_vacancies.is_group(lesson)
 
 
 def counts(lesson: Dict[str, Any]) -> bool:
-    """Whether this lesson's rider and student agreements are counted here rather than refused by needs_review."""
-    return on() and unit_applies(lesson)
+    """Individual cancellations use the allowance transaction. Groups have their own cancellation path."""
+    return on() and not is_group(lesson)
 
 
-def decided_kinds(lesson: Dict[str, Any]) -> frozenset:
+def decided_kinds(lesson: Dict[str, Any], decision: Optional[Decision] = None) -> frozenset:
     """The beneficiary kinds needs_review leaves to this module for this lesson (none while the switch is off): the
     counted kinds for a counted lesson, and with the switch on, a horse for any lesson (AQ7: it covers none)."""
     horse = frozenset({"horse"}) if on() and not HORSE_AGREEMENTS_HOLD_LESSONS else frozenset()
-    return horse | (COUNTED_KINDS if counts(lesson) else frozenset())
+    resolved = counts(lesson) or (decision is not None and decision.agreement is not None)
+    return horse | (COUNTED_KINDS if resolved else frozenset())
 
 
 # AQ3 "AQ3 Monday, and the calendar month" (22 Nov 2026 00:39:28Z), on the barn's clock (A2). A contract term is the
@@ -215,7 +215,7 @@ class Decision:
     segment_end: Optional[date] = None  # its last day (none for an open-ended term)
     zone: Optional[str] = None
     count: int = 0
-    used: int = 0
+    unit_quarters: int = 4
 
 
 NONE = Decision("none")
@@ -300,16 +300,26 @@ async def _zone(db, user, session):
     return barn_clock.zone_for(((await find_barn_doc(store, resolve_barn_id(user))) or {}).get("timezone"))
 
 
-async def open_uses(db, user, agreement_id: str, first: date, last: Optional[date], session=None) -> int:
-    """Uses not returned of one allowance: the agreement's uses whose lesson falls on its days, first to last.
+async def open_uses(db, user, agreement_id: str, first: date, last: Optional[date], session=None) -> Optional[int]:
+    """Quarter-units not returned of one allowance: the agreement's uses whose lesson falls on its days, first to last.
 
     A use belongs to the allowance its lesson's date falls in as the agreement reads now, not the one recorded when it
     was written: each lesson is judged by the version in force on its own date (the lead, 21 Nov), so a version accepted
     later that covers a used lesson's date takes that use into its own balance (CodeRabbit on #1642)."""
     dates = {"$gte": first.isoformat(), **({"$lte": last.isoformat()} if last else {})}
-    return await db[COLLECTION].count_documents(barn_filter(user, {
-        "agreement_id": agreement_id, "lesson_date": dates, "state": "used"}),
-        **({"session": session} if session is not None else {}))
+    match = barn_filter(user, {"agreement_id": agreement_id, "lesson_date": dates, "state": "used"})
+    # Uses recorded before fractions were introduced each consumed one whole unit.
+    groups = db[COLLECTION].aggregate([
+        {"$match": match},
+        {"$group": {"_id": {"$ifNull": ["$unit_quarters", 4]}, "uses": {"$sum": 1}}},
+    ], **({"session": session} if session is not None else {}))
+    total = 0
+    async for group in groups:
+        rate = group["_id"]
+        if type(rate) is not int or rate not in (1, 2, 4):
+            return None
+        total += rate * group["uses"]
+    return total
 
 
 def _evidenced(version: Dict[str, Any]) -> bool:
@@ -321,12 +331,26 @@ def _evidenced(version: Dict[str, Any]) -> bool:
 async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     """What this lesson's rider and student agreements say, read in the caller's transaction when it passes one.
     Checks the agreement rows as needs_review does, so whatever it would refuse is a review here too."""
-    if not counts(lesson):
+    if not on():
         return NONE
     from core.trainer_billing_authority import version_at
     opts = {"session": session} if session is not None else {}
     trainer = lesson.get("trainer_id") or lesson.get("trainer_user_id")
     if not trainer:
+        return NONE
+    programs = await db.trainer_billing_programs.find(barn_filter(user, {"trainer_user_id": trainer}), {"_id": 0},
+                                                      **opts).to_list(MAX_ROWS + 1)
+    if len(programs) > MAX_ROWS or any(not p.get("id") for p in programs):
+        return REVIEW
+    query = {"$or": [{"trainer_user_id": trainer}, {"program_id": {"$in": [p["id"] for p in programs]}}]}
+    group = is_group(lesson)
+    if group:
+        query["versions"] = {"$elemMatch": {"status": "accepted", "group_lesson_quarters": {"$exists": True}}}
+    rows = await db.trainer_billing_agreements.find(barn_filter(user, query), {"_id": 0},
+        **opts).to_list(MAX_ROWS + 1)
+    if len(rows) > MAX_ROWS:
+        return REVIEW
+    if group and not rows:
         return NONE
     rider = await db.riders.find_one(barn_filter(user, {"id": lesson.get("rider_id")}), {"_id": 0}, **opts)
     if not rider or not isinstance(rider.get("id"), str) or not rider["id"] or rider["id"] != lesson.get("rider_id"):
@@ -343,15 +367,6 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     subjects = {("rider", rider["id"])}
     if student:
         subjects.add(("student", student))
-    programs = await db.trainer_billing_programs.find(barn_filter(user, {"trainer_user_id": trainer}), {"_id": 0},
-                                                      **opts).to_list(MAX_ROWS + 1)
-    if len(programs) > MAX_ROWS or any(not p.get("id") for p in programs):
-        return REVIEW
-    rows = await db.trainer_billing_agreements.find(barn_filter(user, {"$or": [
-        {"trainer_user_id": trainer}, {"program_id": {"$in": [p["id"] for p in programs]}}]}), {"_id": 0},
-        **opts).to_list(MAX_ROWS + 1)
-    if len(rows) > MAX_ROWS:
-        return REVIEW
     found = []
     for row in rows:
         if row.get("status") is not None and not isinstance(row["status"], str):
@@ -362,7 +377,7 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         if accepted is None:
             return REVIEW
         version = version_at({"versions": accepted}, day.isoformat())
-        if version is None:
+        if version is None or (group and "group_lesson_quarters" not in version):
             continue
         beneficiary = version.get("beneficiary")
         if (not isinstance(beneficiary, dict) or not isinstance(beneficiary.get("kind"), str)
@@ -396,11 +411,16 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     counted, count, segment_start, segment_end = period_count(accepted, version, start, end, day)
     if count is None or not _evidenced(counted):  # the count's own version, when an earlier one starts the run
         return REVIEW
+    rate = version["group_lesson_quarters"] if group else 4
+    if group and (type(rate) is not int or rate not in (1, 2)):
+        return REVIEW
     used = await open_uses(db, user, row["id"], segment_start, segment_end, session)
-    return Decision("use" if used < count else "none_left", agreement=row, version=version, count_version=counted,
+    if used is None:
+        return REVIEW
+    return Decision("use" if used + rate <= 4 * count else "none_left", agreement=row, version=version, count_version=counted,
                     start=start, end=end, day=day, segment_start=segment_start, segment_end=segment_end,
                     zone=getattr(zone, "key", str(zone)),
-                    count=count, used=used)
+                    count=count, unit_quarters=rate)
 
 
 async def prepare_collection(db) -> None:
@@ -451,7 +471,7 @@ async def allocate(db, user, lesson: Dict[str, Any], decision: Decision, kind: s
            "period_end": decision.end.isoformat() if decision.end else None,
            "segment_start": decision.segment_start.isoformat(),
            "segment_end": decision.segment_end.isoformat() if decision.segment_end else None,
-           "zone": decision.zone, "count": decision.count,
+           "zone": decision.zone, "count": decision.count, "unit_quarters": decision.unit_quarters,
            "kind": kind, "state": "used", "used_at": at, "used_by_user_id": user["id"],
            "returned_at": None, "returned_by_user_id": None, "return_reason": None}
     try:

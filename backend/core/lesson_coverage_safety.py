@@ -211,14 +211,14 @@ async def status(db,user,lesson):
     try:
         from core import lesson_allowance as allowance
         # FF-14-R002: the allowance is decided first; the package checks are for a credit the lesson will use.
-        decision=await allowance.decide(db,user,lesson) if allowance.counts(lesson) else None
+        decision=await allowance.decide(db,user,lesson) if allowance.on() else None
         if decision is not None and decision.state=='review': return allowance.review()
         purchase=await purchase_for(db,user,lesson) if allowance.package_used(decision) else None
         if purchase:
             if not protocol_ready(): return protocol_review()
             if package_hold(purchase):
                 return {'code':'lesson_package_review_required','message':'Completion not recorded — package status needs review.','effect':'not_recorded'}
-            if await needs_review(db,user,lesson,decided=allowance.decided_kinds(lesson)): return review()
+            if await needs_review(db,user,lesson,decided=allowance.decided_kinds(lesson, decision)): return review()
     except PyMongoError:
         return {'code':'lesson_coverage_status_unavailable','message':'Coverage status is unavailable. Refresh status before recording completion.','effect':'not_recorded'}
     return None

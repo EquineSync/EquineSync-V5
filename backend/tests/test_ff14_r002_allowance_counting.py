@@ -245,10 +245,16 @@ def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, qua
         ok(ctx.complete(lesson))
         if index < covered:
             assert state(ctx, lesson) == "used"
-            assert one_use(ctx, lesson)["agreement_id"] == agreement
+            use = one_use(ctx, lesson)
+            assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 1, quarters)
+            if index == 0:
+                private = ctx.lesson("2026-03-03T10:00:00-06:00")
+                ok(ctx.complete(private))
+                assert state(ctx, private) == "none_left" and not ctx.uses(lesson_id=private)
         else:
             assert state(ctx, lesson) == "none_left"
             assert not ctx.uses(lesson_id=lesson)
+
 
 def test_weekly_uses_are_counted_and_unused_units_lapse(ctx):
     """A1: a week's unused unit doesn't carry into the next week. The record names the period on the barn's clock."""
