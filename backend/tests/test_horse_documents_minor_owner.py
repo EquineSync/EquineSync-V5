@@ -413,3 +413,27 @@ def test_a_guardian_reads_no_reason_told_before_their_ward_joined_the_owner_reco
     assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == ["rec_x"]
     db.owners.update_one({"id": "rec_x"}, {"$push": {"user_ids": world["owner_id"]}})   # the minor joins the record now
     assert _reason_read_by(client, world, headers) is None
+
+
+def test_a_guardian_reads_a_reason_told_to_their_ward_who_leases_the_horse(client, world, monkeypatch):
+    # FF-11-R005: with C47 on, a guardian also reads for a ward who leases the horse (owner_update_readers.guardian_horses),
+    # as the update itself shows them; the told reason follows the same decision.
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    headers, guardian_id = guardian(client, world)
+    update = _tell_the_minor_owner(client, world)
+    db, hid, bid = world["db"], world["hid"], world["bid"]
+    db.users.insert_one({"id": "kid2", "barn_id": bid, "role": "horse_owner", "account_status": "active",
+                         "role_status": "active", "minor_status": "minor_13_to_17", "full_name": "Sam Lee",
+                         "email": "kid2@example.test"})
+    db.student_profiles.insert_one({"id": "s_kid2", "barn_id": bid, "user_id": "kid2", "minor_status": "minor_13_to_17",
+                                    "birthdate": "2012-05-01"})
+    db.guardian_links.insert_one({"id": "gl_kid2", "barn_id": bid, "guardian_user_id": guardian_id,
+                                  "student_profile_id": "s_kid2", "status": "active", "version": 1,
+                                  "authority_scopes": ["COMMUNICATION"]})
+    db.horses.update_one({"id": hid}, {"$set": {"lessee_user_ids": ["kid2"]}})
+    db.horse_access_grants.insert_one({"id": "lease-kid2", "horse_id": hid, "barn_id": bid, "grant_type": "lessee",
+                                       "grantee_user_id": "kid2", "status": "active", "ends_at": None})
+    db.owner_updates.update_one({"id": update["id"]}, {"$set": {"audience_user_ids": ["kid2"]}})   # told to the lessee only
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+    db.owner_updates.update_one({"id": update["id"]}, {"$set": {"audience_user_ids": ["someone-else"]}})
+    assert _reason_read_by(client, world, headers) is None

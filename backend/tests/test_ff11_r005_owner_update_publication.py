@@ -288,6 +288,19 @@ def test_management_of_another_barn_may_not_publish_the_update():
     _scenario(check)
 
 
+@pytest.mark.parametrize("field", ["trainer_id", "trainer_user_id"])
+def test_the_horses_own_trainer_is_found_on_either_trainer_field(field):
+    """core/leasee_grants.TRAINER_FIELDS: the horse names its trainer on either field; any other trainer is still refused."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$unset": {"trainer_id": ""}})
+        await db.horses.update_one({"id": "h1"}, {"$set": {field: "tr_own"}})
+        first, second = await _draft(as_), await _draft(as_, body="Mercury had his feet trimmed.")
+        assert (await _publish(as_, "tr_other", first["id"])).status_code == 403
+        published = await _publish(as_, "tr_own", second["id"])
+        assert published.status_code == 200, published.text
+    _scenario(check)
+
+
 # ---------------- FF11-1: the audience is the owners and lessees at publication ----------------
 
 def test_a_published_update_records_the_owners_and_lessees_of_that_moment():
@@ -295,6 +308,16 @@ def test_a_published_update_records_the_owners_and_lessees_of_that_moment():
         await _lease(db, "les")
         update = await _published(as_)
         assert (await db.owner_updates.find_one({"id": update["id"]}))["audience_user_ids"] == ["les", "own"]
+    _scenario(check)
+
+
+def test_an_owner_list_stored_as_one_id_is_read_as_that_owner():
+    """Not written by the routes: a co-owner list stored as one id rather than a list. It is that one owner, as
+    core/ownership_period reads it, never the letters of the id."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": "own2"}})
+        update = await _published(as_)
+        assert (await db.owner_updates.find_one({"id": update["id"]}))["audience_user_ids"] == ["own", "own2"]
     _scenario(check)
 
 
@@ -419,10 +442,26 @@ def test_an_older_update_reads_for_an_owner_whose_recorded_ownership_began_befor
     _scenario(check)
 
 
+def test_a_co_owner_who_bought_the_other_out_reads_an_older_update_published_since():
+    """A co-owner buys the other out through the transfer routes. The transfer records them among the owners before it,
+    and they own the horse after it: evidence that they owned it from that change on, as a buyer's is. An older update
+    from before the change has no such evidence for them (who owned it before is not recorded), so it stays withheld."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+        await db.owner_updates.insert_one(_older("older-before", NOV_1))
+        stamp = await _sell(as_, db, to="own2")
+        await db.owner_updates.insert_one(_older("older-after", _after(stamp, seconds=1)))
+        assert await _listed(as_, "own2") == ["older-after"]
+        assert await _single(as_, "own2", "older-after") == 200 and await _single(as_, "own2", "older-before") == 404
+        assert await _email_audience(db, "older-after") == ["own2"] and await _email_audience(db, "older-before") == []
+    _scenario(check)
+
+
 @pytest.mark.parametrize("lease, reads", [
     ("active_before", True),         # active when the update was published: proven
     ("activated_after", False),      # began after it
     ("held_before", False),          # held for a new owner's review before it (kept since): not proven
+    ("held_and_kept_before", True),  # held, then kept by the new owner, both before it: active again then
     ("unreadable_activation", False),
     ("unreadable_history", False),
 ])
@@ -437,6 +476,10 @@ def test_an_older_update_reads_for_a_lessee_only_when_the_lease_was_active_at_pu
             await _lease(db, "les", activated_at="2026-10-01T09:00:00+00:00", history=[
                 {"at": "2026-10-20T09:00:00+00:00", "event": "held_for_new_owner_review", "actor_user_id": None},
                 {"at": "2026-11-05T09:00:00+00:00", "event": "kept_by_new_owner", "actor_user_id": "own"}])
+        elif lease == "held_and_kept_before":
+            await _lease(db, "les", activated_at="2026-10-01T09:00:00+00:00", history=[
+                {"at": "2026-10-10T09:00:00+00:00", "event": "held_for_new_owner_review", "actor_user_id": None},
+                {"at": "2026-10-20T09:00:00+00:00", "event": "kept_by_new_owner", "actor_user_id": "own"}])
         elif lease == "unreadable_activation":
             await _lease(db, "les", activated_at="early October")
         else:
@@ -456,6 +499,39 @@ def test_a_delivery_record_from_another_barn_proves_nothing():
         await _delivery_record(db, "older", ["own"], NOV_1)
         await db.task_events.update_one({"id": oue.event_id("older")}, {"$set": {"barn_id": "barn-other"}})
         assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404
+    _scenario(check)
+
+
+def test_a_lease_issued_in_another_barn_proves_nothing():
+    """A lease reads the horse only in the barn it was issued in (leasee_grants.active_lessee_ids). One left from the
+    horse's earlier barn, still marked active, gave no reading here when the update was published; the lease that gives
+    the lessee the horse now began after it."""
+    async def check(db, as_):
+        await db.owner_updates.insert_one(_older("older", NOV_1))
+        await _lease(db, "les", activated_at="2026-11-05T09:00:00+00:00")
+        await db.horse_access_grants.insert_one({
+            "id": "lease-les-earlier-barn", "horse_id": "h1", "barn_id": "barn-other", "grant_type": "lessee",
+            "status": "active", "grantee_user_id": "les", "starts_at": "2026-10-01T09:00:00+00:00",
+            "activated_at": "2026-10-01T09:00:00+00:00", "revoked_at": None, "ends_at": None,
+            "history": [{"at": "2026-10-01T09:00:00+00:00", "event": "granted", "actor_user_id": "own", "status": "active"}]})
+        assert await _listed(as_, "les") == [] and await _single(as_, "les", "older") == 404
+        assert "les" not in await _email_audience(db, "older")
+    _scenario(check)
+
+
+def test_an_unreadable_evidence_record_withholds_the_update_and_never_fails_the_read(monkeypatch):
+    """A read of the evidence that fails proves nothing: the update is withheld on every path, never a server error."""
+    async def check(db, as_):
+        from core import owner_update_publication as publication
+        await db.owner_updates.insert_one(_older("older", NOV_1))
+        await _lease(db, "les", activated_at="2026-10-01T09:00:00+00:00")
+        assert await _listed(as_, "les") == ["older"]   # proven by the lease
+
+        async def unreadable(*_args, **_kwargs):
+            raise RuntimeError("the grant read failed")
+        monkeypatch.setattr(publication, "_lessee_then", unreadable)
+        assert await _listed(as_, "les") == [] and await _single(as_, "les", "older") == 404
+        assert "les" not in await _email_audience(db, "older")
     _scenario(check)
 
 

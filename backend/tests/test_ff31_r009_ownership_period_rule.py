@@ -133,7 +133,9 @@ def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
     routine_before = {**base, "id": "r1", "kind": "routine", "created_at": BEFORE, "published_at": BEFORE}
     assert asyncio.run(oue.care_update_audience(db, media_before)) == []
     assert asyncio.run(oue.care_update_audience(db, media_after)) == ["buyer"]
-    assert asyncio.run(oue.care_update_audience(db, routine_before)) == ["buyer"]
+    # FF-11-R005 (the lead, 6 Dec 2026: FF11-1 "rules out showing earlier updates to a later owner"): a routine
+    # update from before the sale is no longer emailed to the buyer either.
+    assert asyncio.run(oue.care_update_audience(db, routine_before)) == []
 
 
 def test_a_horse_that_cannot_be_found_hides_every_fenced_row():
