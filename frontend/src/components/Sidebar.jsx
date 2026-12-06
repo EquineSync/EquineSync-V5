@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
-import { Link, matchPath, useLocation } from "react-router-dom";
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
+import { Link, useLocation, useNavigationType } from "react-router-dom";
 import {
   LayoutDashboard, UserCircle2, Users, GraduationCap,
   Stethoscope, Receipt, AlertTriangle, MessageSquare, BarChart3,
-  Settings, Sparkles, ListChecks, Map, ClipboardList,
+  Settings, Sparkles, ListChecks, Map as MapIcon, ClipboardList,
   FileText, CalendarDays, UsersRound, PenLine, ShieldCheck,
   Building2, Heart, LifeBuoy, Wrench, ChevronDown,
 } from "lucide-react";
@@ -13,6 +13,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { useEstimateReviewLink } from "./EventEstimateReview";
 import { getRoleNavigation } from "../lib/roleNavigation";
+import { activeNavigationItem } from "../lib/navigationItems";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
 import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "../lib/instructionReviews";
@@ -36,7 +37,7 @@ const ICONS = {
   health: Stethoscope,
   heart: Heart,
   horse: HorseshoeIcon,
-  map: Map,
+  map: MapIcon,
   messages: MessageSquare,
   profile: UserCircle2,
   reports: BarChart3,
@@ -212,14 +213,10 @@ export default function Sidebar({ onNavigate }) {
     ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
       { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)
     : sections;
-  const { pathname } = useLocation();
+  const { pathname, key: locationKey } = useLocation();
+  const navigationType = useNavigationType();
   const estimateReviews = useEstimateReviewLink(user, pathname);
-  // Prefer the most specific destination; aliases of one destination share
-  // its first canonical entry rather than claiming several current pages.
-  const activeItem = shownSections.flatMap(section => section.items).reduce((current, entry) => {
-    if (!matchPath({ path: entry.to, end: Boolean(entry.end) }, pathname)) return current;
-    return !current || entry.to.length > current.to.length ? entry : current;
-  }, null);
+  const activeItem = activeNavigationItem(shownSections.flatMap(section => section.items), pathname);
 
   const currentSection = shownSections.find((section) => section.items.includes(activeItem))?.label || null;
   const storageKey = navStorageKey(user);
@@ -229,6 +226,16 @@ export default function Sidebar({ onNavigate }) {
   const [openSections, setOpenSections] = useState(() => readOpenSections(storageKey) ?? defaultOpen());
   useEffect(() => { setOpenSections(readOpenSections(storageKey) ?? defaultOpen()); }, [storageKey, defaultOpen]);
   const headerRefs = useRef({});
+  const returnFocus = useRef(new Map());
+  useLayoutEffect(() => {
+    if (onNavigate || navigationType !== "POP") return;
+    const origin = returnFocus.current.get(locationKey);
+    if (origin?.scope !== storageKey) return;
+    const link = origin.link;
+    if (link.isConnected && !link.closest("[hidden]")) link.focus();
+    else headerRefs.current[origin.section]?.focus();
+  }, [locationKey, navigationType, onNavigate, storageKey]);
+
   const panelRefs = useRef({});
   const justOpened = useRef(null);
   // A header opened near the bottom (the mobile drawer) brings its options into view; no timer is left behind.
@@ -321,7 +328,14 @@ export default function Sidebar({ onNavigate }) {
                   key={`${sec.label}:${item.label}:${item.to}`}
                   to={item.to}
                   aria-current={isActive ? "page" : undefined}
-                  onClick={onNavigate}
+                  onClick={(event) => {
+                    if (onNavigate) {
+                      onNavigate();
+                      return;
+                    }
+                    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                    returnFocus.current.set(locationKey, { link: event.currentTarget, section: sec.label, scope: storageKey });
+                  }}
                   data-testid={`nav-${item.label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
                   className={
                     `relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-lg transition-colors duration-200 tap-44 focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy ${

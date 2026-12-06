@@ -21,7 +21,7 @@ jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
 let width, media, auth;
 function setWidth(next) { act(() => { width = next; media.forEach((entry) => { entry.matches = entry.media.startsWith("(min-width") ? width >= 1024 : width <= 1023; entry.listeners.forEach((fn) => fn(entry)); }); }); }
-function Location() { const location = useLocation(); const navigate = useNavigate(); return <><output data-testid="location">{location.pathname}</output><button onClick={() => navigate("/support")}>External navigation</button></>; }
+function Location() { const location = useLocation(); const navigate = useNavigate(); return <><output data-testid="location">{location.pathname}</output><button onClick={() => navigate("/support")}>External navigation</button><button onClick={() => navigate(-1)}>Browser Back</button></>; }
 function show(path = "/horses") { return render(<MemoryRouter initialEntries={[path]}><AppShell /><Location /></MemoryRouter>); }
 async function open() { const interaction = userEvent.setup(); await interaction.click(screen.getByRole("button", { name: "Open menu" })); return interaction; }
 function swipe(from, to) { fireEvent.touchStart(document, { touches: [{ clientX: from, clientY: 100 }], changedTouches: [{ clientX: from, clientY: 100 }] }); fireEvent.touchMove(document, { touches: [{ clientX: to, clientY: 103 }], changedTouches: [{ clientX: to, clientY: 103 }] }); fireEvent.touchEnd(document); }
@@ -107,4 +107,54 @@ test.each([390, 1440])("a named adult reaches estimate reviews from navigation a
   if (width < 1024) await open();
   const link = await screen.findByRole("link", { name: "Estimate reviews" });
   expect(link).toHaveAttribute("href", "/estimate-reviews");
+});
+
+test.each([
+  ["barn_manager", "/dashboard/manager", "Operations"],
+  ["barn_owner", "/dashboard/facility", "Facility"],
+])("the %s reaches Inventory through the bounded mobile bar and More", async (role, home, group) => {
+  width = 320;
+  auth.user = { ...auth.user, role };
+  show(home);
+  const interaction = userEvent.setup();
+  const bar = screen.getByRole("navigation", { name: "Mobile navigation" });
+  expect(within(bar).getAllByRole("link").length).toBeLessThanOrEqual(3);
+  expect(within(bar).queryByRole("link", { name: "Inventory" })).not.toBeInTheDocument();
+  const more = within(bar).getByRole("button", { name: "More" });
+  act(() => more.focus());
+  await interaction.keyboard("{Enter}");
+  let drawer = await screen.findByRole("dialog", { name: "More" });
+  expect(within(drawer).getByRole("button", { name: "Close menu" })).toHaveFocus();
+  await interaction.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(more).toHaveFocus();
+
+  await interaction.keyboard("{Enter}");
+  drawer = await screen.findByRole("dialog", { name: "More" });
+  const header = within(drawer).getByRole("button", { name: new RegExp(`^${group}`) });
+  if (header.getAttribute("aria-expanded") === "false") await interaction.click(header);
+  await interaction.click(within(drawer).getByRole("link", { name: "Inventory" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByTestId("location")).toHaveTextContent("/inventory");
+  expect(more).toHaveFocus();
+  expect(more).toHaveAttribute("aria-current", "true");
+  await interaction.keyboard("{Enter}");
+  expect(within(await screen.findByRole("dialog", { name: "More" })).getByRole("link", { name: "Inventory" })).toHaveAttribute("aria-current", "page");
+});
+
+test.each([
+  ["barn_manager", "/dashboard/manager", "Operations"],
+  ["barn_owner", "/dashboard/facility", "Facility"],
+])("desktop Back restores the %s sidebar origin after focus moved", async (role, home, group) => {
+  width = 1440;
+  auth.user = { ...auth.user, role };
+  show(home);
+  const interaction = userEvent.setup();
+  const header = screen.getByRole("button", { name: new RegExp(`^${group}`) });
+  if (header.getAttribute("aria-expanded") === "false") await interaction.click(header);
+  await interaction.click(screen.getByRole("link", { name: "Inventory" }));
+  expect(screen.getByTestId("location")).toHaveTextContent("/inventory");
+  await interaction.click(screen.getByRole("button", { name: "Browser Back" }));
+  expect(screen.getByTestId("location")).toHaveTextContent(home);
+  expect(screen.getByRole("link", { name: "Inventory" })).toHaveFocus();
 });

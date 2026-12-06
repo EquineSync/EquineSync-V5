@@ -1,6 +1,6 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
 import ProfileMenu from "./ProfileMenu";
 import { AlertTriangle, Loader2, Menu, Search, X } from "lucide-react";
@@ -8,6 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import NotificationsBell from "./NotificationsBell";
 import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
+import { activeNavigationItem, mobileNavigationShortcuts } from "../lib/navigationItems";
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
@@ -248,6 +249,10 @@ const categoryNouns = (sources) => {
 
 export default function AppShell() {
   const [open, setOpen] = useState(false);
+  const [drawerFromMore, setDrawerFromMore] = useState(false);
+  const moreRef = useRef(null);
+  const menuId = useId();
+
   const [desktop, setDesktop] = useState(() => window.matchMedia?.(DESKTOP_NAVIGATION_QUERY).matches ?? true);
   const location = useLocation();
   useEffect(() => {
@@ -270,7 +275,7 @@ export default function AppShell() {
     if (desktop) return undefined;
     return attachEdgeSwipe(document, {
       isOpen: () => openRef.current,
-      onOpen: () => setOpen(true),
+      onOpen: () => { setDrawerFromMore(false); setOpen(true); },
       onClose: () => setOpen(false),
     });
   }, [desktop]);
@@ -495,14 +500,27 @@ export default function AppShell() {
 
   if (!user) return <LoginRedirect />;
 
+  const mobileItems = desktop ? [] : getRoleNavigation(user).flatMap(section => section.items);
+  const shortcuts = mobileNavigationShortcuts(mobileItems);
+  const currentItem = activeNavigationItem(mobileItems, location.pathname);
+  const moreIsCurrent = Boolean(currentItem && !shortcuts.includes(currentItem));
+  const shortcutClass = "flex min-h-[44px] min-w-[44px] grow basis-auto items-center justify-center rounded-lg px-1 py-2 text-center text-sm leading-tight [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy";
+  const currentShortcutClass = "bg-equine-soft font-semibold underline underline-offset-4";
+
+
   return (
     <Sheet open={open && !desktop} onOpenChange={setOpen}>
     <div className="flex h-screen bg-equine-black text-equine-ivory">
       {desktop ? <Sidebar /> : (
-        <SheetContent side="left" showCloseButton={false} aria-describedby={undefined}
+        <SheetContent id={menuId} side="left" showCloseButton={false} aria-describedby={undefined}
+          onCloseAutoFocus={(event) => {
+            if (!drawerFromMore || !moreRef.current) return;
+            event.preventDefault();
+            moreRef.current.focus();
+          }}
           className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-navy text-equine-lavender">
           <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
-            <SheetTitle className="text-equine-lavender">Navigation</SheetTitle>
+            <SheetTitle className="text-equine-lavender">{drawerFromMore ? "More" : "Navigation"}</SheetTitle>
             <SheetClose asChild>
               <button type="button" aria-label="Close menu"
                 className="size-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender">
@@ -521,6 +539,8 @@ export default function AppShell() {
             className="size-11 shrink-0 flex items-center justify-center -ml-2 rounded-lg hover:bg-equine-soft"
             data-testid="mobile-menu-btn"
             aria-label="Open menu"
+            aria-controls={menuId}
+            onClick={() => setDrawerFromMore(false)}
           >
             <Menu strokeWidth={1.5} />
           </button></SheetTrigger>}
@@ -624,6 +644,27 @@ export default function AppShell() {
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
           <Outlet />
         </main>
+        {!desktop && (
+          <nav aria-label="Mobile navigation"
+            className="flex shrink-0 gap-1 border-t border-equine-hairline bg-equine-elevated px-2 pt-1.5"
+            style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}>
+            {shortcuts.map(item => (
+              <Link key={item.to} to={item.to}
+                aria-current={currentItem === item ? "page" : undefined}
+                className={`${shortcutClass} ${currentItem === item ? currentShortcutClass : ""}`}>
+                {item.label}
+              </Link>
+            ))}
+            <button ref={moreRef} type="button" aria-haspopup="dialog"
+              aria-controls={menuId} aria-expanded={open && drawerFromMore}
+              aria-current={moreIsCurrent ? "true" : undefined}
+              onClick={() => { setDrawerFromMore(true); setOpen(true); }}
+              className={`${shortcutClass} ${moreIsCurrent ? currentShortcutClass : ""}`}>
+              More
+            </button>
+          </nav>
+        )}
+
       </div>
     </div>
     </Sheet>
