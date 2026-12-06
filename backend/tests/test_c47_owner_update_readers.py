@@ -30,17 +30,6 @@ PEOPLE = {
     "rkid": {"role": "rider", "full_name": "Rae Rider", "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"},
 }
 
-async def _as_reviewed(api, update_id, verb):
-    """FF-11-R005: publish or approve exactly as the publication preview showed it."""
-    import uuid as _uuid
-    shown = await api.get(f"/api/owner-updates/{update_id}/publication-preview")
-    assert shown.status_code == 200, shown.text
-    shown = shown.json()
-    return await api.post(f"/api/owner-updates/{update_id}/{verb}", json={
-        "request_id": _uuid.uuid4().hex, "reviewed_version": shown["reviewed_version"], "body": shown["body"],
-        "audience_user_ids": shown["audience_user_ids"]})
-
-
 
 def _scenario(callback, *, c47=True, link=None, seed=None):
     async def run():
@@ -90,7 +79,7 @@ def _scenario(callback, *, c47=True, link=None, seed=None):
 async def _publish(as_, author, horse="h1", body="A good session."):
     made = await as_(author).post("/api/owner-updates", json={"horse_id": horse, "body": body})
     assert made.status_code in (200, 201), made.text
-    out = await _as_reviewed(as_(author), made.json()['id'], "publish")
+    out = await as_(author).post(f"/api/owner-updates/{made.json()['id']}/publish")
     assert out.status_code == 200, out.text
     return out.json()
 
@@ -236,7 +225,7 @@ def test_the_review_approval_path_stamps_the_author_not_the_approver():
         async def via_review(author, approver):
             made = (await as_(author).post("/api/owner-updates", json={"horse_id": "h1", "body": "Reviewed."})).json()
             assert (await as_(author).post(f"/api/owner-updates/{made['id']}/submit")).status_code == 200
-            out = await _as_reviewed(as_(approver), made['id'], "approve")
+            out = await as_(approver).post(f"/api/owner-updates/{made['id']}/approve")
             assert out.status_code == 200, out.text
             return await db.owner_updates.find_one({"id": made["id"]})
         assert (await via_review("mgr", "tr"))["author_may_reach_minors"] is False
@@ -269,6 +258,25 @@ def test_an_owner_who_is_also_a_guardian_reads_both_and_only_the_childs_are_labe
         assert set(got) == {own["id"], kids["id"]}
         assert "for_child" not in got[own["id"]] and got[kids["id"]]["for_child"] == "Tia"
     _scenario(check, seed=seed)
+
+
+def test_a_guardian_reads_an_older_update_only_with_proof_their_child_was_sent_it():
+    async def check(db, as_):   # FF-11-R005, FF11-1 (the lead, 6 Dec 2026): published before audiences were recorded
+        from core import owner_update_email as oue
+        at = "2026-11-01T10:00:00+00:00"
+        for uid in ("older-a", "older-b"):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": BARN, "body": "An older update.", "kind": "routine",
+                "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "tr",
+                "published_by": "tr", "published_at": at, "created_at": at, "updated_at": at, "archived_at": None})
+        await db.task_events.insert_one({   # older-b's delivery record, as emit_care_update wrote it, naming the child
+            "id": oue.event_id("older-b"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
+            "category": oue.CATEGORY, "occurred_at": at, "recipient_user_ids": ["kid"],
+            "payload_snapshot": {"owner_update_id": "older-b", "priority": "routine"}, "dispatched_at": at})
+        assert [u["id"] for u in (await as_("mom").get("/api/owner-updates")).json()] == ["older-b"]
+        assert (await as_("mom").get("/api/owner-updates/older-a")).status_code == 404   # nothing shows Tia was sent it
+        assert (await as_("mom").get("/api/owner-updates/older-b")).status_code == 200
+    _scenario(check)
 
 
 def test_a_guardian_reads_no_update_published_before_their_child_owned_the_horse():
@@ -492,7 +500,7 @@ async def _reviewed(as_, horse):
                                  json={"request_id": "rq-ff11", "source_version": sent["updated_at"], "review_note": NOTE})
     assert back.status_code == 200 and back.json()["status"] == "draft", back.text
     assert (await as_("tr").post(f"/api/owner-updates/{made['id']}/submit")).status_code == 200
-    approved = await _as_reviewed(as_("mgr"), made['id'], "approve")
+    approved = await as_("mgr").post(f"/api/owner-updates/{made['id']}/approve")
     assert approved.status_code == 200, approved.text
     stored = approved.json()
     assert stored["review_note"] == NOTE and stored["reviewed_by"] == "mgr" and stored["author_user_id"] == "tr"

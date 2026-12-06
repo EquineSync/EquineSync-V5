@@ -21,17 +21,6 @@ from core import owner_update_email as oue
 
 ON = "dispatch_ledger,owner_update_email"
 
-async def _as_reviewed(api, update_id, verb):
-    """FF-11-R005: publish or approve exactly as the publication preview showed it."""
-    import uuid as _uuid
-    shown = await api.get(f"/api/owner-updates/{update_id}/publication-preview")
-    assert shown.status_code == 200, shown.text
-    shown = shown.json()
-    return await api.post(f"/api/owner-updates/{update_id}/{verb}", json={
-        "request_id": _uuid.uuid4().hex, "reviewed_version": shown["reviewed_version"], "body": shown["body"],
-        "audience_user_ids": shown["audience_user_ids"]})
-
-
 
 def _scenario(callback):
     async def run():
@@ -89,7 +78,7 @@ async def _publish(as_, horse="h1", **extra):
     made = await api.post("/api/owner-updates", json={"horse_id": horse, "body": "Halo had a good session.", **extra})
     assert made.status_code in (200, 201), made.text
     uid = made.json()["id"]
-    r = await _as_reviewed(api, uid, "publish")
+    r = await api.post(f"/api/owner-updates/{uid}/publish")
     assert r.status_code == 200, r.text
     return uid
 
@@ -241,7 +230,7 @@ def test_an_update_approved_after_review_is_emailed_too(monkeypatch):
         api = as_("mgr")
         made = (await api.post("/api/owner-updates", json={"horse_id": "h1", "body": "Reviewed note."})).json()
         assert (await api.post(f"/api/owner-updates/{made['id']}/submit")).status_code == 200
-        approved = await _as_reviewed(as_("admin2"), made['id'], "approve")  # a different approver
+        approved = await as_("admin2").post(f"/api/owner-updates/{made['id']}/approve")  # a different approver
         assert approved.status_code == 200, approved.text
         await N.drain_once(db)
         assert sent == [("own1", made["id"])]
@@ -356,11 +345,8 @@ def test_a_care_plan_change_that_tells_the_owner_is_emailed_too(monkeypatch):
     async def check(db, as_, sent):
         await _choose(as_, "own1", "each")
         await db.horse_care_profiles.insert_one({"id": "hcp_1", "horse_id": "h1", "barn_id": "barn-a", "feeding": {"grain_feed_type": "Senior"}})
-        change = {"sections": {"feeding": {"grain_feed_type": "Senior low-starch"}}, "reason": "Vet advised"}
-        shown = (await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes/owner-preview", json=change)).json()
-        r = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json={   # FF-11-R005: as the preview showed
-            **change, "notify_owner": True, "owner_copy": shown["body"], "owner_reviewed_version": shown["reviewed_version"],
-            "owner_audience_user_ids": shown["audience_user_ids"]})
+        r = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json={
+            "sections": {"feeding": {"grain_feed_type": "Senior low-starch"}}, "reason": "Vet advised", "notify_owner": True})
         assert r.status_code == 200, r.text
         await N.drain_once(db)
         assert sent == [("own1", r.json()["owner_update_id"])]

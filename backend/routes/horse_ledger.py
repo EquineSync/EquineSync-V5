@@ -1136,52 +1136,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 out.add(section.replace("_", " "))
         return out
 
-    async def _owner_copy(horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
-        """FF-11-R005: what telling the owner about this care-plan change would publish. The exact owner-facing text
-        (built from the owner-visible sections, the effective date and the reason, as before), the version of the
-        horse's care profile it was built against, and the horse's owners and lessees now (FF11-1), named."""
-        from core import care_ledger_turnout  # read when used: harnesses stub core modules
-        from core import owner_update_publication as publication
-        updates, _paths = _validate_care_profile_body((body or {}).get("sections"))
-        updates, _taken = care_ledger_turnout.split_horse_fields(updates)
-        reason = str((body or {}).get("reason") or "").strip()
-        effective = (body or {}).get("effective_date") or datetime.now(timezone.utc).isoformat()[:10]
-        labels = ", ".join(sorted(_owner_visible_change_labels(updates)))
-        existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, "updated_at": 1}) or {}
-        audience = await publication.audience_at_publish(db, horse)
-        names = {u["id"]: u.get("full_name") for u in await db.users.find(
-            {"id": {"$in": audience}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(audience) or 1)}
-        return {"body": f"Care plan updated ({labels or 'care routine'}) from {effective}: {reason[:400]}",
-                "reviewed_version": existing.get("updated_at") or "", "audience_user_ids": audience,
-                "audience": [{"id": uid, "name": names.get(uid) or "Owner"} for uid in audience]}
-
-    async def _check_owner_copy(horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
-        """FF-11-R005: telling the owner needs the copy, version and readers the owner preview showed, unchanged.
-        Checked before anything is written (and, for the editor command, before it is claimed)."""
-        copy, version, shown = (body or {}).get("owner_copy"), (body or {}).get("owner_reviewed_version"), \
-            (body or {}).get("owner_audience_user_ids")
-        if not isinstance(copy, str) or not isinstance(version, str) or not isinstance(shown, list):
-            raise HTTPException(422, "Review the owner's copy and who will read it before telling the owner.")
-        now = await _owner_copy(horse, body)
-        if copy != now["body"] or version != now["reviewed_version"]:
-            raise HTTPException(409, "The owner's copy changed since you reviewed it. Review it again before saving.")
-        if sorted(set(str(uid) for uid in shown)) != now["audience_user_ids"]:
-            raise HTTPException(409, "Who reads this update changed since you reviewed it. Review it again before saving.")
-        return {**now, "audience_shown": sorted(set(str(uid) for uid in shown))}
-
-    @router.post("/horse-ledger/{horse_id}/care-plan-changes/owner-preview")
-    async def preview_care_plan_owner_copy(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
-        """FF-11-R005: shown when "Tell the owner" is ticked, before saving: the exact text, its version and who reads
-        it. Writes nothing."""
-        horse = await _load_horse_or_404(horse_id, user)
-        if await _require_profile_writer(user, horse):  # an owner update is published by barn management
-            raise HTTPException(403, {"code": "plan_fields_only",
-                                      "message": "Ask a barn manager to tell the owner about this change."})
-        await _refuse_merged(horse, user)
-        if not str((body or {}).get("reason") or "").strip():
-            raise HTTPException(422, "A care-plan change needs its reason.")
-        return JSONResponse(await _owner_copy(horse, body), headers={"Cache-Control": "no-store, private"})
-
     @router.post("/horse-ledger/{horse_id}/ledger-had/dismiss")
     async def dismiss_ledger_had(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
         """C72 (lead, 3 Nov): barn management dismisses a "Care Ledger had" note, where it is shown (C72 on, at the
@@ -1225,8 +1179,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(403, {"code": "plan_fields_only",
                                           "message": "Ask a barn manager to tell the owner about this change."})
             updates, changed_paths = _plan_fields_of(updates, existing)
-        # FF-11-R005: telling the owner publishes only the copy and readers the owner preview showed; checked first.
-        told = await _check_owner_copy(horse, body) if (body or {}).get("notify_owner") else None
         previous = {section: {k: (existing.get(section) or {}).get(k) for k in section_body}
                     for section, section_body in updates.items()}
         from core import care_instruction_reviews as cir
@@ -1273,10 +1225,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
                               field_paths=[p for p in changed_paths if p.startswith(section + ".")],
                               sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
-        if change["notify_owner"] and told:
+        if change["notify_owner"]:
+            labels = ", ".join(sorted(_owner_visible_change_labels(updates)))
             update_doc = {
                 "id": f"ou_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": horse["barn_id"],
-                "body": told["body"],
+                "body": f"Care plan updated ({labels or 'care routine'}) from {change['effective_date']}: {reason[:400]}",
                 "kind": "routine", "visibility": "owner_facing", "sensitive": False,
                 "author_user_id": user.get("id"), "status": "published", "published_at": now_iso, "published_by": user.get("id"),
                 "reviewed_by": None, "review_note": None, "archived_at": None, "archived_by": None,
@@ -1286,13 +1239,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             from core import owner_update_readers  # C47 row 13: may the author reach a minor reader
             update_doc.update(await owner_update_readers.stamp(db, horse["barn_id"], user.get("id")))
             from core import owner_update_publication as publication   # FF-11-R005, FF11-1: its readers, fixed now
-            update_doc[publication.AUDIENCE] = told["audience_user_ids"]
-            # FF-11-R005: the receipt binds the copy, the version it was built against and the readers shown.
-            update_doc["publication"] = {
-                "action": "care_plan_change", "care_plan_change_id": change["id"],
-                "body_sha256": hashlib.sha256(told["body"].encode("utf-8")).hexdigest(),
-                "reviewed_version": told["reviewed_version"], "audience_shown": told["audience_shown"],
-                "audience_user_ids": told["audience_user_ids"], "published_by": user.get("id"), "published_at": now_iso}
+            update_doc[publication.AUDIENCE] = await publication.audience_at_publish(db, horse)
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
@@ -3363,9 +3310,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # FF-08-R002: a plan editor's draft is checked here, before its command is claimed, so a refusal is a
         # rejection the editor can show and release rather than a claimed command left pending.
         horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
-        if horse and context["adapter"] == "care_editor_plan_change" and body.get("notify_owner") \
-                and not await _plan_editor(user, horse):
-            await _check_owner_copy(horse, body)   # FF-11-R005: refused before the command is claimed
         # The same write the handler makes: the schedule split out first (it is the horse record's), the rest checked.
         from core import care_ledger_turnout  # C72: refused before its command is claimed
         plan_change = context["adapter"] == "care_editor_plan_change"

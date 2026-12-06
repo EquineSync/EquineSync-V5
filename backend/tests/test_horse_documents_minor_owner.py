@@ -336,13 +336,11 @@ def _tell_the_minor_owner(client, world):
     hid = world["hid"]
     change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
               "effective_date": "2026-12-10"}
-    shown = client.post(f"/api/horse-ledger/{hid}/care-plan-changes/owner-preview", json=change, headers=world["mgr"])
-    assert shown.status_code == 200, shown.text
-    assert shown.json()["audience_user_ids"] == [world["owner_id"]]
-    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={
-        **change, "notify_owner": True, "owner_copy": shown.json()["body"],
-        "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={**change, "notify_owner": True})
     assert saved.status_code == 200, saved.text
+    update = world["db"].owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+    assert update["audience_user_ids"] == [world["owner_id"]]   # FF11-1: published to the minor owner
+    return update
 
 
 def _reason_read_by(client, world, headers):
@@ -368,3 +366,19 @@ def test_a_later_co_owner_does_not_read_the_reason_told_to_the_minor_owner(clien
     _place(world["db"], co["user"]["id"], world["bid"], "horse_owner")
     world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"secondary_owner_ids": [co["user"]["id"]]}})
     assert _reason_read_by(client, world, {"Authorization": f"Bearer {co['token']}"}) is None
+
+
+def test_the_guardian_reads_an_older_told_reason_only_with_proof_their_ward_was_told(client, world):
+    # FF-11-R005, FF11-1 (the lead, 6 Dec 2026): an update told before audiences were recorded releases its reason only
+    # to a reader shown to have been told; for a guardian, their ward. No evidence: withheld.
+    from core import owner_update_email as oue
+    headers, _ = guardian(client, world)
+    update = _tell_the_minor_owner(client, world)
+    db = world["db"]
+    db.owner_updates.update_one({"id": update["id"]}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
+    assert _reason_read_by(client, world, headers) is None
+    db.task_events.insert_one({   # the update's delivery record, as emit_care_update wrote it, naming the ward
+        "id": oue.event_id(update["id"]), "tenant_id": oue.TENANT, "barn_id": update["barn_id"], "event_type": oue.EVENT_TYPE,
+        "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [world["owner_id"]],
+        "payload_snapshot": {"owner_update_id": update["id"], "priority": "routine"}, "dispatched_at": update["published_at"]})
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"

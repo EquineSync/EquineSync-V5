@@ -155,7 +155,7 @@ def test_review_approval_and_request_changes_cannot_both_commit():
     async def scenario():
         async with database() as db, api_for(db) as api:
             await db.owner_updates.insert_one({'id':'update','horse_id':'horse','barn_id':ACTOR['barn_id'],'body':'Sensitive','kind':'wellness','visibility':'owner_facing','sensitive':True,'author_user_id':'author','status':'pending_review','updated_at':'v1'})
-            responses = await asyncio.gather(api.post('/owner-updates/update/approve',json={'request_id':'race-approve-123','reviewed_version':'v1','body':'Sensitive','audience_user_ids':[]}), api.post('/owner-updates/update/request-changes',json={'review_note':'Changes','source_version':'v1','request_id':'race-review-123'}))
+            responses = await asyncio.gather(api.post('/owner-updates/update/approve'), api.post('/owner-updates/update/request-changes',json={'review_note':'Changes','source_version':'v1','request_id':'race-review-123'}))
             assert sorted(r.status_code for r in responses)==[200,409]
             row=await db.owner_updates.find_one({'id':'update'})
             if row['status']=='published':
