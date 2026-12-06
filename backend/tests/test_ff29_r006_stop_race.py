@@ -12,32 +12,36 @@ landing just before each of those calls in turn. Every outcome must be one a ser
 save, or the save then the change, each on a fresh database, compared on every stored field with the clock fixed. The
 answer must be what GET returns afterwards. Values compare with their types, so `1` is not `True`. Each database
 has production's unique `user_id` index on the collection (a test checks it against `notifications.ensure_indexes`;
-the rest of that function is left out, since every race builds and drops many databases). The body
-is each field the save accepts on its own, then all six together, none, and both rule sets null, so a save that
-reads first only for some of these bodies is raced too.
+the rest of that function is left out, since every race builds and drops many databases). The body is each field
+the save accepts on its own (each switch both on and off), then all six together, none, and both rule sets null, so
+a save that reads first only for some of these bodies is raced too.
 
 What is raced: an SMS opt-out (STOP, or the contact-preferences screen), a START, an SMS opt-in, another screen
 setting every field the save accepts plus the fields other screens keep on the row (quiet hours, the owner-update
 cadence and its history, the everyday editor's marker), those other screens changing only their own fields, and
-another device saving the whole form. Seeded SMS
-consent is also in the consent ledger (`sms_consent_records`), as production writes it. A save that reads any of
-that and later writes back what it read is caught at the call after its read, however it reads and writes through
-the database it is given. The change lands before each of the save's calls on this collection, so a read of another
-collection made before the first of them sits before the change, at call 0.
+another device saving the whole form. Seeded SMS consent is also in the consent ledger (`sms_consent_records`), as
+production writes it, so a save may read it. A save that reads any of that and later writes the preferences row back
+from what it read is caught at the call after its read, however it reads and writes through the database it is
+given. The change lands before each of the save's calls on this collection, so a read of another collection made
+before the first of them sits before the change, at call 0.
 
 The collection refuses any method it can't place a change around, so a save that uses one fails here until the proxy
 learns it. A command listener on the test's client counts every command that reaches the collection through that
-client by any route (`with_options`, `client[...]`, ...); in the dry run that count must equal the proxy's, so a save
-that goes around the proxy fails too.
+client by any route (`with_options`, `client[...]`, ...), or names it anywhere in its body (a `$merge` or `$out`
+into it, a `$lookup` or `$unionWith` from it); in the dry run that count must equal the proxy's, so a save that goes
+around the proxy fails too. A save must stamp `updated_at` whenever it writes, so one that skips a write when
+nothing changed fails on that alone.
 
 Not covered:
 - A change these tests don't make: a field no screen above writes, the row being deleted (retention purges it only
   long after the account is gone), or state in other collections than the consent ledger.
-- A save that uses a client of its own (in production every route is handed the one shared database), or reads the
-  collection from inside another collection's command (`$lookup`, `$unionWith`): the listener doesn't see either.
-- A save in a transaction that writes before a later call: the change would wait on the transaction's lock while the
-  transaction waits on the change, until the server aborts it. (A transaction that only reads before it writes runs
-  like any other save.)
+- Two or more changes landing during one save: each race lands one change.
+- What a save writes to other collections, the consent ledger included: only the preferences row is compared.
+- A save that uses a client of its own: the listener doesn't see it (in production every route is handed the one
+  shared database).
+- A save in a transaction that writes before a later call: the change waits on the transaction's lock, so each race
+  position stalls until the server aborts the transaction (about 60 s) and it retries. (A transaction that only
+  reads before it writes runs like any other save.)
 - A retried command (after a network error or a failover) would count twice and fail the dry run: a false failure,
   never a false pass.
 """
@@ -70,6 +74,8 @@ BODIES = {
     "all": {"digest_enabled": False, "inbox_enabled": False, "email_enabled": False, "push_enabled": True,
             "inbox_rules": {"task.voided": ["vet"]}, "email_rules": {"task.voided": ["vet"]}},
     "none": {}, "null_rules": {"inbox_rules": None, "email_rules": None},
+    "digest_on": {"digest_enabled": True}, "inbox_on": {"inbox_enabled": True}, "email_on": {"email_enabled": True},
+    "push_off": {"push_enabled": False},
 }
 # The preferences index production creates at startup (`notifications.ensure_indexes`); each race database gets it.
 PREFS_INDEX = (([("user_id", 1)],), {"unique": True})
@@ -182,6 +188,17 @@ class _Db:
         raise AssertionError("the race proxy can't place a change around with_options; teach it")
 
 
+def _names_the_collection(value):
+    """Whether a command names the preferences collection anywhere: as its target, or inside a pipeline stage."""
+    if isinstance(value, str):
+        return value == "notification_preferences"
+    if hasattr(value, "items"):
+        return any(_names_the_collection(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_names_the_collection(item) for item in value)
+    return False
+
+
 class _Commands(monitoring.CommandListener):
     """Counts the commands that reach the preferences collection while `on`, by whatever route they take."""
 
@@ -189,10 +206,8 @@ class _Commands(monitoring.CommandListener):
         self.on, self.count = False, 0
 
     def started(self, event):
-        # getMore names the collection under "collection", so it isn't counted; killCursors names it here but only
-        # closes a cursor whose first read was already counted.
-        if (self.on and event.command_name != "killCursors"
-                and event.command.get(event.command_name) == "notification_preferences"):
+        # getMore and killCursors only page or close a cursor whose first read was already counted.
+        if self.on and event.command_name not in ("getMore", "killCursors") and _names_the_collection(event.command):
             self.count += 1
 
     def succeeded(self, event):
@@ -468,7 +483,11 @@ def test_the_race_databases_have_the_preferences_indexes_production_creates():
 
 
 def test_the_race_bodies_cover_every_field_a_save_accepts():
-    assert {key for body in BODIES.values() for key in body} == set(N.NotificationPrefsIn.model_fields)
+    """Every field the save accepts is sent, and every switch is sent both on and off."""
+    fields = N.NotificationPrefsIn.model_fields
+    assert {key for body in BODIES.values() for key in body} == set(fields)
+    for key in [key for key, field in fields.items() if field.annotation is bool]:
+        assert {body[key] for body in BODIES.values() if key in body} == {True, False}, key
 
 
 def test_the_race_refuses_a_save_that_goes_around_the_proxy(monkeypatch):
@@ -515,8 +534,13 @@ def test_the_race_proxy_counts_cursor_reads_and_refuses_what_it_cannot_place_a_c
         await db.notification_preferences.find_one({})
         await db.client[real.name].notification_preferences.find_one({})
         await db.notification_preferences.aggregate([]).to_list(None)
+        # ... and one that writes into the collection, or reads it, from another collection's command.
+        await db.aggregate([{"$documents": [{"user_id": "merged"}]},
+                            {"$merge": {"into": "notification_preferences", "on": "user_id"}}]).to_list(None)
+        await db.other.aggregate([{"$lookup": {"from": "notification_preferences", "pipeline": [],
+                                               "as": "prefs"}}]).to_list(None)
         db.commands.on = False
-        assert db.commands.count == 3 and db.notification_preferences.calls == 5
+        assert db.commands.count == 5 and db.notification_preferences.calls == 5
     _scenario(check)
 
 
@@ -554,21 +578,26 @@ def test_a_save_stores_none_of_the_fields_it_does_not_know():
 
 
 def test_the_merged_defaults_hold_rules_as_sorted_lists_of_their_own(monkeypatch):
-    """Sets reach JSON in an order that changes between processes; and no caller may share the module's rules."""
-    monkeypatch.setitem(N.DEFAULT_INBOX_RULES, "test.listed", ["vet"])   # a default given as a list, too
+    """Sets reach JSON in an order that changes between processes, so they become sorted lists; a default given as a
+    list is copied as it is. And no caller may share the module's rules."""
+    monkeypatch.setitem(N.DEFAULT_INBOX_RULES, "test.listed", ["vet", "farrier"])   # a default given as a list, too
+
+    def stored(rules):
+        return {k: sorted(v) if isinstance(v, (set, frozenset)) else list(v) for k, v in rules.items()}
 
     async def check(db, real, api):
         await real.notification_preferences.insert_one({"user_id": "sparse", "digest_enabled": False})
         for user_id in ("nobody", "sparse"):                              # no row, and a row without rules
             first = await N._get_user_prefs(real, user_id)
-            assert first["inbox_rules"] == {k: sorted(v) for k, v in N.DEFAULT_INBOX_RULES.items()}, user_id
-            assert first["email_rules"] == {k: sorted(v) for k, v in N.DEFAULT_EMAIL_RULES.items()}, user_id
+            assert first["inbox_rules"] == stored(N.DEFAULT_INBOX_RULES), user_id
+            assert first["inbox_rules"]["test.listed"] == ["vet", "farrier"], user_id
+            assert first["email_rules"] == stored(N.DEFAULT_EMAIL_RULES), user_id
             first["inbox_rules"]["task.completed"].append("changed")
             first["inbox_rules"]["test.listed"].append("changed")
             second = await N._get_user_prefs(real, user_id)
             assert "changed" not in second["inbox_rules"]["task.completed"], user_id
             assert "changed" not in second["inbox_rules"]["test.listed"], user_id
-        assert N.DEFAULT_INBOX_RULES["test.listed"] == ["vet"]
+        assert N.DEFAULT_INBOX_RULES["test.listed"] == ["vet", "farrier"]
     _scenario(check)
 
 
