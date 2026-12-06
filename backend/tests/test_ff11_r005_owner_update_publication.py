@@ -462,6 +462,7 @@ def test_a_co_owner_who_bought_the_other_out_reads_an_older_update_published_sin
     ("activated_after", False),      # began after it
     ("held_before", False),          # held for a new owner's review before it (kept since): not proven
     ("held_and_kept_before", True),  # held, then kept by the new owner, both before it: active again then
+    ("revoked_before", False),       # revoked before it by its history, the grant's own fields not yet marked
     ("unreadable_activation", False),
     ("unreadable_history", False),
 ])
@@ -480,6 +481,9 @@ def test_an_older_update_reads_for_a_lessee_only_when_the_lease_was_active_at_pu
             await _lease(db, "les", activated_at="2026-10-01T09:00:00+00:00", history=[
                 {"at": "2026-10-10T09:00:00+00:00", "event": "held_for_new_owner_review", "actor_user_id": None},
                 {"at": "2026-10-20T09:00:00+00:00", "event": "kept_by_new_owner", "actor_user_id": "own"}])
+        elif lease == "revoked_before":
+            await _lease(db, "les", activated_at="2026-10-01T09:00:00+00:00", history=[
+                {"at": "2026-10-20T09:00:00+00:00", "event": "revoked", "actor_user_id": "own"}])
         elif lease == "unreadable_activation":
             await _lease(db, "les", activated_at="early October")
         else:
@@ -499,6 +503,23 @@ def test_a_delivery_record_from_another_barn_proves_nothing():
         await _delivery_record(db, "older", ["own"], NOV_1)
         await db.task_events.update_one({"id": oue.event_id("older")}, {"$set": {"barn_id": "barn-other"}})
         assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404
+    _scenario(check)
+
+
+def test_a_lessee_is_never_taken_for_an_owner_on_a_horse_that_changed_hands():
+    """The horse changed hands on 1 Oct, recorded. That dates the owner's ownership, not a lessee's: a lessee is no
+    owner, and their lease began after the update, so nothing shows they read it."""
+    async def check(db, as_):
+        await db.horse_transfer_requests.insert_one({
+            "id": "tr-oct", "horse_id": "h1", "status": "accepted", "accepted_at": "2026-10-01T09:00:00+00:00",
+            "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner"})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"ownership_transfer_last_id": "tr-oct",
+                                                           "ownership_transfer_last_at": "2026-10-01T09:00:00+00:00"}})
+        await db.owner_updates.insert_one(_older("older", NOV_1))
+        await _lease(db, "les", activated_at="2026-11-05T09:00:00+00:00")
+        assert await _listed(as_, "own") == ["older"]   # the owner's ownership began on 1 Oct
+        assert await _listed(as_, "les") == [] and await _single(as_, "les", "older") == 404
+        assert await _email_audience(db, "older") == ["own"]
     _scenario(check)
 
 
