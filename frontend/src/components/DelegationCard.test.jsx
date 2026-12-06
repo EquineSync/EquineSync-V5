@@ -311,12 +311,17 @@ test.each([["grant"], ["withdrawal"], ["pending command"]])("a %s begun while th
 // CodeRabbit on e280e202: an answer whose response was lost may have been saved, so the card reads the list again to
 // show what was saved, and never sends the answer again by itself.
 test("an answer whose outcome is unknown is not repeated, and the list is read again to show what was saved", async () => {
-  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
-  api.post.mockRejectedValue(new Error("Network Error"));
+  let saved = false;
+  api.get.mockImplementation((url) => url === "/delegations"
+    ? Promise.resolve({ data: { acceptance_required: true, can_delegate: false, active_for_me: [], delegable_capabilities: [],
+      delegations: [saved ? offer({ status: "active", live: true, can_respond: false }) : offer({ can_respond: true })] } })
+    : Promise.resolve({ data: [] }));
+  api.post.mockImplementation(() => { saved = true; return Promise.reject(new Error("Network Error")); });  // saved, response lost
   render(<DelegationCard />);
-  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
-  const before = listed();
+  expect(await screen.findByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not accept"));
-  await waitFor(() => expect(listed()).toBeGreaterThan(before));
+  await waitFor(() => expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live"));
+  expect(screen.queryByTestId("delegation-accept-d2")).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
 });

@@ -184,3 +184,50 @@ test("a grant's own refresh that fails after the answer's review has opened stil
   expect(base()).toBe("v0");
   expect(screen.getByRole("alert")).toHaveTextContent(/could not be checked/);
 });
+
+// Second focused review (of bce09252): a review read before a grant closes when the grant's own refresh fails, so the
+// version from before the grant can no longer become the starting version.
+test("a review read before a grant closes when the grant's own refresh fails", async () => {
+  setup(true);
+  api.post.mockResolvedValue({ data: {} });
+  render(<DelegationCard />);
+  await firstBase("v0");
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "typed" } });
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(sources).toHaveLength(2));
+  await act(async () => { sources[1].d.resolve({ data: { source_version: "v1-before-grant", review: [] } }); });
+  expect(panel()).toBeInTheDocument();
+  act(() => { mockRegistered.opts.onSuccess({ ok: true }, "grant"); });
+  await waitFor(() => expect(sources).toHaveLength(3));
+  await act(async () => { sources[2].d.reject(new Error("offline")); });
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not be checked/);
+  expect(panel()).not.toBeInTheDocument();
+  expect(base()).toBe("v0");
+});
+
+// An answer whose response was lost may have been saved, so the record is read again (never the answer resent); one the
+// server refused changed nothing, so nothing is read.
+test("an answer whose outcome is unknown reads the record again, and with nothing typed it quietly becomes the baseline", async () => {
+  setup(true);
+  api.post.mockRejectedValue(new Error("Network Error"));
+  render(<DelegationCard />);
+  await firstBase("v0");
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(sources).toHaveLength(2));
+  expect(sources[1].review).toBe(true);
+  await act(async () => { sources[1].d.resolve({ data: { source_version: "v1", review: [] } }); });
+  expect(base()).toBe("v1");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an answer the server refuses asks for no review of the record", async () => {
+  setup(true);
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This offer can no longer be accepted" } } });
+  render(<DelegationCard />);
+  await firstBase("v0");
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(sources).toHaveLength(1);
+  expect(base()).toBe("v0");
+});

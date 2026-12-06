@@ -361,7 +361,7 @@ test("a review the person accepts while a caller's review is outstanding stays t
 
 // CodeRabbit on e280e202: the read on mount still loading, whichever answers first, neither hides a caller's later
 // review nor replaces it.
-test.each([["the read on mount first"], ["the caller's review first"]])("a read on mount still loading never hides or replaces a caller's later review (%s)", async (first) => {
+test.each([["the read on mount first"], ["the caller's review first"]])("a caller's later review is neither dropped nor replaced by a read on mount still loading (%s)", async (first) => {
   const initial = later(); const answer = later();
   api.get.mockReset(); api.get.mockReturnValueOnce(initial.promise).mockReturnValueOnce(answer.promise);
   render(<Harness />);
@@ -506,4 +506,87 @@ test("a review the person accepts is not replaced by an older refresh that lands
   act(() => mountedEditor.acceptReviewedSource());
   await act(async () => { first.resolve({ data: { source_version: "source-first" } }); });
   expect(options.value.baseVersion).toBe("source-mine");
+});
+
+// Second focused review (of bce09252). A failed refresh after the person's own command closes a review read before it, so
+// a version the command made stale can no longer become the starting version.
+test("a review read before the person's own command closes when the refresh after it fails", async () => {
+  await readyHarness();
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-pre", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-pre", review: [] });
+  api.get.mockRejectedValue(new Error("offline"));
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await screen.findByText(/current record could not be checked/);
+  expect(mountedEditor.sourceReview).toBe(null);
+  act(() => mountedEditor.acceptReviewedSource());
+  expect(options.value.baseVersion).toBe("source-1");
+  expect(screen.getByText("Save")).toBeDisabled();
+});
+
+// A failed refresh stays flagged while a review is only open: the person's acceptance (or a newer baseline) clears it.
+test("a review the person opens after a failed refresh leaves the record flagged until they accept it", async () => {
+  await readyHarness();
+  api.get.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await screen.findByText(/current record could not be checked/);
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-post", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-post", review: [] });
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  expect(screen.getByText("Save")).toBeDisabled();
+  act(() => mountedEditor.acceptReviewedSource());
+  expect(options.value.baseVersion).toBe("source-post");
+  expect(mountedEditor.sourceError).toBe("");
+  expect(screen.getByText("Save")).not.toBeDisabled();
+});
+
+// Accepting the review on show clears only failures older than it.
+test("accepting an older review leaves a newer failure flagged", async () => {
+  await readyHarness();
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-mine", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  api.get.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { await mountedEditor.reviewSource({ acceptIf: () => true }); });
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  act(() => mountedEditor.acceptReviewedSource());
+  expect(options.value.baseVersion).toBe("source-mine");
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  expect(screen.getByText("Save")).toBeDisabled();
+});
+
+// A command in flight is read as it is now, not as at the last render: a caller's review that lands while the command is
+// being protected, or once it is sent but before its pending state renders, opens and is never accepted quietly.
+test("a caller's review landing while a command is being protected opens and is not accepted", async () => {
+  await readyHarness();
+  const answer = later(); const keep = later();
+  api.get.mockReturnValueOnce(answer.promise);
+  preserved.mockReturnValueOnce(keep.promise);
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(preserved).toHaveBeenCalled());
+  await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+  expect(options.value.baseVersion).toBe("source-1");
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+});
+
+test("a caller's review handled before a sent command's pending state renders opens and is not accepted", async () => {
+  await readyHarness();
+  const answer = later(); const post = later();
+  api.get.mockReturnValueOnce(answer.promise);
+  api.post.mockReturnValueOnce(post.promise);
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => {
+    mountedEditor.execute("save", { feeding: { amount_value: "" } });
+    for (let i = 0; i < 50 && !api.post.mock.calls.length; i++) await new Promise(r => setTimeout(r, 0));
+    expect(api.post).toHaveBeenCalledTimes(1);
+    answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c;
+  });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+  await act(async () => { post.reject({ response: { data: { detail: { code: "editor_command_rejected" } } } }); });
+  await waitFor(() => expect(screen.getByText("clear")).toBeInTheDocument());
+  expect(options.value.baseVersion).toBe("source-1");
 });
