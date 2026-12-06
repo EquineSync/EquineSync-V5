@@ -98,8 +98,10 @@ def _parse(value: Optional[str]) -> Optional[datetime]:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-async def active_delegated_capabilities(db, user: Dict[str, Any]) -> List[str]:
-    """The capabilities delegated to this user right now, for the session."""
+async def active_delegated_capabilities(db, user: Dict[str, Any], *, strict: bool = False) -> List[str]:
+    """The capabilities delegated to this user right now, for the session. ``strict`` (may_offer): a store that cannot
+    answer raises instead of granting nothing, so neither an offer nor its acceptance is refused as if the delegator
+    held nothing by delegation (the independent review of the lead's hold on #1778, 6 Dec)."""
     uid = user.get("id")
     if not uid:
         return []
@@ -119,6 +121,8 @@ async def active_delegated_capabilities(db, user: Dict[str, Any]) -> List[str]:
         delegators = {r.get("from_user_id") for r in rows if r.get("from_user_id")}
         current = set(await members(db, barn_id, ANY_ROLE, only=delegators)) if delegators else set()
     except Exception:  # a store that cannot answer grants nothing; the role's own capabilities stand
+        if strict:
+            raise
         return []
     out: List[str] = []
     for r in rows:
@@ -266,7 +270,7 @@ async def may_offer(db, giver: Any, barn_id: Any, caps: List[str]) -> bool:
     if (role or "").strip().lower() not in DELEGATOR_ROLES:
         return False
     delegator: Dict[str, Any] = {"id": giver, "role": role, "barn_id": barn_id}
-    delegator["delegated_capabilities"] = await active_delegated_capabilities(db, delegator)
+    delegator["delegated_capabilities"] = await active_delegated_capabilities(db, delegator, strict=True)
     return bool(caps) and all(c in DELEGABLE_CAPABILITIES and has_capability(delegator, c) for c in caps)
 
 

@@ -168,6 +168,31 @@ def test_a_delegator_who_holds_the_capability_by_a_delegation_qualifies_while_it
         assert _row(db, offered["id"]) == before
 
 
+def test_a_store_failure_reading_the_delegators_own_delegation_at_acceptance_is_not_read_as_unacceptable(
+        client, isolated_app_database, monkeypatch):
+    """The independent review of the lead's hold (6 Dec): at acceptance, a store failure reading the delegator's own
+    delegation (behind a capability they hold only by it) is not read as their no longer qualifying, so the person is
+    not told the offer can no longer be accepted. Nothing changes, and once the store answers it is accepted."""
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from test_delegation_acceptance_editor import _fail_own_delegations_read
+
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    upstream = _offer(client, by=MANAGER, to=TRAINER[0], cap="safety_stop:lift")
+    assert _respond(client, upstream["id"], "accept", who=TRAINER).status_code == 200
+    offered = _offer(client, by=TRAINER, to=GROOM[0], cap="safety_stop:lift")
+    before = _row(db, offered["id"])
+    with monkeypatch.context() as failing:
+        _fail_own_delegations_read(failing, TRAINER[0])
+        with pytest.raises(ServerSelectionTimeoutError):
+            _respond(client, offered["id"], "accept")
+    assert _row(db, offered["id"]) == before
+    r = _respond(client, offered["id"], "accept")
+    assert r.status_code == 200 and r.json()["status"] == "active", r.text
+
+
 @pytest.mark.parametrize("membership", ["stands", "has ended", "is a groom's here, though a trainer at home"])
 def test_a_delegator_who_works_here_by_membership_qualifies_while_it_stands(client, isolated_app_database, monkeypatch,
                                                                            membership):

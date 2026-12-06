@@ -380,3 +380,61 @@ def test_an_editor_offer_whose_eligibility_read_fails_after_its_receipt_is_claim
             assert len(calls) == 2 and await db.delegations.count_documents({}) == 0
 
     run_db(check)
+
+
+def _fail_own_delegations_read(monkeypatch, user_id):
+    """The store fails one read only: user_id's own live delegations (the read behind their delegated capabilities)."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    real = AsyncIOMotorCollection.find
+
+    def find(self, *args, **kwargs):
+        query = args[0] if args else kwargs.get("filter")
+        if (self.name == "delegations" and isinstance(query, dict) and query.get("to_user_id") == user_id
+                and query.get("status") == "active"):
+            raise ServerSelectionTimeoutError("localhost:27017: timed out")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", find)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_offer_by_a_delegator_whose_own_delegations_cannot_be_read_is_refused_as_unchecked(_require_mongo,
+                                                                                                    monkeypatch):
+    """The independent review of the hold's fix: a delegator who holds the capability only by a delegation of their
+    own. A store failure reading that delegation before the claim is refused as not checked (the client releases the
+    attempt), not as their not being a current member who holds it, which would be untrue. The session's own reading of
+    delegated capabilities still treats such a failure as holding none. Once the store answers, the offer is made."""
+    from core import delegation
+
+    _switch(monkeypatch, True)
+    trainer = {"id": "trainer", "barn_id": "barn", "role": "trainer", "delegated_capabilities": ["safety_stop:lift"]}
+
+    async def check(db):
+        await access_seed(db)
+        now = datetime.now(timezone.utc)
+        await db.delegations.insert_one({"id": "dlg_upstream", "barn_id": "barn", "status": "active",
+                                         "from_user_id": "manager", "to_user_id": "trainer",
+                                         "capabilities": ["safety_stop:lift"], "reason": "Cover",
+                                         "starts_at": (now - timedelta(hours=1)).isoformat(),
+                                         "ends_at": (now + timedelta(days=1)).isoformat()})
+        transport = httpx.ASGITransport(app=access_app(db, trainer))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "manager", "capabilities": ["safety_stop:lift"], "reason": "Synthetic coverage",
+                    "ends_at": (now + timedelta(hours=12)).isoformat()}
+            with monkeypatch.context() as failing:
+                _fail_own_delegations_read(failing, "trainer")
+                assert await delegation.active_delegated_capabilities(db, trainer) == []
+                r = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-own-unread")
+                assert r.status_code == 503, r.text
+                assert r.json()["detail"] == {"code": "editor_command_rejected", "message": delegation.NOT_CHECKED}, r.text
+            assert await db.registered_editor_command_receipts.count_documents({"request_id": "r004-own-unread"}) == 0
+            assert await db.delegations.count_documents({"from_user_id": "trainer"}) == 0
+            again = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-own-read")
+            assert again.status_code in (200, 201), again.text
+            assert [r["status"] for r in await db.delegations.find({"from_user_id": "trainer"}, {"_id": 0}).to_list(None)] == [
+                "pending"]
+
+    run_db(check)
