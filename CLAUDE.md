@@ -51,7 +51,7 @@ transaction (FF-31-R002, `_store_with_attachments` in
 `backend/core/provider_messaging.py`); a standalone server refuses that, so the
 send answers 503 and stores nothing. On a standalone the transaction tests are
 skipped locally, but other tests that send a file fail outright (for example
-`backend/tests/test_tasks_comms_e4.py:103-104` expects 200). CI starts a
+`backend/tests/test_tasks_comms_e4.py:129-130` expects 200). CI starts a
 single-node `mongo:7` replica set (`.github/workflows/ci.yml:195-199`) and
 makes it primary with `backend/scripts/ci_mongo_replica.py`
 (`ci.yml:235-236`). Locally, do the same with Docker:
