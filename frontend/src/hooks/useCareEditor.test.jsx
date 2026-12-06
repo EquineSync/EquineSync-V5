@@ -590,3 +590,16 @@ test("a caller's review handled before a sent command's pending state renders op
   await waitFor(() => expect(screen.getByText("clear")).toBeInTheDocument());
   expect(options.value.baseVersion).toBe("source-1");
 });
+
+// A review the person retries after one failed clears that failure (a refresh failure needs a newer baseline instead).
+test("a review that fails is cleared by a newer review that opens", async () => {
+  await readyHarness();
+  api.get.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => { await mountedEditor.reviewSource(); });
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-2", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-2", review: [] });
+  expect(mountedEditor.sourceError).toBe("");
+  expect(screen.getByText("Save")).not.toBeDisabled();
+});
