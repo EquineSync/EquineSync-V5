@@ -23,12 +23,12 @@ import CareEditorStatus from "./CareEditorStatus";
 // person opened stays theirs to accept. In its offers-only form (Settings, for the
 // roles that never had the card) it shows only while offers are on and the
 // person has a delegation, and offers no Revoke, which those roles cannot use.
-// The lead's hold on #1778 (6 Dec): only the newest read of the list updates it or its error state. After an
-// answer, a read that fails keeps the last list, unconfirmed and with the list's actions off, and offers a Check
-// again that only reads the list. The answer counts as unconfirmed from the moment its read is asked for, so the
-// card stays so through any later read that fails the same way (an offer's or a withdrawal's own reload too, even
-// one that overtakes the answer's read) until a read succeeds. A refusal (4xx), a change of context or a lock
-// clears the card, as before.
+// The lead's hold on #1778 (6 Dec): only the newest read of the list updates it or its error state. An answer is
+// unconfirmed from the moment it is sent until a read of the list asked for after it came back succeeds; until then
+// its offer cannot be answered again. While any answer is unconfirmed, a read that fails (whichever read it is: the
+// answer's own, a grant's or a withdrawal's reload, or Check again) keeps the last list, says it may be out of date,
+// turns the list's actions off and offers a Check again that only reads the list. A refusal (4xx), a change of
+// context or a lock clears the card, as before. Clicks read this from a ref, as it is when they land.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -46,12 +46,16 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const [busy, setBusy] = useState(false);
   const [revokeId, setRevokeId] = useState(""); const [revokeReason, setRevokeReason] = useState("");
   const [answering, setAnswering] = useState(""); const [declineId, setDeclineId] = useState(""); const [declineReason, setDeclineReason] = useState("");
-  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false); const [sent, setSent] = useState([]);
   const listRead = useRef(0);  // the newest read of the list asked for; a lock drops every read still outstanding
-  const unsure = useRef(false);  // an answer no read since has confirmed: a failed read keeps the list, unconfirmed
+  // sending: an answer is on its way; sent: offers answered that no read since shows; settled: the newest read asked
+  // for when the last answer came back (a read after it shows that answer); failed: the newest read failed with an
+  // answer unconfirmed, so the list is unconfirmed and its actions are off.
+  const answers = useRef({ sending: false, sent: new Set(), settled: 0, failed: false });
+  const forget = () => { const a = answers.current; a.sent.clear(); a.failed = false; setSent([]); setUnconfirmed(false); };
   const editor = useCareEditor({ name: "access_delegation", subjectId: null, form: { ...form, revokeId, revokeReason },
     setForm: saved => { const { revokeId: id, revokeReason: reason, ...raw } = saved; setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "", ...raw }); setRevokeId(id || ""); setRevokeReason(reason || ""); },
-    label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { listRead.current += 1; unsure.current = false; setData(null); setUnconfirmed(false); setStaff([]); } });
+    label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { listRead.current += 1; forget(); setData(null); setStaff([]); } });
   // Read when the review after an answer arrives, not when the answer was clicked: a draft can start in between.
   const latest = useRef(null);
   latest.current = { form, revokeId, revokeReason, editor };
@@ -60,17 +64,20 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     return !f.to_user_id && !f.capabilities.length && !f.ends_at && !f.reason && !id && !why && !e.busy;
   };
   const read = editor.read;
-  const load = useCallback((afterAnswer = false) => {
+  const load = useCallback(() => {
     const n = ++listRead.current; const current = latest.current.editor.capture();
-    if (afterAnswer) unsure.current = true;
-    return read("/delegations").then((r) => { if (n === listRead.current) { unsure.current = false; setData(r.data); setUnconfirmed(false); } })
-      .catch((err) => {
-        if (n !== listRead.current) return;
-        const status = err?.response?.status;
-        const keep = unsure.current && current() && !(status >= 400 && status < 500);
-        unsure.current = keep; setUnconfirmed(keep);
-        if (!keep) setData(null);
-      });
+    return read("/delegations").then((r) => {
+      if (n !== listRead.current) return;
+      const a = answers.current;
+      if (!a.sending && n > a.settled) { a.sent.clear(); setSent([]); }  // asked for after the answer came back: it shows
+      a.failed = false; setData(r.data); setUnconfirmed(false);
+    }).catch((err) => {
+      if (n !== listRead.current) return;
+      const a = answers.current; const status = err?.response?.status;
+      a.failed = a.sent.size > 0 && current() && !(status >= 400 && status < 500);
+      if (a.failed) setUnconfirmed(true);
+      else { forget(); setData(null); }
+    });
   }, [read]);
   useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
   if (!data) return null;
@@ -86,21 +93,24 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     finally { setBusy(false); }
   };
   const revoke = async (d) => {
-    if (!revokeReason.trim() || editor.disabled || unconfirmed) return;
+    if (!revokeReason.trim() || editor.disabled || answers.current.failed) return;
     try { if (!await editor.execute("revoke", { delegation_id: d.id, reason: revokeReason.trim() })) return; toast.success(d.status === "pending" ? "Withdrawn" : "Revoked"); setRevokeId(""); setRevokeReason(""); }
     catch (err) { toast.error(err?.response?.data?.detail || (d.status === "pending" ? "Could not withdraw" : "Could not revoke")); }
   };
   const respond = async (d, decision, reason = "") => {
-    if (answering || unconfirmed) return; setAnswering(d.id);
+    const a = answers.current;
+    if (a.sending || a.failed || a.sent.has(d.id)) return;  // as it is now: a click can land before the render that shows it
+    a.sending = true; a.sent.add(d.id); setSent([...a.sent]); setAnswering(d.id);
+    const reread = () => { a.sending = false; a.settled = listRead.current; load(); };
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load(true);
+      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); reread();
       editor.reviewSource({ acceptIf: nothingToLose });  // nothing is fetched while the editor is off
     } catch (err) {
       toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
-      load(true);  // the answer may have been saved though its response was lost: show what was saved, never send it again
+      reread();  // the answer may have been saved though its response was lost: show what was saved, never send it again
       if (!err?.response || err.response.status >= 500) editor.reviewSource({ acceptIf: nothingToLose });  // and read the record
-    } finally { setAnswering(""); }
+    } finally { a.sending = false; setAnswering(""); }
   };
   const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
   const pill = (d) => d.live ? "live" : d.status === "active" ? "scheduled or ended" : d.status === "pending" ? (d.lapsed ? "offer lapsed" : "offered, not answered") : unanswered(d) ? "offer ended" : d.status;
@@ -115,7 +125,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
         : offers
         ? "Offer one or more of your capabilities to a named person for a window, with a reason. It applies once they accept it, while you are a current member here, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role."
         : "Hand one of your capabilities to a named person for a window, with a reason. It applies on their next request and ends on the date or when you revoke it. Nothing here changes anyone's role."}</p>
-      {unconfirmed && <div role="status" className="mt-3 text-[13px] text-equine-ivory flex flex-wrap items-center gap-3" data-testid="delegation-unconfirmed"><span>The list could not be read again, so what it shows may be out of date. Check again to see what was saved.</span><button type="button" onClick={() => load(true)} data-testid="delegation-check-again" className="btn-secondary text-[12px] !py-1.5 !px-3">Check again</button></div>}
+      {unconfirmed && <div role="status" className="mt-3 text-[13px] text-equine-ivory flex flex-wrap items-center gap-3" data-testid="delegation-unconfirmed"><span>The list could not be read again, so what it shows may be out of date. Check again to see what was saved.</span><button type="button" onClick={() => load()} data-testid="delegation-check-again" className="btn-secondary text-[12px] !py-1.5 !px-3">Check again</button></div>}
       {data.active_for_me.length > 0 && <div className="mt-3 text-[13px] text-equine-ivory" data-testid="delegation-active-for-me">Delegated to you now: {data.active_for_me.map(humanize).join(", ")}</div>}
       {data.can_delegate && (
         <form onSubmit={submit} className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="delegation-form">
@@ -138,13 +148,13 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
                 <div className="text-equine-inkMuted text-[12px]">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · ${unanswered(d) ? "ended" : "revoked"}: ${d.revoke_reason}` : ""}{d.status === "declined" && d.decline_reason ? ` · declined: ${d.decline_reason}` : ""}</div>
               </div>
               {revokeId === d.id && <div><input disabled={editor.busy || editor.pending || editor.locked} aria-label={d.status === "pending" ? "Reason for withdrawing the offer" : "Reason for revoking delegation"} value={revokeReason} onChange={e => setRevokeReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!revokeReason.trim() || editor.disabled || unconfirmed} onClick={() => revoke(d)}>{d.status === "pending" ? "Confirm withdraw" : "Confirm revoke"}</button><button type="button" onClick={() => editor.guardLeave(() => setRevokeId(""))}>Cancel</button></div>}
-              {declineId === d.id && d.can_respond && <div><input disabled={Boolean(answering)} aria-label="Reason for declining (optional)" value={declineReason} onChange={e => setDeclineReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={Boolean(answering) || unconfirmed} onClick={() => respond(d, "decline", declineReason)} data-testid={`delegation-decline-confirm-${d.id}`}>Confirm decline</button><button type="button" onClick={() => { setDeclineId(""); setDeclineReason(""); }}>Cancel</button></div>}
+              {declineId === d.id && d.can_respond && <div><input disabled={Boolean(answering)} aria-label="Reason for declining (optional)" value={declineReason} onChange={e => setDeclineReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id)} onClick={() => respond(d, "decline", declineReason)} data-testid={`delegation-decline-confirm-${d.id}`}>Confirm decline</button><button type="button" onClick={() => { setDeclineId(""); setDeclineReason(""); }}>Cancel</button></div>}
               <div className="flex items-center gap-2">
                 <StatusPill tone={d.live ? "success" : d.status === "revoked" ? "critical" : "neutral"}>{pill(d)}</StatusPill>
                 {d.status === "active" && !offersOnly && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-revoke-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Revoke</button>}
                 {d.status === "pending" && d.can_withdraw && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-withdraw-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Withdraw</button>}
-                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed} onClick={() => respond(d, "accept")} data-testid={`delegation-accept-${d.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Accept</button>}
-                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed} onClick={() => { setDeclineId(d.id); setDeclineReason(""); }} data-testid={`delegation-decline-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Decline</button>}
+                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id)} onClick={() => respond(d, "accept")} data-testid={`delegation-accept-${d.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Accept</button>}
+                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id)} onClick={() => { setDeclineId(d.id); setDeclineReason(""); }} data-testid={`delegation-decline-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Decline</button>}
               </div>
             </div>
           ))}
