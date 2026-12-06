@@ -106,6 +106,33 @@ test("a review the person opened themselves is never accepted for them; the answ
   expect(base()).toBe("v-after-answer");                                          // the newest record they were shown
 });
 
+// The acting lead's review of a7cc2c26 (6 Dec): the opposite response order. The person asks for a review, answers the
+// offer while it is still loading, and the answer's review arrives first. The person's request is open from the moment
+// they ask, so nothing is accepted for them; their older response, arriving last, never replaces the newer review; and
+// the starting version changes only when they accept.
+test("a review the person asked for stays theirs from the moment they ask, even when the answer's review arrives first", async () => {
+  setup(true);
+  const answer = deferred(); api.post.mockReturnValue(answer.promise);
+  render(<DelegationCard />);
+  await waitFor(() => expect(sources).toHaveLength(1));
+  await act(async () => { sources[0].d.reject(new Error("offline")); });
+  fireEvent.click(await screen.findByText("Review current saved information"));   // the person's own review, still loading
+  await waitFor(() => expect(sources).toHaveLength(2));
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  await act(async () => { answer.resolve({ data: {} }); });
+  await waitFor(() => expect(sources).toHaveLength(3));                           // the answer's review
+  await act(async () => { sources[2].d.resolve({ data: { source_version: "v-after-answer", review: [{ label: "after the answer", values: {} }] } }); });
+  expect(base()).toBe("");                                                        // nothing accepted for them
+  expect(panel()).toHaveTextContent("after the answer");
+  await act(async () => { sources[1].d.resolve({ data: { source_version: "v-own-older", review: [{ label: "before the answer", values: {} }] } }); });
+  expect(panel()).toHaveTextContent("after the answer");                          // the older response does not replace it
+  expect(panel()).not.toHaveTextContent("before the answer");
+  expect(base()).toBe("");
+  fireEvent.click(screen.getByText("Use these reviewed values as the starting version"));
+  expect(base()).toBe("v-after-answer");                                          // only on their acceptance
+  expect(panel()).not.toBeInTheDocument();
+});
+
 test("a command that finishes while the answer's review is outstanding keeps its newer baseline", async () => {
   setup(true);
   api.post.mockResolvedValue({ data: {} });

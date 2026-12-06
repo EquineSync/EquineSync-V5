@@ -200,3 +200,24 @@ test("a review asked for with acceptIf becomes the baseline only while acceptIf 
   fireEvent.click(screen.getByText("Save")); await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1].base_version).toBe("source-4");
 });
+
+// The acting lead's review of a7cc2c26 (6 Dec): a review the person asks for is open from the moment they ask, and an
+// older review response never replaces a newer one, whichever order the responses arrive in.
+test("a review the person asks for counts as open from the moment they ask, and an older response never replaces a newer one", async () => {
+  const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+  render(<Harness />); await waitFor(() => expect(screen.getByText("Save")).not.toBeDisabled());
+  const own = deferred(); const after = deferred();
+  api.get.mockReturnValueOnce(own.promise).mockReturnValueOnce(after.promise);
+  let asked; let answered;
+  act(() => { asked = mountedEditor.reviewSource(); });                               // the person's review, loading
+  act(() => { answered = mountedEditor.reviewSource({ acceptIf: () => true }); });   // a caller's review, asked later
+  await act(async () => { after.resolve({ data: { source_version: "source-new", review: [] } }); await answered; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-new", review: [] });   // not accepted for them
+  await act(async () => { own.resolve({ data: { source_version: "source-old", review: [] } }); await asked; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-new", review: [] });   // the older response is dropped
+  act(() => mountedEditor.acceptReviewedSource());
+  api.get.mockResolvedValue({ data: { source_version: "source-new" } });
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "3" } });
+  fireEvent.click(screen.getByText("Save")); await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1].base_version).toBe("source-new");
+});
