@@ -107,7 +107,8 @@ test.each(["Save draft", "Stay"])("sign-out recovery dialog accepts %s after clo
   expect(screen.getByRole("textbox", { name: "Unfinished invoice" })).toHaveValue("Preserve this input");
   if (choice === "Save draft") {
     expect(flush).toHaveBeenCalledTimes(1); expect(endSession).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("location")).toHaveTextContent("/login");
+    // Sign-in navigation follows endSession's promise, so it can land after the dialog has closed.
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/login"));
   } else {
     expect(flush).not.toHaveBeenCalled(); expect(endSession).not.toHaveBeenCalled();
     expect(screen.getByTestId("location")).toHaveTextContent("/billing");
