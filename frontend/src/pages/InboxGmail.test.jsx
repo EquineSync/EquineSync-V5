@@ -297,3 +297,85 @@ test("monitoring drops the sign-in code and state from callback addresses", () =
   expect(redactOAuthUrl("/settings/inbox/gmail/callback?code=abc")).toBe("/settings/inbox/gmail/callback");
   expect(redactOAuthUrl("/billing?session=1")).toBe("/billing?session=1");
 });
+
+// FF-40-R002: the importer opens the exact PDF the import kept, before any draft. The real openProtectedFile runs: one
+// private GET of the bytes (never a link handed out), saved under the attachment's own name; nothing is posted.
+const ORIGINAL = "/inbox/gmail/imports/ai_src_1/original";
+const RECEIPT = "%PDF-1.4 synthetic receipt";
+function servePdf(extra = {}) {
+  api.get.mockImplementation(async (url, config) => {
+    if (url === "/inbox/gmail/capabilities") return { data: { ...CAPS, connection: CONN } };
+    if (url === "/inbox/gmail/candidates") return { data: { candidates: [] } };
+    if (url.endsWith("/original")) {
+      if (extra.refuse) throw Object.assign(new Error("refused"), { response: { status: 404, data: new Blob(["{}"]) } });
+      expect(config).toEqual({ responseType: "blob" });
+      return { data: new Blob([RECEIPT], { type: "application/pdf" }) };
+    }
+    throw new Error(`Unexpected GET ${url}`);
+  });
+}
+// jsdom 16 has no Blob.text(); FileReader reads the bytes the page was handed.
+const readBlob = (blob) => new Promise((resolve) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsText(blob); });
+function catchDownloads() {
+  const saved = [];
+  URL.createObjectURL = jest.fn((blob) => { saved.push({ blob }); return "blob:receipt"; });
+  URL.revokeObjectURL = jest.fn();
+  anchorClick = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() {
+    Object.assign(saved[saved.length - 1], { href: this.getAttribute("href"), name: this.download });
+  });
+  return saved;
+}
+async function importPdf(message = MESSAGE) {
+  api.post.mockImplementation(async (url, body) => {
+    if (url === "/inbox/gmail/search") return { data: { messages: [message] } };
+    if (url === "/inbox/gmail/import") return { data: { source: { id: "ai_src_1", source_type: body.source_type }, already_imported: false } };
+    throw new Error(url);
+  });
+  renderAt(<InboxGmail />);
+  fireEvent.change(await screen.findByLabelText(/Senders \(addresses/), { target: { value: "@hayco.example" } });
+  fireEvent.click(screen.getByRole("button", { name: "Search Gmail" }));
+}
+
+// Only what these tests replace is put back; the module mocks above keep their per-test setup.
+let anchorClick = null;
+afterEach(() => { anchorClick?.mockRestore(); anchorClick = null; delete URL.createObjectURL; delete URL.revokeObjectURL; });
+
+test("the importer opens the imported PDF before any draft: one private read, nothing posted", async () => {
+  servePdf(); const saved = catchDownloads();
+  await importPdf();
+  expect(screen.queryByRole("button", { name: /Open the imported PDF/ })).not.toBeInTheDocument();   // not before import
+  fireEvent.click(await screen.findByRole("button", { name: "Import invoice.pdf (Invoice 1)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open the imported PDF invoice.pdf (Invoice 1)" }));
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(api.get).toHaveBeenCalledWith(ORIGINAL, { responseType: "blob" });
+  expect(await readBlob(saved[0].blob)).toBe(RECEIPT);
+  expect(saved[0]).toMatchObject({ href: "blob:receipt", name: "invoice.pdf" });
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:receipt");
+  expect(api.post.mock.calls.map((c) => c[0])).toEqual(["/inbox/gmail/search", "/inbox/gmail/import"]);   // no draft
+  expect(screen.getByRole("button", { name: "Create AI draft from invoice.pdf (Invoice 1)" })).toBeEnabled();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("an already-imported PDF opens without importing again; text and other files offer no PDF to open", async () => {
+  servePdf(); const saved = catchDownloads();
+  const imported = { ...MESSAGE, parts: [{ ...MESSAGE.parts[0], imported_source_id: "ai_src_1" },
+    { part_id: "", kind: "body", filename: "", mime_type: "text/plain", size: 40, importable: true, imported_source_id: "ai_src_2" },
+    { part_id: "3", kind: "attachment", filename: "photo.png", mime_type: "image/png", size: 900, importable: true, imported_source_id: "ai_src_3" }] };
+  await importPdf(imported);
+  fireEvent.click(await screen.findByRole("button", { name: "Open the imported PDF invoice.pdf (Invoice 1)" }));
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(api.get).toHaveBeenCalledWith(ORIGINAL, { responseType: "blob" });
+  expect(screen.getAllByRole("button", { name: /Open the imported PDF/ })).toHaveLength(1);
+  expect(api.post.mock.calls.map((c) => c[0])).toEqual(["/inbox/gmail/search"]);
+});
+
+test("a refused open says nothing about the file and changes nothing", async () => {
+  servePdf({ refuse: true }); const saved = catchDownloads();
+  await importPdf();
+  fireEvent.click(await screen.findByRole("button", { name: "Import invoice.pdf (Invoice 1)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open the imported PDF invoice.pdf (Invoice 1)" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The imported PDF couldn't be opened here. Nothing was changed.");
+  expect(saved).toHaveLength(0);
+  expect(api.post.mock.calls.map((c) => c[0])).toEqual(["/inbox/gmail/search", "/inbox/gmail/import"]);
+  expect(screen.getByRole("button", { name: "Create AI draft from invoice.pdf (Invoice 1)" })).toBeEnabled();
+});
