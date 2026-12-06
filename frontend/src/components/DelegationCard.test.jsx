@@ -543,6 +543,44 @@ test("an offer made while the list is unconfirmed, whose reload fails too, keeps
   expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
 });
 
+test.each([
+  ["an offer", "grant", () => {
+    fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+    fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+    fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+    fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+    fireEvent.click(screen.getByTestId("delegation-submit"));
+  }],
+  ["a withdrawal", "revoke", () => {
+    fireEvent.click(screen.getByTestId("delegation-withdraw-d4"));
+    fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+    fireEvent.click(screen.getByText("Confirm withdraw"));
+  }],
+])("an answer whose list read is overtaken by %s's reload, which fails too, stays unconfirmed", async (_kind, action, start) => {
+  const delegator = { can_delegate: true, delegable_capabilities: ["incident:resolve"] };
+  const withdrawable = offer({ id: "d4", from_name: "Gus", to_name: "Ada", can_withdraw: true });
+  const reads = queued(page([offer({ can_respond: true }), withdrawable], delegator));
+  const command = settle(); mockAccessExecute.mockReturnValue(command.promise);
+  api.post.mockResolvedValue({ data: {} });
+  render(<DelegationCard />);
+  await screen.findByTestId("delegation-accept-d2");
+  start();
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith(action, expect.anything()));
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // answered while the command is still in flight
+  await waitFor(() => expect(reads).toHaveLength(2));  // the answer's read of the list
+  await act(async () => { command.resolve({ data: { ok: true } }); });
+  await waitFor(() => expect(reads.length).toBeGreaterThan(2));  // the command's reload overtakes it
+  await act(async () => { for (const read of reads.slice(1)) read.reject({ response: { status: 503 } }); });
+  expect(screen.getByTestId("delegation-unconfirmed")).toHaveTextContent(UNCONFIRMED);
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  const n = reads.length;
+  fireEvent.click(screen.getByTestId("delegation-check-again"));
+  await waitFor(() => expect(reads).toHaveLength(n + 1));
+  await act(async () => { reads[n].resolve(page([answered(), withdrawable], delegator)); });
+  expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+});
+
 test("once Check again confirms the list, an offer whose reload fails hides the card, as before", async () => {
   const delegator = { can_delegate: true, delegable_capabilities: ["incident:resolve"] };
   const reads = queued(page([offer({ can_respond: true })], delegator));
