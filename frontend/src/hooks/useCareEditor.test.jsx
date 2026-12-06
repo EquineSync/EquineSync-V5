@@ -605,3 +605,51 @@ test("a review that fails is cleared by a newer review that opens", async () => 
   expect(mountedEditor.sourceError).toBe("");
   expect(screen.getByText("Save")).not.toBeDisabled();
 });
+
+// Review 9 of 11464378: a refresh closes a review on show that is older than it, whatever newer review failed
+// meanwhile, so a version read before the person's own command never becomes their starting version.
+const preCommandReviewThenNewerFailure = async (settle) => {
+  await readyHarness();
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-pre", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  const own = later(); const newer = later();
+  api.get.mockImplementation((path, config) => config?.params?.review ? newer.promise : own.promise);
+  const asked = api.get.mock.calls.length;
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(api.get.mock.calls.slice(asked).some(([, c]) => !c?.params?.review)).toBe(true));  // the command's own refresh
+  let b; act(() => { b = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => { newer.reject(new Error("offline")); await b; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-pre", review: [] });  // a review that fails closes nothing
+  await act(async () => { settle(own); await new Promise(r => setTimeout(r, 20)); });
+};
+test.each([["fails"], ["succeeds"]])("a review read before the person's own command closes when the refresh after it %s, even after a newer review failed", async (outcome) => {
+  await preCommandReviewThenNewerFailure(own => outcome === "fails" ? own.reject(new Error("offline")) : own.resolve({ data: { source_version: "source-post" } }));
+  expect(options.value.baseVersion).toBe(outcome === "fails" ? "source-1" : "source-post");
+  expect(mountedEditor.sourceReview).toBe(null);
+  act(() => mountedEditor.acceptReviewedSource());
+  expect(options.value.baseVersion).toBe(outcome === "fails" ? "source-1" : "source-post");
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  expect(screen.getByText("Save")).toBeDisabled();
+});
+
+// Review 9 of 11464378: Accept takes only the review the person sees. A click handled after a newer review replaced it,
+// before React renders again, accepts nothing; the newer review then renders for them to accept.
+test("a click on a review that a newer one replaced before it rendered accepts nothing, and the newer one renders to accept", async () => {
+  await readyHarness();
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-mine", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  const answer = later(); api.get.mockReturnValueOnce(answer.promise);
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  const onScreen = mountedEditor;  // the editor as last rendered, showing the person's review
+  expect(onScreen.sourceReview).toEqual({ source_version: "source-mine", review: [] });
+  await act(async () => {
+    answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c;
+    onScreen.acceptReviewedSource();  // the click, handled before React renders the newer review
+  });
+  expect(options.value.baseVersion).toBe("source-1");
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+  act(() => mountedEditor.acceptReviewedSource());
+  expect(options.value.baseVersion).toBe("source-answer");
+  expect(mountedEditor.sourceReview).toBe(null);
+});
