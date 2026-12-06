@@ -737,3 +737,53 @@ test("R006 a returning Training visit reports an excluded exact retry after its 
   expect(loads()).toHaveLength(3);
   expect(api.post.mock.calls).toEqual([original, original]);
 });
+
+
+test("R006 the horse profile loads eligible session 1001 and previews only that exact work", async () => {
+  const firstPage = Array.from({ length: 1000 }, (_, i) => ({
+    id: `tpw_page_${i + 1}`, enrollment_id: `enr-page-${i + 1}`, date: day, slot: 2,
+  }));
+  const target = { id: "tpw_page_1001", enrollment_id: "enr-page-1001", date: day, slot: 2 };
+  const cursor = "opaque-chooser-continuation";
+  const targetPath = `/training-work/${target.id}/owner-update/preview`;
+  const targetText = "The accepted brief for session 1001.";
+  const ordinary = api.get.getMockImplementation();
+
+  api.get.mockImplementation((url, config) => {
+    if (url === optionsPath) {
+      if (!config.params) {
+        const first = scopedOptions(horse.id, day, firstPage, true);
+        return Promise.resolve({ data: { ...first.data, next_cursor: cursor } });
+      }
+      if (config.params.date === day && config.params.cursor === cursor) {
+        return Promise.resolve(scopedOptions(horse.id, day, [target]));
+      }
+      return Promise.reject(denied(422));
+    }
+    if (url === targetPath) {
+      return Promise.resolve({ data: { ...shown, work_id: target.id, text: targetText, preview_version: "page-1001-digest" } });
+    }
+    return ordinary(url, config);
+  });
+
+  page();
+  const chooser = await screen.findByRole("region", { name: "Owner update previews" });
+  expect(within(chooser).getAllByRole("button", { name: /^Preview update for session/ })).toHaveLength(1000);
+  expect(within(chooser).queryByRole("button", { name: /\benr-page-1001\b/ })).toBeNull();
+
+  const more = within(chooser).queryByRole("button", { name: /^Load more\b/i });
+  expect(more).toBeVisible();
+  fireEvent.click(more);
+  const choice = await within(chooser).findByRole("button", { name: /\bEnrollment enr-page-1001\b/ });
+  expect(within(chooser).getByRole("button", { name: /\bEnrollment enr-page-1000\b/ })).toBeVisible();
+  expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params))
+    .toEqual([undefined, { date: day, cursor }]);
+
+  fireEvent.click(choice);
+  const panel = await screen.findByRole("region", { name: "Selected update preview" });
+  expect(await within(panel).findByText(targetText)).toBeVisible();
+  expect(panel).toHaveTextContent(target.enrollment_id);
+  expect(api.get.mock.calls.filter(([url]) => url.endsWith("/owner-update/preview")).map(([url]) => url))
+    .toEqual([targetPath]);
+  expect(api.post).not.toHaveBeenCalled();
+});
