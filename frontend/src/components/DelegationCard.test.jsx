@@ -542,3 +542,27 @@ test("an offer made while the list is unconfirmed, whose reload fails too, keeps
   await act(async () => { reads[n].reject({ response: { status: 403 } }); });  // a refusal still clears it
   expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
 });
+
+test("once Check again confirms the list, an offer whose reload fails hides the card, as before", async () => {
+  const delegator = { can_delegate: true, delegable_capabilities: ["incident:resolve"] };
+  const reads = queued(page([offer({ can_respond: true })], delegator));
+  api.post.mockResolvedValue({ data: {} });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await act(async () => { reads[1].reject({ response: { status: 503 } }); });
+  expect(screen.getByTestId("delegation-unconfirmed")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("delegation-check-again"));
+  await waitFor(() => expect(reads).toHaveLength(3));
+  await act(async () => { reads[2].resolve(page([answered()], delegator)); });
+  expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.objectContaining({ to_user_id: "g1" })));
+  await waitFor(() => expect(reads.length).toBeGreaterThan(3));
+  await act(async () => { for (const read of reads.slice(3)) read.reject({ response: { status: 503 } }); });
+  expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
+});
