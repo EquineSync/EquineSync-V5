@@ -97,7 +97,7 @@ COPY = {
                 "A horse ledger and horse passport that stay current",
                 "Updates from your barn, drawn from the same entry the barn recorded",
                 "Requests you can follow through review to a decision",
-                "Your horse's history goes with it when it moves barns or changes hands",
+                "Your horse's care history goes with it when it moves barns or changes hands",
             ]), ("For trainers", [
                 "Training programmes and a daily work queue",
                 "Lesson booking, packages and credits clients can see",
@@ -147,7 +147,7 @@ COPY = {
         "headline": "Everyone who cares for your horse, on the same page.",
         "lines": [
             "One shared record for owners, barns, trainers, vets and farriers",
-            "The horse's history goes with it when it moves barns or changes hands",
+            "The horse's care history goes with it when it moves barns or changes hands",
             "Works in the barn aisle, even with no signal",
         ],
         "cta": "Scan to learn more",
