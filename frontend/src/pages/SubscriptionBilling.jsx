@@ -391,12 +391,12 @@ function SubscriptionBillingWorkspace() {
   const refusedTiers = new Set(me?.plan_in_force_tiers || []);
   // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
   const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
-    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-ink underline">{SUPPORT_EMAIL}</a>, part]
     : [part]));
   // 21g-a: the server marks the barn's billing view, for its management only, when the plan's buyer has deleted
   // their account (routes/subscriptions.py). The same link treatment as the sentence above.
   const buyerGoneNote = PLAN_BUYER_GONE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
-    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-ink underline">{SUPPORT_EMAIL}</a>, part]
     : [part]));
   if (ownOnly && !sub) {
     return (
@@ -843,7 +843,7 @@ function SubscriptionBillingWorkspace() {
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />
-              <span>Barn invoices, physical payment tracking, and trainer charges are tracked separately on the <Link to="/billing" className="underline text-equine-lavenderDeep hover:text-equine-ink">Billing</Link> page.</span>
+              <span>Barn invoices, physical payment tracking, and trainer charges are tracked separately on the <Link to="/billing" className="underline text-equine-ink">Billing</Link> page.</span>
             </li>
           </ul>
         </Card>}
@@ -1285,7 +1285,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
               >
                 {CYCLE_LABEL[c]}
                 {savings != null && (
-                  <span className="text-[10px] tracking-wider uppercase text-equine-lavenderDeep font-medium" data-testid={`plan-savings-${c}-${plan.tier_code}`}>
+                  <span className="text-[10px] tracking-wider uppercase text-equine-ink font-medium" data-testid={`plan-savings-${c}-${plan.tier_code}`}>
                     Save {savings}%
                   </span>
                 )}
@@ -1340,7 +1340,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
           isCurrentCycle
             ? "bg-equine-soft text-equine-inkMuted cursor-default"
             : isCurrent || contactSales
-            ? "border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-60 disabled:cursor-not-allowed"
+            ? "border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-60 disabled:cursor-not-allowed"
             : "bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-60 disabled:cursor-not-allowed"
         }`}
       >
