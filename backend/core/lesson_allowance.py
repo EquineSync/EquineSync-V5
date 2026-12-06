@@ -72,12 +72,11 @@ def counts(lesson: Dict[str, Any]) -> bool:
     return on() and not is_group(lesson)
 
 
-def decided_kinds(lesson: Dict[str, Any], decision: Optional[Decision] = None) -> frozenset:
+def decided_kinds(lesson: Dict[str, Any]) -> frozenset:
     """The beneficiary kinds needs_review leaves to this module for this lesson (none while the switch is off): the
     counted kinds for a counted lesson, and with the switch on, a horse for any lesson (AQ7: it covers none)."""
     horse = frozenset({"horse"}) if on() and not HORSE_AGREEMENTS_HOLD_LESSONS else frozenset()
-    resolved = counts(lesson) or (decision is not None and decision.agreement is not None)
-    return horse | (COUNTED_KINDS if resolved else frozenset())
+    return horse | (COUNTED_KINDS if counts(lesson) else frozenset())
 
 
 # AQ3 "AQ3 Monday, and the calendar month" (22 Nov 2026 00:39:28Z), on the barn's clock (A2). A contract term is the

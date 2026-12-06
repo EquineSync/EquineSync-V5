@@ -83,9 +83,15 @@ async def purchase_for(db,user,lesson,session=None):
     usable=[row for row in rows if package_terms.usable_for(row,lesson.get('start_time'))]
     return min(usable,key=package_terms.selection_key) if usable else None
 
-async def needs_review(db,user,lesson,session=None,*,decided=frozenset()):
+async def needs_review(db,user,lesson,session=None,*,decided=frozenset(),decision=None):
     """Potential coverage only; never units, weekly remaining or eligibility. ``decided``: the beneficiary kinds
     core.lesson_allowance decides for this lesson (FF-14-R002, switch on); every other check stands."""
+    if decision is not None:
+        from core import lesson_allowance as allowance
+        # An exhausted group allowance does not authorize a whole ordinary package credit.
+        if decision.state == 'none_left' and allowance.is_group(lesson):
+            return True
+        decided = allowance.decided_kinds(lesson)
     trainer=lesson.get('trainer_id') or lesson.get('trainer_user_id')
     rider=await db.riders.find_one(barn_filter(user,{'id':lesson.get('rider_id')}),{'_id':0},session=session)
     if not rider: return True
@@ -218,7 +224,7 @@ async def status(db,user,lesson):
             if not protocol_ready(): return protocol_review()
             if package_hold(purchase):
                 return {'code':'lesson_package_review_required','message':'Completion not recorded — package status needs review.','effect':'not_recorded'}
-            if await needs_review(db,user,lesson,decided=allowance.decided_kinds(lesson, decision)): return review()
+            if await needs_review(db,user,lesson,decision=decision): return review()
     except PyMongoError:
         return {'code':'lesson_coverage_status_unavailable','message':'Coverage status is unavailable. Refresh status before recording completion.','effect':'not_recorded'}
     return None
