@@ -264,9 +264,12 @@ def _terms_hash(terms):
     return hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def _retain_group_rate(terms, agreement):
-    if ('group_lesson_quarters' in terms or not terms['allowance_count']
-            or terms['beneficiary']['kind'] not in ('rider', 'student')):
+def _resolve_amended_group_rate(terms, agreement):
+    if 'group_lesson_quarters' in terms:
+        if terms['group_lesson_quarters'] is None:
+            del terms['group_lesson_quarters']  # private-only versions have no group rate
+        return
+    if not terms['allowance_count'] or terms['beneficiary']['kind'] not in ('rider', 'student'):
         return
     prior = max((v for v in agreement['versions'] if v['status'] == 'accepted'),
                 key=lambda v: (v['effective_from'], v['version']), default=None)
@@ -308,7 +311,7 @@ async def _create_binding(db, user, payload):
             raise HTTPException(409, 'Resolve the pending version before proposing another')
         if any(v['status'] == 'accepted' and v['effective_from'] >= raw['effective_from'] for v in agreement['versions']):
             raise HTTPException(409, 'An amendment must begin after the previously accepted version')
-        _retain_group_rate(raw, agreement)
+        _resolve_amended_group_rate(raw, agreement)
     program_id = prog['id'] if prog else f'tbp_{key}'
     agreement_id = agreement['id'] if agreement else f'tba_{key}'
     number = len(agreement['versions']) + 1 if agreement else 1

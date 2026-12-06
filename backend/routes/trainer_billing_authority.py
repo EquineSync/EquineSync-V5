@@ -114,7 +114,11 @@ def build_router(*, db, get_current_user):
 
     @router.post('')
     async def create(body: BindingIn, user=Depends(get_current_user)):
-        return await tba.create_binding(db, user, body.model_dump(mode='json'))
+        payload = body.model_dump(mode='json')
+        # On amendments only, an explicitly cleared rate is a different command from keeping the accepted rate.
+        if body.agreement_id and 'group_lesson_quarters' in body.model_fields_set:
+            payload['group_lesson_quarters'] = body.group_lesson_quarters
+        return await tba.create_binding(db, user, payload)
 
     @router.get('/receipts/{request_id}')
     async def receipt(request_id: str, response: Response, user=Depends(get_current_user),
