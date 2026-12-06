@@ -11,18 +11,8 @@ import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
-import { useEstimateReviewLink } from "./EventEstimateReview";
-import { getRoleNavigation } from "../lib/roleNavigation";
 import { activeNavigationItem } from "../lib/navigationItems";
-import { useArrivalsAvailable } from "../lib/arrivalsCapability";
-import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
-import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "../lib/instructionReviews";
-import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
-import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
-import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
-import { canBrowseRiderDirectory } from "../lib/riderProfiles";
-import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
-import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
+import { useSidebarNavigation } from "./useSidebarNavigation";
 import ProfileMenu from "./ProfileMenu";
 
 const ICONS = {
@@ -53,105 +43,12 @@ const ICONS = {
 };
 
 const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
-// FF-12: barn roles that work arrivals and departures. Shown only where the
-// server says the feature is switched on.
-const ARRIVAL_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student"];
-export const ARRIVALS_ITEM = { to: "/horse-stays", label: "Arrivals & Departures", icon: "horse" };
-
-export function withArrivals(sections, available) {
-  if (!available || !sections.length) return sections;
-  const at = Math.max(0, sections.findIndex((section) => section.label === "Operations"));
-  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, ARRIVALS_ITEM] } : section));
-}
-
-// FF-10: group provider visits, shown only where the server says they are switched on: management organises them
-// (under Operations), the owner side signs its horses up (under My Horse or Guardian).
-export const GROUP_VISITS_ITEM = { to: "/care/group-visits", label: "Group provider visits", icon: "horse" };
-export const OWNER_GROUP_VISITS_ITEM = { to: "/owner/group-visits", label: "Group provider visits", icon: "horse" };
-
-export function withGroupVisits(sections, available, role) {
-  if (!available || !sections.length) return sections;
-  const management = GROUP_VISIT_MANAGEMENT_ROLES.includes(role);
-  if (!management && !GROUP_VISIT_OWNER_SIDE_ROLES.includes(role)) return sections;
-  // The owner side's own section where the role has one; otherwise the role's first work section.
-  const labels = management ? ["Operations"] : ["My Horse", "Guardian", "Rider", "Trainer", "Daily Work"];
-  const found = labels.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
-  const at = found === undefined ? 0 : found;
-  const item = management ? GROUP_VISITS_ITEM : OWNER_GROUP_VISITS_ITEM;
-  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, item] } : section));
-}
-
-// FF-08-R005: changed care instructions to review, shown to barn staff only where the server says reviews are on.
-export const INSTRUCTION_REVIEWS_ITEM = { to: "/care/instruction-reviews", label: "Changed instructions", icon: "clipboard" };
-
-export function withInstructionReviews(sections, available, role) {
-  if (!available || !sections.length || !INSTRUCTION_REVIEW_STAFF_ROLES.includes(role)) return sections;
-  const found = ["Daily Work", "Operations", "Trainer"].map((label) => sections.findIndex((section) => section.label === label))
-    .find((i) => i >= 0);
-  const at = found === undefined ? 0 : found;
-  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, INSTRUCTION_REVIEWS_ITEM] } : section));
-}
-
-// FF-17: training events, shown only where the server says they are switched on.
-const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
-export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training events", icon: "training" };
-const TRAINING_EVENT_SECTIONS = ["Trainer", "Program", "Operations", "My Horse", "Guardian", "Rider"];
-
-export function withTrainingEvents(sections, available) {
-  if (!available || !sections.length) return sections;
-  const found = TRAINING_EVENT_SECTIONS.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
-  const at = found === undefined ? 0 : found;
-  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, TRAINING_EVENTS_ITEM] } : section));
-}
-
-// FF-16-R008: rider assessments, beside the Training Log, shown only where the
-// server's rubric answers: the switch is on and the person is the barn's trainers
-// or management. Only their menus hold the Training Log; staff do not see it
-// (founder, 1 Nov).
-export const RIDER_ASSESSMENTS_ITEM = { to: "/rider-assessments", label: "Rider assessments", icon: "clipboard" };
-const hasTrainingLog = (section) => section.items.some((item) => item.to === "/training");
-
-export function withRiderAssessments(sections, available) {
-  if (!available) return sections;
-  if (sections.some((section) => section.items.some((item) => item.to === RIDER_ASSESSMENTS_ITEM.to))) return sections;
-  const at = sections.findIndex(hasTrainingLog);
-  if (at < 0) return sections;
-  return sections.map((section, i) => {
-    if (i !== at) return section;
-    const after = section.items.findIndex((item) => item.to === "/training") + 1;
-    return { ...section, items: [...section.items.slice(0, after), RIDER_ASSESSMENTS_ITEM, ...section.items.slice(after)] };
-  });
-}
-
-// FF-16-R002/R006: practice lists, beside the Training Log, for the people who keep them (core/practice_assignments
-// _require_author: management and trainers; barn owners read the Training Log but don't keep these).
-export const RIDER_PRACTICE_ROLES = ["admin", "barn_manager", "trainer"];
-export const RIDER_PRACTICE_ITEM = { to: "/rider-practice", label: "Practice lists", icon: "clipboard" };
-
-export function withRiderPractice(sections, available) {
-  if (!available) return sections;
-  if (sections.some((section) => section.items.some((item) => item.to === RIDER_PRACTICE_ITEM.to))) return sections;
-  const at = sections.findIndex(hasTrainingLog);
-  if (at < 0) return sections;
-  return sections.map((section, i) => {
-    if (i !== at) return section;
-    const after = section.items.findIndex((item) => item.to === "/training") + 1;
-    return { ...section, items: [...section.items.slice(0, after), RIDER_PRACTICE_ITEM, ...section.items.slice(after)] };
-  });
-}
-
-// FF-20: facility maintenance, shown only where the server says it is switched on.
-const MAINTENANCE_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent"];
-export const MAINTENANCE_ITEM = { to: "/maintenance", label: "Maintenance", icon: "wrench" };
-const MAINTENANCE_SECTIONS = ["Operations", "Facility", "My Horse", "Guardian"];
-
-export function withMaintenance(sections, available) {
-  if (!available || !sections.length) return sections;
-  if (sections.some((section) => section.items.some((item) => item.to === MAINTENANCE_ITEM.to))) return sections;
-  const found = MAINTENANCE_SECTIONS.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
-  const at = found === undefined ? 0 : found;
-  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, MAINTENANCE_ITEM] } : section));
-}
+export {
+  ARRIVALS_ITEM, GROUP_VISITS_ITEM, OWNER_GROUP_VISITS_ITEM, INSTRUCTION_REVIEWS_ITEM,
+  TRAINING_EVENTS_ITEM, RIDER_ASSESSMENTS_ITEM, RIDER_PRACTICE_ROLES, RIDER_PRACTICE_ITEM,
+  MAINTENANCE_ITEM, withArrivals, withGroupVisits, withInstructionReviews,
+  withTrainingEvents, withRiderAssessments, withRiderPractice, withMaintenance,
+} from "./useSidebarNavigation";
 
 // Expandable section headers (founder, 1 Nov 2026): selecting a header shows
 // its options beneath it in an alternate approved colour. The three open
@@ -190,32 +87,25 @@ export function toggleSection(open, label, { current = null, oneAtATime = NAV_ON
 
 const slug = (label) => label.toLowerCase().replace(/[^a-z]+/g, "-").replace(/^-|-$/g, "");
 
-export default function Sidebar({ onNavigate }) {
+export default function Sidebar({ navigation, onNavigate }) {
+  if (navigation) return <SidebarView navigation={navigation} onNavigate={onNavigate} />;
+  return <SidebarWithNavigation onNavigate={onNavigate} />;
+}
+
+function SidebarWithNavigation({ onNavigate }) {
+  const { user } = useAuth();
+  const { pathname } = useLocation();
+  const navigation = useSidebarNavigation(user, pathname);
+  return <SidebarView navigation={navigation} onNavigate={onNavigate} />;
+}
+
+function SidebarView({ navigation, onNavigate }) {
   const { user } = useAuth();
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
-  const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
-  const groupVisits = useGroupVisitsAvailable(
-    [...GROUP_VISIT_MANAGEMENT_ROLES, ...GROUP_VISIT_OWNER_SIDE_ROLES].includes(user?.role));
-  const navSections = getRoleNavigation(user);
-  const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
-  const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
-  const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
-  const directoryAllowed = canBrowseRiderDirectory(user);
-  const practiceAvailable = useRiderPracticeAvailable(directoryAllowed);
-  const riderPractice = practiceAvailable && RIDER_PRACTICE_ROLES.includes(user?.role);
-  const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
-  const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
-  const sections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
-    withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
-    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse);
-  const shownSections = practiceAvailable && directoryAllowed
-    ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
-      { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)
-    : sections;
   const { pathname, key: locationKey } = useLocation();
   const navigationType = useNavigationType();
-  const estimateReviews = useEstimateReviewLink(user, pathname);
+  const { shownSections, estimateReviews } = navigation;
   const activeItem = activeNavigationItem(shownSections.flatMap(section => section.items), pathname);
 
   const currentSection = shownSections.find((section) => section.items.includes(activeItem))?.label || null;
@@ -226,15 +116,38 @@ export default function Sidebar({ onNavigate }) {
   const [openSections, setOpenSections] = useState(() => readOpenSections(storageKey) ?? defaultOpen());
   useEffect(() => { setOpenSections(readOpenSections(storageKey) ?? defaultOpen()); }, [storageKey, defaultOpen]);
   const headerRefs = useRef({});
+  const pendingOrigin = useRef(null);
+  const previousLocationKey = useRef(locationKey);
   const returnFocus = useRef(new Map());
   useLayoutEffect(() => {
-    if (onNavigate || navigationType !== "POP") return;
-    const origin = returnFocus.current.get(locationKey);
-    if (origin?.scope !== storageKey) return;
-    const link = origin.link;
-    if (link.isConnected && !link.closest("[hidden]")) link.focus();
+    const previousKey = previousLocationKey.current;
+    previousLocationKey.current = locationKey;
+    if (onNavigate || previousKey === locationKey) return;
+
+    const pending = pendingOrigin.current;
+    pendingOrigin.current = null;
+    if (navigationType === "PUSH" && pending?.from === previousKey &&
+        pending.destination === pathname && pending.scope === storageKey) {
+      returnFocus.current.set(locationKey, pending);
+    }
+    if (navigationType !== "POP") return;
+    const origin = returnFocus.current.get(previousKey);
+    if (origin?.from !== locationKey || origin.scope !== storageKey) return;
+    returnFocus.current.delete(previousKey);
+    if (origin.link.isConnected && !origin.link.closest("[hidden]")) origin.link.focus();
     else headerRefs.current[origin.section]?.focus();
-  }, [locationKey, navigationType, onNavigate, storageKey]);
+  }, [locationKey, navigationType, onNavigate, pathname, storageKey]);
+
+  const followSidebarLink = (event, destination, section) => {
+    if (onNavigate) {
+      onNavigate();
+      return;
+    }
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    pendingOrigin.current = {
+      from: locationKey, destination, link: event.currentTarget, section, scope: storageKey,
+    };
+  };
 
   const panelRefs = useRef({});
   const justOpened = useRef(null);
@@ -328,14 +241,7 @@ export default function Sidebar({ onNavigate }) {
                   key={`${sec.label}:${item.label}:${item.to}`}
                   to={item.to}
                   aria-current={isActive ? "page" : undefined}
-                  onClick={(event) => {
-                    if (onNavigate) {
-                      onNavigate();
-                      return;
-                    }
-                    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-                    returnFocus.current.set(locationKey, { link: event.currentTarget, section: sec.label, scope: storageKey });
-                  }}
+                  onClick={(event) => followSidebarLink(event, item.to, sec.label)}
                   data-testid={`nav-${item.label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
                   className={
                     `relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-lg transition-colors duration-200 tap-44 focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy ${
@@ -364,7 +270,7 @@ export default function Sidebar({ onNavigate }) {
           </div>
           );
         })}
-        {estimateReviews && <Link to="/estimate-reviews" onClick={onNavigate}
+        {estimateReviews && <Link to="/estimate-reviews" onClick={(event) => followSidebarLink(event, "/estimate-reviews")}
           className="block px-3 py-3 text-equine-ivory" aria-current={pathname === "/estimate-reviews" ? "page" : undefined}>
           Estimate reviews</Link>}
       </nav>

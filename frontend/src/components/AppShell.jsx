@@ -2,6 +2,7 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "reac
 import { flushSync } from "react-dom";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
+import { ESTIMATE_REVIEWS_ITEM, useSidebarNavigation } from "./useSidebarNavigation";
 import ProfileMenu from "./ProfileMenu";
 import { AlertTriangle, Loader2, Menu, Search, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -286,6 +287,7 @@ export default function AppShell() {
   // The authority the current query was typed (or restored) under: a query is kept for the return only under it.
   const queryAuthority = useRef(null);
   const { user, loading } = useAuth();
+  const mobileNavigation = useSidebarNavigation(desktop ? null : user, location.pathname);
   const navigate = useNavigate();
   const searchBoxRef = useRef(null);
   const searchInputRef = useRef(null);
@@ -500,10 +502,12 @@ export default function AppShell() {
 
   if (!user) return <LoginRedirect />;
 
-  const mobileItems = desktop ? [] : getRoleNavigation(user).flatMap(section => section.items);
+  const mobileItems = mobileNavigation.shownSections.flatMap(section => section.items);
+  if (mobileNavigation.estimateReviews) mobileItems.push(ESTIMATE_REVIEWS_ITEM);
   const shortcuts = mobileNavigationShortcuts(mobileItems);
   const currentItem = activeNavigationItem(mobileItems, location.pathname);
-  const moreIsCurrent = Boolean(currentItem && !shortcuts.includes(currentItem));
+  const currentShortcut = shortcuts.find(item => item.to === currentItem?.to);
+  const moreIsCurrent = Boolean(currentItem && !currentShortcut);
   const shortcutClass = "flex min-h-[44px] min-w-[44px] grow basis-auto items-center justify-center rounded-lg px-1 py-2 text-center text-sm leading-tight [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy";
   const currentShortcutClass = "bg-equine-soft font-semibold underline underline-offset-4";
 
@@ -528,7 +532,7 @@ export default function AppShell() {
               </button>
             </SheetClose>
           </div>
-          <div className="flex-1 min-h-0"><Sidebar onNavigate={() => setOpen(false)} /></div>
+          <div className="flex-1 min-h-0"><Sidebar navigation={mobileNavigation} onNavigate={() => setOpen(false)} /></div>
         </SheetContent>
       )}
 
@@ -650,8 +654,8 @@ export default function AppShell() {
             style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}>
             {shortcuts.map(item => (
               <Link key={item.to} to={item.to}
-                aria-current={currentItem === item ? "page" : undefined}
-                className={`${shortcutClass} ${currentItem === item ? currentShortcutClass : ""}`}>
+                aria-current={currentShortcut === item ? "page" : undefined}
+                className={`${shortcutClass} ${currentShortcut === item ? currentShortcutClass : ""}`}>
                 {item.label}
               </Link>
             ))}

@@ -158,3 +158,75 @@ test.each([
   expect(screen.getByTestId("location")).toHaveTextContent(home);
   expect(screen.getByRole("link", { name: "Inventory" })).toHaveFocus();
 });
+
+test("the guardian Schedule shortcut and its overview alias share the current destination", () => {
+  auth.user = { ...auth.user, role: "parent" };
+  show("/my-lessons");
+  const bar = screen.getByRole("navigation", { name: "Mobile navigation" });
+  expect(within(bar).getByRole("link", { name: "Schedule" })).toHaveAttribute("aria-current", "page");
+  expect(within(bar).getByRole("button", { name: "More" })).not.toHaveAttribute("aria-current");
+});
+
+test("More tracks an available drawer destination on direct entry and after a drawer click", async () => {
+  auth.user = { ...auth.user, id: "maintenance-manager", role: "barn_manager" };
+  api.get.mockImplementation(async path => ({
+    data: path === "/facility-maintenance/capabilities" ? { enabled: true } : [],
+  }));
+  show("/maintenance");
+  const interaction = userEvent.setup();
+  const more = screen.getByRole("button", { name: "More" });
+  await waitFor(() => expect(more).toHaveAttribute("aria-current", "true"));
+  await interaction.click(screen.getByRole("button", { name: "External navigation" }));
+  await interaction.click(more);
+  const drawer = screen.getByRole("dialog", { name: "More" });
+  const header = within(drawer).getByRole("button", { name: /^Operations/ });
+  if (header.getAttribute("aria-expanded") === "false") await interaction.click(header);
+  await interaction.click(within(drawer).getByRole("link", { name: "Maintenance" }));
+  expect(await screen.findByRole("button", { name: "More" })).toHaveAttribute("aria-current", "true");
+});
+
+test("More has no current indication for an unknown or unavailable destination", async () => {
+  auth.user = { ...auth.user, id: "no-maintenance", role: "barn_manager" };
+  const first = show("/unregistered");
+  expect(screen.getByRole("button", { name: "More" })).not.toHaveAttribute("aria-current");
+  first.unmount();
+  show("/maintenance");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/facility-maintenance/capabilities"));
+  expect(screen.getByRole("button", { name: "More" })).not.toHaveAttribute("aria-current");
+});
+
+test("desktop Back follows successive sidebar trips and ignores unrelated trips", async () => {
+  width = 1440;
+  auth.user = { ...auth.user, id: "estimate-owner", role: "barn_owner" };
+  api.get.mockImplementation(async path => ({
+    data: path === "/event-estimate-designations/capabilities" ? { available: true } : [],
+  }));
+  show("/dashboard/facility");
+  const interaction = userEvent.setup();
+  const inventory = screen.getByRole("link", { name: "Inventory" });
+  const estimates = await screen.findByRole("link", { name: "Estimate reviews" });
+  const back = screen.getByRole("button", { name: "Browser Back" });
+  await interaction.click(inventory);
+  await interaction.click(back);
+  expect(inventory).toHaveFocus();
+  await interaction.click(estimates);
+  await interaction.click(back);
+  expect(estimates).toHaveFocus();
+  await interaction.click(screen.getByRole("button", { name: "External navigation" }));
+  await interaction.click(back);
+  expect(back).toHaveFocus();
+});
+
+test("the More drawer shares the Estimate reviews capability result with the bottom navigation", async () => {
+  auth.user = { ...auth.user, id: "mobile-estimate-owner", role: "barn_owner" };
+  const endpoint = "/event-estimate-designations/capabilities";
+  api.get.mockImplementation(async path => ({ data: path === endpoint ? { available: true } : [] }));
+  show("/estimate-reviews");
+  const interaction = userEvent.setup();
+  const more = screen.getByRole("button", { name: "More" });
+  await waitFor(() => expect(more).toHaveAttribute("aria-current", "true"));
+  await interaction.click(more);
+  const drawer = screen.getByRole("dialog", { name: "More" });
+  expect(within(drawer).getByRole("link", { name: "Estimate reviews" })).toHaveAttribute("aria-current", "page");
+  expect(api.get.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
+});
