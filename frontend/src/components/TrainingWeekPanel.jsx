@@ -96,6 +96,10 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, 
     return data;
   }, [horseId, weekOf, requestConfig]);
   const read = useWeekRead(load, capture, signedOut, { retainOnRefreshFailure: true });
+  // Whether this visit has shown a week. A refusal before then is the first answer (programs off, or a week this
+  // person is not admitted to), so the current week stays silent; a refusal after it is a loss of access, said aloud.
+  const [seen, setSeen] = useState(false);
+  useEffect(() => { if (read.state === "ready") setSeen(true); }, [read.state]);
   const refreshWeek = read.refresh;
   const displayedMonday = terminal ? null : read.data?.week_of;
   // An explicit return may still be loading a pre-commit snapshot. Refresh supersedes that GET.
@@ -164,7 +168,9 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, 
     return true;
   };
   if (terminal) return <div tabIndex={-1} ref={outcome}><WeekReadState state={terminal} /></div>;
-  if (ownerView && weekOf === null && (read.state === "loading" || read.state === "refused")) return null;
+  // The current week renders nothing while its first read is loading or after that read is refused, so the horse
+  // profile's Training tab shows no card when programs are off. The owner view also hides a later refusal.
+  if (weekOf === null && (read.state === "loading" || read.state === "refused") && (ownerView || !seen)) return null;
   const showSelectedWork = canOpenWork && selection && read.data?.days.some(day => day.date === selection.date &&
     day.sessions.some(item => item.kind === "program_work" && item.id === selection.id));
   return <Card hover={false} className="mb-4 space-y-3">

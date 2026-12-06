@@ -53,8 +53,9 @@ test("R002 lists the server's barn-local days and records, preserves limits and 
   serve({ weekRead: () => ok({ ...week, truncated: true, days: [{ ...days[0], review,
     sessions: [work, { kind: "lesson", trainer_name: "Jordan", actual_recorded: false },
       { kind: "other_trainer_session", trainer_name: "Hidden name" }, { kind: "training_log", discipline: "Dressage" }] }, ...days.slice(1)] }) });
-  mount();
-  expect(screen.getByRole("status")).toHaveTextContent(/loading/i);
+  const { container } = mount();
+  // The current week renders nothing until it is read, so a refused read never flashes a loading line.
+  expect(container).toBeEmptyDOMElement();
   expect(await screen.findByText(review)).toBeVisible();
   expect(api.get).toHaveBeenCalledWith("/horses/h1/training-week", scope.requestConfig);
   for (const line of ["Planned ride", "Jordan", "Dressage", "Another trainer’s session", ...week.limits]) {
@@ -75,19 +76,22 @@ test("R002 server flags alone prompt review, including when multiple rows are pr
     { ...scope.requestConfig, params: { week_of: "2026-11-16" } }));
 });
 
-test.each(["groom", "working_student"])("R002 shows a neutral refusal for a %s on the horse profile without week access", async role => {
-  serve({ weekRead: () => rejected(404) }); mount({ ...session, role });
-  await waitFor(() => expect(screen.queryByText("This view is unavailable.")).toBeVisible());
+// Lets the refused read settle: every pending promise callback runs before a timer does.
+const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
+test.each(["groom", "working_student"])("R002 shows nothing to a %s on the horse profile without week access", async role => {
+  serve({ weekRead: () => rejected(404) });
+  const { container } = mount({ ...session, role });
+  await settle();
   expect(api.get.mock.calls).toEqual([["/horses/h1/training-week", scope.requestConfig]]);
-  expect(screen.queryByRole("button")).toBeNull();
-  expect(screen.queryByText(/private detail|no sessions/i)).toBeNull();
+  expect(container).toBeEmptyDOMElement();
   expect(api.post).not.toHaveBeenCalled();
 });
-test.each([403, 404])("programs switched off or staff-week refused (%i) gives no entry and names no reason", async status => {
-  serve({ weekRead: () => rejected(status) }); mount();
-  await waitFor(() => expect(screen.queryByText("This view is unavailable.")).toBeVisible());
-  expect(screen.queryByRole("button")).toBeNull();
-  expect(screen.queryByText(/private detail|no sessions/i)).toBeNull();
+test.each([403, 404])("programs switched off or staff-week refused (%i) shows no card and names no reason", async status => {
+  serve({ weekRead: () => rejected(status) });
+  const { container } = mount();
+  await settle();
+  expect(api.get).toHaveBeenCalledTimes(1);
+  expect(container).toBeEmptyDOMElement();
 });
 test("a failed week read offers Try again and an ended sign-in clears the prior week", async () => {
   const results = [() => rejected(503), () => ok(week), () => rejected(401)];
@@ -217,9 +221,11 @@ test("selecting another horse drops an outstanding week and never restores its p
   const page = mount();
   await waitFor(() => expect(finish).toBeDefined());
   page.rerender(<TrainingWeekPanel horseId="h2" user={session} scope={scope} />);
-  await screen.findByText("This view is unavailable.");
+  await settle();
+  expect(api.get).toHaveBeenCalledWith("/horses/h2/training-week", scope.requestConfig);
   await act(async () => finish({ data: week }));
   expect(screen.queryByText(/planned ride/i)).toBeNull();
+  expect(page.container).toBeEmptyDOMElement();
 });
 test("R010 pending notes have no previous value to correct and exception fields stay separate", async () => {
   serve({ row: { ...done, completion: { ...done.completion, notes: null, notes_pending: true } } });
