@@ -217,12 +217,6 @@ def test_switch_off_an_allowance_alone_completes_with_nothing_counted(ctx, monke
 # ---------------- counting ----------------
 
 def _book_group_lessons(ctx, monkeypatch, quarters):
-    from core import lesson_openings
-
-    monkeypatch.setenv("TRAINING_FEATURES", ON + ",group_lessons")
-    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 1, 12, tzinfo=timezone.utc))
-    student = _student(ctx)
-    ctx.db.student_profiles.update_one({"id": student}, {"$set": {"linked_user_id": ctx.payer}})
     covered = 4 // quarters
     agreement = ctx.agreement(count=1, period="monthly", allowance_unit="lesson units",
                               group_lesson_quarters=quarters,
@@ -230,20 +224,83 @@ def _book_group_lessons(ctx, monkeypatch, quarters):
     version = ctx.db.trainer_billing_agreements.find_one({"id": agreement})["versions"][0]
     assert version["status"] == "accepted" and version["group_lesson_quarters"] == quarters
     assert version["accepted_source_hash"] == version["source_hash"]
+    return agreement, _join_group_lessons(ctx, monkeypatch, covered + 1)
+
+
+def _join_group_lessons(ctx, monkeypatch, number):
+    from core import lesson_openings
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 1, 12, tzinfo=timezone.utc))
+    student = _student(ctx)
+    ctx.db.student_profiles.update_one({"id": student}, {"$set": {"linked_user_id": ctx.payer}})
     opening = ok(ctx.call("POST", "/lesson-openings", {
         "request_id": ctx.key + "-opening", "weekday": 0, "start": "10:00", "duration_min": 45,
         "valid_from": "2026-03-01", "notice_hours": 0, "horizon_days": 40, "group": True,
         "capacity": 2, "eligible": [{"rider_id": ctx.rider, "starts_on": None}],
     }))
     lessons = []
-    for index in range(covered + 1):
+    for index in range(number):
         day = date(2026, 3, 2) + timedelta(weeks=index)
         joined = ok(ctx.call("POST", "/my-lessons/group-lessons/join", {
             "opening_id": opening["id"], "date": day.isoformat(), "rider_id": ctx.rider,
             "request_id": f"{ctx.key}-join-{index}",
         }, role="rider"))
         lessons.append(joined["lesson_id"])
-    return agreement, lessons
+    return lessons
+
+
+@pytest.mark.parametrize(("original", "changes", "expected"), [
+    pytest.param(2, {}, 2, id="price-only-half"),
+    pytest.param(1, {}, 1, id="price-only-quarter"),
+    pytest.param(2, {"group_lesson_quarters": 1}, 1, id="explicit-quarter"),
+    pytest.param(None, {}, None, id="historical-no-rate"),
+    pytest.param(2, {"allowance_period": "not_included", "allowance_count": 0}, None, id="no-allowance"),
+])
+def test_group_rate_amendment_through_payer_acceptance_and_completion(ctx, monkeypatch, original, changes, expected):
+    from core import trainer_billing_authority as authority
+
+    class ProposalDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 3, 1)
+
+    monkeypatch.setattr(authority, "date", ProposalDate)
+    terms = dict(count=1, period="monthly", allowance_unit="lesson units",
+                 reviewed_terms="Synthetic monthly lesson coverage for this rider.")
+    group_terms = {} if original is None else {"group_lesson_quarters": original}
+    agreement = ctx.agreement(**terms, **group_terms)
+    first, second = _join_group_lessons(ctx, monkeypatch, 2)
+    collection = ctx.db.trainer_billing_agreements
+    before = collection.find_one({"id": agreement})
+    path = "/billing/trainer-bindings"
+    payload = ctx.proposal(**terms, start="2026-03-09", price_cents=31000,
+                           program_id=before["program_id"], agreement_id=agreement, **changes)
+    receipt = ok(ctx.call("POST", path, payload))
+    assert receipt["version"] == 2
+    assert ok(ctx.call("POST", path, payload)) == receipt
+    assert ctx.call("POST", path, {**payload, "price_cents": 32000}).status_code == 409
+    answer = {"version": 2, "accept": True, "confirmed": True}
+    accepted = ok(ctx.call("POST", f"{path}/agreements/{agreement}/respond", answer, role="rider"))
+    assert accepted["status"] == "accepted"
+    ok(ctx.complete(first))
+    ok(ctx.complete(second))
+    v1, v2 = collection.find_one({"id": agreement})["versions"]
+    assert v1 == before["versions"][0]
+    assert v2["effective_from"] == "2026-03-09" and v2["price_cents"] == 31000
+    assert v2["accepted_source_hash"] == v2["source_hash"]
+    assert ok(ctx.call("POST", path, payload)) == receipt
+    assert (v2.get("group_lesson_quarters"), state(ctx, second)) == (expected, "used" if expected else None)
+    if expected is None:
+        assert "group_lesson_quarters" not in v2 and not ctx.uses(lesson_id=second)
+    else:
+        use = one_use(ctx, second)
+        assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 2, expected)
+    if original:
+        use = one_use(ctx, first)
+        assert (use["version"], use["unit_quarters"]) == (1, original)
+    else:
+        assert not ctx.uses(lesson_id=first)
 
 
 @pytest.mark.parametrize(("quarters", "covered"), [(2, 2), (1, 4)], ids=["half", "quarter"])
