@@ -216,6 +216,37 @@ def test_switch_off_an_allowance_alone_completes_with_nothing_counted(ctx, monke
 
 # ---------------- counting ----------------
 
+@pytest.mark.parametrize(("quarters", "covered"), [(2, 2), (1, 4)], ids=["half", "quarter"])
+def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, quarters, covered):
+    from core import lesson_openings
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 1, 12, tzinfo=timezone.utc))
+    student = _student(ctx)
+    ctx.db.student_profiles.update_one({"id": student}, {"$set": {"linked_user_id": ctx.payer}})
+    agreement = ctx.agreement(count=1, period="monthly", allowance_unit="lesson units",
+                              group_lesson_quarters=quarters,
+                              reviewed_terms=f"One monthly lesson unit covers {covered} group lessons.")
+    opening = ok(ctx.call("POST", "/lesson-openings", {
+        "request_id": ctx.key + "-opening", "weekday": 0, "start": "10:00", "duration_min": 45,
+        "valid_from": "2026-03-01", "notice_hours": 0, "horizon_days": 40, "group": True,
+        "capacity": 2, "eligible": [{"rider_id": ctx.rider, "starts_on": None}],
+    }))
+    for index in range(covered + 1):
+        day = date(2026, 3, 2) + timedelta(weeks=index)
+        joined = ok(ctx.call("POST", "/my-lessons/group-lessons/join", {
+            "opening_id": opening["id"], "date": day.isoformat(), "rider_id": ctx.rider,
+            "request_id": f"{ctx.key}-join-{index}",
+        }, role="rider"))
+        lesson = joined["lesson_id"]
+        ok(ctx.complete(lesson))
+        if index < covered:
+            assert state(ctx, lesson) == "used"
+            assert one_use(ctx, lesson)["agreement_id"] == agreement
+        else:
+            assert state(ctx, lesson) == "none_left"
+            assert not ctx.uses(lesson_id=lesson)
+
 def test_weekly_uses_are_counted_and_unused_units_lapse(ctx):
     """A1: a week's unused unit doesn't carry into the next week. The record names the period on the barn's clock."""
     c = ctx
