@@ -72,7 +72,8 @@ async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dic
     if ids:
         # A file row whose own id isn't a string (legacy data) can't be one of these files.
         clean = {r["id"] for r in await db.message_attachments.find(
-            {"id": {"$in": ids}, "scan_state": dict(CLEAN_MATCH)}, {"_id": 0, "id": 1}).to_list(len(ids))
+            # Not capped at len(ids): nothing indexes id, so legacy duplicates must not push a clean file out.
+            {"id": {"$in": ids}, "scan_state": dict(CLEAN_MATCH)}, {"_id": 0, "id": 1}).to_list(None)
             if isinstance(r.get("id"), str)}
     for row in rows:
         if row.get("attachments"):

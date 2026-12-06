@@ -256,7 +256,10 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
     if claimed.modified_count != len(wanted):
         unchecked = {**{k: v for k, v in claimable.items() if k != "scan_state"},
                      "correction_request_id": None, "$nor": [{"scan_state": dict(attachment_scan.CLEAN_MATCH)}]}
-        if attachment_scan.enabled() and await db.message_attachments.count_documents(unchecked, session=session):
+        # "Not clean" only when every file named is the owner's to use but for its scan: a missing or used file is
+        # the problem to tell them about first, as the composer and a reply do.
+        if attachment_scan.enabled() and (claimed.modified_count + await db.message_attachments.count_documents(
+                unchecked, session=session)) == len(wanted):
             raise HTTPException(422, attachment_scan.NOT_CLEAN)   # the owner's own file, not found clean
         raise HTTPException(422, FILES_NOT_USABLE)   # the transaction ends here, and with it any file it changed
     rows = await db.message_attachments.find({"correction_request_id": request_id},

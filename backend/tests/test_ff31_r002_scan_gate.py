@@ -674,3 +674,122 @@ def test_a_correction_request_refuses_evidence_with_a_malformed_clean_state(clie
     assert refused.status_code == 422, refused.text
     assert refused.json()["detail"] == attachment_scan.NOT_CLEAN
     assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+
+
+def test_a_correction_request_with_an_unusable_file_is_told_that_first(client, isolated_app_database, gate_on,
+                                                                       monkeypatch):
+    """"Not clean" is only for a request whose every file is the owner's to use but for its scan: a file that's
+    missing or already used is the problem to tell them about, as the composer and a reply do."""
+    from core import hlc_features
+    from core.clinical_correction_requests import FILES_NOT_USABLE
+    from test_clinical_correction_requests import _ask, _typed, _upload
+    from test_clinical_corrections import _injury, _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    db = isolated_app_database
+    hlc_seed(db)
+    pending = _upload(client)
+    sent = _upload(client)
+    assert _record(db, sent, "clean")
+    db.message_attachments.update_one({"id": sent}, {"$set": {"message_id": "sent-elsewhere"}})
+    for other in ("no-such-file", sent):
+        refused = _ask(client, **_typed(_injury(client), attachment_ids=[pending, other]))
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"] == FILES_NOT_USABLE, other
+    alone = _ask(client, **_typed(_injury(client), attachment_ids=[pending]))
+    assert alone.status_code == 422 and alone.json()["detail"] == attachment_scan.NOT_CLEAN
+    assert db.message_attachments.count_documents({"correction_request_id": {"$ne": None}}) == 0
+
+
+def test_duplicate_file_rows_never_hide_a_clean_file(client, isolated_app_database, gate_on):
+    """Legacy data may hold several rows for one id (nothing indexes it): the clean read isn't capped at the number
+    of ids, so a clean file in another message is still listed."""
+    db = isolated_app_database
+    _seed(db)
+    base = {"barn_id": BARN, "from_user_id": "ma_admin", "subject": "Hay", "body": "Order placed",
+            "visibility": "staff_only", "created_at": "2026-12-06T00:00:00+00:00", "read": False, "read_by": []}
+    db.messages.insert_many([{**base, "id": "dup-message", "attachments": [{"id": "dup-file"}]},
+                             {**base, "id": "good-message", "attachments": [{"id": "good-file"}]}])
+    db.message_attachments.insert_many(
+        [{"id": "dup-file", "message_id": "dup-message", "barn_id": BARN, "status": "uploaded", "scan_state": "clean"}
+         for _ in range(3)]
+        + [{"id": "good-file", "message_id": "good-message", "barn_id": BARN, "status": "uploaded",
+            "scan_state": "clean"}])
+    assert [a["id"] for a in _listed(client, GROOM, "good-message")] == ["good-file"]
+    assert [a["id"] for a in _listed(client, GROOM, "dup-message")] == ["dup-file"]
+
+
+# ---------------- Every check reads "clean" exactly: a stored list holding it is held on each path ----------------
+
+def test_a_participant_reply_refuses_a_file_with_a_malformed_clean_state(client, isolated_app_database, gate_on):
+    from test_participant_inbox_reads import headers as inbox_headers, seed as inbox_seed
+    from test_participant_replies import counts, open_draft, payload, private_file, url
+    db = inbox_seed(isolated_app_database)
+    body = payload(client)
+    identity, _ = private_file(client, open_draft(client, body))
+    db.message_attachments.update_one({"id": identity}, {"$set": {"scan_state": ["clean"]}})
+    body["attachment_ids"] = [identity]
+    before = counts(db)
+    refused = client.post(url() + "/replies", headers=inbox_headers(), json=body)
+    assert refused.status_code == 422 and refused.json()["detail"] == attachment_scan.NOT_CLEAN
+    assert counts(db) == before and db.message_attachments.find_one({"id": identity})["message_id"] is None
+
+
+def test_the_send_claim_itself_refuses_a_malformed_clean_state(client, isolated_app_database, gate_on, monkeypatch):
+    from core.provider_messaging import ATTACHMENT_NOT_CLAIMABLE
+    db = isolated_app_database
+    _seed(db)
+    att = _uploaded(client)
+    db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": ["clean"]}})
+    monkeypatch.setattr(attachment_scan, "is_clean", lambda row: True)      # compose's own check lets it through
+    refused = _send(client, _headers(*ADMIN), [att])
+    assert refused.status_code == 422 and refused.json()["detail"] == ATTACHMENT_NOT_CLAIMABLE
+    assert db.messages.count_documents({}) == 0 and db.message_attachments.find_one({"id": att})["message_id"] is None
+
+
+def test_the_conversation_read_holds_a_malformed_clean_state(client, isolated_app_database, gate_on):
+    from test_participant_inbox_reads import BARN as INBOX_BARN, headers as inbox_headers, seed as inbox_seed
+    db = inbox_seed(isolated_app_database)
+    db.messages.update_one({"id": "incoming-owner"},
+                           {"$set": {"attachments": [{"id": "clean-file"}, {"id": "held-file"}]}})
+    db.message_attachments.insert_many([
+        {"id": name, "message_id": "incoming-owner", "barn_id": INBOX_BARN, "status": "uploaded",
+         "filename": name + ".pdf", "mime_type": "application/pdf", "byte_size": 21, "scan_state": state}
+        for name, state in (("clean-file", "clean"), ("held-file", ["clean"]))])
+    read = client.get("/api/messages/conversations/incoming-owner", headers=inbox_headers())
+    assert read.status_code == 200, read.text
+    assert [a["id"] for a in read.json()["messages"][0]["attachments"]] == ["clean-file"]
+
+
+def test_the_owner_message_read_holds_a_malformed_clean_state(client, isolated_app_database, gate_on):
+    from test_ordinary_owner_messages import canonical_root, setup, staff_read
+    from test_participant_inbox_reads import BARN as INBOX_BARN
+    db = setup(isolated_app_database)
+    root = canonical_root(client)
+    db.messages.update_one({"id": root}, {"$set": {"attachments": [{"id": "clean-file"}, {"id": "held-file"}]}})
+    db.message_attachments.insert_many([
+        {"id": name, "message_id": root, "barn_id": INBOX_BARN, "status": "uploaded", "filename": name + ".txt",
+         "mime_type": "text/plain", "byte_size": 9, "scan_state": state}
+        for name, state in (("clean-file", "clean"), ("held-file", ["clean"]))])
+    read = staff_read(client, root)
+    assert read.status_code == 200, read.text
+    assert [a["id"] for a in read.json()["messages"][0]["attachments"]] == ["clean-file"]
+
+
+def test_correction_evidence_with_a_malformed_clean_state_does_not_open(client, isolated_app_database, gate_on,
+                                                                       monkeypatch):
+    from core import hlc_features
+    from core.clinical_correction_requests import evidence_path
+    import storage
+    from test_clinical_correction_requests import _Holding, _asked, _upload
+    from test_clinical_corrections import _as, _injury, _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    db = isolated_app_database
+    hlc_seed(db)
+    att = _upload(client)
+    assert _record(db, att, "clean")
+    request_id = _asked(client, _injury(client), attachment_ids=[att])
+    monkeypatch.setattr(storage, "_provider", _Holding())
+    evidence = evidence_path(request_id, att)
+    assert client.get(evidence, headers=_as("owner_o")).status_code == 200
+    db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": ["clean"]}})
+    assert client.get(evidence, headers=_as("owner_o")).status_code == 404
