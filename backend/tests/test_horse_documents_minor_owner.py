@@ -329,3 +329,22 @@ def test_a_link_that_no_longer_stands_takes_the_page_with_it(client, world):
     hid = world["hid"]
     assert not any(h.get("guarded") for h in client.get("/api/owner/horses", headers=headers).json()["items"])
     assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
+
+
+def test_the_guardian_reads_the_reason_their_ward_was_told(client, world):
+    # FF-11-R005, FF11-1: a care-plan reason released because the owner was told reaches the readers that update was
+    # published to; a verified guardian reads for the minor owner it was published to, as before (C47 off here).
+    headers, _ = guardian(client, world)
+    hid = world["hid"]
+    change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10"}
+    shown = client.post(f"/api/horse-ledger/{hid}/care-plan-changes/owner-preview", json=change, headers=world["mgr"])
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["audience_user_ids"] == [world["owner_id"]]
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={
+        **change, "notify_owner": True, "owner_copy": shown.json()["body"],
+        "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
+    assert saved.status_code == 200, saved.text
+    listed = client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["changes"][0]["reason"] == "Kicks the wall at night"

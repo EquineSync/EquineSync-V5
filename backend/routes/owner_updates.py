@@ -163,7 +163,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if receipt.get("request_key") == key:
             if (receipt.get("body_sha256") == _sha256(body.body) and receipt.get("reviewed_version") == body.reviewed_version
                     and receipt.get("audience_shown") == shown):
-                return doc   # the same reviewed publication: already done, nothing delivered again
+                # The same reviewed publication: already done. Its email event is queued again in case the first
+                # attempt's never was; the event is keyed by the update, so nothing is delivered twice.
+                await _email_readers(doc, user)
+                return doc
             raise HTTPException(409, RETRY_CHANGED)
         if action == "publish":
             if doc["status"] != "draft":
@@ -197,11 +200,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             })
         except HTTPException:
             # A retry of this same request that raced it and lost: the publication it asked for is the one written,
-            # so it is answered with that, and nothing is delivered again.
+            # so it is answered with that, and nothing is delivered again (the email event is keyed by the update).
             current = await db.owner_updates.find_one(scope, {"_id": 0}) or {}
             written = current.get("publication") or {}
             if (written.get("request_key") == key and written.get("body_sha256") == _sha256(body.body)
                     and written.get("reviewed_version") == body.reviewed_version and written.get("audience_shown") == shown):
+                await _email_readers(current, user)
                 return current
             raise
         await audit.record(

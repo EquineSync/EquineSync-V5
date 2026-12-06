@@ -169,6 +169,22 @@ async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any
     return await _guardian_among(db, uid, await _wards_who_count(db, guarded, barn_id, known_only=known_only), guardian_scope)
 
 
+async def guarded_minor_owner_ids(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
+                                  guardian_scope: Optional[str] = None, known_only: bool = False) -> List[str]:
+    """The ids the horse names the minor owners by whom this person is a verified guardian of, by the same rule as
+    guardian_of_minor_owner: each such minor's own user id, and the owner records whose own person the minor is."""
+    uid = user.get("id")
+    if not uid:
+        return []
+    guarded, _records, person_of = await _minor_owners(db, horse, barn_id)
+    wards = set()
+    for minor in await _wards_who_count(db, guarded, barn_id, known_only=known_only):
+        if minor.get("user_id") and uid in (minor.get("guardian_user_ids") or []) \
+                and await guardian_stands_for_minor(db, uid, minor, guardian_scope):
+            wards.add(minor["user_id"])
+    return sorted(wards | {rid for rid, own in person_of.items() if own & wards})
+
+
 async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str, *, known_only: bool = False) -> List[str]:
     """The barn's horses this person is a verified guardian for (guardian_of_minor_owner): owned, directly or
     through an owner record (in any barn), by a minor this person holds an active guardian link to. The minor is

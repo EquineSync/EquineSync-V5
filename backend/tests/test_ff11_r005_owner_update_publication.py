@@ -361,6 +361,35 @@ def test_a_matching_retry_delivers_once():
     _scenario(check, email=True)
 
 
+def test_a_matching_retry_after_the_email_failed_to_queue_delivers_it_once():
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        await _choose_each(as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        real, failures = oue.emit_care_update, []
+
+        async def fails_once(*args, **kwargs):
+            if not failures:
+                failures.append(1)
+                raise RuntimeError("the email event could not be queued")
+            return await real(*args, **kwargs)
+        oue.emit_care_update = fails_once
+        try:
+            first = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))
+            assert first.status_code == 200, first.text   # published; the email never blocks it
+            await as_.drain()
+            assert as_.sent == []
+            for _ in range(2):   # the client retries the same request
+                again = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))
+                assert again.status_code == 200, again.text
+                await as_.drain()
+        finally:
+            oue.emit_care_update = real
+        assert as_.sent == [("own", draft["id"])]   # queued by the retry, delivered once
+    _scenario(check, email=True)
+
+
 def test_a_retry_with_changed_copy_needs_a_fresh_review_and_sends_nothing_new():
     async def check(db, as_):
         await _choose_each(as_)

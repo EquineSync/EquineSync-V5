@@ -1334,7 +1334,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         told_ids = [r["owner_update_id"] for r in rows if r.get("notify_owner") and r.get("owner_update_id")]
         told = {u["id"]: u for u in await db.owner_updates.find({"id": {"$in": told_ids}}, {"_id": 0, "id": 1, publication.AUDIENCE: 1})
                 .to_list(len(told_ids) or 1)} if told_ids else {}
+        # A guardian reads for a ward by the C47 link (owner_update_readers) or, as this view admits them, as the verified
+        # guardian of the horse's minor owner (care_item_instructions).
         reader_ids = [user.get("id")] + [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
+            + await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True) \
             if told else [user.get("id")]
         projected = []
         for r in rows:
