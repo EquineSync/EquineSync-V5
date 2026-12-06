@@ -191,7 +191,9 @@ def test_a_scan_result_only_moves_a_file_forward(client, isolated_app_database, 
     unfinished = _intent(client, _headers(*ADMIN))             # nothing to scan before the upload is confirmed
     assert not _record(db, unfinished, "clean")
     assert not _record(db, "no-such-file", "clean")
+    waiting = _uploaded(client)                                # a pending file a filter would match
     assert not _record(db, {"$ne": None}, "clean")             # an id, never a filter that matches every file
+    assert db.message_attachments.find_one({"id": waiting})["scan_state"] == "pending"
     with pytest.raises(ValueError):
         _record(db, att, "pending")                            # a scan answers; it doesn't reset
 
@@ -209,7 +211,8 @@ def test_a_participant_reply_holds_a_private_file_until_it_is_clean(client, isol
     body["attachment_ids"] = [identity]
     before = counts(db)
     held = client.post(url() + "/replies", headers=inbox_headers(), json=body)
-    assert held.status_code == 409, held.text
+    assert held.status_code == 422, held.text
+    assert held.json()["detail"] == attachment_scan.NOT_CLEAN                 # the sender is told why
     assert counts(db) == before and db.message_attachments.find_one({"id": identity})["message_id"] is None
     assert _record(db, identity, "clean")
     sent = client.post(url() + "/replies", headers=inbox_headers(), json=body)
@@ -231,6 +234,7 @@ def test_a_correction_request_takes_and_opens_only_clean_evidence(client, isolat
     att = _upload(client)
     refused = _ask(client, **_typed(rid, attachment_ids=[att]))
     assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == attachment_scan.NOT_CLEAN              # the owner is told why
     assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
     assert _record(db, att, "clean")
     request_id = _asked(client, rid, attachment_ids=[att])
@@ -448,3 +452,48 @@ def test_a_correction_that_lost_a_race_to_its_own_retry_lists_only_clean_files(c
                         json={"body": "Friday at eleven", "expected_version": 1, "request_id": "cor-scan-0002"})
     assert fixed.status_code == 200, fixed.text
     assert [a["id"] for a in fixed.json()["attachments"]] == ["clean-file"]
+
+
+def test_a_scanner_can_record_results_before_the_switch_goes_on(client, isolated_app_database, gate_off):
+    db = isolated_app_database
+    _seed(db)
+    att = _uploaded(client)
+    assert "scan_state" not in db.message_attachments.find_one({"id": att})
+    assert _record(db, att, "clean")
+    assert db.message_attachments.find_one({"id": att})["scan_state"] == "clean"
+
+
+def test_a_malformed_file_entry_in_a_message_does_not_break_the_list(client, isolated_app_database, gate_on):
+    db = isolated_app_database
+    _seed(db)
+    db.messages.insert_one({"id": "odd-message", "barn_id": BARN, "from_user_id": "ma_admin", "subject": "Hay",
+                            "body": "Order placed", "visibility": "staff_only",
+                            "created_at": "2026-12-06T00:00:00+00:00", "read": False, "read_by": [],
+                            "attachments": [{"id": 7}, "loose", {"id": "clean-file"}]})
+    db.message_attachments.insert_one({"id": "clean-file", "message_id": "odd-message", "barn_id": BARN,
+                                       "status": "uploaded", "scan_state": "clean"})
+    assert [a["id"] for a in _listed(client, GROOM, "odd-message")] == ["clean-file"]
+
+
+def test_a_reply_draft_naming_a_file_sent_before_the_switch_still_reopens(
+        client, isolated_app_database, monkeypatch):
+    """The draft check asks whether the file belongs to the conversation, not whether it may be shown: no bytes are
+    released, and the author's own sent file stays theirs to name."""
+    from test_participant_inbox_reads import headers as inbox_headers, seed as inbox_seed
+    from test_participant_replies import cipher, open_draft, payload, private_file, url
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    inbox_seed(isolated_app_database)
+    body = payload(client)
+    opened = open_draft(client, body)
+    identity, _ = private_file(client, opened)
+    current = client.get("/api/recovery-drafts/" + opened["draft_id"], headers=inbox_headers())
+    opened = {**opened, "revision": current.json()["revision"]}
+    form = {"form": {"body": "Reply with the farrier's note", "attachment_ids": [identity]}, "pendingCreate": None}
+    saved = client.put("/api/recovery-drafts/" + opened["draft_id"], headers=inbox_headers(), json=cipher(opened, form))
+    assert saved.status_code == 200, saved.text
+    body["attachment_ids"] = [identity]
+    sent = client.post(url() + "/replies", headers=inbox_headers(), json=body)
+    assert sent.status_code == 201, sent.text
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    reopened = client.get("/api/recovery-drafts/" + opened["draft_id"], headers=inbox_headers())
+    assert reopened.status_code == 200, reopened.text

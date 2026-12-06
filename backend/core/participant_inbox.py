@@ -190,7 +190,9 @@ async def authorize_row(db, user, context, row):
     return people, guard_tokens
 
 
-async def project(db, user, context, row, *, include_replies=True):
+async def project(db, user, context, row, *, include_replies=True, scan_filter=True):
+    """``scan_filter`` (FF-31-R002 PR B): with the gate on, list only clean files. A caller that only checks whether
+    a file belongs to the conversation, and releases nothing, passes False."""
     if include_replies and row.get("participant_reply_v1"):
         deny()
     originals = await db.messages.find({'id': row['id'], 'barn_id': context['barn_id']}, {'_id': 0}).to_list(2)
@@ -206,7 +208,7 @@ async def project(db, user, context, row, *, include_replies=True):
     if isinstance(refs, list):
         requested = [item['id'] for item in refs[:50] if isinstance(item, dict) and isinstance(item.get('id'), str)]
         from core import attachment_scan
-        assets = await db.message_attachments.find({'id': {'$in': requested}, 'message_id': row['id'], 'barn_id': context['barn_id'], 'status': 'uploaded', **attachment_scan.clean_clause()}, {'_id': 0, 'id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1}).to_list(50)
+        assets = await db.message_attachments.find({'id': {'$in': requested}, 'message_id': row['id'], 'barn_id': context['barn_id'], 'status': 'uploaded', **(attachment_scan.clean_clause() if scan_filter else {})}, {'_id': 0, 'id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1}).to_list(50)
         attachments = [{key: asset.get(key) for key in ('id', 'filename', 'mime_type', 'byte_size')} for asset in assets
                        if isinstance(asset.get('filename'), str) and isinstance(asset.get('mime_type'), str)
                        and type(asset.get('byte_size')) is int and asset['byte_size'] >= 0]
@@ -243,7 +245,7 @@ async def project(db, user, context, row, *, include_replies=True):
             'messages': [message], 'capabilities': capabilities}
     if include_replies:
         from core.participant_replies import augment
-        return await augment(db, user, context, row, result)
+        return await augment(db, user, context, row, result, scan_filter=scan_filter)
     return result
 
 

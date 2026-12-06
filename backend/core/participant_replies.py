@@ -108,7 +108,7 @@ async def children(db, context, root):
     return rows
 
 
-async def augment(db, user, context, root, result):
+async def augment(db, user, context, root, result, *, scan_filter=True):
     """Append committed server-owned lineage only; no legacy thread guesses."""
     seen, versions = {root['id']}, []
     base_version = result['context_version']
@@ -121,7 +121,8 @@ async def augment(db, user, context, root, result):
             'barn_id':context['barn_id'], 'root_id':root['id'], 'resource_id':row['id'], 'state':'completed'})
         if not proof:
             inbox.deny()
-        child = await inbox.project(db, user, context, {k:v for k,v in row.items() if k!='_id'}, include_replies=False)
+        child = await inbox.project(db, user, context, {k:v for k,v in row.items() if k!='_id'}, include_replies=False,
+                                    scan_filter=scan_filter)
         item = child['messages'][0]
         item['parent_message_id'] = row['inbox_parent_id']
         result['messages'].append(item)
@@ -149,12 +150,12 @@ async def augment(db, user, context, root, result):
     return result
 
 
-async def state(db, user, root_id):
+async def state(db, user, root_id, *, scan_filter=True):
     context = await inbox.current_context(db,user)
     if context is None:
         inbox.deny()
     root = await root_row(db,context,root_id)
-    dto = await inbox.project(db,user,context,{k:v for k,v in root.items() if k!='_id'})
+    dto = await inbox.project(db,user,context,{k:v for k,v in root.items() if k!='_id'},scan_filter=scan_filter)
     # Private callers (receipt, recovery and assets) do not pass through the
     # GET route's final guard. They need the same current selected context.
     if await inbox.current_context(db,user) != context:
@@ -246,7 +247,11 @@ async def send(db,user,root_id,payload):
             from core import attachment_scan
             changed=await db.message_attachments.update_one({'_id':row['_id'],'message_id':None,'status':'uploaded',**attachment_scan.clean_clause()},
                 {'$set':{'message_id':message_id}},session=session)
-            if changed.matched_count!=1:held()
+            if changed.matched_count!=1:
+                current=await db.message_attachments.find_one({'_id':row['_id']},session=session)
+                if not attachment_scan.is_clean(current):
+                    raise HTTPException(422,attachment_scan.NOT_CLEAN,headers=inbox.PRIVATE_HEADERS)
+                held()
             await accept_attachment(db,user,row,message_id,session)
         return public_receipt(claim)
     result=await transact(db,apply)
@@ -356,8 +361,10 @@ async def authorize_asset_read(db,user,message,attachment):
     """The existing download path must not bypass new reply/root authority."""
     if message.get('barn_id')!=user.get('barn_id') or attachment.get('inbox_root_id')!=message.get('inbox_root_id'):
         inbox.deny()
+    # FF-31-R002 PR B: a participant's own draft check asks whether the file belongs to the message, whatever its
+    # scan says; it releases nothing. (Staff reach this only through the download, which has already needed clean.)
     if user.get('role') in inbox.PARTICIPANT_ROLES:
-        context,root,dto=await state(db,user,message.get('inbox_root_id'))
+        context,root,dto=await state(db,user,message.get('inbox_root_id'),scan_filter=False)
     else:
         context=await staff_asset_context(db,user)
         root=await root_row(db,context,message.get('inbox_root_id'))
