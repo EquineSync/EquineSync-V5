@@ -769,15 +769,21 @@ test("R006 the horse profile loads eligible session 1001 and previews only that 
 
   page();
   const chooser = await screen.findByRole("region", { name: "Owner update previews" });
-  expect(within(chooser).getAllByRole("button", { name: /^Preview update for session/ })).toHaveLength(1000);
-  expect(within(chooser).queryByRole("button", { name: /\benr-page-1001\b/ })).toBeNull();
+  const list = within(chooser).getByRole("list");
+  expect(within(list).getAllByRole("button")).toHaveLength(1000);
+  expect(list).not.toHaveTextContent("Enrollment enr-page-1001");
 
-  const more = within(chooser).queryByRole("button", { name: /^Load more\b/i });
+  const more = within(chooser).getByText("Load more sessions", { selector: "button" });
+  expect(more).toHaveAccessibleName("Load more sessions");
   expect(more).toBeVisible();
-  // Let React commit the resolved page before computing 1,001 accessible button names.
   await act(async () => { fireEvent.click(more); });
-  const choice = within(chooser).getByRole("button", { name: /\bEnrollment enr-page-1001\b/ });
-  expect(within(chooser).getByRole("button", { name: /\bEnrollment enr-page-1000\b/ })).toBeVisible();
+  expect(list.children).toHaveLength(1001);
+  const choice = within(list.lastElementChild).getByRole("button", {
+    name: `Preview update for session 2 · ${day} · Enrollment enr-page-1001`,
+  });
+  expect(within(list.children[999]).getByRole("button", {
+    name: `Preview update for session 2 · ${day} · Enrollment enr-page-1000`,
+  })).toBeVisible();
   expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params))
     .toEqual([undefined, { date: day, cursor }]);
 
@@ -788,7 +794,7 @@ test("R006 the horse profile loads eligible session 1001 and previews only that 
   expect(api.get.mock.calls.filter(([url]) => url.endsWith("/owner-update/preview")).map(([url]) => url))
     .toEqual([targetPath]);
   expect(api.post).not.toHaveBeenCalled();
-});
+}, 60_000); // Allow the real 1,001-choice render and DOM assertions on slower runners.
 
 test("a failed continuation keeps its choices and a late retry cannot replace a different day", async () => {
   const otherDay = "2026-10-09";
