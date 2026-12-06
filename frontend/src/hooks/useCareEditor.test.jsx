@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import useCareEditor from "./useCareEditor";
 import useProtectedDraft from "./useProtectedDraft";
+import { REVIEW_REQUIRED } from "./useRegisteredEditor";
 import { api } from "../lib/api";
 let mockUser = { id: "manager", role: "barn_manager", barn_id: "barn" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -344,4 +345,47 @@ test("of two reviews of the person's answered out of order, the newer stays", as
   await act(async () => { two.resolve({ data: { source_version: "source-new", review: [] } }); await b; });
   await act(async () => { one.resolve({ data: { source_version: "source-old", review: [] } }); await a; });
   expect(mountedEditor.sourceReview).toEqual({ source_version: "source-new", review: [] });
+});
+
+test("a review the person accepts while a caller's review is outstanding stays their starting version", async () => {
+  await readyHarness();
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-2", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  const answer = later(); api.get.mockReturnValueOnce(answer.promise);
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  act(() => mountedEditor.acceptReviewedSource());
+  await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+  expect(options.value.baseVersion).toBe("source-2");                                   // their acceptance stands
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });  // the newer record is theirs to review
+});
+
+// CodeRabbit on e280e202: the read on mount still loading, whichever answers first, neither hides a caller's later
+// review nor replaces it.
+test.each([["the read on mount first"], ["the caller's review first"]])("a read on mount still loading never hides or replaces a caller's later review (%s)", async (first) => {
+  const initial = later(); const answer = later();
+  api.get.mockReset(); api.get.mockReturnValueOnce(initial.promise).mockReturnValueOnce(answer.promise);
+  render(<Harness />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  if (first === "the read on mount first") {
+    await act(async () => { initial.resolve({ data: { source_version: "source-before" } }); });
+    await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+  } else {
+    await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+    await act(async () => { initial.resolve({ data: { source_version: "source-before" } }); });
+  }
+  expect(options.value.baseVersion).toBe("source-answer");
+  expect(mountedEditor.sourceReview).toBe(null);
+});
+
+// A rejected command leaves the baseline marked review-required: the person must look at the record before trying again,
+// so a caller's review is never accepted for them over that mark; it opens for them instead.
+test("a caller's review is never accepted quietly over a review the editor requires", async () => {
+  await readyHarness();
+  act(() => options.onRestore({ form: { amount_value: "" }, baseVersion: REVIEW_REQUIRED, pendingCreate: null }));
+  expect(options.value.baseVersion).toBe(REVIEW_REQUIRED);
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-2", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource({ acceptIf: () => true }); });
+  expect(options.value.baseVersion).toBe(REVIEW_REQUIRED);
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-2", review: [] });
 });

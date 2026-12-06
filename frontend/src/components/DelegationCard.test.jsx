@@ -307,3 +307,16 @@ test.each([["grant"], ["withdrawal"], ["pending command"]])("a %s begun while th
   if (kind === "pending command") expect(screen.queryByTestId("care-source-review")).not.toBeInTheDocument();  // held: Check saved action
   else { expect(screen.getByTestId("care-source-review")).toBeInTheDocument(); draftKept(kind); }
 });
+
+// CodeRabbit on e280e202: an answer whose response was lost may have been saved, so the card reads the list again to
+// show what was saved, and never sends the answer again by itself.
+test("an answer whose outcome is unknown is not repeated, and the list is read again to show what was saved", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(new Error("Network Error"));
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  const before = listed();
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not accept"));
+  await waitFor(() => expect(listed()).toBeGreaterThan(before));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
