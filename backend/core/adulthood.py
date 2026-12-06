@@ -523,6 +523,35 @@ async def case_in_progress(db, profile_id: Optional[str]) -> bool:
                                                "status": {"$in": [SCHEDULED, COMPLETING]}}, {"_id": 1}))
 
 
+async def drop_waiting_mark(db, profile: Dict[str, Any]) -> bool:
+    """Remove a support correction's waiting mark, only as it was read: same profile, same date, same mark. A mark a
+    newer correction wrote meanwhile stays (the lead's reviewer on #1512, notes)."""
+    from core import barn_age_corrections
+    field = barn_age_corrections.WAITS_FIELD
+    result = await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": profile["id"], "birthdate": profile.get("birthdate"), field: profile.get(field)}, {"$unset": {field: ""}})
+    return bool(getattr(result, "modified_count", 0))
+
+
+async def _still_waiting(db, profile: Dict[str, Any]) -> bool:
+    """A profile whose support correction is waiting on a stricter record (core.barn_age_corrections.WAITS_FIELD)."""
+    from core import barn_age_corrections
+    return bool(profile.get(barn_age_corrections.WAITS_FIELD)) and barn_age_corrections.mark_still_holds(profile) \
+        and await barn_age_corrections.still_waits(db, profile)
+
+
+async def _tell_wait_ended(db, case_id: str, profile: Dict[str, Any], before: set) -> None:
+    """The guardians told "guardian access hasn't changed yet" are told when it does: each whose link this case ended
+    (the lead's reviewer on #1512, notes). A guardian who continues is told by complete() itself."""
+    name = (profile.get("display_name") or profile.get("full_name") or "Your rider").strip()
+    still = {str(link.get("guardian_user_id")) for link in await _active_links(db, profile["id"])}
+    for guardian_id in sorted(before - still):
+        await _notify(db, guardian_id, case_id=case_id, event_type="adulthood_wait_ended", barn_id=profile.get("barn_id"),
+                      title=f"{name}'s guardian access has ended",
+                      summary=(f"{name}'s records now agree that they are 18 or over, so your guardian access has "
+                               "ended, as it does at 18."))
+
+
 async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
     """Open cases inside the window, send due notices, complete due cases,
     and retry completions that stopped part-way."""
@@ -537,8 +566,22 @@ async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
          "minor_status": {"$ne": MINOR_STATUS_ADULT}},
         {"_id": 0}).to_list(2000)
     case_ids: List[str] = []
+    ended_waits: Dict[str, Any] = {}   # profile id -> (profile, guardians standing when its wait ended)
     for profile in profiles:
         try:
+            # A support correction moved this profile to adult while another record the age readers consult stayed
+            # stricter (core.barn_age_corrections.WAITS_FIELD): left until that record agrees, so "guardian access hasn't
+            # changed yet" stays true (the lead's reviewer on #1512). Once it agrees, the mark goes and the case runs.
+            from core import barn_age_corrections
+            if profile.get(barn_age_corrections.WAITS_FIELD):
+                # Only while the profile's date is the one the mark was set for (the reviewer on #1512, B2): a later
+                # date drops the mark and the case runs.
+                if await _still_waiting(db, profile):
+                    continue
+                if not await drop_waiting_mark(db, profile):
+                    continue   # changed since this read (a newer correction): the next sweep reads it afresh
+                ended_waits[profile["id"]] = (profile, {str(link.get("guardian_user_id"))
+                                                        for link in await _active_links(db, profile["id"])})
             had = await case_for(db, profile["id"])
             case = await open_case(db, profile, today=today)
             if not case:
@@ -557,8 +600,15 @@ async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
         {"_id": 0, "id": 1}).to_list(500)
     for case_id in dict.fromkeys(case_ids + [row["id"] for row in due]):
         try:
+            case = await db[COLLECTION].find_one({"id": case_id}, {"_id": 0, "student_profile_id": 1}) or {}
+            pid = case.get("student_profile_id")
+            waiting_profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": pid}, {"_id": 0}) if pid else None
+            if waiting_profile and await _still_waiting(db, waiting_profile):
+                continue   # a case due before a support correction waits with its profile (the reviewer, notes)
             if await complete(db, case_id, today=today) is not None:
                 counts["completed"] += 1
+                if pid in ended_waits:
+                    await _tell_wait_ended(db, case_id, *ended_waits[pid])
         except Exception:
             counts["failed"] += 1
             logger.exception("Adulthood transition: case %s failed to complete", case_id)
