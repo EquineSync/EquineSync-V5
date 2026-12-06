@@ -273,3 +273,110 @@ def test_an_editor_offer_of_a_capability_the_session_does_not_hold_keeps_grants_
             assert await db.delegations.count_documents({}) == 0
 
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("failure", ["no server answered", "the read failed"])
+def test_an_editor_offer_whose_eligibility_cannot_be_read_is_refused_before_its_receipt(_require_mongo, monkeypatch,
+                                                                                       failure):
+    """#1778, the lead's hold of 6 Dec on 0c7a6cb1: with the switch on, a store failure while the grant's eligibility
+    is read before the receipt is claimed comes back as a refusal the client releases (editor_command_rejected:
+    useRegisteredEditor releases an attempt on that code only), not as an error that leaves the attempt held with no
+    receipt to recover. Nothing is claimed, offered or noticed, and once the store answers a new attempt is offered."""
+    from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
+
+    from core import delegation
+
+    _switch(monkeypatch, True)
+    real = delegation.may_offer
+
+    async def broken(*args, **kwargs):
+        if failure == "no server answered":
+            raise ServerSelectionTimeoutError("localhost:27017: timed out")
+        raise OperationFailure("read failed")
+
+    async def check(db):
+        await access_seed(db)
+        monkeypatch.setattr(delegation, "may_offer", broken)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await _grant(client, "r004-unchecked")
+            assert r.status_code == 503, r.text
+            assert r.json()["detail"] == {"code": "editor_command_rejected", "message": delegation.NOT_CHECKED}, r.text
+            assert await db.registered_editor_command_receipts.count_documents({"request_id": "r004-unchecked"}) == 0
+            assert await db.delegations.count_documents({}) == 0
+            assert await db.notifications.count_documents({}) == 0
+            monkeypatch.setattr(delegation, "may_offer", real)
+            again = await _grant(client, "r004-unchecked-again")
+            assert again.status_code in (200, 201), again.text
+            assert [(row["to_user_id"], row["status"]) for row in await db.delegations.find({}, {"_id": 0}).to_list(None)] == [
+                ("trainer", "pending")]
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_offer_whose_eligibility_check_fails_otherwise_is_not_reported_as_refused(_require_mongo,
+                                                                                            monkeypatch):
+    """Only a store failure is a known pre-claim refusal: any other error from that check is not turned into one, so
+    the client keeps its attempt held, as for any outcome the server did not classify. Nothing is claimed or offered."""
+    from core import delegation
+
+    _switch(monkeypatch, True)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("unexpected")
+
+    async def check(db):
+        await access_seed(db)
+        monkeypatch.setattr(delegation, "may_offer", broken)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            with pytest.raises(RuntimeError, match="unexpected"):
+                await _grant(client, "r004-unexpected")
+            assert await db.registered_editor_command_receipts.count_documents({"request_id": "r004-unexpected"}) == 0
+            assert await db.delegations.count_documents({}) == 0
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_offer_whose_eligibility_read_fails_after_its_receipt_is_claimed_stays_held(_require_mongo,
+                                                                                              monkeypatch):
+    """The same store failure after the receipt is claimed (grant's own check, inside the command) is not a pre-claim
+    refusal: the receipt stays pending, so the client keeps the attempt held, and a retry of the same input reads it
+    pending and runs nothing."""
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import delegation
+
+    _switch(monkeypatch, True)
+    real = delegation.may_offer
+    calls = []
+
+    async def second_fails(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise ServerSelectionTimeoutError("localhost:27017: timed out")
+        return await real(*args, **kwargs)
+
+    async def check(db):
+        await access_seed(db)
+        monkeypatch.setattr(delegation, "may_offer", second_fails)
+        transport = httpx.ASGITransport(app=access_app(db, MANAGER))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            end = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+            version = await _version(client, "", "access_delegation", "barn")
+            data = {"to_user_id": "trainer", "capabilities": ["training:write"], "ends_at": end,
+                    "reason": "Synthetic coverage"}
+            with pytest.raises(ServerSelectionTimeoutError):
+                await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-claimed")
+            assert len(calls) == 2
+            receipt = await db.registered_editor_command_receipts.find_one({"request_id": "r004-claimed"}, {"_id": 0})
+            assert receipt and receipt["state"] == "pending", receipt
+            assert await db.delegations.count_documents({}) == 0
+            again = await _command(client, "", "access_delegation", "grant", "barn", version, data, "r004-claimed")
+            assert again.status_code == 200 and again.json()["state"] == "pending", again.text
+            assert len(calls) == 2 and await db.delegations.count_documents({}) == 0
+
+    run_db(check)

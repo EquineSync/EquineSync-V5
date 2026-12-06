@@ -190,6 +190,7 @@ def _named(capabilities: List[str]) -> str:
 
 UNSAVED = "The offer could not be confirmed as saved. Check the list before offering again."
 NOT_CURRENT = "Only a current member here who holds each capability can offer it"
+NOT_CHECKED = "Whether you can offer this could not be checked just now, so nothing was offered. Try again."
 
 
 async def _save_offer(db, row: Dict[str, Any]) -> None:
