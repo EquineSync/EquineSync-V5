@@ -75,7 +75,9 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
     const isReview = review === true;
     if (isReview && !acceptIf) ledger.mine.add(order);
     const setBase = (version) => { ledger.based = order; baseRef.current = version; setBaseVersion(version); clearFailuresBefore(order); };
-    const closeOlderReview = () => { if (ledger.shown < order) { ledger.shown = order; showReview(null); } };
+    // A refresh closes a review on show that is older than it, whatever newer review has failed meanwhile, and keeps
+    // any review asked before it from opening later.
+    const closeOlderReview = () => { ledger.shown = Math.max(ledger.shown, order); if (ledger.onShow && ledger.onShow < order) showReview(null); };
     try {
       const r = await api.get(`${routePrefix}/editor-sources/care_editor_${name}`, { ...active.requestConfig, params: { ...(isReview ? { review: true } : {}), subject_id: subjectId || active.barnId, ...(recordId ? { record_id: recordId } : {}) } });
       ledger.mine.delete(order);
@@ -138,8 +140,10 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
   return { ...editor, busy: editor.busy || preparingInput || repairBusy, noticeRepair: editor.pending && !editor.locked ? noticeRepair : null, repairNotices, sourceError, sourceReview, refreshSource, read,
     reviewSource: (options) => refreshSource(true, typeof options?.acceptIf === "function" ? options.acceptIf : null),
     acceptReviewedSource: () => {
+      // Only the review the person sees: one that a newer review replaced, or a refresh closed, before React rendered
+      // again is not theirs to accept (the newer review renders for them to accept).
       const review = reviewRef.current;  // the review on show now, with the order it was read at
-      if (editor.locked || editor.pending || !review?.source_version) return;
+      if (editor.locked || editor.pending || !review?.source_version || review !== sourceReview) return;
       const ledger = reads.current; const accepting = ledger.onShow;
       ledger.accepted = ledger.asked; ledger.based = Math.max(ledger.based, accepting); clearFailuresBefore(accepting + 1);
       baseRef.current = review.source_version; setBaseVersion(review.source_version); showReview(null);
