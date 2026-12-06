@@ -331,10 +331,8 @@ def test_a_link_that_no_longer_stands_takes_the_page_with_it(client, world):
     assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
 
 
-def test_the_guardian_reads_the_reason_their_ward_was_told(client, world):
-    # FF-11-R005, FF11-1: a care-plan reason released because the owner was told reaches the readers that update was
-    # published to; a verified guardian reads for the minor owner it was published to, as before (C47 off here).
-    headers, _ = guardian(client, world)
+def _tell_the_minor_owner(client, world):
+    """The manager tells the horse's minor owner, the only owner then, of a care-plan change, with its reason."""
     hid = world["hid"]
     change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
               "effective_date": "2026-12-10"}
@@ -345,6 +343,28 @@ def test_the_guardian_reads_the_reason_their_ward_was_told(client, world):
         **change, "notify_owner": True, "owner_copy": shown.json()["body"],
         "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
     assert saved.status_code == 200, saved.text
-    listed = client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers)
+
+
+def _reason_read_by(client, world, headers):
+    listed = client.get(f"/api/horse-ledger/{world['hid']}/care-plan-changes", headers=headers)
     assert listed.status_code == 200, listed.text
-    assert listed.json()["changes"][0]["reason"] == "Kicks the wall at night"
+    return listed.json()["changes"][0].get("reason")
+
+
+def test_the_guardian_reads_the_reason_their_ward_was_told(client, world):
+    # FF-11-R005, FF11-1: a care-plan reason released because the owner was told reaches the readers that update was
+    # published to; a verified guardian reads for the minor owner it was published to, as before (C47 off here).
+    headers, _ = guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_a_later_co_owner_does_not_read_the_reason_told_to_the_minor_owner(client, world):
+    # FF-11-R005, FF11-1: reading for a ward is the verified guardian's alone; a co-owner added after the minor owner
+    # was told is not among that update's readers and reads no reason.
+    guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    co = _signup(client)
+    _place(world["db"], co["user"]["id"], world["bid"], "horse_owner")
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"secondary_owner_ids": [co["user"]["id"]]}})
+    assert _reason_read_by(client, world, {"Authorization": f"Bearer {co['token']}"}) is None
