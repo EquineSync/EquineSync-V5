@@ -1,5 +1,6 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { readFailure } from "../lib/readFailure";
 import { Card } from "./Primitives";
 import SignInAgain from "./SignInAgain";
 import { SelectedTrainingUpdate, usePublicationSession } from "./SelectedTrainingUpdate";
@@ -12,6 +13,54 @@ function calendarDay(value) {
 }
 const noop = () => {};
 const validId = value => typeof value === "string" && value.trim().length > 0;
+
+async function getOptions(horseId, date, config, cursor) {
+  const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-update-options`,
+    date ? { ...config, params: cursor ? { date, cursor } : { date } } : config);
+  const day = data?.date;
+  if (data?.horse_id !== horseId || !calendarDay(day) || (date && day !== date) || typeof data.truncated !== "boolean" ||
+      !Array.isArray(data.items) || data.items.some(row => !validId(row?.id) || !validId(row.enrollment_id) ||
+        row.date !== day || !Number.isInteger(row.slot)) ||
+      (data.next_cursor != null && (!data.truncated || !validId(data.next_cursor) || data.next_cursor === cursor))) {
+    throw new Error("Unconfirmed work options");
+  }
+  return data;
+}
+
+function useChoicePages(load, horseId) {
+  const first = useProgramRead(load);
+  const [more, setMore] = useState(null);
+  const pending = useRef(null);
+  // A new first read (including a refresh on the same date) owns a new set of pages.
+  useLayoutEffect(() => {
+    setMore(null);
+    return () => { pending.current = null; };
+  }, [first.data, load]);
+  const page = more && more.base === first.data ? more : null;
+  const data = page ? page.data : first.data;
+  async function loadMore() {
+    if (pending.current || !data?.next_cursor) return;
+    const current = first.capture();
+    pending.current = current;
+    const base = first.data;
+    setMore({ base, data, status: "loading" });
+    try {
+      const next = await getOptions(horseId, data.date, first.requestConfig, data.next_cursor);
+      if (pending.current !== current || !current()) return;
+      const byId = new Map(data.items.map(row => [row.id, row]));
+      for (const row of next.items) byId.set(row.id, row);
+      setMore({ base, data: { ...next, items: [...byId.values()] }, status: "ready" });
+    } catch (error) {
+      if (pending.current !== current || !current()) return;
+      const status = readFailure(error);
+      setMore({ base, data: status === "failed" ? data : null, status });
+    } finally {
+      if (pending.current === current) pending.current = null;
+    }
+  }
+  const status = page && !page.data ? page.status : first.status;
+  return { read: { ...first, data, status }, moreStatus: page?.status, loadMore };
+}
 
 // HorseProfile already keys its body by horse, user, role and active barn. Only a
 // started publication (including its receipt) needs to survive leaving Training.
@@ -45,18 +94,9 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     retain(false);
     (opener.current?.isConnected ? opener.current : dateInput.current)?.focus();
   }
-  const load = useCallback(async config => {
-    if (!active) return null;
-    const requested = selectedDay || workDay.current;
-    const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-update-options`,
-      requested ? { ...config, params: { date: requested } } : config);
-    const day = data?.date;
-    if (data?.horse_id !== horseId || !calendarDay(day) || (requested && day !== requested) || typeof data.truncated !== "boolean" ||
-        !Array.isArray(data.items) || data.items.some(row => !validId(row?.id) || !validId(row.enrollment_id) ||
-          row.date !== day || !Number.isInteger(row.slot))) throw new Error("Unconfirmed work options");
-    return data;
-  }, [selectedDay, horseId, active]);
-  const read = useProgramRead(load);
+  const load = useCallback(async config => active ? getOptions(horseId, selectedDay || workDay.current, config) : null,
+    [selectedDay, horseId, active]);
+  const { read, moreStatus, loadMore } = useChoicePages(load, horseId);
   const { retry } = read;
   const refreshExcludedChoice = useCallback(() => {
     setChoice({ phase: "excluded" });
@@ -127,6 +167,11 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
         </button>
       </li>;
     })}</ul>}
+    {moreStatus === "failed" && <p role="alert">More sessions could not be loaded.</p>}
+    {read.data?.next_cursor && <button type="button" className="btn-secondary min-h-[44px]"
+      disabled={publicationPending || moreStatus === "loading"} onClick={loadMore}>
+      {moreStatus === "loading" ? "Loading more sessions…" : moreStatus === "failed" ? "Retry loading more sessions" : "Load more sessions"}
+    </button>}
     {showExclusion && <p role="status" tabIndex={-1} ref={exclusionNotice}>This update is no longer ready to preview.</p>}
     {choice?.work && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
       foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}

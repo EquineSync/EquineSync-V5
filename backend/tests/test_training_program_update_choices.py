@@ -239,3 +239,21 @@ def test_profile_choices_continue_past_1000_eligible_sessions(client, done, isol
         target["id"], day, target["completion"]["brief_update"]["text"],
     )
     assert db.training_owner_updates.count_documents({"work_id": target["id"]}) == 0
+
+
+def test_profile_choice_cursor_requires_the_original_publisher_horse_and_day(client, done, monkeypatch):
+    day = done["date"]
+    later = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    second = next_session(client, done, 2)
+    monkeypatch.setattr(training_program_work, "QUEUE_LIMIT", 1)
+    cursor = ok(choices(client, "h1", day))["next_cursor"]
+
+    def page(token, horse="h1", requested=day, user="trainer_pu"):
+        return client.get(f"/api/horses/{horse}/training-update-options",
+                          headers=h(user), params={"date": requested, "cursor": token})
+
+    assert [row["id"] for row in ok(page(cursor))["items"]] == [second["id"]]
+    for response in (page(""), page("malformed"), page(cursor, horse="h2"),
+                     page(cursor, requested=later), page(cursor, user="manager_pu")):
+        assert response.status_code == 422
+    assert page(cursor, user="owner_pu").status_code == 403

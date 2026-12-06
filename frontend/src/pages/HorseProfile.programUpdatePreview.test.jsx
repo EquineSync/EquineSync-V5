@@ -787,3 +787,51 @@ test("R006 the horse profile loads eligible session 1001 and previews only that 
     .toEqual([targetPath]);
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test("a failed continuation keeps its choices and a late retry cannot replace a different day", async () => {
+  const otherDay = "2026-10-09";
+  const cursor = "second-page";
+  const first = scopedOptions(horse.id, day, [firstWork], true);
+  const other = { ...firstWork, id: "other-day", date: otherDay, slot: 3 };
+  let finish;
+  const continuation = jest.fn().mockRejectedValueOnce(denied(503)).mockImplementationOnce(
+    () => new Promise(resolve => { finish = resolve; }));
+  const ordinary = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url !== optionsPath) return ordinary(url, config);
+    if (!config.params) return Promise.resolve({ data: { ...first.data, next_cursor: cursor } });
+    if (config.params.cursor) return continuation(config.params);
+    return Promise.resolve(scopedOptions(horse.id, otherDay, [other]));
+  });
+
+  page();
+  fireEvent.click(await screen.findByRole("button", { name: /^Load more/i }));
+  const retry = await screen.findByRole("button", { name: /retry loading more sessions/i });
+  expect(await viewButton()).toBeEnabled();
+  fireEvent.click(retry);
+  expect(continuation.mock.calls).toEqual([[{ date: day, cursor }], [{ date: day, cursor }]]);
+  fireEvent.change(screen.getByLabelText("Session date"), { target: { value: otherDay } });
+  const current = await screen.findByRole("button", { name: /Preview update for session 3/ });
+  await act(async () => finish(scopedOptions(horse.id, day, [secondWork])));
+  expect(current).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Preview update for session 2/ })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a refused continuation clears the loaded choices and the selected preview", async () => {
+  const first = scopedOptions(horse.id, day, [firstWork], true);
+  const ordinary = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url !== optionsPath) return ordinary(url, config);
+    return config.params?.cursor ? Promise.reject(denied(403)) :
+      Promise.resolve({ data: { ...first.data, next_cursor: "next" } });
+  });
+  page();
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText(shown.text)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /^Load more/i }));
+  expect(await screen.findByText("These previews are unavailable.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Preview update for session/ })).toBeNull();
+  expect(screen.queryByText(shown.text)).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
