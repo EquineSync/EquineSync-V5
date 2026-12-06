@@ -140,7 +140,8 @@ async def sources(db, reader, horse_id):
     from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3): not the previous owner's billing or incident notes
     updates = await ownership_period.owner_updates_readable(db, updates, reader_ids=[reader["id"]])
     from core import owner_update_publication as publication   # FF-11-R005, FF11-1: only updates published to them
-    updates = [row for row in updates if publication.reaches(row, [reader["id"]])]
+    proof: dict = {}
+    updates = [row for row in updates if await publication.reaches(db, row, [reader["id"]], proof)]
     for row in take(updates):
         rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {day(row.get('published_at'))}", 120),
                      "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},

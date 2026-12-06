@@ -76,6 +76,16 @@ def _scenario(callback, *, c47=True, link=None, seed=None):
             os.environ["COMMS_FEATURES"] = old
 
 
+async def _owner_since(db, horse_id, at="2026-09-01T00:00:00+00:00"):
+    """FF-11-R005 (the lead, 6 Dec 2026): the horse's present owner began owning it with a recorded change of hands at
+    ``at`` (core/ownership_period), the evidence that they read an update published since then, before audiences
+    were recorded. The rows these tests insert directly are such older updates."""
+    tid = f"tr-{horse_id}"
+    await db.horse_transfer_requests.insert_one({"id": tid, "horse_id": horse_id, "status": "accepted", "accepted_at": at,
+                                                 "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner"})
+    await db.horses.update_one({"id": horse_id}, {"$set": {"ownership_transfer_last_id": tid, "ownership_transfer_last_at": at}})
+
+
 async def _publish(as_, author, horse="h1", body="A good session."):
     made = await as_(author).post("/api/owner-updates", json={"horse_id": horse, "body": body})
     assert made.status_code in (200, 201), made.text
@@ -148,6 +158,7 @@ def test_an_unstamped_older_update_is_decided_from_the_authors_standing_now():
     async def check(db, as_):
         base = {"barn_id": BARN, "horse_id": "h1", "body": "Old.", "kind": "routine", "visibility": "owner_facing",
                 "status": "published", "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00"}
+        await _owner_since(db, "h1")
         await db.owner_updates.insert_many([{**base, "id": "old-mgr", "author_user_id": "mgr"},
                                             {**base, "id": "old-tr", "author_user_id": "tr"},
                                             {**base, "id": "old-gone", "author_user_id": "nobody"}])
@@ -378,6 +389,7 @@ def test_a_minors_ai_weekly_summary_uses_only_the_updates_the_app_shows_them(c47
         recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
         base = {"barn_id": BARN, "horse_id": "h1", "body": "A session.", "kind": "routine", "visibility": "owner_facing",
                 "status": "published", "published_at": recent}
+        await _owner_since(db, "h1")
         await db.owner_updates.insert_many([{**base, "id": "u-mgr", "author_user_id": "mgr", "author_may_reach_minors": False},
                                             {**base, "id": "u-tr", "author_user_id": "tr", "author_may_reach_minors": True},
                                             {**base, "id": "u-old", "author_user_id": "mgr"}])
@@ -395,6 +407,7 @@ def test_an_adults_ai_weekly_summary_is_unchanged_with_c47_on():
         from core import ai_horse_week
         await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
         recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        await _owner_since(db, "h2")
         await db.owner_updates.insert_one({"id": "u-mgr", "barn_id": BARN, "horse_id": "h2", "body": "x", "kind": "routine",
                                            "visibility": "owner_facing", "status": "published", "published_at": recent,
                                            "author_user_id": "mgr", "author_may_reach_minors": False})
@@ -412,6 +425,7 @@ def test_hidden_updates_never_crowd_a_minors_visible_ones_out_of_the_summary():
         await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
         now = datetime.now(timezone.utc)
         base = {"barn_id": BARN, "horse_id": "h1", "body": "x", "kind": "routine", "visibility": "owner_facing", "status": "published"}
+        await _owner_since(db, "h1")
         await db.owner_updates.insert_many(
             [{**base, "id": f"u-mgr{i}", "author_user_id": "mgr", "author_may_reach_minors": False,
               "published_at": (now - timedelta(minutes=i + 1)).isoformat()} for i in range(ai_horse_week.CAP + 2)]
@@ -558,7 +572,8 @@ def test_updates_from_a_care_plan_change_or_the_migration_reach_the_owner_as_the
                 "author_user_id": "tr", "status": "published", "published_at": at, "published_by": "tr",
                 "reviewed_by": None, "review_note": None, "archived_at": None, "archived_by": None,
                 "source": {"kind": "care_plan_change", "id": "cpc-1"}, "created_at": at, "updated_at": at,
-                "author_may_reach_minors": True}
+                "author_may_reach_minors": True, "audience_user_ids": ["adult"]}   # FF-11-R005: recorded as it is told
+        await _owner_since(db, "h2")   # the migrated row has no audience: it reads by the owner's recorded ownership
         await db.owner_updates.insert_many([legacy, care])
         listed = (await as_("adult").get("/api/owner-updates")).json()
         assert sorted(u["id"] for u in listed) == sorted([legacy["id"], "ou_care"])

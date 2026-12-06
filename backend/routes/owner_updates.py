@@ -106,13 +106,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     async def _require_publisher(user, horse_id: str) -> None:
         """FF-11-R005, FF11-2 (founder, 15 Nov 2026: "The horse's own trainers and barn management"): only they
-        publish an update about the horse. Checked before the update's state, so anyone else learns nothing of it."""
-        from core import barn_scope
-        if barn_scope.role_of(user) in barn_scope.BARN_MANAGEMENT_ROLES:
-            return
-        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}),
+        publish an update about the horse, in the current barn, and never someone its owner removed from it (FD-27:
+        the horse's own 404, as every other horse read gives them). Checked before the update's state, so anyone
+        else learns nothing of it."""
+        from core import barn_scope, horse_scope
+        horse = await db.horses.find_one(horse_scope.horse_read_filter(user, {"id": horse_id}),
                                          {"_id": 0, "id": 1, **{field: 1 for field in fd08.TRAINER_FIELDS}})
-        if not horse or not fd08.is_assigned_trainer(user, horse):
+        if not horse:
+            raise HTTPException(404, horse_scope.HORSE_NOT_FOUND)
+        if barn_scope.role_of(user) not in barn_scope.BARN_MANAGEMENT_ROLES and not fd08.is_assigned_trainer(user, horse):
             raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
 
     async def _audience_now(user, doc: dict) -> list:
@@ -223,13 +225,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             rows = await ownership_period.owner_updates_readable(db, rows, reader_ids=[user["id"]], guarded=guarded)
             # FF-11-R005, FF11-1: only an update published to this reader, or to a minor a guardian reads for.
             from core import owner_update_publication as publication
+            proof: dict = {}
             out = []
             for r in rows:
                 if r.get("horse_id") in guarded:
-                    wards = [w for w in guarded[r["horse_id"]] if publication.reaches(r, [w[0]])]
+                    wards = [w for w in guarded[r["horse_id"]] if await publication.reaches(db, r, [w[0]], proof)]
                     if wards:   # FF-11-R005: the owner's copy only, never the reviewer's note or another staff field.
                         out.append(readers.for_child(readers.owner_view(r), wards, "body"))
-                elif publication.reaches(r, [user["id"]]):
+                elif await publication.reaches(db, r, [user["id"]], proof):
                     out.append(readers.owner_view(r))
             return out
 
@@ -284,12 +287,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], guarded=guarded):
             raise HTTPException(404, "Owner update not found")
         from core import owner_update_publication as publication   # FF-11-R005, FF11-1: published to this reader
+        proof: dict = {}
         if hid in guarded:   # FF-11-R005: the owner's copy, as below
-            wards = [w for w in guarded[hid] if publication.reaches(doc, [w[0]])]
+            wards = [w for w in guarded[hid] if await publication.reaches(db, doc, [w[0]], proof)]
             if not wards:
                 raise HTTPException(404, "Owner update not found")
             return readers.for_child(readers.owner_view(doc), wards, "body")
-        if not publication.reaches(doc, [user["id"]]):
+        if not await publication.reaches(db, doc, [user["id"]], proof):
             raise HTTPException(404, "Owner update not found")
         if readers.in_effect() and await readers.is_minor_reader(db, user) and not await readers.visible_to_minor(
                 db, [doc], author_field="author_user_id", kind="care", barn_id=doc.get("barn_id")):

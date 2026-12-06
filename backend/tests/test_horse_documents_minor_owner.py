@@ -382,3 +382,18 @@ def test_the_guardian_reads_an_older_told_reason_only_with_proof_their_ward_was_
         "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [world["owner_id"]],
         "payload_snapshot": {"owner_update_id": update["id"], "priority": "routine"}, "dispatched_at": update["published_at"]})
     assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_a_guardian_is_judged_as_their_ward_for_an_older_told_reason(client, world):
+    # FF-11-R005 (the lead, 6 Dec 2026): "A guardian reads on behalf of a qualifying minor." A delivery record naming
+    # the guardian, not the ward, shows nothing about the ward, as for the update itself (routes/owner_updates).
+    from core import owner_update_email as oue
+    headers, guardian_id = guardian(client, world)
+    update = _tell_the_minor_owner(client, world)
+    db = world["db"]
+    db.owner_updates.update_one({"id": update["id"]}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
+    db.task_events.insert_one({
+        "id": oue.event_id(update["id"]), "tenant_id": oue.TENANT, "barn_id": update["barn_id"], "event_type": oue.EVENT_TYPE,
+        "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [guardian_id],
+        "payload_snapshot": {"owner_update_id": update["id"], "priority": "routine"}, "dispatched_at": update["published_at"]})
+    assert _reason_read_by(client, world, headers) is None

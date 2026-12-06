@@ -162,3 +162,24 @@ def test_a_manager_the_owner_removed_or_of_another_barn_cannot_tell_the_owner(_r
         assert refused.status_code == 404, refused.text
         await _nothing_written(db)
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_owner_through_an_owner_record_reads_the_reason_they_were_told(_require_mongo):
+    """The horse names an owner record (FF-07-R001), whose own people are its owners. They are recorded as the people
+    behind it at publication, so the person told reads the reason; someone added to the record later does not."""
+    async def check(db):
+        await seed(db)
+        await db.users.insert_many([{"id": "rec_person", "barn_id": "barn", "role": "horse_owner"},
+                                    {"id": "rec_later", "barn_id": "barn", "role": "horse_owner"}])
+        await db.owners.insert_one({"id": "rec_1", "barn_id": "barn", "user_id": "rec_person", "user_ids": ["rec_person"]})
+        await db.horses.update_one({"id": "horse"}, {"$set": {"owner_id": "rec_1"}})
+        async with _client(db) as client:
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+        assert told.status_code == 200, told.text
+        update = await db.owner_updates.find_one({"id": told.json()["owner_update_id"]}, {"_id": 0})
+        assert update["audience_user_ids"] == ["rec_1", "rec_person"]
+        await db.owners.update_one({"id": "rec_1"}, {"$push": {"user_ids": "rec_later"}})
+        assert await _reason(db, "rec_person") == "Kicks the wall at night"
+        assert await _reason(db, "rec_later") is None   # behind the record now, not when it was told
+    run_db(check)
