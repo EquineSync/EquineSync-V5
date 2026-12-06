@@ -165,7 +165,7 @@ async def _lessee_then(db, doc: Dict[str, Any], uid: str, published: datetime, c
 
 def _lease_active_at(grant: Dict[str, Any], at: datetime) -> bool:
     """Activated at or before ``at``; no end or revocation at or before it, and not held then, by the grant's fields
-    and its history. A date that cannot be read proves nothing (an unreadable keep lifts no hold)."""
+    and its history. A date that cannot be read proves nothing."""
     activated = fd08.parse_iso(grant.get("activated_at"))
     if activated is None or activated > at:
         return False
@@ -188,8 +188,6 @@ def _lease_active_at(grant: Dict[str, Any], at: datetime) -> bool:
             continue
         when = fd08.parse_iso(entry.get("at"))
         if when is None:
-            if event == LEASE_KEPT:
-                continue
             return False
         if when <= at:
             before.append((when, event))
