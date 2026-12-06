@@ -1,0 +1,32 @@
+.......                                                                  [100%]
+=============================== warnings summary ===============================
+backend/tests/test_admin_audit_p01e2.py::test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_unresolved
+  /private/tmp/equinesync-pr487-9589afb/source/backend/core/lifespan.py:163: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+backend/tests/test_admin_audit_p01e2.py::test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_unresolved
+backend/tests/test_admin_audit_p01e2.py::test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_unresolved
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+backend/tests/test_admin_audit_p01e2.py::test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_unresolved
+  /private/tmp/equinesync-pr487-9589afb/source/backend/core/lifespan.py:841: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+7 passed, 4 warnings in 4.35s

@@ -1,0 +1,22 @@
+{
+  "head": "37788f201517209a20ee8a4184107a517bdd1192",
+  "manifest_counts": {
+    "decisions/founder_decisions_2026-10-18/SHA256SUMS": 9,
+    "reviews/codex_pr487_rework_9589afb_2026-10-23/SHA256SUMS": 34,
+    "reviews/codex_pr487_delta_rework_945a5ca_2026-10-23/SHA256SUMS": 51,
+    "evidence/P01-E2/SHA256SUMS.txt": 1
+  },
+  "unchanged_from_e56053a": [
+    "backend/core/audit_policy.py",
+    "backend/core/permissions.py",
+    "backend/core/editor_commands.py",
+    "frontend/src/hooks/useRegisteredEditor.js",
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+    "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.md",
+    "docs/admin_portal/APG_GATE_REGISTER.csv",
+    "docs/admin_portal/decisions/founder_decisions_2026-10-18/audit_route_classifications_approved.csv"
+  ],
+  "all_prior_archive_members_unchanged": 1428,
+  "delta2_pack_not_in_current_tree": "Documented pending receipt from reviewer, no new pack checksum claim"
+}

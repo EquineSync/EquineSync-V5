@@ -13,6 +13,7 @@ import csv
 import importlib
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -309,7 +310,8 @@ async def _call(c, db, key: str, step: Optional[str], target: Optional[Dict[str,
         return await c.post(path, json=body)
     path = re.sub(r"\{(\w+)\}", target["id"], path)
     body = {"reason_category": reason} if _action(key) == "disable" and "/facilities/" in key else {}
-    return await c.request(method, path, json=body)
+    # An Idempotency-Key names the action where the canonical admin routes require one (P01-E2); ignored elsewhere.
+    return await c.request(method, path, json=body, headers={"Idempotency-Key": "h2-" + uuid.uuid4().hex[:12]})
 
 
 def _patch_audit(monkeypatch, seen):

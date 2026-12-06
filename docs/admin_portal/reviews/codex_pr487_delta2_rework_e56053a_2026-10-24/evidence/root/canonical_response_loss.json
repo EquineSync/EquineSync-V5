@@ -1,0 +1,18 @@
+{
+  "initial_transport_error": "ReadError: no response body or server-generated key received",
+  "notes_after_lost_response": 1,
+  "retry_status": 200,
+  "notes_after_retry": 2,
+  "distinct_action_ids": [
+    "c9f42b1872fe4edfac9c26bc4be84232",
+    "2392b97bb89749369809b46a534b0801"
+  ],
+  "states": [
+    "completed",
+    "completed"
+  ],
+  "key_supplied": [
+    false,
+    false
+  ]
+}

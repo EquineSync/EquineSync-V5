@@ -266,6 +266,11 @@ def _ran(key: str, response, founder) -> bool:
     """The route ran for this caller. A route without an id answers 200. A route with one finds nothing at the made-up
     id, so it answers 404, with the same words it gives the founder, and those words aren't a gate's. A refusal or a
     server error is not a run."""
+    if key == "POST /api/seed":
+        # P01-E2 (R-487-D06): a caller past every gate reaches the route's own refusal of the reset
+        # (409 starter_reset_unavailable), never a gate's answer; that is the seed having run.
+        detail = _detail(response)
+        return response.status_code == 409 and isinstance(detail, dict) and detail.get("code") == "starter_reset_unavailable"
     if "{" not in key:
         return response.status_code == 200
     detail = _detail(response)
@@ -337,7 +342,9 @@ def test_with_the_switch_on_the_seed_still_refuses_in_production_without_its_fla
     who, seen = _Who(), {"records": [], "denials": []}
     client = _client(monkeypatch, who, seen)
     who.user = _user("super_admin", barn_admin=False)
-    assert _call(client, "POST /api/seed").status_code == 200  # the founder, with everything in order
+    # the founder, with everything in order, passes every gate and reaches the reset's refusal (P01-E2, R-487-D06)
+    ok = _call(client, "POST /api/seed")
+    assert ok.status_code == 409 and ok.json()["detail"]["code"] == "starter_reset_unavailable"
 
     assert _call(client, "POST /api/seed", body={}).status_code == 400  # no confirmation token
     assert _call(client, "POST /api/seed", auth=False).status_code == 401  # not signed in
@@ -356,8 +363,10 @@ def test_with_the_switch_on_the_seed_s_audit_row_names_the_platform_role_that_de
         who.user = _user(platform_role, barn_admin=False)
         _call(client, "POST /api/seed")
     attempts = [r for r in seen["records"] if r.get("action") == "admin.seed.attempt"]
-    assert [(a["outcome"], a["metadata"].get("platform_role")) for a in attempts] == [
-        ("success", "super_admin"), ("denied", "platform_admin")]
+    # P01-E2 (R-487-D06): the founder passes the gate and the reset itself is refused (409); the
+    # platform admin is refused by the gate (403). Each row names the platform role that decided.
+    assert [(a["outcome"], a["metadata"].get("platform_role"), a["metadata"].get("code")) for a in attempts] == [
+        ("denied", "super_admin", 409), ("denied", "platform_admin", 403)]
 
 
 @pytest.mark.parametrize("on, platform_role, writes", [

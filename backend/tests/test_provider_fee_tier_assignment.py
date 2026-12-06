@@ -35,6 +35,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
@@ -47,6 +48,15 @@ if str(BACKEND) not in sys.path:
 
 from core import provider_payments as pp  # noqa: E402
 from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """P01-E2 (D-08a): the fee-tier read and assignment are fail-closed
+    (access row before the answer, intent before the write), so the fake app gets an in-memory
+    acknowledging audit store; the row is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
 
 
 # ---------------------------------------------------------------------------
@@ -54,7 +64,11 @@ from routes.admin_billing_actions import build_router as build_admin_router  # n
 # ---------------------------------------------------------------------------
 
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
-    return all(doc.get(k) == v for k, v in (query or {}).items())
+    def ok(k, v):
+        if isinstance(v, dict) and "$exists" in v:  # P01-E2 (R-487-D03): fenced writes
+            return (k in doc) == bool(v["$exists"])
+        return doc.get(k) == v
+    return all(ok(k, v) for k, v in (query or {}).items())
 
 
 def _project(doc: Dict[str, Any], projection) -> Dict[str, Any]:
@@ -100,7 +114,7 @@ def _client(user: Dict[str, Any], db: _FakeDB):
 
     app = FastAPI()
     app.include_router(build_admin_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def _billing_admin(**over):

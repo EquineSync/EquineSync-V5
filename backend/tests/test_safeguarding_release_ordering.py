@@ -1,6 +1,7 @@
 """Synthetic #1813 regression cases for ordinary releases competing with decision recovery."""
 import asyncio
 import logging
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Event
@@ -276,7 +277,8 @@ def test_partial_case_delivery_survives_suspension_in_release_audit(client, fami
     assert held(family, fixed)["released_at"] is None
     first = family.notifications.find_one({"event_id": fixed, "user_id": GUARDIAN})
     headers = {"Authorization": "Bearer " + establish_privileged_session(family, LEAD, barn_id=BARN)}
-    ok(client.post(f"/api/admin/portal/users/{GUARDIAN}/suspend", headers=headers))
+    # An Idempotency-Key names the action where the canonical admin routes require one (P01-E2).
+    ok(client.post(f"/api/admin/portal/users/{GUARDIAN}/suspend", headers={**headers, "Idempotency-Key": "suspend-" + uuid.uuid4().hex[:12]}))
     assert family.users.find_one({"id": GUARDIAN})["account_status"] == "suspended"
 
     for _ in range(2):

@@ -1,0 +1,56 @@
+{
+  "statuses": [
+    503,
+    200,
+    200
+  ],
+  "frozen_original": {
+    "bps": 75,
+    "cap_cents": 2500,
+    "mode": "default",
+    "scheduled": false
+  },
+  "legacy_plan": true,
+  "entry": {
+    "id": "billing_action_claim_2ab2985fdc940b70d7026ddfcd9d99ca",
+    "action": "barn_platform_fee.assign",
+    "tier": "platform",
+    "barn_id": "review-fcc799e19bbf4eb8acd37cef0e88ebf1",
+    "previous_policy": {
+      "mode": "override",
+      "bps": 40,
+      "cap_cents": 900,
+      "effective_from": null
+    },
+    "new_policy": {
+      "mode": "default",
+      "bps": null,
+      "cap_cents": null,
+      "effective_from": "2026-10-24T09:52:30.679684+00:00",
+      "reason": "synthetic default transition",
+      "set_at": "2026-10-24T09:52:30.674909+00:00",
+      "set_by": "466f6221c2f84929b679917998f5c9d7",
+      "set_by_platform_role": "super_admin"
+    },
+    "effective_bps": null,
+    "effective_cap_cents": null,
+    "effective_mode": null,
+    "scheduled": null,
+    "historical_terms_recorded": false,
+    "reason": "synthetic default transition",
+    "performed_by": "466f6221c2f84929b679917998f5c9d7",
+    "performed_by_platform_role": "super_admin",
+    "audit_action_id": "f2138417a9a64967a4f5e53d97931281",
+    "created_at": "2026-10-24T09:52:30.674909+00:00"
+  },
+  "current": {
+    "mode": "default",
+    "bps": 100,
+    "cap_cents": 3000,
+    "source": "platform_default",
+    "effective_from": null,
+    "reason": null,
+    "pending": null
+  },
+  "ledger_count": 1
+}

@@ -21,6 +21,7 @@ import csv
 import importlib
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -301,7 +302,8 @@ async def _call(c, key: str, ids: Optional[Dict[str, str]] = None, body: Any = "
     method = key.split(" ", 1)[0]
     if body == "default":
         body = BODIES.get(key)
-    return await c.request(method, _path(key, ids), json=body)
+    # An Idempotency-Key names the action where the canonical admin routes require one (P01-E2); ignored elsewhere.
+    return await c.request(method, _path(key, ids), json=body, headers={"Idempotency-Key": "h3-" + uuid.uuid4().hex[:12]})
 
 
 def _detail(response):

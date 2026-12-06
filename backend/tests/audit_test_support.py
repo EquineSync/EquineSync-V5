@@ -57,6 +57,7 @@ def capture_audit(monkeypatch, sink: List[Dict[str, Any]]) -> FakeAuditColl:
 
     async def record_required(**kwargs):
         kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)  # P01-E2 (R-487-01): a durable action's deterministic row id
         entry = audit.build_entry(**kwargs)
         sink.append(entry)
         return entry

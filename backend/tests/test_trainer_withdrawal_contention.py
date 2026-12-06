@@ -1,5 +1,6 @@
 """Ordinary competing commands and a bounded interruption on the disposable replica."""
 import asyncio
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -98,7 +99,8 @@ def test_suspension_winning_after_positive_snapshot_refuses_withdrawal(client, d
         changing = pool.submit(withdraw, client, replacement)
         try:
             assert read_active.wait(10), "Did not observe the named payer's positive transaction read"
-            ok(client.post(f"/api/admin/portal/users/{GUARDIAN}/suspend", headers=manager))
+            # An Idempotency-Key names the action where the canonical admin routes require one (P01-E2).
+            ok(client.post(f"/api/admin/portal/users/{GUARDIAN}/suspend", headers={**manager, "Idempotency-Key": "suspend-" + uuid.uuid4().hex[:12]}))
             suspended = db.users.find_one({"id": GUARDIAN})
             assert suspended["account_status"] == "suspended" and suspended["suspended_by"] == "manager_br"
         finally:

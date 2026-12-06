@@ -1,0 +1,91 @@
+{
+  "A": {
+    "review_id": "review_A",
+    "audit_action_id": "c662fdfb06204ffc8991393a04c8ebe8",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true,
+    "idempotency_key": "same_key_123"
+  },
+  "B": {
+    "review_id": "review_B",
+    "audit_action_id": "c662fdfb06204ffc8991393a04c8ebe8",
+    "audit_intent_recorded": true,
+    "audit_outcome": "success",
+    "audit_outcome_recorded": true,
+    "idempotency_key": "same_key_123"
+  },
+  "stored_claim_plan": {
+    "review_id": "review_B",
+    "intent": {
+      "label": "B"
+    }
+  },
+  "claim_state": "completed",
+  "effect_rows": {
+    "review_A": {
+      "action_id": "c662fdfb06204ffc8991393a04c8ebe8",
+      "label": "A"
+    },
+    "review_B": {
+      "action_id": "c662fdfb06204ffc8991393a04c8ebe8",
+      "label": "B"
+    }
+  },
+  "events": [
+    [
+      "A",
+      "prepared",
+      "review_A"
+    ],
+    [
+      "B",
+      "prepared",
+      "review_B"
+    ],
+    [
+      "A",
+      "effect",
+      "review_A"
+    ],
+    [
+      "B",
+      "effect",
+      "review_B"
+    ]
+  ],
+  "audit_rows": [
+    {
+      "action": "admin.billing.kyc.review.intent",
+      "outcome": "intent",
+      "metadata": {
+        "label": "B",
+        "claim_id": "2f92015b9e1584a060245f5049bd8360bc0fd7d244aca1e098b56aac0a7f751f",
+        "idempotency_key_supplied": true,
+        "attempt": 2,
+        "action_id": "c662fdfb06204ffc8991393a04c8ebe8",
+        "phase": "intent"
+      }
+    },
+    {
+      "action": "admin.billing.kyc.review",
+      "outcome": "success",
+      "metadata": {
+        "review_id": "review_A",
+        "action_id": "c662fdfb06204ffc8991393a04c8ebe8",
+        "phase": "outcome",
+        "external_started_at": "2026-10-24T01:52:21.129384+00:00"
+      }
+    },
+    {
+      "action": "admin.billing.kyc.review",
+      "outcome": "success",
+      "metadata": {
+        "review_id": "review_B",
+        "action_id": "c662fdfb06204ffc8991393a04c8ebe8",
+        "phase": "outcome",
+        "external_started_at": "2026-10-24T01:52:21.129112+00:00"
+      }
+    }
+  ]
+}

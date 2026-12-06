@@ -145,6 +145,9 @@ def test_step_up_notices_go_only_to_current_managers(monkeypatch):
 
 
 def test_admin_roster_and_detail_show_the_current_status(monkeypatch):
+    # P01-E2 (D-08a): the KYC roster and detail are fail-closed reads; an acknowledging store
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)
     db, pid, _ = _setup(monkeypatch)
     _user(db, VET["id"]).update({"account_status": "suspended"})
     admin = _client(build_admin_router, BILLING_ADMIN, db)

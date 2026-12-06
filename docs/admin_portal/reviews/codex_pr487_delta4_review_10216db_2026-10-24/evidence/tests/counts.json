@@ -1,0 +1,20 @@
+{
+  "isolated_regression": [
+    {
+      "tests": "441",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "20",
+      "time": "37.490"
+    }
+  ],
+  "seed_refusal_probe": [
+    {
+      "tests": "11",
+      "failures": "0",
+      "errors": "0",
+      "skipped": "0",
+      "time": "0.728"
+    }
+  ]
+}

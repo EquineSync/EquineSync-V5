@@ -1,0 +1,913 @@
+"""Canonical admin action identity, proof and reconciliation (P01-E2, R-487 / R-487-D).
+
+The Founder-approved D-08a contract for a fail-closed action reads: persist
+intent before a mutation, link its outcome by stable action identity, preserve
+safe before/after evidence and reconcile uncertainty; aliases use the same
+contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
+18 Oct 2026). This module gives the twenty canonical routes that contract
+without changing their request bodies; the editor aliases reach it through the
+canonical handlers and pass their own receipt id as the identity.
+
+Identity (R-487-D08)
+    ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action and
+    is required: the caller holds it before anything happens, so a lost answer
+    never strands a retry. A request without one is refused with 428 before any
+    claim, audit row or effect. The claim id digests the actor, the action, the
+    target and the key; the same key with different input is refused (409
+    ``admin_action_mismatch``). One claim has one ``action_id`` for every attempt
+    and records the initiating actor.
+
+Authority (R-487-D01)
+    The route's own gates run before ``run``; ``authorize`` (the target-level
+    check, where a route has one) runs inside ``run`` before ANY other path:
+    a replay or a reconciliation is refused exactly as a fresh request would be.
+
+One plan, one owner (R-487-D02, D04)
+    The claim is held by a lease. Every transition (storing the plan, marking
+    the effect as started, settling) is a compare-and-set on the holder's lease
+    token that must match; a holder whose lease was taken over is fenced and
+    applies nothing. The first stored plan is immutable and every later attempt
+    adopts it; completion reads only the plan and the initiating actor, never
+    the request that happens to trigger it.
+
+Proof and fencing (R-487-D03)
+    A single-record write is filtered on its own proof being absent and stamps
+    ``_editor_command_proofs[<proof key>]`` in the same update (the field every
+    read serializer strips; an alias's receipt key under an alias). A write
+    delivered late, after the action already applied, matches nothing,
+    whatever else changed in between.
+
+Retry under the same identity
+    * completed: ``receipt`` rebuilds the answer read-only (no domain write);
+      a lost outcome row is settled by a resolution row.
+    * held by a live lease: 409 ``admin_action_in_progress``, nothing done.
+    * effect never started: the action runs (preconditions checked again).
+    * effect possibly started: the record's proof is read. Landed: the bounded
+      completion runs from the stored plan and a resolution row links to the
+      same ``action_id`` (initiating and resolving actors both recorded).
+      Unreadable: 409 ``admin_action_unresolved``, held. Absent: the fenced
+      write runs again under the same ``action_id``.
+
+Re-derivations (R-487-D06)
+    Payout backfill, Stripe resync, recovery rewrap and the starter reset have
+    no single-record proof. An uncertain one is held (409
+    ``admin_action_unresolved``), never run again automatically; the operator
+    checks the result and sends a new key to run it again. The starter reset
+    route is refused before any effect until a maintenance boundary that stops
+    other writers exists (R-487-D06), so it never reaches this runner today.
+
+Siblings (R-487-D05)
+    Before a new identity acts on a record it reads every unsettled claim on
+    that record (no page cap) and settles those whose proof is present; a
+    claim that cannot be read or taken is an explicit held answer.
+
+Stored data (N-487-D01)
+    The claim keeps the fingerprint, the initiating actor's id and platform
+    role, the plan (timestamps, ids, before evidence, and the reason strings a
+    financial ledger row records, which the intent audit row already carries)
+    and sanitized evidence for a replay. It never keeps a note body, a review
+    note or changed contact values: an effect takes those from its own request,
+    whose fingerprint the claim pins. No retention rule yet.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import uuid
+from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException, Request
+from pymongo.errors import DuplicateKeyError
+
+from core import audit
+
+logger = logging.getLogger(__name__)
+
+HEADER = "Idempotency-Key"
+COLLECTION = "admin_action_claims"
+# R-487-D07-04: who owns an action key, per actor: the editor-alias protocol or
+# the direct protocol. One document per (actor, key), inserted under a unique
+# _id, so ownership is decided by the server, never by a read-then-write.
+KEYS_COLLECTION = "admin_action_keys"
+ALIAS_PROTOCOL, DIRECT_PROTOCOL = "editor_alias", "direct"
+EDITOR_RECEIPTS = "registered_editor_command_receipts"  # core.editor_commands.COLLECTION
+PROOF_FIELD = "_editor_command_proofs"
+LEASE_SECONDS = 120
+_KEY = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+
+RUNNING, OPEN, UNCERTAIN, COMPLETED = "running", "open", "uncertain", "completed"
+# R-487-D07: terminal. Written only by the seal (an alias's intent refused before
+# any effect, under the runner's own lease); every later transition refuses it.
+SEALED = "sealed_no_effect"
+STATES = frozenset({RUNNING, OPEN, UNCERTAIN, COMPLETED, SEALED})
+NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
+NOT_APPLIED_REASON = "intent_refused"
+
+# Set by the editor alias around its call into the canonical handler: the
+# alias's own receipt id is the identity, so both contracts name one action.
+alias_key: ContextVar[Optional[str]] = ContextVar("admin_action_alias_key", default=None)
+# R-487-D07: the editor half of the closed association (receipt_id, request_id,
+# adapter, action, actor_id, barn_id, editor_fingerprint, context, base_version),
+# frozen by the alias from the acknowledged stored receipt row after admission.
+alias_binding: ContextVar[Optional[Any]] = ContextVar("admin_action_alias_binding", default=None)
+
+_EDITOR_FIELDS = ("receipt_id", "request_id", "adapter", "action", "actor_id", "barn_id",
+                  "editor_fingerprint", "context", "base_version")
+
+
+class NotAppliedWitness(audit.AuditUnavailable):
+    """R-487-D07: the alias's intent was refused before any effect and the claim
+    is confirmed sealed (exact readback). Carries the full witness: the stored
+    association plus the schema and the exact persisted reason and seal time.
+    An ``AuditUnavailable``, so an uncaught one still answers 503."""
+
+    def __init__(self, refused: audit.AuditUnavailable, witness: Dict[str, Any]):
+        super().__init__(refused.action, action_id=refused.action_id)
+        self.before_effect = True
+        self.witness = json.loads(json.dumps(witness))
+
+
+def _plain(value: Any) -> Any:
+    """A frozen binding (mapping proxies) as plain JSON values."""
+    if hasattr(value, "items"):
+        return {k: _plain(v) for k, v in value.items()}
+    return value
+
+
+def association(binding: Any, claim: Dict[str, Any]) -> Dict[str, Any]:
+    """The closed sixteen-field association: the alias's editor half plus the
+    canonical half copied from the claim. Fixed key order, so the stored embedded
+    document compares exactly."""
+    editor = _plain(binding)
+    return {**{k: editor[k] for k in _EDITOR_FIELDS},
+            "claim_id": claim["_id"], "action_id": claim["action_id"], "canonical_action": claim["action"],
+            "resource_type": claim["resource_type"], "resource_id": claim["resource_id"],
+            "canonical_fingerprint": claim["fingerprint"], "proof_key": claim["proof_key"]}
+
+
+def witness_of(claim: Dict[str, Any]) -> Dict[str, Any]:
+    """The witness: the unchanged association plus the schema and the exact
+    persisted terminal fields (never regenerated)."""
+    return {"schema": NOT_APPLIED_SCHEMA, **claim["association"],
+            "reason": claim["reason"], "sealed_at": claim["sealed_at"]}
+
+
+class NoEffect(Exception):
+    """Raised by ``prepare`` when the target already holds the desired state.
+    Nothing is applied and no audit row is written (unchanged behaviour)."""
+
+    def __init__(self, receipt: Dict[str, Any]):
+        super().__init__("no effect")
+        self.receipt = receipt
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat()
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def claim_identity(actor_id: Any, action: str, resource_type: str, resource_id: Any, key: str, *,
+                   alias: bool) -> str:
+    """The claim id. An editor alias's claims live in their own namespace
+    (R-487-D07-04), so a direct request under the same key value can never
+    create, take or complete the alias's claim, and the alias never meets a
+    direct claim under its receipt id."""
+    value = {"actor": actor_id, "action": action, "type": resource_type, "id": resource_id, "key": key}
+    if alias:
+        value["protocol"] = ALIAS_PROTOCOL
+    return _digest(value)
+
+
+def _storable(value: Any) -> Any:
+    """A plan or evidence value round-trips through JSON (no ids, no objects)."""
+    return json.loads(json.dumps(value, default=str))
+
+
+def request_key(request: Optional[Request]) -> Tuple[str, bool]:
+    """The caller's identity for this action (R-487-D08).
+
+    The identity must be known to the caller BEFORE anything can happen, so that
+    losing the whole answer never leaves a retry without it: an alias passes its
+    own editor receipt id; a direct caller sends ``Idempotency-Key``. A request
+    without one is refused (428 ``admin_action_key_required``) before any claim,
+    audit row or effect; the refusal suggests a fresh key, and losing that answer
+    is harmless because nothing was started."""
+    supplied = alias_key.get()
+    if supplied:
+        return supplied, True
+    raw = request.headers.get(HEADER) if request is not None else None
+    if raw is None:
+        raise HTTPException(428, {"code": "admin_action_key_required",
+                                  "message": f"Send this action with an {HEADER} header that names it; repeat the same "
+                                             "key to confirm it after a lost answer. Nothing was applied.",
+                                  "suggested_key": "key_" + uuid.uuid4().hex})
+    raw = raw.strip()
+    if not _KEY.match(raw):
+        raise HTTPException(422, {"code": "admin_action_key_invalid",
+                                  "message": f"{HEADER} must be 6 to 128 letters, digits, '-' or '_'."})
+    return raw, True
+
+
+# ---------------------------------------------------------------------------
+# Claim store. Production always uses the application database. A test double
+# that is not a Motor database gets an in-process store, only under APP_ENV=test.
+# ---------------------------------------------------------------------------
+
+class _Result:
+    def __init__(self, matched: int):
+        self.matched_count = matched
+        self.acknowledged = True
+
+
+class _Cursor:
+    def __init__(self, rows: List[Dict[str, Any]]):
+        self.rows = rows
+
+    async def to_list(self, length=None):
+        return [dict(r) for r in (self.rows if length is None else self.rows[:length])]
+
+
+class _MemoryClaims:
+    def __init__(self):
+        self.rows: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    def _match(row: Dict[str, Any], query: Dict[str, Any]) -> bool:
+        for k, v in query.items():
+            if isinstance(v, dict) and "$in" in v:
+                if row.get(k) not in v["$in"]:
+                    return False
+            elif isinstance(v, dict) and "$ne" in v:
+                if row.get(k) == v["$ne"]:
+                    return False
+            elif row.get(k) != v:
+                return False
+        return True
+
+    async def find_one(self, query, projection=None):
+        row = next((r for r in self.rows.values() if self._match(r, query)), None)
+        return dict(row) if row else None
+
+    async def insert_one(self, doc):
+        if doc["_id"] in self.rows:
+            raise DuplicateKeyError("duplicate claim")
+        self.rows[doc["_id"]] = _storable(doc)
+        return _Result(1)
+
+    async def update_one(self, query, update):
+        for row in self.rows.values():
+            if self._match(row, query):
+                row.update(_storable(update.get("$set") or {}))
+                for k, v in (update.get("$inc") or {}).items():
+                    row[k] = int(row.get(k) or 0) + v
+                return _Result(1)
+        return _Result(0)
+
+    def find(self, query, projection=None):
+        return _Cursor([r for r in self.rows.values() if self._match(r, query)])
+
+
+_MEMORY: Dict[int, Tuple[Any, _MemoryClaims]] = {}
+_MEMORY_KEYS: Dict[int, Tuple[Any, _MemoryClaims]] = {}
+
+
+def _unwrap(db: Any) -> Any:
+    """The database behind ``core.admin_editor_commands.GuardedDB``. Read from the
+    instance dict only: a Motor database answers ANY attribute with a collection
+    of that name, so ``getattr(db, "raw")`` would return a collection."""
+    return (getattr(db, "__dict__", None) or {}).get("raw", db)
+
+
+def _store(db: Any):
+    raw = _unwrap(db)
+    try:
+        from motor.motor_asyncio import AsyncIOMotorDatabase
+        is_motor = isinstance(raw, AsyncIOMotorDatabase)
+    except ImportError:  # pragma: no cover
+        is_motor = False
+    if not is_motor and (os.environ.get("APP_ENV") or "").strip().lower() == "test":
+        held = _MEMORY.get(id(raw))
+        if held is None or held[0] is not raw:
+            held = _MEMORY[id(raw)] = (raw, _MemoryClaims())
+        return held[1]
+    return raw[COLLECTION]
+
+
+def _key_store(db: Any):
+    """The key-ownership collection, beside the claims (same selection rules)."""
+    raw = _unwrap(db)
+    try:
+        from motor.motor_asyncio import AsyncIOMotorDatabase
+        is_motor = isinstance(raw, AsyncIOMotorDatabase)
+    except ImportError:  # pragma: no cover
+        is_motor = False
+    if not is_motor and (os.environ.get("APP_ENV") or "").strip().lower() == "test":
+        held = _MEMORY_KEYS.get(id(raw))
+        if held is None or held[0] is not raw:
+            held = _MEMORY_KEYS[id(raw)] = (raw, _MemoryClaims())
+        return held[1]
+    return raw[KEYS_COLLECTION]
+
+
+async def reserve_key(db: Any, actor_id: Any, key: str, protocol: str) -> str:
+    """R-487-D07-04: claim ownership of ``key`` for ``actor_id`` under
+    ``protocol`` by a unique insert, or read the owner that won. Returns the
+    owning protocol; an unreadable or malformed owner raises (held, 503)."""
+    store = _key_store(db)
+    rid = "key_" + _digest({"actor": actor_id, "key": key})
+    try:
+        await store.insert_one({"_id": rid, "protocol": protocol, "created_at": _iso(_now())})
+        return protocol
+    except DuplicateKeyError:
+        pass
+    except Exception as exc:
+        logger.exception("admin action key reservation failed")
+        raise _store_unavailable(key) from exc
+    try:
+        row = await store.find_one({"_id": rid})
+    except Exception as exc:
+        logger.exception("admin action key reservation read failed")
+        raise _store_unavailable(key) from exc
+    owner = (row or {}).get("protocol")
+    if owner not in (ALIAS_PROTOCOL, DIRECT_PROTOCOL):
+        raise _store_unavailable(key)
+    return owner
+
+
+async def _names_editor_receipt(db: Any, key: str) -> bool:
+    """Whether ``key`` is the id of a stored editor receipt (64-hex ids only).
+    Unreadable: raises (held). A test double without the collection: False."""
+    if not (len(key) == 64 and set(key) <= set("0123456789abcdef")):
+        return False
+    raw = _unwrap(db)
+    try:
+        receipts = raw[EDITOR_RECEIPTS]
+    except Exception:
+        if (os.environ.get("APP_ENV") or "").strip().lower() == "test":
+            return False
+        raise
+    try:
+        return bool(await receipts.find_one({"_id": key}, {"_id": 1}))
+    except Exception as exc:
+        logger.exception("admin action editor-receipt read failed")
+        raise _store_unavailable(key) from exc
+
+
+def _key_reserved(key):
+    return HTTPException(409, _detail(
+        "admin_action_unresolved",
+        "This key names an editor action. Confirm it through its editor receipt; nothing was applied "
+        "by this request. Use a new key for a direct action.", None, key))
+
+
+# ---------------------------------------------------------------------------
+# What a handler's callbacks see
+# ---------------------------------------------------------------------------
+
+class _Resolution:
+    """Stands in for the audit handle while a landed action is completed or replayed."""
+
+    def __init__(self, action_id: str):
+        self.action_id = action_id
+        self.operation_id = None
+        self.metadata: Dict[str, Any] = {}
+        self.external_started_at = None
+
+    def note(self, **metadata: Any) -> None:
+        self.metadata.update(metadata)
+
+
+class Attempt:
+    """One claim as a callback sees it.
+
+    ``plan`` is the first attempt's stored plan; ``actor`` the initiating actor
+    (id and platform role); ``same_input`` whether the request now running
+    carries the claim's own input (False only while settling a sibling claim,
+    whose completion must not read the current request)."""
+
+    def __init__(self, claim: Dict[str, Any], key: str, *, same_input: bool):
+        self.claim_id: str = claim["_id"]
+        self.action_id: str = claim["action_id"]
+        self.key = key
+        self.same_input = same_input
+        self.actor: Dict[str, Any] = dict(claim.get("actor") or {})
+        self.plan: Dict[str, Any] = dict(claim.get("plan") or {})
+        self.evidence: Dict[str, Any] = dict(claim.get("evidence") or {})
+        # An alias names the action by its receipt id and already stamps
+        # _editor_command_proofs[<receipt id>] in the same update, so the
+        # canonical proof uses that key: one record, one proof (R-420-03).
+        self.proof_key: str = claim.get("proof_key") or f"admin_action:{claim['_id']}"
+        self.handle: Any = None
+
+    @property
+    def proof_path(self) -> str:
+        return f"{PROOF_FIELD}.{self.proof_key}"
+
+    def stamp(self, update: Dict[str, Any]) -> Dict[str, Any]:
+        """The update with this action's proof added to its ``$set``."""
+        out = dict(update)
+        out["$set"] = {**(update.get("$set") or {}),
+                       self.proof_path: {"action_id": self.action_id, "at": _iso(_now())}}
+        return out
+
+    def absent(self) -> Dict[str, Any]:
+        """Filter clause for EVERY single-record write: not applied yet (R-487-D03)."""
+        return {self.proof_path: {"$exists": False}}
+
+    def entry_id(self, prefix: str) -> str:
+        """A deterministic row id for a ledger or review row of this action."""
+        return f"{prefix}_{self.claim_id[:32]}"
+
+    def note(self, **metadata: Any) -> None:
+        if self.handle is not None:
+            self.handle.note(**metadata)
+
+
+def matched(result: Any) -> Optional[bool]:
+    """False only when the store acknowledged an update that matched nothing."""
+    count = getattr(result, "matched_count", None)
+    return None if count is None else count > 0
+
+
+async def insert_once(collection: Any, doc: Dict[str, Any]) -> bool:
+    """Insert a row with a deterministic ``_id``; True when it is (now) stored.
+    A duplicate key is the earlier attempt's row, never overwritten."""
+    try:
+        await collection.insert_one(dict(doc))
+    except DuplicateKeyError:
+        pass
+    return True
+
+
+async def exists(collection: Any, query: Dict[str, Any]) -> Optional[bool]:
+    try:
+        return await collection.find_one(query, {"_id": 1}) is not None
+    except Exception:
+        logger.exception("admin action row read failed")
+        return None
+
+
+async def landed_on(collection: Any, query: Dict[str, Any], attempt: Attempt) -> Optional[bool]:
+    """Read the record's proof: True landed, False absent, None unreadable or
+    not this action's (held). A proof is a mapping that names this action: the
+    canonical stamp carries ``action_id``; an alias's proof carries the same id
+    as ``audit_action_id``. A present non-mapping (null included) or a proof of
+    another action is never taken as landed."""
+    try:
+        # Project the whole container: a dotted projection hides a present
+        # non-mapping container (MongoDB omits it), which would read as absent.
+        row = await collection.find_one(query, {"_id": 1, PROOF_FIELD: 1})
+    except Exception:
+        logger.exception("admin action proof read failed claim=%s", attempt.claim_id)
+        return None
+    if row is None:
+        return False
+    node: Any = row
+    for part in attempt.proof_path.split("."):
+        if not isinstance(node, dict):
+            return None  # a present container that is not a mapping (null included) is malformed
+        if part not in node:
+            return False
+        node = node[part]
+    if not isinstance(node, dict):
+        return None
+    if attempt.action_id in (node.get("action_id"), node.get("audit_action_id")):
+        return True
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Answers
+# ---------------------------------------------------------------------------
+
+def _detail(code: str, message: str, claim: Optional[Dict[str, Any]], key: Optional[str], **extra: Any) -> Dict[str, Any]:
+    return {"code": code, "message": message, "action_id": (claim or {}).get("action_id"),
+            "idempotency_key": key, **extra}
+
+
+def _mismatch(key):
+    return HTTPException(409, _detail("admin_action_mismatch",
+                                      "This Idempotency-Key belongs to a different request. Use a new key.", None, key))
+
+
+def _in_progress(claim, key):
+    return HTTPException(409, _detail("admin_action_in_progress",
+                                      "This action is being applied by another attempt. Repeat it with the same "
+                                      "Idempotency-Key in a moment; it will not be applied twice.", claim, key))
+
+
+def _unresolved(claim, key, message=None):
+    return HTTPException(409, _detail("admin_action_unresolved", message or (
+        "Whether this action was applied could not be confirmed yet. Repeat it with the same "
+        "Idempotency-Key later; do not use a new key."), claim, key))
+
+
+def _held_rederivation(claim, key):
+    return _unresolved(claim, key, "This action may already have run and its result could not be confirmed, so it "
+                                   "is not run again automatically. Check the current state; to run it again, send a "
+                                   "new Idempotency-Key.")
+
+
+def _sibling_unresolved(key):
+    return HTTPException(409, _detail("admin_action_unresolved",
+                                      "An earlier action on this record is still unconfirmed. Try again shortly; "
+                                      "nothing was applied.", None, key))
+
+
+def _uncertain(claim, key):
+    return HTTPException(503, _detail("admin_action_uncertain",
+                                      "This action may have been applied; its confirmation was lost. Repeat it with the "
+                                      "same Idempotency-Key to confirm it. It will not be applied twice.",
+                                      claim, key, audit_outcome="uncertain"))
+
+
+def _store_unavailable(key):
+    return HTTPException(503, {"code": "admin_action_store_unavailable",
+                               "message": "The action record could not be read or saved, so nothing was applied. Try again.",
+                               "idempotency_key": key})
+
+
+# ---------------------------------------------------------------------------
+# Claim transitions: every one is a compare-and-set on the holder's lease.
+# ---------------------------------------------------------------------------
+
+async def _read(store, claim_id: str, key: str) -> Optional[Dict[str, Any]]:
+    try:
+        return await store.find_one({"_id": claim_id})
+    except Exception as exc:
+        logger.exception("admin action claim read failed")
+        raise _store_unavailable(key) from exc
+
+
+async def _cas(store, claim: Dict[str, Any], fields: Dict[str, Any], **conditions: Any) -> bool:
+    """Update the claim only while ``claim['lease']`` still holds it (and the extra
+    ``conditions`` match); True only for an acknowledged single match."""
+    try:
+        result = await store.update_one({"_id": claim["_id"], "lease": claim["lease"],
+                                         "state": {"$ne": SEALED}, **conditions},
+                                        {"$set": {**_storable(fields), "updated_at": _iso(_now())}})
+    except Exception:
+        logger.exception("admin action claim update failed claim=%s", claim["_id"])
+        return False
+    if matched(result):
+        claim.update(_storable(fields))
+        return True
+    return False
+
+
+async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[str, Any]:
+    """Hold an existing, unfinished claim under a new lease, or refuse."""
+    if claim.get("state") == SEALED:
+        raise HTTPException(409, _detail("admin_action_not_applied",
+                                         "This action was not applied and is closed. Send a new request to try again.",
+                                         claim, key))
+    if claim.get("state") == RUNNING and (claim.get("lease_until") or "") > _iso(now):
+        raise _in_progress(claim, key)
+    token = uuid.uuid4().hex
+    try:
+        result = await store.update_one(
+            {"_id": claim["_id"], "lease": claim.get("lease"), "state": claim.get("state")},
+            {"$set": {"state": RUNNING, "lease": token,
+                      "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "updated_at": _iso(now)},
+             "$inc": {"attempts": 1}})
+        held = await store.find_one({"_id": claim["_id"]}) if matched(result) is not False else None
+    except Exception as exc:
+        logger.exception("admin action claim takeover failed")
+        raise _store_unavailable(key) from exc
+    if not held or held.get("lease") != token:
+        raise _in_progress(claim, key)
+    return held
+
+
+async def _release(store, claim, state: str, attempt: Optional[Attempt] = None, *, no_effect: bool = False) -> None:
+    fields: Dict[str, Any] = {"state": state, "lease": None, "lease_until": None}
+    if attempt is not None:
+        fields["evidence"] = attempt.evidence
+    if no_effect:  # proven: nothing of this action is on the record
+        fields.update(effect_started_at=None, unresolved=None)
+    await _cas(store, claim, fields)
+
+
+async def _finish(store, claim, attempt: Attempt, *, outcome: Optional[str], recorded: Optional[bool]) -> None:
+    await _cas(store, claim, {"state": COMPLETED, "lease": None, "lease_until": None, "unresolved": None,
+                              "evidence": attempt.evidence, "outcome": outcome, "outcome_recorded": recorded,
+                              "completed_at": _iso(_now())})
+
+
+# ---------------------------------------------------------------------------
+# The runner
+# ---------------------------------------------------------------------------
+
+Authorize = Optional[Callable[[], Awaitable[None]]]
+Prepare = Callable[[], Awaitable[Dict[str, Any]]]
+Effect = Callable[[Attempt], Awaitable[Optional[bool]]]
+Complete = Callable[[Attempt], Awaitable[Dict[str, Any]]]
+Landed = Optional[Callable[[Attempt], Awaitable[Optional[bool]]]]
+
+
+async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, Any]], action: str,
+              resource_type: str, resource_id: Optional[str], payload: Any,
+              prepare: Prepare, effect: Effect, complete: Complete, receipt: Complete, landed: Landed,
+              authorize: Authorize = None) -> Dict[str, Any]:
+    """Run one canonical fail-closed action under a durable identity.
+
+    ``authorize()`` the current actor's target-level authority (every path).
+    ``prepare()`` current preconditions and the plan: ``intent`` is the intent
+    row's safe before evidence, the rest is stored once and adopted by every
+    later attempt. It raises ``HTTPException`` to refuse or ``NoEffect``.
+    ``effect(attempt)`` the domain write, filtered with ``attempt.absent()`` and
+    stamped with ``attempt.stamp``; False when acknowledged with no match.
+    ``complete(attempt)`` the bounded remainder (rows keyed with
+    ``attempt.entry_id``, compare-and-set pointers), from ``attempt.plan`` and
+    ``attempt.actor`` only, returning the receipt. ``receipt(attempt)`` the same
+    answer rebuilt read-only for a replay. ``landed(attempt)`` the proof read;
+    None marks a re-derivation.
+    """
+    key, supplied = request_key(request)
+    if authorize is not None:
+        await authorize()
+    actor = {"id": (user or {}).get("id"), "platform_role": (user or {}).get("platform_role")}
+    alias = alias_key.get() is not None
+    # R-487-D07-04: key ownership is decided before any claim, audit row or effect.
+    # An alias owns its receipt id (reserved at admission and again here); a direct
+    # request is refused when the key is owned by an alias or names a stored editor
+    # receipt. The alias proceeds in its own claim namespace whoever owns the key.
+    owner = await reserve_key(db, actor["id"], key, ALIAS_PROTOCOL if alias else DIRECT_PROTOCOL)
+    if not alias and (owner != DIRECT_PROTOCOL or await _names_editor_receipt(db, key)):
+        raise _key_reserved(key)
+    claim_id = claim_identity(actor["id"], action, resource_type, resource_id, key, alias=alias)
+    fingerprint = _digest(payload)
+    store = _store(db)
+    target = f"{action}|{resource_type}|{resource_id}"
+    ctx = {"store": store, "user": user, "request": request, "action": action, "resource_type": resource_type,
+           "resource_id": resource_id, "complete": complete, "receipt": receipt, "landed": landed, "key": key}
+
+    now = _now()
+    claim = await _read(store, claim_id, key)
+    fresh = claim is None
+    if fresh:
+        claim = {"_id": claim_id, "action": action, "resource_type": resource_type, "resource_id": resource_id,
+                 "actor": actor, "fingerprint": fingerprint, "key_supplied": supplied,
+                 "proof_key": alias_key.get() or f"admin_action:{claim_id}",
+                 "action_id": uuid.uuid4().hex, "state": RUNNING, "lease": uuid.uuid4().hex,
+                 "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "attempts": 1,
+                 "unresolved": None, "plan": None, "effect_started_at": None, "evidence": {},
+                 "created_at": _iso(now)}
+        binding = alias_binding.get()
+        if binding is not None:
+            claim["association"] = association(binding, claim)  # immutable from here on
+        try:
+            await store.insert_one(dict(claim))
+        except DuplicateKeyError:
+            fresh = False
+            claim = await _read(store, claim_id, key)
+        except Exception as exc:
+            logger.exception("admin action claim insert failed")
+            raise _store_unavailable(key) from exc
+    bound = alias_binding.get()
+    if not fresh:
+        if claim.get("fingerprint") != fingerprint:
+            raise _mismatch(key)
+        if bound is None and "association" in claim:
+            # R-487-D07-01: a claim created by an editor alias (any association,
+            # even a malformed or null one) belongs to the alias protocol. A request
+            # without an admitted alias binding never takes, releases, settles or
+            # seals it: held before any audit row or effect.
+            raise _unresolved(claim, key, "This key names an editor action. Confirm it through its "
+                                          "editor receipt; nothing was applied by this request.")
+        if bound is not None and claim.get("association") != association(bound, claim):
+            # An alias claim's association is fixed at creation; anything else is held.
+            raise _unresolved(claim, key)
+        if claim.get("state") == COMPLETED:
+            return await _replay(ctx, claim)
+        claim = await _take(store, claim, key, now)
+    attempt = Attempt(claim, key, same_input=True)
+    prior_started = bool(claim.get("effect_started_at"))
+
+    if prior_started:
+        if landed is None:
+            await _release(store, claim, UNCERTAIN)
+            raise _held_rederivation(claim, key)
+        found = await landed(attempt)
+        if found is None:
+            await _release(store, claim, UNCERTAIN)
+            raise _unresolved(claim, key)
+        if found:
+            return await _settle(ctx, claim, attempt)
+
+    if landed is not None:
+        try:
+            await _settle_siblings(ctx, target, claim_id)
+        except HTTPException:
+            await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+            raise
+
+    try:
+        plan = await prepare()
+    except NoEffect as done:
+        if prior_started:
+            # The desired state holds, but this action's own write was started and
+            # its proof is absent: it may still land. Held, never a success.
+            await _release(store, claim, UNCERTAIN)
+            raise _unresolved(claim, key)
+        await _release(store, claim, OPEN, no_effect=True)
+        return {**done.receipt, "idempotency_key": key}
+    except HTTPException:
+        if prior_started and await landed(attempt):
+            return await _settle(ctx, claim, attempt)
+        await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+        raise
+    if claim.get("plan"):
+        attempt.plan = dict(claim["plan"])  # immutable: every attempt writes the first plan
+    else:
+        stored = _storable(plan)
+        if not await _cas(store, claim, {"plan": stored}, plan=None):
+            raise _in_progress(claim, key)  # fenced: another attempt owns the claim; nothing applied
+        attempt.plan = stored
+
+    intent = {**(attempt.plan.get("intent") or {}), "claim_id": claim_id, "idempotency_key_supplied": supplied,
+              "attempt": int(claim.get("attempts") or 1)}
+    try:
+        async with audit.required_action(action=action, user=user, request=request, resource_type=resource_type,
+                                         resource_id=resource_id, metadata=intent,
+                                         action_id=attempt.action_id) as act:
+            attempt.handle = act
+            # The effect is marked under the lease before it can start; a holder
+            # fenced out by a takeover stops here (R-487-D04).
+            if not await _cas(store, claim, {"effect_started_at": _iso(_now()), "unresolved": target}):
+                raise _in_progress(claim, key)
+            act.effect_started()
+            try:
+                applied = await effect(attempt)
+            except HTTPException:
+                # A refusal raised by the write itself (a provider read refused, an
+                # acknowledged compare-and-set that matched nothing) applied nothing.
+                act.no_effect()
+                raise
+            if applied is False:
+                if not (landed is not None and await landed(attempt)):
+                    act.no_effect()
+                    raise HTTPException(409, _detail(
+                        "admin_action_target_changed",
+                        "The record changed before this action could be saved; nothing was applied. "
+                        "Review the current record and try again.", claim, key))
+                act.note(applied_by_earlier_attempt=True)
+            result = await complete(attempt)
+    except Exception as exc:
+        started = attempt.handle is not None and attempt.handle.external_started_at
+        if (not started and attempt.handle is None and not prior_started and bound is not None
+                and claim.get("association") is not None and claim["association"] == association(bound, claim)
+                and isinstance(exc, audit.AuditUnavailable) and getattr(exc, "before_effect", False)):
+            # R-487-D07: an alias's intent was refused before any effect. Seal under
+            # this lease BEFORE any release; only a confirmed seal yields a witness.
+            # Unconfirmed: the plain refusal, no release, no settlement, no retake.
+            sealed = await _seal(store, claim)
+            if sealed is not None:
+                raise NotAppliedWitness(exc, witness_of(sealed)) from exc
+            raise
+        if not started:  # the intent was refused, the holder was fenced, or nothing was applied
+            await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
+            raise
+        await _release(store, claim, UNCERTAIN, attempt)
+        raise _uncertain(claim, key) from exc
+    await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded)
+    return {**result, **act.summary(), "idempotency_key": key}
+
+
+async def _seal(store, claim: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The seal compare-and-set (R-487-D07, v3 1a, ACK corrections 1 and 2).
+
+    Requires the exact non-null lease, ``running``, no effect marker and the
+    stored association unchanged; writes only the terminal state, the refusal
+    reason, the seal time, the cleared lease and its expiry, and ``updated_at``.
+    Only a request carrying the current admitted alias binding reaches it
+    (R-487-D07-01). Whatever the
+    write returns or raises, the exact claim is read back; the sealed row is
+    returned only when every terminal field and the unchanged association are
+    confirmed, else None (held)."""
+    if not claim.get("lease"):
+        return None
+    sealed_at = _iso(_now())
+    try:
+        await store.update_one(
+            {"_id": claim["_id"], "lease": claim["lease"], "state": RUNNING, "effect_started_at": None,
+             "association": claim["association"]},
+            {"$set": {"state": SEALED, "reason": NOT_APPLIED_REASON, "sealed_at": sealed_at,
+                      "lease": None, "lease_until": None, "updated_at": sealed_at}})
+    except Exception:
+        logger.exception("admin action seal write raised; reading back claim=%s", claim["_id"])
+    try:
+        row = await store.find_one({"_id": claim["_id"]})
+    except Exception:
+        logger.exception("admin action seal readback failed claim=%s", claim["_id"])
+        return None
+    if (row and row.get("state") == SEALED and row.get("association") == claim["association"]
+            and row.get("reason") == NOT_APPLIED_REASON
+            and all(f in row and row[f] is None for f in ("effect_started_at", "lease", "lease_until"))
+            and type(row.get("sealed_at")) is str and row["sealed_at"]):
+        return row
+    return None
+
+
+async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) -> Dict[str, Any]:
+    """The effect is proven: finish what the lost attempt did not, from its own plan."""
+    store, key, user = ctx["store"], ctx["key"], ctx["user"]
+    resolution = _Resolution(attempt.action_id)
+    attempt.handle = resolution
+    try:
+        result = await ctx["complete"](attempt)
+    except Exception as exc:
+        await _release(store, claim, UNCERTAIN, attempt)
+        raise _uncertain(claim, key) from exc
+    recorded = await audit.record_resolution(
+        action=ctx["action"], action_id=attempt.action_id, user=user, request=ctx["request"],
+        resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
+        metadata={**resolution.metadata, "claim_id": attempt.claim_id,
+                  "initiated_by": attempt.actor.get("id"), "resolved_by": (user or {}).get("id")})
+    if recorded:
+        await _finish(store, claim, attempt, outcome="success", recorded=True)
+    else:
+        await _release(store, claim, UNCERTAIN, attempt)
+    return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
+            "audit_outcome": "success", "audit_outcome_recorded": recorded, "reconciled": True,
+            "idempotency_key": key}
+
+
+async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
+    """A completed action answered again: a read-only receipt, never a domain write."""
+    attempt = Attempt(claim, ctx["key"], same_input=True)
+    attempt.handle = _Resolution(attempt.action_id)
+    result = await ctx["receipt"](attempt)
+    recorded = claim.get("outcome_recorded")
+    if recorded is not True and claim.get("outcome"):
+        # The outcome row was lost after the effect. If it reached the store after
+        # all, it is found; otherwise the resolution row (one per action) is written.
+        status = await audit.outcome_status(attempt.action_id)
+        # Attempts share one action id; an earlier attempt's refused outcome row
+        # never confirms the completed attempt's success.
+        own = status.get("audit_outcome_recorded") is True and status.get("audit_outcome") == claim.get("outcome")
+        recorded = own or await audit.record_resolution(
+            action=ctx["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
+            resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
+            metadata={"claim_id": attempt.claim_id, "outcome_row_lost": True,
+                      "initiated_by": attempt.actor.get("id"), "resolved_by": (ctx["user"] or {}).get("id")})
+        if recorded:
+            try:
+                await ctx["store"].update_one({"_id": claim["_id"], "state": COMPLETED},
+                                              {"$set": {"outcome_recorded": True}})
+            except Exception:
+                logger.exception("admin action claim update failed claim=%s", claim["_id"])
+    return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
+            "audit_outcome": claim.get("outcome"), "audit_outcome_recorded": recorded, "replayed": True,
+            "idempotency_key": ctx["key"]}
+
+
+async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str) -> None:
+    """Before a new identity acts on a record, settle every earlier claim on it
+    whose effect may have landed. The query selects unsettled claims only and
+    reads all of them; one that cannot be read or taken is a held answer."""
+    store, key, landed = ctx["store"], ctx["key"], ctx["landed"]
+    try:
+        rows = await store.find({"unresolved": target, "state": {"$in": [UNCERTAIN, RUNNING]}}).to_list(None)
+    except Exception as exc:
+        logger.exception("admin action sibling read failed")
+        raise _store_unavailable(key) from exc
+    now = _now()
+    for row in rows:
+        if row["_id"] == own_id:
+            continue
+        if row.get("state") == RUNNING and (row.get("lease_until") or "") > _iso(now):
+            continue  # another request is applying its own action now
+        try:
+            held = await _take(store, row, key, now)
+        except HTTPException:
+            raise _sibling_unresolved(key)
+        sibling = Attempt(held, key, same_input=False)
+        if not held.get("effect_started_at"):
+            await _release(store, held, OPEN, no_effect=True)
+            continue
+        found = await landed(sibling)
+        if found is None:
+            await _release(store, held, UNCERTAIN)
+            raise _sibling_unresolved(key)
+        if found:
+            try:
+                settled = await _settle(ctx, held, sibling)
+            except HTTPException:
+                raise _sibling_unresolved(key)
+            if settled.get("audit_outcome_recorded") is not True:
+                raise _sibling_unresolved(key)  # left uncertain: never act over it
+        else:
+            await _release(store, held, UNCERTAIN)

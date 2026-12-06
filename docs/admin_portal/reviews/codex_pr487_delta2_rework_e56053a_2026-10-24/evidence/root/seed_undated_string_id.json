@@ -1,0 +1,12 @@
+{
+  "schedule": "undated_string_id",
+  "injection_fired": true,
+  "status": 200,
+  "collection": "horses",
+  "new_row_survived": false,
+  "new_row": {
+    "_id": "new-string-review",
+    "id": "new-during-reset"
+  },
+  "old_object_id": "6adc3c1dffffffffffffffff"
+}

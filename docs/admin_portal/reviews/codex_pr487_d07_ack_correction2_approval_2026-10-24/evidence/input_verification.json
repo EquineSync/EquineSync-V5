@@ -1,0 +1,81 @@
+{
+  "inputs": [
+    {
+      "source": "/private/tmp/equinesync-pr487-d07-ack-correction1-review/review_pack/evidence/Received_Correction_1.txt",
+      "stored": "evidence/Correction1_Received.txt",
+      "sha256": "29276d41108470b8e537a213a282d315ff3b0cea8513a4f9fe11405a00d9c05d",
+      "byte_identical": true
+    },
+    {
+      "source": "/private/tmp/equinesync-pr487-d07-ack-correction1-review/review_pack/evidence/Original_Canonical_ACK.txt",
+      "stored": "evidence/Original_Canonical_ACK.txt",
+      "sha256": "9f229a58b5991acb077de923043d65735520be528d221352cfedd6eb0935a707",
+      "byte_identical": true
+    },
+    {
+      "source": "/Users/rianray/LocalDev/EquineSync-family-execution-20261019/Task6_G3/Assignment_Execution_20261024/D07_Contract_Intake/Care_Sealed_Packet/Shared_Contract_Amendment.md",
+      "stored": "evidence/Shared_Contract_Amendment.md",
+      "sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+      "byte_identical": true
+    },
+    {
+      "source": "/private/tmp/equinesync-pr487-d07-ack-correction1-review/review_pack/REVIEW.md",
+      "stored": "evidence/Correction1_Review.md",
+      "sha256": "ff46199df626d6207390d93ab75dc1d81c4e88ab3fbd9be23a188a7ad047db09",
+      "byte_identical": true
+    },
+    {
+      "source": "/private/tmp/equinesync-pr487-d07-ack-correction1-review/review_pack/CLAUDE_FOLLOWUP.md",
+      "stored": "evidence/Correction1_Followup.md",
+      "sha256": "55aff838604f9aae12e70bc1d0428745fd5ee5298bd261c0b03fbb13214382e5",
+      "byte_identical": true
+    }
+  ],
+  "prior_correction1_pack": [
+    {
+      "file": "CLAUDE_FOLLOWUP.md",
+      "verified": true
+    },
+    {
+      "file": "README.md",
+      "verified": true
+    },
+    {
+      "file": "REVIEW.md",
+      "verified": true
+    },
+    {
+      "file": "evidence/Canonical_Implementation_Clarifications.md",
+      "verified": true
+    },
+    {
+      "file": "evidence/Independent_Correction1_Review.md",
+      "verified": true
+    },
+    {
+      "file": "evidence/Original_Canonical_ACK.txt",
+      "verified": true
+    },
+    {
+      "file": "evidence/Prior_Corrections_Review.md",
+      "verified": true
+    },
+    {
+      "file": "evidence/Received_Correction_1.txt",
+      "verified": true
+    },
+    {
+      "file": "evidence/Shared_Contract_Amendment.md",
+      "verified": true
+    },
+    {
+      "file": "evidence/input_verification.json",
+      "verified": true
+    },
+    {
+      "file": "evidence/published_status.json",
+      "verified": true
+    }
+  ],
+  "correction2_source": "User chat message dated 24 October 2026; locally transcribed for review with Markdown whitespace normalized. No separate original file or original-file hash was provided or verified."
+}

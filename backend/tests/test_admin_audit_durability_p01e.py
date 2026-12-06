@@ -71,6 +71,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
@@ -190,7 +191,7 @@ def _app(db, user: Dict[str, Any], *, with_outside=True) -> TestClient:
         app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track,
                                                      run_seed=run_seed), prefix="/api")
         app.include_router(care.build_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app, raise_server_exceptions=False)
+    return auto_keyed(TestClient(app, raise_server_exceptions=False))
 
 
 class _FakeStripe:
@@ -524,12 +525,24 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert len(editor) == 26 and editor <= policy.ALL_CLASSIFIED  # an editor URL does not evade the inventory
     assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/suspend") == "fail_closed_action:critical"
     assert policy.classify("POST", "/api/editor-commands/admin_facility_status_editor/disable") == "fail_closed_action:critical"
-    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "unresolved"
+    # P01-E2 (D-08a, 18 Oct 2026): the three routes below were "unresolved" at P01-E;
+    # the Founder classified them (editor source and users: fail-closed reads; alerts:
+    # fail-closed read, R-420-05's reason being why it is not routine).
+    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/portal/assist/accounts/{user_id}") == "fail_closed_read"
     assert policy.classify("POST", "/api/admin/billing/dunning/tick") == "fail_closed_action:money"
     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
-    assert policy.classify("GET", "/api/admin/portal/users") == "unresolved"
-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"  # R-420-05
+    assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
+    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
+    # only the routes main added after D-08a, awaiting a Founder class
+    assert policy.UNRESOLVED == frozenset({
+        ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),
+        ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),
+        ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
+        ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),
+        ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
+        ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -784,7 +797,10 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
 
     monkeypatch.setattr(db.users, "update_one", landed)
     r = _app(db, SA, with_outside=False).post("/api/admin/portal/users/u1/suspend")
-    assert r.status_code == 500
+    # P01-E2 (R-487-01): suspend runs under a durable action identity, so an uncertain write answers 503
+    # admin_action_uncertain carrying the action id and the key to confirm it with (it was a bare 500).
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "admin_action_uncertain"
+    assert r.json()["detail"]["action_id"] and r.json()["detail"]["idempotency_key"]
     assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "suspended"
     out = store.by_action("admin.user.suspend")[0]
     assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
@@ -798,7 +814,11 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
 
     monkeypatch.setattr(db2.barns, "update_one", landed2)
     r = _app(db2, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "reason_details": "synthetic", "operation_id": "op-test-00012"})
-    assert r.status_code == 500 and db2.barns.rows[0]["status"] == "disabled"
+    # P01-E2 (R-487-D07): facility disable now runs under the same durable action identity, so its
+    # landed-but-unacknowledged write answers 503 admin_action_uncertain too (it was a bare 500).
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "admin_action_uncertain"
+    assert r.json()["detail"]["action_id"] and r.json()["detail"]["idempotency_key"]
+    assert db2.barns.rows[0]["status"] == "disabled"
     out = store.by_action("admin.facility.disabled")[0]
     assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
     # a read-back failure after the write is also uncertain
@@ -814,7 +834,10 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
 
     monkeypatch.setattr(db3.users, "find_one", flaky_find)
     r = _app(db3, SA, with_outside=False).post("/api/admin/portal/users/u1/suspend")
-    assert r.status_code == 500
+    # P01-E2 (R-487-01): suspend runs under a durable action identity, so an uncertain write answers 503
+    # admin_action_uncertain carrying the action id and the key to confirm it with (it was a bare 500).
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "admin_action_uncertain"
+    assert r.json()["detail"]["action_id"] and r.json()["detail"]["idempotency_key"]
     assert store.by_action("admin.user.suspend")[-1]["outcome"] == "uncertain"
     # a pre-write refusal is distinct: already disabled → 409 before any intent row
     db4 = _db()
@@ -938,16 +961,24 @@ def test_ad27_alerts_names_customers_so_it_is_unresolved_not_routine(store):
     db.audit_log.aggregate = lambda pipeline: _Empty()
     db.users.rows.append({"id": "cust_pending_123", "role": "horse_owner", "barn_id": "b1", "role_status": "pending_review",
                           "created_at": "2020-01-01T00:00:00+00:00", "email": "customer@fixtures.equinesync.invalid"})
+    # the payload is customer-specific: the classification must not call it routine.
+    # At P01-E it was "unresolved" (fail-open, the loss counted); the Founder classified
+    # it a fail-closed read on 18 Oct 2026 (D-08a) and P01-E2 implements that: with a
+    # store that does not acknowledge, the read is refused and nothing is disclosed.
+    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"
+    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
     store.fail = True
-    r = _app(db, SA, with_outside=False).get("/api/admin/portal/alerts")
+    c = _app(db, SA, with_outside=False)
+    r = c.get("/api/admin/portal/alerts")
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable"
+    assert "cust_pending_123" not in r.text
+    assert store.rows == [] and audit.health()["failures_in_window"] == 2  # the handler's own row and the access row
+    store.fail = False
+    r = c.get("/api/admin/portal/alerts")
     assert r.status_code == 200
     item = next(i for i in r.json()["items"] if i["key"] == "pending_user_approval_stale")
     assert item["drill_in"]["admin_ref"] == "cust_pending_123" and item["facility_id"] == "b1"
-    # the payload is customer-specific: the classification must not call it routine
-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"
-    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
-    # unresolved means unchanged behaviour (fail-open) and the loss is counted, not hidden
-    assert store.rows == [] and audit.health()["failures_in_window"] == 1
+    assert [row["action"] for row in store.rows][-1] == "admin.read.access"
 
 
 # ---------------------------------------------------------------------------

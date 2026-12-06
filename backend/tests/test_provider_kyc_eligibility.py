@@ -32,6 +32,7 @@ import pytest
 import stripe
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
@@ -248,7 +249,7 @@ def _client(router_builder, user, db: _DB) -> TestClient:
 
     app = FastAPI()
     app.include_router(router_builder(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def _webhook_client(db: _DB) -> TestClient:
@@ -271,6 +272,7 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     async def record_required(**kwargs):
         captured.append(kwargs)
         kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)  # P01-E2 (R-487-01): a durable action's deterministic row id
         return audit_mod.build_entry(**kwargs)
 
     from audit_test_support import fake_audit_store

@@ -1,0 +1,99 @@
+[
+  {
+    "case": "production",
+    "status": 404,
+    "detail": "Not found",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "disabled",
+    "status": 404,
+    "detail": "Not found",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "missing_credentials",
+    "status": 401,
+    "detail": "Not authenticated",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "invalid_credentials",
+    "status": 403,
+    "detail": "Admin access required",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "customer",
+    "status": 403,
+    "detail": "Admin access required",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "missing_confirmation",
+    "status": 400,
+    "detail": "Confirmation required (send confirm=\"SEED\")",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "platform_no_verdict",
+    "status": 403,
+    "detail": "Privileged session required: sign in again",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "platform_stale_step_up",
+    "status": 403,
+    "detail": "Step-up verification required: confirm your authenticator code",
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "barn_admin",
+    "status": 409,
+    "detail": {
+      "code": "starter_reset_unavailable",
+      "message": "The starter reset is disabled until a maintenance boundary that stops other writers exists. Nothing was changed."
+    },
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "platform_fresh",
+    "status": 409,
+    "detail": {
+      "code": "starter_reset_unavailable",
+      "message": "The starter reset is disabled until a maintenance boundary that stops other writers exists. Nothing was changed."
+    },
+    "persisted_attempt_count": 1,
+    "domain_touches": [],
+    "callbacks": []
+  },
+  {
+    "case": "platform_fresh_audit_outage",
+    "status": 409,
+    "detail": {
+      "code": "starter_reset_unavailable",
+      "message": "The starter reset is disabled until a maintenance boundary that stops other writers exists. Nothing was changed."
+    },
+    "persisted_attempt_count": 0,
+    "domain_touches": [],
+    "callbacks": []
+  }
+]

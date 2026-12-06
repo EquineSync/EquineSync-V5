@@ -1,0 +1,20 @@
+{
+  "manifest_counts": {
+    "decisions/founder_decisions_2026-10-18/SHA256SUMS": 9,
+    "reviews/codex_pr487_delta_rework_945a5ca_2026-10-23/SHA256SUMS": 51,
+    "evidence/P01-E2/SHA256SUMS.txt": 1
+  },
+  "stored_prior_pack": {
+    "resident_present": true,
+    "all_stored_members_byte_identical": 52
+  },
+  "classification_mapping_preserved": true,
+  "unchanged_from_prior_head": [
+    "backend/core/audit_policy.py",
+    "docs/admin_portal/APG_DECISION_LOG.md",
+    "docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv",
+    "docs/admin_portal/decisions/founder_decisions_2026-10-18/audit_route_classifications_approved.csv"
+  ],
+  "canonical_actions": 20,
+  "aliases": 9
+}

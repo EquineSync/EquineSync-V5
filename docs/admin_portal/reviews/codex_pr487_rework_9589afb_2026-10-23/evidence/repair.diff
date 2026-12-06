@@ -1,0 +1,145 @@
+diff --git a/backend/tests/test_directive23_webhook_resolution.py b/backend/tests/test_directive23_webhook_resolution.py
+index f71d096..6dd3cbb 100644
+--- a/backend/tests/test_directive23_webhook_resolution.py
++++ b/backend/tests/test_directive23_webhook_resolution.py
+@@ -19,6 +19,16 @@ from routes.admin_billing_actions import build_router as build_admin_billing_act
+ from routes.subscriptions_webhook_handlers import process_event
+ from tests.test_stripe_test_mode_activation_proof import _Collection, _FakeDB
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
++import pytest
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the resync and webhook-note actions are fail-closed
++    financial reconciliation, so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
+ 
+ 
+ def _event(event_type: str, obj: dict, event_id: str) -> dict:
+diff --git a/backend/tests/test_provider_fee_tier_assignment.py b/backend/tests/test_provider_fee_tier_assignment.py
+index 2e00e24..555dda5 100644
+--- a/backend/tests/test_provider_fee_tier_assignment.py
++++ b/backend/tests/test_provider_fee_tier_assignment.py
+@@ -47,6 +47,15 @@ if str(BACKEND) not in sys.path:
+ 
+ from core import provider_payments as pp  # noqa: E402
+ from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the fee-tier read and assignment are fail-closed
++    (access row before the answer, intent before the write), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
+ 
+ 
+ # ---------------------------------------------------------------------------
+diff --git a/backend/tests/test_provider_payouts.py b/backend/tests/test_provider_payouts.py
+index 9c6ab22..341536a 100644
+--- a/backend/tests/test_provider_payouts.py
++++ b/backend/tests/test_provider_payouts.py
+@@ -21,6 +21,17 @@ from test_provider_kyc_eligibility import (  # noqa: E402
+     BILLING_ADMIN, VET, _DB, _capture_audit, _client, _webhook_client, build_admin_router, build_provider_router,
+ )
+ from core import provider_payouts as payouts  # noqa: E402
++import pytest  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the payouts backfill is a fail-closed financial
++    reconciliation (intent row before the Stripe read), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
++
+ 
+ ACCOUNT = "acct_proof"
+ 
+diff --git a/backend/tests/test_recovery_disposition.py b/backend/tests/test_recovery_disposition.py
+index 1f5408d..52200cb 100644
+--- a/backend/tests/test_recovery_disposition.py
++++ b/backend/tests/test_recovery_disposition.py
+@@ -13,6 +13,15 @@ from core import recovery_disposition as disposition
+ from routes.retention import build_router
+ from test_input_recovery import Db, client, open_draft, encrypted, put
+ from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the recovery inventory is a fail-closed read and the
++    rewrap a fail-closed cryptographic-custody action, so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
+ 
+ 
+ @pytest.fixture(autouse=True)
+diff --git a/backend/tests/test_store_subscriptions_admin.py b/backend/tests/test_store_subscriptions_admin.py
+index b4c1f6e..440e3be 100644
+--- a/backend/tests/test_store_subscriptions_admin.py
++++ b/backend/tests/test_store_subscriptions_admin.py
+@@ -33,6 +33,16 @@ from routes.admin_billing import _public_sub  # noqa: E402
+ from test_admin_portal_dunning import _FakeDB as _PortalDB, _client as _portal_client  # noqa: E402
+ from test_equinesync_admin_console import PLATFORM, _RichDB  # noqa: E402
+ from test_refund_void_credit_authority import _admin_actions_client, _payment_row, _sub_row  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the portal roster, detail, dunning and health reads are
++    fail-closed (access row acknowledged before the page is answered), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
++
+ 
+ RAW_ORIGINAL = "2000000123456789"
+ BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@x.test"}
+diff --git a/backend/tests/test_store_subscriptions_lifecycle.py b/backend/tests/test_store_subscriptions_lifecycle.py
+index 8344a38..4e2212e 100644
+--- a/backend/tests/test_store_subscriptions_lifecycle.py
++++ b/backend/tests/test_store_subscriptions_lifecycle.py
+@@ -39,6 +39,17 @@ from core.entitlements import is_entitlement_active_status  # noqa: E402
+ from test_account_lifecycle import _FakeDB as _LifecycleDB, _adult  # noqa: E402
+ from test_admin_portal_dunning import _FakeDB as _AdminDB, _client as _admin_client, _sub_row as _admin_sub_row  # noqa: E402
+ from test_dunning_engine import _FakeDB as _DunningDB, _FakeStripeClient, _sub_row as _stripe_sub_row  # noqa: E402
++import pytest  # noqa: E402
++from audit_test_support import fake_audit_store  # noqa: E402
++
++
++@pytest.fixture(autouse=True)
++def _acknowledging_audit_store(monkeypatch):
++    """P01-E2 (D-08a): the admin dunning view is a fail-closed read (the
++    autouse store in test_admin_portal_dunning does not travel with the import), so the fake app gets an in-memory
++    acknowledging audit store; the row is refused with 503 otherwise."""
++    return fake_audit_store(monkeypatch)
++
+ 
+ RAW_ORIGINAL = "2000000123456789"
+ T0 = 1_780_000_000_000
+diff --git a/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md b/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md
+index 69ffe39..7f068c8 100644
+--- a/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md
++++ b/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md
+@@ -35,6 +35,7 @@ No permission changed (P01-H). The five outside-router routes and the sixteen un
+ | PD-18 scoped to the D-03 (4) subtypes; PD-19 | `test_privileged_session_p01d.py -k "pd18 or pd19"` | 2 passed |
+ | Suites given an acknowledging store beside their own fixtures (P01-E precedent): admin editor recovery (5 cases), admin portal dunning (autouse); the barn-fee proxy captures the fail-closed outcome and its fault test injects on that path | `test_admin_editor_recovery.py`, `test_admin_portal_dunning.py`, `test_barn_platform_fee.py` | passed (94 with the P01-E2 and P01-E suites; barn fee 32) |
+ | Broad in-process regression: 42 suites (admin portal, editors, audit, billing, retention, assist, identity, P01-D / P01-F, guards) | `python -m pytest <42 files> -m "not live"` | **535 passed, 8 failed, 27 skipped**; the 8 are the pre-existing `main` failures named below |
++| CI gate on the first head `64ef710`: 16 new failures in six suites outside the 42 (`test_directive23_webhook_resolution` 4, `test_provider_fee_tier_assignment` 6, `test_provider_payouts` 2, `test_recovery_disposition` 1, `test_store_subscriptions_admin` 2, `test_store_subscriptions_lifecycle` 1), every one a 503 `audit_unavailable`: their fake apps drive fail-closed routes with no acknowledging store (an autouse store in an imported module does not travel with the import). Repaired the same way as the first six: one autouse `fake_audit_store` fixture per suite beside its own fixtures, nothing else changed | `python -m pytest <the six> test_provider_kyc_eligibility.py test_input_recovery.py test_admin_portal_dunning.py` | 169 passed, 1 skipped (56 in the six) |
+ | Guards | brand spelling 829 / 0; `git -c core.whitespace=cr-at-eol diff --cached --check` clean; pyflakes clean on the changed modules | passed |
+ 
+ Pre-existing on `main` `e19b538`, not caused here (verified in a throwaway worktree at that main): seven `test_access_editor_recovery.py` cases and one `test_finance_editor_commands.py` case fail the same way there.
+diff --git a/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt b/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt
+index 01465c8..8e7babb 100644
+--- a/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt
++++ b/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt
+@@ -1 +1 @@
+-f4452126f6d2dcbf461569608cdccf287fcdc9ca885ef92c2047b6bc5f6160ff  P01-E2_BUILD_RECORD_2026-10-23.md
++7d33f8b1a6514ebaa25ae217d2a5bf35385c2d0015bfc9d4facd0c20e78cc623  P01-E2_BUILD_RECORD_2026-10-23.md
