@@ -13,7 +13,8 @@ from routes import dashboard
 
 BARN = "barn_fd27b"
 USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "tr_old": "trainer", "tr_now": "trainer",
-         "rider_removed": "rider", "rider_other": "rider", "owner_former": "horse_owner"}
+         "rider_removed": "rider", "rider_other": "rider", "owner_former": "horse_owner",
+         "groom_removed": "groom", "groom_other": "groom"}
 
 
 def h(user):
@@ -454,6 +455,146 @@ def test_an_editor_source_is_unchanged_for_a_reader_the_fence_doesnt_reach(clien
         assert rows["sr_rider_removed"]["decline_reason"] == "Arena closed for the farrier"
     _, mine = source(client, "rider_other")
     assert sorted(mine) == ["sr_rider_other"] and mine["sr_rider_other"]["status"] == "approved"
+
+
+# FD-27 on deciding a request (lead, #1700, 29 Nov 01:38Z). A request on a horse whose owner removed the decider is
+# answered exactly as an id that does not exist, before any status check, so no answer names its status. The arena
+# notice tells no author whom the owner removed.
+
+def _answer(response):
+    return response.status_code, response.json().get("detail")
+
+
+def _post(client, user, path, body=None):
+    return client.post(f"/api/service-requests/{path}", headers=h(user), json=body or {})
+
+
+NOT_FOUND = (404, "Service request not found")
+
+
+@pytest.mark.parametrize("action", ["approve", "decline"])
+def test_a_removed_barn_lead_holding_the_id_of_a_pending_request_on_that_horse_is_answered_as_for_no_such_id(
+        client, db, action):
+    _requests(db)
+    assert _answer(_post(client, "mgr_removed", f"sr_no_such/{action}")) == NOT_FOUND
+    assert _answer(_post(client, "mgr_removed", f"sr_fenced/{action}")) == NOT_FOUND
+    row = db.service_requests.find_one({"id": "sr_fenced"})
+    assert row["status"] == "pending" and not {"approved_at", "declined_at"} & set(row)
+
+
+@pytest.mark.parametrize("action", ["approve", "decline"])
+@pytest.mark.parametrize("decided", ["sr_rider_other", "sr_rider_removed", "sr_mine"])
+def test_a_removed_barn_lead_is_never_told_the_status_of_a_decided_request_on_that_horse(client, db, action, decided):
+    _requests(db)
+    answer = _post(client, "mgr_removed", f"{decided}/{action}")
+    assert _answer(answer) == NOT_FOUND   # never 409 "Request is already approved" (or declined), their own included
+    for status in ("approved", "declined"):
+        assert status not in answer.text
+
+
+def test_a_removed_barn_lead_still_decides_a_request_the_fence_doesnt_reach(client, db):
+    _requests(db)
+    assert _post(client, "mgr_removed", "sr_open/approve").json()["status"] == "approved"
+    assert _post(client, "mgr_removed", "sr_no_horse/decline").json()["status"] == "declined"
+
+
+def test_a_barn_lead_the_fence_doesnt_reach_decides_as_before(client, db):
+    _requests(db)
+    assert _post(client, "mgr_other", "sr_fenced/decline", {"reason": "Not this week"}).json()["status"] == "declined"
+    assert _answer(_post(client, "mgr_other", "sr_rider_other/approve")) == (409, "Request is already approved")
+    assert _answer(_post(client, "mgr_other", "sr_no_such/approve")) == NOT_FOUND
+
+
+def _delegate(db, user, by="mgr_other"):
+    now = datetime.now(timezone.utc)
+    db.delegations.insert_one({
+        "id": f"dlg_{user}", "barn_id": BARN, "from_user_id": by, "to_user_id": user, "status": "active",
+        "capabilities": ["service_request:approve", "service_request:decline"],
+        "starts_at": (now - timedelta(days=1)).isoformat(), "ends_at": (now + timedelta(days=1)).isoformat()})
+
+
+def test_a_delegate_the_owner_removed_is_answered_as_for_no_such_id(client, db):
+    _requests(db)
+    _delegate(db, "groom_removed")
+    db.horses.update_one({"id": "h_fenced"}, {"$addToSet": {"removed_custodian_user_ids": "groom_removed"}})
+    assert _post(client, "groom_removed", "sr_open/approve").json()["status"] == "approved"   # the delegation works
+    for target in ("sr_fenced", "sr_rider_other"):
+        for action in ("approve", "decline"):
+            assert _answer(_post(client, "groom_removed", f"{target}/{action}")) == NOT_FOUND, (target, action)
+    assert db.service_requests.find_one({"id": "sr_fenced"})["status"] == "pending"
+    _delegate(db, "groom_other")   # a delegate the owner didn't remove decides it, as before
+    assert _post(client, "groom_other", "sr_fenced/approve").json()["status"] == "approved"
+
+
+@pytest.mark.parametrize("adapter", ["service_decision_portal", "service_decision_notice"])
+@pytest.mark.parametrize("action", ["approve", "decline"])
+def test_an_editor_decision_on_a_request_on_that_horse_is_answered_as_for_no_such_id(client, db, adapter, action):
+    _requests(db)
+
+    def decide(user, target, n):
+        base, _ = source(client, user, adapter)
+        return client.post(f"/api/editor-commands/{adapter}/{action}", headers=h(user), json={
+            "request_id": f"fd27-{user}-{action}-{n:04d}", "base_version": base,
+            "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
+            "data": {"target_id": target, "reason": ""}})
+
+    receipts = db.registered_editor_command_receipts.count_documents({})
+    nothing = _answer(decide("mgr_removed", "sr_no_such", 1))
+    for n, target in enumerate(("sr_fenced", "sr_rider_other", "sr_mine"), start=2):
+        assert _answer(decide("mgr_removed", target, n)) == nothing, target
+    assert _answer(decide("mgr_removed", "sr_fenced", 2)) == nothing   # a retry of the same command, too
+    assert db.registered_editor_command_receipts.count_documents({}) == receipts   # no receipt was ever claimed
+    assert db.service_requests.find_one({"id": "sr_fenced"})["status"] == "pending"
+    done = decide("mgr_other", "sr_fenced", 1)   # a barn lead the fence doesn't reach decides it here, as before
+    assert done.status_code == 200, done.text
+    assert db.service_requests.find_one({"id": "sr_fenced"})["status"] == {"approve": "approved", "decline": "declined"}[action]
+
+
+def test_with_arena_notices_on_an_author_the_owner_removed_is_not_told_of_the_decision(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    now = _requests(db)
+    for sr_id, author, horse in (("sr_arena_removed", "rider_removed", "h_fenced"),
+                                 ("sr_arena_other", "rider_other", "h_fenced"),
+                                 ("sr_arena_elsewhere", "rider_removed", "h_open")):
+        _arena_request(db, sr_id, author, horse, "2026-12-02", now)
+        assert _post(client, "mgr_other", f"{sr_id}/decline", {"reason": "Owner asked us not to"}).status_code == 200
+    # Removed from h_fenced only: the decision on their request about another horse still reaches them, as before.
+    assert [row["event_id"] for row in db.notifications.find({"user_id": "rider_removed"})] == ["sr_arena_elsewhere"]
+    told = list(db.notifications.find({"user_id": "rider_other"}, {"_id": 0}))
+    assert [row["event_type"] for row in told] == ["service_request.arena_declined"]   # as before, for an author not removed
+    assert "Owner asked us not to" in told[0]["summary"]
+
+
+def _arena_request(db, sr_id, author, horse, day, now):
+    db.service_requests.insert_one({
+        "id": sr_id, "barn_id": BARN, "horse_id": horse, "type": "arena_use", "arena_name": "Indoor",
+        "requested_date": day, "requested_time": "09:00", "rental_duration": "1_hour", "details": "Flat work",
+        "requested_by": author, "requester_name": author.title(), "status": "pending", "created_at": now})
+
+
+def test_with_arena_notices_on_an_approval_through_arena_admission_tells_no_author_the_owner_removed(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    now = _requests(db)
+    for sr_id, author, day in (("sr_arena_removed", "rider_removed", "2026-12-03"), ("sr_arena_other", "rider_other", "2026-12-04")):
+        _arena_request(db, sr_id, author, "h_fenced", day, now)
+        approved = _post(client, "mgr_other", f"{sr_id}/approve")
+        assert approved.status_code == 200 and approved.json()["status"] == "approved", approved.text
+    assert db.notifications.count_documents({"user_id": "rider_removed"}) == 0
+    assert [row["event_type"] for row in db.notifications.find({"user_id": "rider_other"})] == ["service_request.arena_approved"]
+
+
+def test_a_notice_whose_fence_cannot_be_read_is_not_sent_and_the_decision_stands(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    now = _requests(db)
+    _arena_request(db, "sr_arena_other", "rider_other", "h_fenced", "2026-12-05", now)
+    from core import service_request_fence
+
+    async def unreadable(*_args, **_kwargs):
+        raise RuntimeError("the horses store did not answer")
+
+    monkeypatch.setattr(service_request_fence, "author_is_fenced", unreadable)
+    assert _post(client, "mgr_other", "sr_arena_other/decline").json()["status"] == "declined"
+    assert db.notifications.count_documents({"user_id": "rider_other"}) == 0
 
 
 def test_community_help_routes_to_the_current_trainer(client, db):
