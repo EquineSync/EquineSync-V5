@@ -111,7 +111,8 @@ def test_a_send_refuses_a_file_that_is_not_clean(client, isolated_app_database, 
     _set_state(db, other, state)
     refused = _send(client, _headers(*ADMIN), [clean, other])
     assert refused.status_code == 422, refused.text
-    assert refused.json()["detail"] == attachment_scan.NOT_CLEAN
+    # True for every state, an infected file included: no "yet", since infected is final.
+    assert refused.json()["detail"] == "A file hasn't passed its safety check, so it can't be sent."
     assert db.messages.count_documents({}) == 0
     assert [r.get("message_id") for r in db.message_attachments.find({})] == [None, None]   # nothing bound
 
@@ -213,6 +214,7 @@ def test_a_participant_reply_holds_a_private_file_until_it_is_clean(client, isol
     held = client.post(url() + "/replies", headers=inbox_headers(), json=body)
     assert held.status_code == 422, held.text
     assert held.json()["detail"] == attachment_scan.NOT_CLEAN                 # the sender is told why
+    assert held.headers["cache-control"] == "no-store, private"               # and the refusal stays private
     assert counts(db) == before and db.message_attachments.find_one({"id": identity})["message_id"] is None
     assert _record(db, identity, "clean")
     sent = client.post(url() + "/replies", headers=inbox_headers(), json=body)
@@ -497,3 +499,50 @@ def test_a_reply_draft_naming_a_file_sent_before_the_switch_still_reopens(
     monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
     reopened = client.get("/api/recovery-drafts/" + opened["draft_id"], headers=inbox_headers())
     assert reopened.status_code == 200, reopened.text
+
+
+def test_a_participant_download_is_checked_by_the_reply_authority_too(client, isolated_app_database, monkeypatch):
+    """The download's own clause isn't the only check on a reply's file: the reply authority it calls lists only
+    clean files as well. Only a person's own draft check asks for the unfiltered list."""
+    from fastapi import HTTPException
+    from core.participant_replies import authorize_asset_read
+    from test_participant_inbox_reads import headers as inbox_headers, seed as inbox_seed
+    from test_participant_replies import open_draft, payload, private_file, url
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    db = inbox_seed(isolated_app_database)
+    body = payload(client)
+    identity, _ = private_file(client, open_draft(client, body))
+    body["attachment_ids"] = [identity]
+    sent = client.post(url() + "/replies", headers=inbox_headers(), json=body)
+    assert sent.status_code == 201, sent.text
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    user = db.users.find_one({"id": "owner"}, {"_id": 0})
+    message = db.messages.find_one({"id": sent.json()["result"]["id"]}, {"_id": 0})
+
+    def authorize():
+        attachment = db.message_attachments.find_one({"id": identity}, {"_id": 0})
+        return _motor(db, lambda motor_db: authorize_asset_read(motor_db, user, message, attachment))
+
+    with pytest.raises(HTTPException) as denied:
+        authorize()                                       # sent before the switch: no scan state, so not clean
+    assert denied.value.status_code == 404
+    _set_state(db, identity, "clean")
+    assert authorize() is None
+
+
+def test_a_file_another_request_holds_is_refused_as_already_used(client, isolated_app_database, monkeypatch):
+    """The "still being checked" refusal is only for a file the owner could otherwise use."""
+    from core import hlc_features
+    from core.clinical_correction_requests import FILES_NOT_USABLE
+    from test_clinical_correction_requests import _ask, _asked, _typed, _upload
+    from test_clinical_corrections import _injury, _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    db = isolated_app_database
+    hlc_seed(db)
+    att = _upload(client)
+    _asked(client, _injury(client), attachment_ids=[att])          # taken with the switch off: no scan state
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    again = _ask(client, **_typed(_injury(client), attachment_ids=[att]))
+    assert again.status_code == 422, again.text
+    assert again.json()["detail"] == FILES_NOT_USABLE

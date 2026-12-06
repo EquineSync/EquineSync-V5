@@ -255,7 +255,7 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
                                                        {"$set": {"correction_request_id": request_id}}, session=session)
     if claimed.modified_count != len(wanted):
         unchecked = {**{k: v for k, v in claimable.items() if k != "scan_state"},
-                     "scan_state": {"$ne": attachment_scan.CLEAN}}
+                     "correction_request_id": None, "scan_state": {"$ne": attachment_scan.CLEAN}}
         if attachment_scan.enabled() and await db.message_attachments.count_documents(unchecked, session=session):
             raise HTTPException(422, attachment_scan.NOT_CLEAN)   # the owner's own file is still being checked
         raise HTTPException(422, FILES_NOT_USABLE)   # the transaction ends here, and with it any file it changed

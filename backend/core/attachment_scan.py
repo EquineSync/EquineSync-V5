@@ -28,8 +28,9 @@ INFECTED = "infected"
 UNAVAILABLE = "unavailable"
 RESULTS = (CLEAN, INFECTED, UNAVAILABLE)
 
-# What a sender is told when a file they chose hasn't been found clean (whatever the reason: their own file).
-NOT_CLEAN = "A file hasn't passed its safety check yet, so it can't be sent."
+# What a sender is told when a file they chose hasn't been found clean. It reads true in every state, an infected
+# file included, and only the uploader ever sees it.
+NOT_CLEAN = "A file hasn't passed its safety check, so it can't be sent."
 
 
 def enabled() -> bool:
