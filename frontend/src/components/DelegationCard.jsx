@@ -11,14 +11,17 @@ import CareEditorStatus from "./CareEditorStatus";
 // listing's can_withdraw offers Withdraw to the delegator or a manager (with
 // the switch off, one can be left from a time it was on); an offer ended
 // before it was answered (withdrawn, or by an account or staff end) reads
-// "offer ended". An answer changes a row the editor reviews: with nothing
-// typed and nothing in flight the editor's baseline is read again quietly;
-// otherwise the editor shows the current record for review, and its baseline
-// (which may be a restored draft's) stays until the person accepts the
-// reviewed values. In its offers-only form (Settings, for the
+// "offer ended". An answer changes a row the editor reviews, so the current
+// record is then fetched for review. Whether it quietly becomes the editor's
+// baseline is decided when it arrives, from the card's state at that moment
+// (the acting lead's review on #1778, 30 Nov): only with nothing typed and
+// nothing in flight. A grant or withdrawal draft started while the answer or
+// that fetch was outstanding, or a restored draft, keeps its baseline, and the
+// review stays open until the person accepts the reviewed values; a command
+// in flight keeps its own. In its offers-only form (Settings, for the
 // roles that never had the card) it shows only while offers are on and the
 // person has a delegation, and offers no Revoke, which those roles cannot use.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
@@ -38,6 +41,18 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const editor = useCareEditor({ name: "access_delegation", subjectId: null, form: { ...form, revokeId, revokeReason },
     setForm: saved => { const { revokeId: id, revokeReason: reason, ...raw } = saved; setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "", ...raw }); setRevokeId(id || ""); setRevokeReason(reason || ""); },
     label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { setData(null); setStaff([]); } });
+  // Read when the review after an answer arrives, not when the answer was clicked: a draft can start in between.
+  const latest = useRef(null);
+  latest.current = { form, revokeId, revokeReason, editor };
+  const settleAfterAnswer = useRef(false);
+  const sourceReview = editor.sourceReview;
+  useLayoutEffect(() => {
+    if (!settleAfterAnswer.current || !sourceReview) return;
+    settleAfterAnswer.current = false;
+    const { form: f, revokeId: id, revokeReason: why, editor: e } = latest.current;
+    const clean = !f.to_user_id && !f.capabilities.length && !f.ends_at && !f.reason && !id && !why;
+    if (clean && !e.pending && !e.busy && !e.locked) e.acceptReviewedSource();  // otherwise the review stays open
+  }, [sourceReview]);
   const read = editor.read;
   const load = useCallback(() => read("/delegations").then((r) => setData(r.data)).catch(() => setData(null)), [read]);
   useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
@@ -63,8 +78,8 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
       toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load();
-      const clean = !form.to_user_id && !form.capabilities.length && !form.ends_at && !form.reason && !revokeId && !revokeReason;
-      if (clean && !editor.pending) editor.refreshSource(); else editor.reviewSource();
+      settleAfterAnswer.current = true;
+      if (!await editor.reviewSource()) settleAfterAnswer.current = false;  // no review came (the editor is off or the read failed)
     } catch (err) { toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline")); }
     finally { setAnswering(""); }
   };
