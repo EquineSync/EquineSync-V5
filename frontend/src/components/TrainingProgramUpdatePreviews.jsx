@@ -27,7 +27,7 @@ async function getOptions(horseId, date, config, cursor) {
   return data;
 }
 
-function useChoicePages(load, horseId) {
+function useChoicePages(load, horseId, onInvalidCursor) {
   const first = useProgramRead(load);
   const [more, setMore] = useState(null);
   const pending = useRef(null);
@@ -48,10 +48,16 @@ function useChoicePages(load, horseId) {
       const next = await getOptions(horseId, data.date, first.requestConfig, data.next_cursor);
       if (pending.current !== current || !current()) return;
       const byId = new Map(data.items.map(row => [row.id, row]));
+      const firstAdded = next.items.find(row => !byId.has(row.id));
       for (const row of next.items) byId.set(row.id, row);
-      setMore({ base, data: { ...next, items: [...byId.values()] }, status: "ready" });
+      setMore({ base, data: { ...next, items: [...byId.values()] }, status: "ready", firstAddedId: firstAdded?.id });
     } catch (error) {
       if (pending.current !== current || !current()) return;
+      if (error?.response?.status === 422) {
+        onInvalidCursor(data.date);
+        first.retry();
+        return;
+      }
       const status = readFailure(error);
       setMore({ base, data: status === "failed" ? data : null, status });
     } finally {
@@ -59,7 +65,7 @@ function useChoicePages(load, horseId) {
     }
   }
   const status = page && !page.data ? page.status : first.status;
-  return { read: { ...first, data, status }, moreStatus: page?.status, loadMore };
+  return { read: { ...first, data, status }, moreStatus: page?.status, firstAddedId: page?.firstAddedId, loadMore };
 }
 
 // HorseProfile already keys its body by horse, user, role and active barn. Only a
@@ -87,6 +93,9 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const opener = useRef(null);
   const exclusionNotice = useRef(null);
   const dateInput = useRef(null);
+  const moreButton = useRef(null);
+  const firstAddedButton = useRef(null);
+  const [pagingFromButton, setPagingFromButton] = useState(false);
   const workDay = useRef("");
   const endSession = useCallback(() => setSignedOut(true), []);
   function closePreview() {
@@ -96,7 +105,23 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   }
   const load = useCallback(async config => active ? getOptions(horseId, selectedDay || workDay.current, config) : null,
     [selectedDay, horseId, active]);
-  const { read, moreStatus, loadMore } = useChoicePages(load, horseId);
+  function invalidateChoices(day) {
+    workDay.current = day;
+    setVisitAuthorized(false);
+    // Only an already submitted publication owns an independent command/receipt.
+    setChoice(previous => previous?.phase === "pending" || previous?.phase === "published"
+      ? { ...previous, context: null } : null);
+  }
+  const { read, moreStatus, firstAddedId, loadMore } = useChoicePages(load, horseId, invalidateChoices);
+  useLayoutEffect(() => {
+    if (!pagingFromButton || moreStatus === "loading") return;
+    const button = moreButton.current;
+    if (active && moreStatus === "ready" && button && button.ownerDocument.activeElement === button) {
+      const destination = firstAddedButton.current || (read.data?.next_cursor ? button : dateInput.current);
+      destination?.focus();
+    }
+    setPagingFromButton(false);
+  }, [active, pagingFromButton, moreStatus, read.data]);
   const { retry } = read;
   const refreshExcludedChoice = useCallback(() => {
     setChoice({ phase: "excluded" });
@@ -156,8 +181,10 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     {items.length > 0 && <ul>{items.map(item => {
       const context = truncated || slotCounts.get(item.slot) > 1 ? `Enrollment ${item.enrollment_id}` : null;
       return <li key={item.id}>
-        <button type="button" className="underline min-h-[44px]" disabled={publicationPending} onClick={event => {
+        <button type="button" ref={item.id === firstAddedId ? firstAddedButton : null}
+          className="underline min-h-[44px]" disabled={publicationPending} onClick={event => {
           opener.current = event.currentTarget;
+          opener.current.focus();
           workDay.current = item.date;
           rememberDay(item.date);
           retain(false);
@@ -168,12 +195,17 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
       </li>;
     })}</ul>}
     {moreStatus === "failed" && <p role="alert">More sessions could not be loaded.</p>}
-    {read.data?.next_cursor && <button type="button" className="btn-secondary min-h-[44px]"
-      disabled={publicationPending || moreStatus === "loading"} onClick={loadMore}>
+    {(read.data?.next_cursor || (pagingFromButton && moreStatus === "ready")) &&
+      <button type="button" ref={moreButton} className="btn-secondary min-h-[44px]"
+        disabled={publicationPending} aria-disabled={moreStatus === "loading" || undefined} onClick={event => {
+          if (moreStatus === "loading" || !read.data?.next_cursor) return;
+          setPagingFromButton(event.currentTarget.ownerDocument.activeElement === event.currentTarget);
+          loadMore();
+        }}>
       {moreStatus === "loading" ? "Loading more sessions…" : moreStatus === "failed" ? "Retry loading more sessions" : "Load more sessions"}
     </button>}
     {showExclusion && <p role="status" tabIndex={-1} ref={exclusionNotice}>This update is no longer ready to preview.</p>}
-    {choice?.work && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
+    {choice?.work && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context} openerRef={opener}
       foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}
       onClose={closePreview} onExcluded={refreshExcludedChoice} onPublicationChange={publicationChanged} />}
   </Card>;
