@@ -1783,7 +1783,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 coverage.reject(user,lesson_id,"lesson_parties_review_required","Completion not recorded — the substituted lesson parties and coverage need review.")
             # FF-14-R002: with allowance_counting on, rider and student agreements are counted, not refused, and
             # decided first (GP5b): the package checks below are for a package credit this lesson will use.
-            decision = await allowance.decide(db, user, existing, session) if allowance.counts(existing) else None
+            decision = await allowance.decide(db, user, existing, session) if allowance.on() else None
             if decision is not None and decision.state == "review":
                 coverage.reject(user, lesson_id, allowance.REVIEW_CODE, allowance.REVIEW_MESSAGE)
             purchase = await coverage.purchase_for(db, user, existing, session) if allowance.package_used(decision) else None
@@ -1793,7 +1793,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     coverage.reject(user,lesson_id,condition['code'],condition['message'])
                 if coverage.package_hold(purchase):
                     coverage.reject(user,lesson_id,"lesson_package_review_required","Completion not recorded — package status needs review.")
-            if purchase and await coverage.needs_review(db, user, existing, session, decided=allowance.decided_kinds(existing)):
+            if purchase and await coverage.needs_review(db, user, existing, session, decision=decision):
                 coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
             await coverage.bind_authority(db,user,existing,session)
             updates = {"completed": True, "completed_at": completed_at,
@@ -3026,7 +3026,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     )
     async def approve_sr(sr_id: str, request: Request, user=Depends(get_current_user)):
         require(user, "service_request:approve")
-        scope = barn_filter(user, {"id": sr_id})
+        # FD-27 (lead, #1700, 29 Nov 01:38Z): a request on a horse whose owner removed the decider is answered as an id
+        # that does not exist, before the status check, so the 409 never names its status.
+        scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
         existing = await db.service_requests.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Service request not found")
@@ -3105,7 +3107,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def decline_sr(sr_id: str, request: Request, body: Optional[DeclineSRBody] = None,
                           user=Depends(get_current_user)):
         require(user, "service_request:decline")
-        scope = barn_filter(user, {"id": sr_id})
+        # FD-27 (lead, #1700, 29 Nov 01:38Z): as for approval, a request on a fenced horse is an id that does not exist.
+        scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
         existing = await db.service_requests.find_one(scope, {"_id": 0, "status": 1})
         if not existing:
             raise HTTPException(404, "Service request not found")

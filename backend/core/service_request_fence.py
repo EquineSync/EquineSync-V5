@@ -8,7 +8,7 @@ one only as they sent it: no horse name, and no decision, note or time the barn 
 rule core/account_lifecycle.py applies to incident reports. For a reader the fence doesn't reach, nothing changes."""
 from typing import Any, Dict, List, Set, Tuple
 
-from core.horse_scope import fence_clause
+from core.horse_scope import fence_clause, fenced_horse_ids
 
 # What the author of a request sent (ServiceRequestIn, and the stamps of their own sending), the fields a reader the
 # horse's owner removed keeps. Not the horse's name, nor any decision, time or note the barn added since.
@@ -39,3 +39,18 @@ def as_the_reader_may_see(rows: List[Dict[str, Any]], fenced: Set[str]) -> List[
     if not fenced:
         return rows
     return [as_sent(row) if row.get("horse_id") in fenced else row for row in rows]
+
+
+async def decision_clause(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """What a decision may reach (lead, #1700, 29 Nov 01:38Z): no request on a horse whose owner removed the decider,
+    their own included, since a decision is the barn's act on that horse and not what they sent. Each decision route
+    adds it to its lookup by id, before any status check, so such a request is answered exactly as an id that does
+    not exist, and no answer names its status. ``{}`` for a decider the fence doesn't reach."""
+    return await fence_clause(db, user, "horse_id")
+
+
+async def author_is_fenced(db, author: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """Whether the request's horse is one whose owner removed its author: the barn's decision is then not theirs to be
+    told (lead, #1700, 29 Nov 01:38Z)."""
+    horse_id = row.get("horse_id")
+    return bool(horse_id) and horse_id in await fenced_horse_ids(db, author)
