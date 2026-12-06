@@ -4,10 +4,18 @@
 import React from "react";
 const mockAccessExecute = jest.fn();
 const mockRefreshSource = jest.fn();
-const mockReviewSource = jest.fn();   // (setSourceReview) => Promise<boolean>, as the hook's review fetch
-const mockAcceptReviewed = jest.fn();
+// The hook's review fetch, as useCareEditor.reviewSource: (setSourceReview, enabled, options) => Promise<boolean>. Like the
+// hook, it fetches nothing for an editor that is off, and decides when the record arrives whether it quietly becomes the
+// baseline (mockAcceptQuiet): only with no command pending and the caller's acceptIf true at that moment.
+const mockReviewSource = jest.fn();
+const mockAcceptQuiet = jest.fn();
+const mockArrive = (set, enabled, options, value = { source_version: "after-answer", review: [] }) => {
+  if (!enabled) return false;
+  if (!mockEditorState.pending && options && typeof options.acceptIf === "function" && options.acceptIf()) { mockAcceptQuiet(value); return true; }
+  set(value); return true;
+};
 const mockScope = { _expectedUser: "me", _expectedBarn: "barn" };
-const mockEditorState = { pending: null };
+const mockEditorState = { pending: null, busy: false };
 const mockAccessForms = {};
 // The hook's review is state, as in useCareEditor: reviewSource fetches the current record into sourceReview (shown by
 // CareEditorStatus), and acceptReviewedSource makes it the baseline and closes the review.
@@ -15,8 +23,8 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
   const { useState } = require("react");
   const [sourceReview, setSourceReview] = useState(null);
   mockAccessForms[options.name] = options;
-  return { disabled: false, locked: false, pending: mockEditorState.pending, busy: false, recovery: { status: "ready" }, read: require("../lib/api").api.get, refreshSource: mockRefreshSource,
-    sourceReview, reviewSource: () => mockReviewSource(setSourceReview), acceptReviewedSource: () => { mockAcceptReviewed(); setSourceReview(null); }, requestConfig: mockScope,
+  return { disabled: false, locked: false, pending: mockEditorState.pending, busy: mockEditorState.busy, recovery: { status: "ready" }, read: require("../lib/api").api.get, refreshSource: mockRefreshSource,
+    sourceReview, reviewSource: (opts) => mockReviewSource(setSourceReview, Boolean(options.enabled), opts), acceptReviewedSource: () => setSourceReview(null), requestConfig: mockScope,
     guardLeave: action => action(), execute: async (action, data) => { const result = await mockAccessExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
   };
 } }));
@@ -36,8 +44,8 @@ const listing = (data) => api.get.mockImplementation((url) => url === "/delegati
   : url === "/staff-portal/staff-directory" ? Promise.resolve({ data: [{ id: "g1", full_name: "Gus Groom", role: "groom" }] })
   : Promise.resolve({ data: [] }));
 const listed = () => api.get.mock.calls.filter(([url]) => url === "/delegations").length;
-beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); mockRefreshSource.mockReset(); mockReviewSource.mockReset(); mockAcceptReviewed.mockReset(); mockEditorState.pending = null;
-  mockReviewSource.mockImplementation(async (set) => { set({ source_version: "after-answer", review: [] }); return true; }); });
+beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); mockRefreshSource.mockReset(); mockReviewSource.mockReset(); mockAcceptQuiet.mockReset(); mockEditorState.pending = null; mockEditorState.busy = false;
+  mockReviewSource.mockImplementation(async (set, enabled, opts) => mockArrive(set, enabled, opts)); });
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
 test("delegates incident resolution to a groom until a date, with a reason", async () => {
@@ -105,10 +113,11 @@ test("the person an offer names accepts it, and the list reloads", async () => {
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
   await waitFor(() => expect(listed()).toBeGreaterThan(before));
   expect(mockAccessExecute).not.toHaveBeenCalled();
-  // The answer changed a row the editor reviews. The current record is fetched for review; arriving with nothing typed
-  // and nothing in flight, there is no input to protect, so it becomes the baseline quietly.
+  // The answer changed a row the editor reviews, so the card asks for the current record for review; for someone who
+  // cannot delegate the editor is off, so nothing is fetched, opened or accepted.
   expect(mockReviewSource).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(mockAcceptReviewed).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(mockAcceptQuiet).not.toHaveBeenCalled();
   expect(screen.queryByTestId("care-source-review")).not.toBeInTheDocument();
   expect(mockRefreshSource).not.toHaveBeenCalled();
 });
@@ -123,7 +132,8 @@ test("the person an offer names declines it, with a reason or without one", asyn
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "decline", reason: "Away that week" }, mockScope));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Declined"));
   expect(mockReviewSource).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(mockAcceptReviewed).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(mockAcceptQuiet).not.toHaveBeenCalled();
   expect(mockRefreshSource).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
   fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
@@ -139,7 +149,7 @@ test("an answer the server refuses shows why", async () => {
   expect(toast.success).not.toHaveBeenCalled();
   expect(mockRefreshSource).not.toHaveBeenCalled();
   expect(mockReviewSource).not.toHaveBeenCalled();
-  expect(mockAcceptReviewed).not.toHaveBeenCalled();
+  expect(mockAcceptQuiet).not.toHaveBeenCalled();
 });
 
 test("the delegator withdraws an offer not yet answered, with a reason", async () => {
@@ -224,11 +234,23 @@ test("an offer ended before it was answered says ended, however it ended; one re
   expect(screen.getByTestId("delegation-d5")).not.toHaveTextContent("ended");
 });
 
-test.each([["a draft typed in the form", "draft"], ["an editor action still in flight", "pending"]])(
-  "after an answer with %s, the editor shows the current record for review and keeps its baseline", async (_name, state) => {
+test("with nothing typed, a delegator's answer is followed by the current record quietly becoming the baseline", async () => {
+  listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(mockAcceptQuiet).toHaveBeenCalledTimes(1));
+  expect(mockReviewSource.mock.calls[0][2]).toEqual({ acceptIf: expect.any(Function) });
+  expect(screen.queryByTestId("care-source-review")).not.toBeInTheDocument();
+  expect(mockRefreshSource).not.toHaveBeenCalled();
+});
+
+test.each([["a draft typed in the form", "draft"], ["an editor action still in flight", "pending"], ["the editor busy", "busy"]])(
+  "after an answer with %s, the baseline is kept (a draft sees the review; a pending or busy editor holds it)", async (_name, state) => {
     listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [offer({ can_respond: true })] });
     api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
     if (state === "pending") mockEditorState.pending = { request_id: "r1", action: "grant" };
+    if (state === "busy") mockEditorState.busy = true;
     render(<DelegationCard />);
     await screen.findByTestId("delegation-accept-d2");
     if (state === "draft") fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Half typed" } });
@@ -236,8 +258,9 @@ test.each([["a draft typed in the form", "draft"], ["an editor action still in f
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
     await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
     await act(async () => {});
-    expect(mockAcceptReviewed).not.toHaveBeenCalled();
+    expect(mockAcceptQuiet).not.toHaveBeenCalled();
     expect(mockRefreshSource).not.toHaveBeenCalled();
+    if (state === "draft") expect(screen.getByTestId("care-source-review")).toBeInTheDocument();
   });
 
 // The acting lead's review on #1778 (30 Nov): a grant or withdrawal draft started while an answer, or the refresh after
@@ -262,7 +285,7 @@ test.each([["grant"], ["withdrawal"]])("a %s draft started while an answer is ou
   await act(async () => { answer.resolve({ data: { id: "d2", status: "active" } }); });
   await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
   expect(await screen.findByTestId("care-source-review")).toBeInTheDocument();
-  expect(mockAcceptReviewed).not.toHaveBeenCalled();
+  expect(mockAcceptQuiet).not.toHaveBeenCalled();
   expect(mockRefreshSource).not.toHaveBeenCalled();
   draftKept(kind);
 });
@@ -271,7 +294,7 @@ test.each([["grant"], ["withdrawal"], ["pending command"]])("a %s begun while th
   answerable();
   api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
   const review = deferred();
-  mockReviewSource.mockImplementation((set) => review.promise.then((value) => { set(value); return true; }));
+  mockReviewSource.mockImplementation((set, enabled, opts) => review.promise.then((value) => mockArrive(set, enabled, opts, value)));
   render(<DelegationCard />);
   fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
   await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
@@ -279,7 +302,7 @@ test.each([["grant"], ["withdrawal"], ["pending command"]])("a %s begun while th
   else startDraft(kind);
   await act(async () => { review.resolve({ source_version: "after-answer", review: [] }); });
   await act(async () => {});
-  expect(mockAcceptReviewed).not.toHaveBeenCalled();
+  expect(mockAcceptQuiet).not.toHaveBeenCalled();
   expect(mockRefreshSource).not.toHaveBeenCalled();
   if (kind === "pending command") expect(screen.queryByTestId("care-source-review")).not.toBeInTheDocument();  // held: Check saved action
   else { expect(screen.getByTestId("care-source-review")).toBeInTheDocument(); draftKept(kind); }

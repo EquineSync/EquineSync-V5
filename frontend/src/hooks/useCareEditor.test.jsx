@@ -172,3 +172,31 @@ test("a late saved-notice repair cannot consume the old receipt in another actor
   expect(api.get.mock.calls.some(([path])=>path.endsWith("/saved-access-notices"))).toBe(false);
   expect(screen.getByText("sealed")).toBeInTheDocument();
 });
+
+
+// FF-04-R004 PR 2 (DelegationCard): reviewSource takes an optional { acceptIf } for a review a caller asks for after its
+// own change. Opened from the status panel's button, it is called with the click event, which is never such an option:
+// that review always opens for the person and is never accepted for them, whatever the form holds.
+test("a review opened by a click opens and is never accepted for the person", async () => {
+  render(<Harness />); await waitFor(() => expect(mountedEditor.sourceReview).toBe(null));
+  api.get.mockResolvedValue({ data: { source_version: "source-2", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource({ type: "click", acceptIf: undefined, target: {} }); });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-2", review: [] });
+});
+
+test("a review asked for with acceptIf becomes the baseline only while acceptIf holds, the baseline is unchanged and no review is open", async () => {
+  render(<Harness />); await waitFor(() => expect(screen.getByText("Save")).not.toBeDisabled());
+  api.get.mockResolvedValue({ data: { source_version: "source-2", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource({ acceptIf: () => false }); });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-2", review: [] });      // kept for the person
+  api.get.mockResolvedValue({ data: { source_version: "source-3", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource({ acceptIf: () => true }); });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-3", review: [] });      // a review was open: not accepted
+  act(() => mountedEditor.acceptReviewedSource());
+  api.get.mockResolvedValue({ data: { source_version: "source-4", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource({ acceptIf: () => true }); });
+  expect(mountedEditor.sourceReview).toBe(null);                                              // accepted quietly
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "2" } });
+  fireEvent.click(screen.getByText("Save")); await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1].base_version).toBe("source-4");
+});
