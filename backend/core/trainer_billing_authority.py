@@ -293,8 +293,9 @@ async def _create_binding(db, user, payload):
     version = {k: raw[k] for k in ('payer_user_id', 'beneficiary', 'source_reference', 'source_version', 'reviewed_terms',
         'price_cents', 'currency', 'cadence', 'allowance_count', 'allowance_unit', 'allowance_period', 'effective_from', 'effective_through', 'pricing_disclosure')}
     version['proration_method'] = raw.get('proration_method', 'by_day')
-    if 'custom_count' in raw:
-        version['custom_count'] = raw['custom_count']
+    for term in ('custom_count', 'group_lesson_quarters'):
+        if term in raw:
+            version[term] = raw[term]
     version.update(version=number, status='pending', reviewed_by=user['id'], reviewed_at=now(), source_hash=fingerprint,
         beneficiary_name=beneficiary_row.get('name') or beneficiary_row.get('full_name') or beneficiary['id'],
         legal_signature_claim=False, evidence_kind='reviewed_source_and_separate_payer_acceptance', create_request_key=key)

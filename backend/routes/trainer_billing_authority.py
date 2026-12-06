@@ -42,6 +42,7 @@ class BindingIn(Strict):
     proration_method: Literal['by_day', 'by_week', 'full', 'custom'] = Field(
         default='by_day', exclude_if=lambda method: method == 'by_day')
     custom_count: Optional[int] = Field(None, strict=True, ge=0, exclude_if=lambda count: count is None)
+    group_lesson_quarters: Optional[int] = Field(None, strict=True, ge=1, le=2, exclude_if=lambda rate: rate is None)
     effective_from: date
     effective_through: Optional[date] = None
     issuer_review_confirmed: bool
@@ -56,6 +57,8 @@ class BindingIn(Strict):
             raise ValueError('Amendments require their existing program')
         if (self.allowance_period == 'not_included') != (self.allowance_count == 0):
             raise ValueError('Specify the allowance or explicitly record none')
+        if self.group_lesson_quarters is not None and (not self.allowance_count or self.beneficiary.kind == 'horse'):
+            raise ValueError('Group coverage requires a rider or student lesson allowance')
         if not valid_part_period_terms(self.proration_method, self.custom_count, self.allowance_period, self.allowance_count):
             raise ValueError('Choose a part-period method for this allowance and a count from zero to the full count for custom')
         return self

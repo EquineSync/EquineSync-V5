@@ -227,6 +227,9 @@ def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, qua
     agreement = ctx.agreement(count=1, period="monthly", allowance_unit="lesson units",
                               group_lesson_quarters=quarters,
                               reviewed_terms=f"One monthly lesson unit covers {covered} group lessons.")
+    version = ctx.db.trainer_billing_agreements.find_one({"id": agreement})["versions"][0]
+    assert version["status"] == "accepted" and version["group_lesson_quarters"] == quarters
+    assert version["accepted_source_hash"] == version["source_hash"]
     opening = ok(ctx.call("POST", "/lesson-openings", {
         "request_id": ctx.key + "-opening", "weekday": 0, "start": "10:00", "duration_min": 45,
         "valid_from": "2026-03-01", "notice_hours": 0, "horizon_days": 40, "group": True,
