@@ -93,6 +93,15 @@ test.each([403, 404])("programs switched off or staff-week refused (%i) shows no
   expect(api.get).toHaveBeenCalledTimes(1);
   expect(container).toBeEmptyDOMElement();
 });
+test("a refusal that answers Try again is said aloud, not silent", async () => {
+  const results = [() => rejected(503), () => rejected(403)];
+  serve({ weekRead: () => results.shift()() }); mount();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeVisible());
+  click("Try again");
+  expect(screen.queryByRole("status")).toHaveTextContent(/loading/i);
+  await waitFor(() => expect(screen.queryByText("This view is unavailable.")).toBeVisible());
+  expect(screen.queryByText(/private detail|no sessions/i)).toBeNull();
+});
 test("a failed week read offers Try again and an ended sign-in clears the prior week", async () => {
   const results = [() => rejected(503), () => ok(week), () => rejected(401)];
   serve({ weekRead: () => results.shift()() }); mount();

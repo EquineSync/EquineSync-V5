@@ -96,10 +96,11 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, 
     return data;
   }, [horseId, weekOf, requestConfig]);
   const read = useWeekRead(load, capture, signedOut, { retainOnRefreshFailure: true });
-  // Whether this visit has shown a week. A refusal before then is the first answer (programs off, or a week this
-  // person is not admitted to), so the current week stays silent; a refusal after it is a loss of access, said aloud.
+  // Whether this visit has shown the card: a week, or a failed read with Try again. A refusal before then is the first
+  // answer (programs off, or a week this person is not admitted to), so the current week stays silent; a refusal
+  // after it, including one that answers Try again, is said aloud.
   const [seen, setSeen] = useState(false);
-  useEffect(() => { if (read.state === "ready") setSeen(true); }, [read.state]);
+  useEffect(() => { if (read.state !== "loading" && read.state !== "refused") setSeen(true); }, [read.state]);
   const refreshWeek = read.refresh;
   const displayedMonday = terminal ? null : read.data?.week_of;
   // An explicit return may still be loading a pre-commit snapshot. Refresh supersedes that GET.
