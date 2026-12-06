@@ -30,6 +30,8 @@ import GrantedLedgerView from "./pages/GrantedLedgerView";
 import Riders from "./pages/Riders";
 import Owners from "./pages/Owners";
 import Lessons from "./pages/Lessons";
+import GoogleCalendarReturn from "./pages/GoogleCalendarReturn";
+import { CALLBACK_PATH } from "./lib/googleCalendarReturn";
 import Training from "./pages/Training";
 import Health from "./pages/Health";
 import Medications from "./pages/Medications";
@@ -103,6 +105,9 @@ import MyLessons from "./pages/MyLessons";
 import MyAssessments from "./pages/MyAssessments";
 import RiderAssessments from "./pages/RiderAssessments";
 import RiderPractice from "./pages/RiderPractice";
+import RiderProfiles from "./pages/RiderProfiles";
+import RiderProfileLinks from "./pages/RiderProfileLinks";
+import { PROFILE_READERS, PROFILE_DIRECTORY_ROLES } from "./lib/riderProfiles";
 import SubscriptionSuccess from "./pages/SubscriptionSuccess";
 import TrainerPackagePurchase from "./pages/TrainerPackagePurchase";
 import InvoicePaymentReturn from "./pages/InvoicePaymentReturn";
@@ -161,6 +166,9 @@ import { InstructionReviewsPage, InstructionReviewStatus } from "./pages/CareIns
 import { INSTRUCTION_REVIEW_LEAD_ROLES, INSTRUCTION_REVIEW_STAFF_ROLES } from "./lib/instructionReviews";
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
+import TrainingEventDutiesResults from "./pages/TrainingEventDutiesResults";
+import EventEstimateReviews from "./components/EventEstimateReview";
+import TrainingEventTravel from "./pages/TrainingEventTravel";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
@@ -329,6 +337,7 @@ function App() {
             <Route path="/enroll" element={<Enrollment />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
+            <Route path={CALLBACK_PATH} element={<GoogleCalendarReturn />} />
             <Route path="/login" element={<Login />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
@@ -454,6 +463,9 @@ function App() {
               {/* FF-16-R008: the server decides who reads which assessment view; staff who are family read as family. */}
               <Route path="/my-assessments/:riderId" element={permit(<MyAssessments />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/rider-assessments" element={permit(<RiderAssessments />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
+              <Route path="/rider-profile-links" element={permit(<RiderProfileLinks />, PROFILE_DIRECTORY_ROLES)} />
+              <Route path="/rider-profiles" element={permit(<RiderProfiles />, PROFILE_DIRECTORY_ROLES)} />
+              <Route path="/rider-profiles/:riderId" element={permit(<RiderProfiles />, PROFILE_READERS)} />
               <Route path="/rider-practice" element={permit(<RiderPractice />, ["admin", "barn_manager", "trainer"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.ownerDirectory)} />
@@ -483,6 +495,7 @@ function App() {
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />
               <Route path="/weight-trends" element={permit(<WeightTrends />, ROLE_GROUPS.care)} />
+              <Route path="/estimate-reviews" element={<EventEstimateReviews />} />
               <Route path="/my-bills" element={<MyBills />} />
               <Route path="/billing/trainer-agreements" element={<TrainerBillingAgreements />} />
               <Route path="/billing/responsibilities" element={permit(<BillingResponsibilities />, ["admin", "barn_owner", "barn_manager"])} />
@@ -567,8 +580,13 @@ function App() {
               <Route path="/owner/group-visits/:gid" element={permit(<OwnerGroupVisit />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/care/instruction-reviews" element={permit(<InstructionReviewsPage />, INSTRUCTION_REVIEW_STAFF_ROLES)} />
               <Route path="/care/instruction-reviews/horses/:horseId" element={permit(<InstructionReviewStatus />, INSTRUCTION_REVIEW_LEAD_ROLES)} />
+              <Route path="/training-events/:eventId/duties" element={permit(<TrainingEventDutiesResults section="duties" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/results" element={permit(<TrainingEventDutiesResults section="results" />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events" element={permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events/:eventId" element={permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/transport" element={permit(<TrainingEventTravel section="transport" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/costs" element={permit(<TrainingEventTravel section="costs" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/itinerary" element={permit(<TrainingEventTravel section="itinerary" />, TRAINING_EVENT_ROLES)} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_owner", "barn_manager", "trainer"])} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />

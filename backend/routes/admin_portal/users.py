@@ -164,7 +164,7 @@ class _NoteBody(BaseModel):
 
 
 
-def register(router, ctx) -> None:
+def register(router, ctx, *, release_reinstated_notices) -> None:
     """Register this surface's routes onto `router` with the
     shared `ctx` (db, get_current_user, plus any cross-surface
     helpers needed by this surface)."""
@@ -524,8 +524,7 @@ def register(router, ctx) -> None:
         # never fails the reactivation, and a no-op reactivation releases nothing.
         if not result.get("_noop"):
             try:
-                from core import rider_assessments
-                await rider_assessments.release_held_notices_for_guardian(db, user, user_id, request=request)
+                await release_reinstated_notices(user, user_id, request)
             except Exception:
                 logger.exception("admin.user.reactivate: held assessment notices not looked at again")
         return result

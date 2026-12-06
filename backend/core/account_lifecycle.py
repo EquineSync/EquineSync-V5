@@ -1318,7 +1318,7 @@ async def anonymize_and_deactivate_user(
                 "deleted_at": now,
             },
             # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
-            "$unset": {"provider_brought_in": ""},
+            "$unset": {"provider_brought_in": "", "_google_account_key": "", "_google_link_generation": ""},
         },
     )
     await db.guardian_links.update_many(

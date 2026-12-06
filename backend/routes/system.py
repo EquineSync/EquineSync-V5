@@ -108,36 +108,13 @@ def build_router(db) -> APIRouter:
                                  "reason": "database unreachable"}, status_code=503)
         return {"status": "alive", "service": SERVICE_NAME}
 
-    _stripe_account_cache: Dict[str, Any] = {}
-
-    async def _stripe_account_snapshot() -> Dict[str, Any]:
-        """Which Stripe account the configured key belongs to (id and mode only,
-        never the key). Directive 26 F-26-4 (28 Sep 2026): staging's key and its
-        webhook destinations were in different sandboxes, and a prefix check
-        proves mode, never account. Looked up once per process, on the first
-        readiness call, with a short timeout; failures report as unavailable."""
-        if _stripe_account_cache:
-            return dict(_stripe_account_cache)
+    def _stripe_configuration() -> Dict[str, Any]:
+        """Expose configuration only. The release operator verifies account identity privately."""
         key = (os.environ.get("STRIPE_API_KEY") or "").strip()
         if not key:
-            snap = {"configured": False}
-        else:
-            snap = {"configured": True, "mode": "live" if key.startswith(("sk_live_", "rk_live_")) else "test"}
-            try:
-                import asyncio
-                import stripe as _stripe
-
-                def _lookup():
-                    return _stripe.StripeClient(key).v1.accounts.retrieve_current()
-
-                acct = await asyncio.wait_for(asyncio.to_thread(_lookup), timeout=6)
-                acct_obj = acct if isinstance(acct, dict) else acct.to_dict()
-                snap["account_id"] = acct_obj.get("id")
-            except Exception as ex:  # network, permission, timeout: report, never fail readiness
-                snap["account_id"] = None
-                snap["error_class"] = type(ex).__name__
-        _stripe_account_cache.update(snap)
-        return dict(snap)
+            return {"configured": False}
+        mode = "live" if key.startswith(("sk_live_", "rk_live_")) else "test"
+        return {"configured": True, "mode": mode}
 
     def _release_snapshot() -> Dict[str, Any]:
         """Which code this process runs (FF-44-R001): the commit the platform
@@ -168,7 +145,7 @@ def build_router(db) -> APIRouter:
         body, status = await _build_health()
         ready_body = dict(body)  # copy before extending — /health stays clean
         ready_body.update(runtime_state.snapshot())
-        ready_body["stripe_account"] = await _stripe_account_snapshot()
+        ready_body["stripe_account"] = _stripe_configuration()
         ready_body["release"] = _release_snapshot()
         # Who must pay before access now, and any role name in PAYWALL_GATE_ROLES that was not recognised: a
         # mistyped name covers nobody, so the setting is read back here after a build (core/paywall_gate.py).

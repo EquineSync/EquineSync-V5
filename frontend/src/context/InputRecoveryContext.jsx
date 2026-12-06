@@ -25,7 +25,7 @@ export function RecoveryStatus({ recovery, className = "" }) {
     <span>{labels[recovery.status] || "Private recovery needs attention"}</span>
     {recovery.restored && <span> · Saved input restored</span>}
     {recovery.error && <div className="text-equine-clay">{recovery.error}</div>}
-    {(recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" onClick={recovery.loadConflicts}>Review retained copies</button>}
+    {!recovery.openFailed && (recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" onClick={recovery.loadConflicts}>Review retained copies</button>}
     {recovery.conflicts && <div className="mt-2 space-y-3">
       <p>Review a saved copy. The other encrypted copies remain on this device; no official record changes.</p>
       {recovery.conflicts.map((copy, index) => <div key={copy.id} className="border rounded-lg p-3">

@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import Onboarding from './Onboarding';
 import BulkImport from './BulkImport';
 import { api } from '../lib/api';
@@ -53,6 +53,22 @@ test('wizard navigation retains private work with no domain submission', async (
   await userEvent.click(screen.getByRole('button', { name: 'Stay' })); expect(screen.getByLabelText('barn raw')).toHaveValue('Unfinished barn');
   await userEvent.click(screen.getByTestId('step-nav-locations')); await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
   await screen.findByLabelText('locations raw'); expect(mockPreserve).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
+});
+// FF-05-R005 (R005-B): the guide's link to Bulk Import is router navigation, so leaving Setup with unsaved input asks first.
+test('the guide link to Bulk Import leaves Setup only through the unsaved-input question', async () => {
+  function Where() { const location = useLocation(); return <p data-testid="where">{location.pathname}</p>; }
+  render(<MemoryRouter initialEntries={['/setup/facility']}><InputRecoveryProvider><Onboarding /><Where /></InputRecoveryProvider></MemoryRouter>);
+  await userEvent.type(await screen.findByLabelText('barn raw'), 'Unfinished barn');
+  await waitFor(() => expect(api.patch).toHaveBeenCalled());                   // typing marks the barn step in progress (Setup's own behaviour)
+  const progressWrites = api.patch.mock.calls.length;
+  await userEvent.click(screen.getByRole('link', { name: 'Open bulk import' })); await screen.findByRole('alertdialog');
+  expect(screen.getByTestId('where')).toHaveTextContent(/^\/setup\/facility$/);
+  await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
+  expect(screen.getByLabelText('barn raw')).toHaveValue('Unfinished barn'); expect(screen.getByTestId('where')).toHaveTextContent(/^\/setup\/facility$/);
+  await userEvent.click(screen.getByRole('link', { name: 'Open bulk import' })); await userEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/settings\/import$/));
+  expect(mockPreserve).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
+  expect(api.patch).toHaveBeenCalledTimes(progressWrites);                     // the link itself writes nothing
 });
 test('same generic component remounts across kinds after guarded leave', async () => {
   render(view(Onboarding, '/setup/facility?step=locations')); await userEvent.type(await screen.findByLabelText('locations raw'), 'Pasture A');

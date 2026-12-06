@@ -185,6 +185,51 @@ FEE_ITEM_DEBT = "dunning_fee_debt"            # ... and the debt (its ``dunning_
 
 
 FEE_EMAIL = "dunning_suspended_fee"   # says a fee was added: queued with the fee, never by the stage alone
+
+# FF-44-AC001: the final notice's durable intent, one per delinquency period. The write that first moves a plan into
+# final notice records it (``_FINAL_NOTICE_PERIOD`` = that period's exact ``dunning_started_at``, state pending); the
+# notice key and the "queued for the dispatcher" marker are then written by ONE conditional update
+# (``_hand_off_final_notice``), and a later pass at the same stage recovers an intent still pending. The dispatcher
+# removes a key once it has handled it, so an empty queue cannot tell "never queued" from "already handled": the
+# marker can. A row that reached final notice before this has no intent and is left on its current path.
+FINAL_NOTICE_PERIOD = "dunning_final_notice_period"
+FINAL_NOTICE_STATE = "dunning_final_notice_state"
+FINAL_NOTICE_STATE_AT = "dunning_final_notice_state_at"
+FINAL_NOTICE_HELD_REASON = "dunning_final_notice_held_reason"
+NOTICE_PENDING = "pending"    # recorded with the stage; the notice is not yet on the queue
+NOTICE_QUEUED = "queued"      # the key went onto the queue in the same write as this marker
+NOTICE_HELD = "held"          # the queue already held a final-notice key this intent did not write: left for review
+# FF-44-AC001 (independent Finance HOLD, 5 Dec 2026): the barn a final-notice stamp is about to be written on, and the
+# period it is for (``{"barn_id", "period", "at", "token", "fence"}``), recorded on the subscription BEFORE the stamp,
+# by a write fenced on the pending intent and the billing account as read. It is cleared by the handoff write itself,
+# by its own pass once a read after the stamp shows the notice still pending (a payment after that read lifts the barn
+# after the stamp), or once the barn was put right after the subscription moved on (paid, settled, a newer period, a
+# later stage, or its restriction moved to another barn): a stamp that outlasts its subscription's change therefore
+# always leaves a record the tick finds again (``correct_final_notice_mirrors``), even for a paid plan that no scan of
+# past-due plans selects.
+#
+# The mark is exclusive (the lead's round, 5 Dec 2026, on both HOLDs of 8d2a24a2): it is written only where none is
+# stored, and of the passes only its own (by its ``token``) clears it, so no other worker's handoff retires the record
+# of a stamp still on its way. A mark younger than ``FINAL_NOTICE_MIRROR_LEASE`` is its pass's own; another pass yields
+# to it. An older one is taken over: its writer is first revoked AT THE BARN, by a new ``FINAL_NOTICE_FENCE`` there, and
+# every stamp made under a mark is a compare-and-set on the fence its mark recorded, so a writer paused past its lease
+# can never land its stamp afterwards. The barn is then put right from the subscription as stored, and the mark is
+# cleared only by a write fenced on that same source state: a payment or newer period that wins meanwhile makes the
+# correction run again. Every corrector (a pass's own correction too) installs its own fence before it reads, and each
+# of its barn writes requires it, so once a newer corrector's fence is in place no write of an older one lands (the
+# lead's round of 1c5a7061).
+#
+# A corrector first CLAIMS the mark (``FINAL_NOTICE_CLAIM``, by a compare-and-set on the mark and the claim as read),
+# and only then installs its fence and reads (the lead's round of a2ab22e1). Only the claim's holder retires the mark,
+# and a pass clears its own mark (its handoff, or "waiting") only while no corrector has claimed it. So a claimed mark
+# goes only when its newest corrector found the row it decided from unchanged after its last write: an older
+# corrector's retire, or a revoked pass's clear, can no longer remove it while a newer corrector's write from a stale
+# read is still on its way. A claim never blocks a takeover: a claimant that stops leaves its mark, which the next tick
+# takes over (with a new claim) once the mark's own lease has run out.
+FINAL_NOTICE_MIRROR = "dunning_final_notice_mirror"
+FINAL_NOTICE_CLAIM = "dunning_final_notice_claim"   # on the subscription: the token of the newest corrector of its mark
+FINAL_NOTICE_MIRROR_LEASE = FEE_ASSESSING_STALE
+FINAL_NOTICE_FENCE = "dunning_final_notice_fence"   # on the barn: replaced to revoke its final-notice writers
 FEE_ALERT_AFTER = 2   # failed assessments of one fee before support is told (routes/admin_portal/alerts.py)
 # FOUNDER ITEM 21w (open, 13 Nov 2026). True: each debt owes its own fee, so a subscription that recovered and goes
 # past due again is charged again when that second debt reaches suspended. False: one fee in a subscription's life,
@@ -463,18 +508,25 @@ _BARN_MIRRORS = ("dunning_stage", "dunning_restricted", "dunning_read_only")
 
 
 async def _stamp_barn(db, barn_id: str, subscription_id: str, own: Dict[str, Any], *, new_stage: str,
-                      switched_on: bool, read_only: bool) -> bool:
+                      switched_on: bool, read_only: bool, fence: Optional[Dict[str, Any]] = None) -> bool:
     """Writes a subscription's stage onto its barn, merged with what another of the barn's debts set there, as a
     compare-and-set on the three mirrors as they were read (#960 finding 7). Two subscriptions of one barn can
     sync together; a write made from an older read could lower the barn from restricted, and both rows would
     already hold their final stages, so no later tick would repair it. When another writer got there first the
     barn is read again and the merge redone: "keep the higher stage, keep restricted if either says so" gives the
-    same answer in either order. After ``BARN_STAMP_ATTEMPTS`` it is logged as an error, never passed over."""
+    same answer in either order. After ``BARN_STAMP_ATTEMPTS`` it is logged as an error, never passed over.
+
+    ``fence``: barn fields every attempt must still find as given (FF-44-AC001: the final-notice writer's
+    ``FINAL_NOTICE_FENCE``). Once one has changed, nothing is written and False is returned at once: the writer was
+    revoked, and its stamp may no longer land."""
     wanted = dict(own)
+    fence = fence or {}
     for _ in range(BARN_STAMP_ATTEMPTS):
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, **{key: 1 for key in _BARN_MIRRORS}})
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, **{key: 1 for key in (*_BARN_MIRRORS, *fence)}})
         if barn is None:
             return False   # no barn row to mirror onto, as before
+        if any(barn.get(key) != value for key, value in fence.items()):
+            return False
         stamp = dict(own)
         if await _still_owed_elsewhere(db, barn_id, subscription_id):
             # An old debt on another subscription keeps what it set (#960 review): this one only adds to it.
@@ -486,6 +538,7 @@ async def _stamp_barn(db, barn_id: str, subscription_id: str, own: Dict[str, Any
                 stamp["dunning_read_only"] = read_only or bool(barn.get("dunning_read_only"))
         wanted = stamp
         as_read = {key: (barn[key] if key in barn else {"$exists": False}) for key in _BARN_MIRRORS}
+        as_read.update({key: _as_read(value) for key, value in fence.items()})
         written = await db.barns.update_one({"id": barn_id, **as_read}, {"$set": stamp})
         if written.matched_count:
             return True
@@ -493,6 +546,28 @@ async def _stamp_barn(db, barn_id: str, subscription_id: str, own: Dict[str, Any
                  "the barn at %s); another writer changed it each time", barn_id, BARN_STAMP_ATTEMPTS,
                  subscription_id, new_stage, wanted.get("dunning_stage"))
     return False
+
+
+# A final-notice correction's fence (FF-44-AC001, the lead's round of 5 Dec 2026): ``{FINAL_NOTICE_FENCE: token}``, the
+# token the correction installed at the barn before it read the subscription. Every barn write it makes, through the
+# helpers below, also requires that token, so once a newer corrector (or a newer marked pass) has installed its own, the
+# older one's writes are refused, however late they resume and whatever barn state they read. Ordinary payment,
+# settlement and stage writes pass no fence and are unchanged.
+def _fence_query(fence: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    return {key: _as_read(value) for key, value in (fence or {}).items()}
+
+
+def _fence_holds(barn: Optional[Dict[str, Any]], fence: Optional[Dict[str, Any]]) -> bool:
+    return barn is not None and all(barn.get(key) == value for key, value in (fence or {}).items())
+
+
+async def _fence_still_holds(db, barn_id: Optional[str], fence: Optional[Dict[str, Any]]) -> bool:
+    """After a fenced write that may have matched nothing: whether the fence still stands (a barn row that is gone has
+    nothing to write onto, as before)."""
+    if not fence or not barn_id:
+        return True
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, **{key: 1 for key in fence}})
+    return barn is None or _fence_holds(barn, fence)
 
 
 async def _still_owed_elsewhere(db, barn_id: Optional[str], subscription_id: str) -> bool:
@@ -1533,21 +1608,25 @@ async def _settle(db, sub: Dict[str, Any], now_iso: str) -> bool:
 LIFT_ALERT_AFTER = 2   # failed lifts of one settled debt before support is told (routes/admin_portal/alerts.py)
 
 
-async def _lift_owed(db, subscription_id: str, *, raise_errors: bool) -> bool:
+async def _lift_owed(db, subscription_id: str, *, raise_errors: bool, fence: Optional[Dict[str, Any]] = None) -> bool:
     """Lifts the barn of a settled subscription whose lift is still owed, and clears the mark only once the lift
     has returned. Run by the settle itself, by a retry that finds the debt already settled, and by every tick, so
     a lift that failed is tried again within the hour. It is safe to repeat: ``_relift_barn`` decides from what is
     stored (the barn's pointer, what else is owed) and writes fixed values.
 
     A failure is an error each time, naming the subscription and the barn; from the second one on the row carries
-    ``dunning_lift_failed_at``, which the admin alerts list as ``paid_barn_still_restricted``."""
+    ``dunning_lift_failed_at``, which the admin alerts list as ``paid_barn_still_restricted``.
+
+    ``fence``: a final-notice correction's (FF-44-AC001). Its lift whose holder's stage could not be put back, or whose
+    write was refused, is not done: the mark that says the lift is owed stays (the tick makes it), and False is
+    returned so the correction keeps its own mark too. Without a fence it is as before."""
     row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id, "dunning_lift_pending": True},
                                           {"_id": 0})
     if not row:
         return False
     account = held_account(row)   # the barn the debt went to with a moved plan, else its own account (#960 R1)
     try:
-        await _relift_barn(db, account, settled=row, settled_id=subscription_id)
+        done = await _relift_barn(db, account, settled=row, settled_id=subscription_id, fence=fence)
     except Exception:
         failures = _count(row.get("dunning_lift_failures")) + 1
         logger.error("dunning: the lift of barn %s after subscription %s was settled failed (failure %d); the barn "
@@ -1565,21 +1644,30 @@ async def _lift_owed(db, subscription_id: str, *, raise_errors: bool) -> bool:
         if raise_errors:
             raise
         return False
+    if fence is not None and done is False:
+        return False
     await db.subscriptions.update_one(
         {"stripe_subscription_id": subscription_id, "dunning_lift_pending": True},
         {"$set": {"dunning_lift_pending": False, "dunning_lift_failures": 0, "dunning_lift_failed_at": None}})
     return True
 
 
-async def _relift_barn(db, barn_id: Optional[str], *, settled: Dict[str, Any], settled_id: str) -> None:
+async def _relift_barn(db, barn_id: Optional[str], *, settled: Dict[str, Any], settled_id: str,
+                       fence: Optional[Dict[str, Any]] = None) -> bool:
     """After a debt is settled, if nothing else is owed: lift the barn when the subscription it points at
     now is active (a re-subscribe; checked here, whatever order the webhooks arrived in), or when no live
     subscription holds it (no pointer, or a pointer to one that ended), whichever subscription it let go
-    last. When the subscription it points at is itself past due, the barn shows that one's own stage again."""
+    last. When the subscription it points at is itself past due, the barn shows that one's own stage again.
+
+    Returns whether the barn is as that leaves it. False only when the holder's stage could not be put back (every
+    attempt lost) or, for a final-notice correction (``fence``), a write was refused because a newer corrector holds
+    the barn. The settle's own path ignores it, as before; a correction keeps its mark."""
     if not barn_id:
-        return
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}) or {}
-    pointer = barn.get("subscription_id")
+        return True
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, **{key: 1 for key in fence or {}}})
+    if barn is not None and not _fence_holds(barn, fence):
+        return False
+    pointer = (barn or {}).get("subscription_id")
     holder = pointer and await db.subscriptions.find_one({"stripe_subscription_id": pointer, "barn_id": barn_id},
                                                          {"_id": 0})
     holder_status = ((holder or {}).get("status") or "").lower()
@@ -1587,53 +1675,60 @@ async def _relift_barn(db, barn_id: Optional[str], *, settled: Dict[str, Any], s
         owner, owner_id = holder, pointer
     elif holder and holder_status in _DELINQUENT_STATUSES:
         if not await _still_owed_elsewhere(db, barn_id, pointer):
-            await _put_back_holders_stage(db, barn_id, pointer)
-        return
+            return await _put_back_holders_stage(db, barn_id, pointer, fence=fence)
+        return True
     else:
         # No live holder (#960 review): e.g. a re-subscribe that has since ended too. Nothing else re-checks
         # this barn, so the settle lifts it once nothing else is owed.
         if await _still_owed_elsewhere(db, barn_id, settled_id):
-            return
+            return True
         lifted = await db.barns.update_one(
-            {"id": barn_id, "$or": [{"dunning_read_only": True}, {"dunning_restricted": True},
-                                    {"dunning_stage": {"$in": list(_STAGE_ORDER[1:])}}]},
+            {"id": barn_id, **_fence_query(fence), "$or": [{"dunning_read_only": True}, {"dunning_restricted": True},
+                                                           {"dunning_stage": {"$in": list(_STAGE_ORDER[1:])}}]},
             {"$set": {"dunning_read_only": False, "dunning_restricted": False, "dunning_stage": STAGE_NONE}})
         if lifted.matched_count == 1:
             await db.subscriptions.update_one({"stripe_subscription_id": settled_id},
                                               {"$addToSet": {"pending_emails": "dunning_restored"}})
-        return
+        return await _fence_still_holds(db, barn_id, fence)
     if await _still_owed_elsewhere(db, barn_id, owner_id):
-        return
-    if await _lift_read_only(db, owner, owner_id, barn_id, paid=True):
+        return True
+    if await _lift_read_only(db, owner, owner_id, barn_id, paid=True, fence=fence):
         await db.subscriptions.update_one({"stripe_subscription_id": owner_id},
                                           {"$addToSet": {"pending_emails": "dunning_restored"}})
+    return await _fence_still_holds(db, barn_id, fence)
 
 
-async def _put_back_holders_stage(db, barn_id: str, pointer: str) -> None:
+async def _put_back_holders_stage(db, barn_id: str, pointer: str, *, fence: Optional[Dict[str, Any]] = None) -> bool:
     """The barn shows the stage of the past-due plan it points at again, once the debt that held it is settled. By
     the compare-and-set ``_stamp_barn`` uses: the barn's mirrors are read before the holder, and written only if they
     are unchanged, so a stamp of the holder's own sync landing in between is never written over (CodeRabbit, 15 Nov
     2026: the write's filter was the barn id alone, and could put back warning over restricted). The holder is read
     again after the write too: a sync whose stamp wrote the values the barn already showed (restricted by the debt
     just settled) leaves the mirrors as they were, and only the holder's own row shows it moved. A holder no longer
-    past due is left to its own path. After ``BARN_STAMP_ATTEMPTS`` it is logged as an error, never passed over."""
+    past due is left to its own path. After ``BARN_STAMP_ATTEMPTS`` it is logged as an error, never passed over.
+    True once the barn shows the holder's stage (or there is nothing to put back); False when every attempt lost,
+    so a caller with durable work to retire keeps it (FF-44-AC001, the lead's round of 5 Dec 2026). With a
+    correction's ``fence`` every write also requires it, and a refused one returns False at once."""
     holder_query = {"stripe_subscription_id": pointer, "barn_id": barn_id}
     for _ in range(BARN_STAMP_ATTEMPTS):
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, **{key: 1 for key in _BARN_MIRRORS}})
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, **{key: 1 for key in (*_BARN_MIRRORS, *(fence or {}))}})
         holder = await db.subscriptions.find_one(holder_query, {"_id": 0})
         if barn is None or not holder or (holder.get("status") or "").lower() not in _DELINQUENT_STATUSES:
-            return
+            return True
+        if not _fence_holds(barn, fence):
+            return False
         stage, read_only = holder.get("dunning_stage") or STAGE_NONE, bool(holder.get("dunning_read_only"))
         as_read = {key: (barn[key] if key in barn else {"$exists": False}) for key in _BARN_MIRRORS}
-        written = await db.barns.update_one({"id": barn_id, **as_read}, {"$set": {
+        written = await db.barns.update_one({"id": barn_id, **as_read, **_fence_query(fence)}, {"$set": {
             "dunning_restricted": stage == STAGE_RESTRICTED, "dunning_stage": stage, "dunning_read_only": read_only}})
         if not written.matched_count:
             continue
         now = await db.subscriptions.find_one(holder_query, {"_id": 0, "dunning_stage": 1, "dunning_read_only": 1}) or {}
         if ((now.get("dunning_stage") or STAGE_NONE), bool(now.get("dunning_read_only"))) == (stage, read_only):
-            return
+            return True
     logger.error("dunning: the stage of barn %s could not be put back to its plan %s's in %d attempts; the plan's "
                  "stage changed each time", barn_id, pointer, BARN_STAMP_ATTEMPTS)
+    return False
 
 
 async def _barn_now_paid(db, barn_id: Optional[str], sub: Dict[str, Any], subscription_id: str) -> bool:
@@ -1643,7 +1738,7 @@ async def _barn_now_paid(db, barn_id: Optional[str], sub: Dict[str, Any], subscr
 
 
 async def _lift_on_recovery(db, barn_id: Optional[str], sub: Dict[str, Any], subscription_id: str, *,
-                            own: bool) -> bool:
+                            own: bool, fence: Optional[Dict[str, Any]] = None) -> bool:
     """What a plan that has just been paid writes to the account it stamps. True when nothing else is owed there:
     the account is lifted, or has no row to lift.
 
@@ -1659,19 +1754,28 @@ async def _lift_on_recovery(db, barn_id: Optional[str], sub: Dict[str, Any], sub
     the barn shows that plan's own stage (``_put_back_holders_stage``, as ``_relift_barn`` does when an ended debt
     is settled). Otherwise the barn kept this plan's stage, which may be the higher one, with nothing to lower it
     until the other plan's stage next changed (the same review, blocking). Only for a plan that bills the account
-    (``own``): a personal plan attached to a facility writes nothing there."""
+    (``own``): a personal plan attached to a facility writes nothing there.
+
+    With ``fence`` (a final-notice correction, FF-44-AC001) every barn write also requires it, and the return says
+    whether the account is put right: lifted, or not lifted only because something else is owed, with the holder's
+    stage put back where that is due. False when a write was refused, every attempt lost, or the holder's stage could
+    not be put back, so the correction keeps its mark (the lead's round, 5 Dec 2026). Without a fence (payment and
+    settlement) it is exactly as before: True only when lifted."""
     for _ in range(BARN_STAMP_ATTEMPTS):
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1,
-                                                         **{key: 1 for key in _BARN_MIRRORS}}) if barn_id else None
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, **{
+            key: 1 for key in (*_BARN_MIRRORS, *(fence or {}))}}) if barn_id else None
+        if barn is not None and not _fence_holds(barn, fence):
+            return False
         if not await _barn_now_paid(db, barn_id, sub, subscription_id):
             pointer = (barn or {}).get("subscription_id")
             if own and pointer and pointer != subscription_id and not await _still_owed_elsewhere(db, barn_id, pointer):
-                await _put_back_holders_stage(db, barn_id, pointer)
-            return False
+                restored = await _put_back_holders_stage(db, barn_id, pointer, fence=fence)
+                return fence is not None and restored
+            return fence is not None
         if barn is None:
             return True
         as_read = {key: (barn[key] if key in barn else {"$exists": False}) for key in _BARN_MIRRORS}
-        lifted = await db.barns.update_one({"id": barn_id, **as_read}, {"$set": {
+        lifted = await db.barns.update_one({"id": barn_id, **as_read, **_fence_query(fence)}, {"$set": {
             "dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}})
         if lifted.matched_count and await _barn_now_paid(db, barn_id, sub, subscription_id):
             return True
@@ -1681,7 +1785,7 @@ async def _lift_on_recovery(db, barn_id: Optional[str], sub: Dict[str, Any], sub
 
 
 async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id: Optional[str], *,
-                          paid: bool = False) -> bool:
+                          paid: bool = False, fence: Optional[Dict[str, Any]] = None) -> bool:
     """FF-35-R006: clear read-only when the subscription that set it ended, or a new active one holds the
     barn. ``dunning_read_only`` is read only while the switch is on, so it is cleared whatever the switch;
     ``dunning_restricted`` is lifted here only while read-only replaces the day-60 block (with the switch
@@ -1690,7 +1794,8 @@ async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id
     off), where the banner still explains the block. ``paid`` (an active or trialing subscription now holds
     the barn, a re-subscribe, with nothing still owed on another) lifts everything whatever the switch, so a
     barn restricted at day 60 that re-subscribed is no longer left blocked. Writes nothing for a barn with
-    nothing to lift; returns whether the barn had anything lifted."""
+    nothing to lift; returns whether the barn had anything lifted. ``fence``: a final-notice correction's, required
+    by each barn write (``_relift_barn``)."""
     from core.billing_workspace import subscription_holds_barn
     if sub.get("dunning_read_only"):
         await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
@@ -1703,12 +1808,13 @@ async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id
         else:
             scope = {"dunning_restricted": {"$ne": True}, "$or": [{"dunning_read_only": True}, past_due]}
             fields = {"dunning_read_only": False, "dunning_stage": STAGE_NONE}
-        lifted = (await db.barns.update_one({"id": barn_id, **scope}, {"$set": fields})).matched_count == 1
+        lifted = (await db.barns.update_one({"id": barn_id, **_fence_query(fence), **scope},
+                                            {"$set": fields})).matched_count == 1
         if not read_only_enabled():
             # A barn whose restriction stays still has a read-only flag left from while the switch was on
             # cleared (the gate ignores it while off; this keeps it from returning when switched on).
-            await db.barns.update_one({"id": barn_id, "dunning_restricted": True, "dunning_read_only": True},
-                                      {"$set": {"dunning_read_only": False}})
+            await db.barns.update_one({"id": barn_id, **_fence_query(fence), "dunning_restricted": True,
+                                       "dunning_read_only": True}, {"$set": {"dunning_read_only": False}})
         return lifted
     return False
 
@@ -1744,6 +1850,10 @@ async def sync_dunning_state(
     # The account this subscription's stage is stamped on and lifted from: the barn its debt went to with a moved
     # plan, else the account its row is filed on (#960 R1). Whose plan it is stays judged from the row (``_bills_barn``).
     barn_id = held_account(sub)
+    # FF-44-AC001: the two fields that decide that account, as this pass read them. The final notice's intent, its
+    # barn stamp and its handoff all apply only while they are unchanged (a plan moved to a new barn in the same
+    # period is the new account's to finish).
+    subject = _billing_subject(sub)
     # Cancelling does not stop the clock (#960 review): an ended-owing debt keeps advancing on its original
     # dunning_started_at, through the fee and the day-60 restriction, until it is settled.
     ended_owing = status in _ENDED_STATUSES and bool(sub.get("dunning_ended_owing"))
@@ -1837,6 +1947,11 @@ async def sync_dunning_state(
     reservation = _fee_reservation(sub, debt, now) if _fee_to_assess(sub, old_stage, new_stage, debt) else None
     fee_only = new_stage == old_stage and not set_doc      # nothing to write but the reservation, if there is one
     if fee_only and reservation is None:
+        if new_stage == STAGE_FINAL_NOTICE and _own_pending_notice(sub):
+            # FF-44-AC001: the pass that reached final notice stopped before its notice was queued. Recovered here,
+            # before the unchanged-stage return, on this subscription and the period this pass read only.
+            await _recover_final_notice(db, sub, subscription_id, period=sub.get("dunning_started_at"), subject=subject,
+                                        barn_id=barn_id, switched_on=switched_on, read_only=read_only, now=now)
         return {"changed": False, "old_stage": old_stage, "new_stage": new_stage}
     if stage_index(new_stage) < stage_index(old_stage):
         # Never rewind a stage from a stray/duplicate webhook — only the
@@ -1847,13 +1962,39 @@ async def sync_dunning_state(
         set_doc["dunning_stage"] = new_stage
         set_doc["dunning_last_transition_at"] = now_iso
 
+    # FF-44-AC001: the pass that first takes this period into final notice records the notice's intent in the same
+    # write as the stage, and that write applies only to the row as this pass read it (its stage, period and status):
+    # a stale worker cannot put a row that recovered or moved on meanwhile back at final notice, nor mint an intent
+    # for it. Only this write is fenced; every other stage write is as before. (A plan moved to another barn in the
+    # same period keeps its stage and intent: the barn stamp and the handoff are bound to the account, below.)
+    mints_notice = (not fee_only and new_stage == STAGE_FINAL_NOTICE and old_stage != STAGE_FINAL_NOTICE
+                    and email_key_for_stage(STAGE_FINAL_NOTICE) is not None)
+    # A same-stage pass with something else to write whose period's notice is still pending recovers it below.
+    recovers_notice = new_stage == old_stage == STAGE_FINAL_NOTICE and _own_pending_notice(sub)
+    fence: Dict[str, Any] = {}
+    if mints_notice:
+        set_doc.update({FINAL_NOTICE_PERIOD: dunning_started_at, FINAL_NOTICE_STATE: NOTICE_PENDING,
+                        FINAL_NOTICE_STATE_AT: now_iso,
+                        **({FINAL_NOTICE_HELD_REASON: None} if sub.get(FINAL_NOTICE_HELD_REASON) is not None else {})})
+        fence = {"dunning_stage": _as_read(sub.get("dunning_stage")),
+                 "dunning_started_at": _as_read(sub.get("dunning_started_at")),
+                 "status": _as_read(sub.get("status"))}
+    elif recovers_notice:
+        # The same-stage write (the read-only flag, with the stage and its time) applies only to the row as this pass
+        # read it: the period's pending intent, the stage, the status and the billing account. A payment, a newer
+        # period, another stage or a move that wins just before it is never written over (both HOLDs on 8d2a24a2).
+        fence = {FINAL_NOTICE_PERIOD: dunning_started_at, FINAL_NOTICE_STATE: NOTICE_PENDING,
+                 "dunning_started_at": dunning_started_at, "dunning_stage": STAGE_FINAL_NOTICE,
+                 "status": _as_read(sub.get("status")), "dunning_ended_owing": _as_read(sub.get("dunning_ended_owing")),
+                 **_subject_query(subject)}
+
     owing_only = {"dunning_ended_owing": True} if ended_owing else {}
     row = {"stripe_subscription_id": subscription_id, **owing_only}
     written = None
     if reservation is not None:
         # One write: the stage and the reservation, on the reservation as read and on no fee being recorded.
         written = await db.subscriptions.update_one(
-            {**row, "dunning_fee_cents": sub.get("dunning_fee_cents") or {"$in": [None, 0]},
+            {**row, **fence, "dunning_fee_cents": sub.get("dunning_fee_cents") or {"$in": [None, 0]},
              "dunning_fee_paid_at": sub.get("dunning_fee_paid_at") or {"$in": [None]},
              "dunning_fee_assessing": sub.get("dunning_fee_assessing") or {"$in": [None]}},
             # From here the fee fields are this debt's. Anything in them was an earlier debt's (were it this
@@ -1869,10 +2010,14 @@ async def sync_dunning_state(
     if reservation is None:
         if fee_only:
             return {"changed": False, "old_stage": old_stage, "new_stage": new_stage}
-        written = await db.subscriptions.update_one(row, {"$set": set_doc})
+        written = await db.subscriptions.update_one({**row, **fence}, {"$set": set_doc})
     if ended_owing and written.matched_count != 1:
         # Settled while this tick was running: nothing to advance, and the barn is not stamped again.
         return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
+    if (mints_notice or recovers_notice) and written.matched_count != 1:
+        # The row changed after this pass read it (paid, settled, or moved on by another writer): this pass's stage is
+        # stale. Nothing is stamped and no notice is queued; the writer that changed the row did its own work.
+        return {"changed": False, "old_stage": old_stage, "new_stage": await _stage_now(db, subscription_id)}
 
     fee_recorded = reservation is not None and await _record_reserved_fee(
         db, sub, reservation, now_iso=now_iso, stage=new_stage)
@@ -1886,7 +2031,10 @@ async def sync_dunning_state(
                     "as that change left it", subscription_id)
         return {"changed": True, "old_stage": old_stage, "new_stage": await _stage_now(db, subscription_id)}
 
-    if barn_id and await _bills_barn(db, sub):
+    if barn_id and not (mints_notice or recovers_notice) and await _bills_barn(db, sub):
+        # A pass that first reaches final notice, or recovers its period's pending notice, stamps the barn in
+        # ``_recover_final_notice`` instead: under a mark, confirmed by a fresh read before its notice is handed off,
+        # and put right if the subscription moved on.
         # Only the barn's own plan mirrors its stage there (an ended-owing one too: a newer plan's clock
         # started later, so its stage is never ahead of this debt's); a personal plan attached to a
         # facility never restricts the facility.
@@ -1924,11 +2072,25 @@ async def sync_dunning_state(
         email_key = email_key_for_stage(new_stage)
         # The suspended stage's email says a fee was added, so it is queued with the fee (_record_reserved_fee),
         # which is recorded before this point: on a jump straight to restricted both go, the fee's first.
-        if email_key and email_key != FEE_EMAIL:
+        if mints_notice:
+            # FF-44-AC001: the barn stamp, its confirmation, and the key with its handoff marker in one conditional
+            # write, for the period and billing account this pass recorded the intent for.
+            outcome = await _recover_final_notice(db, sub, subscription_id, period=dunning_started_at, subject=subject,
+                                                  barn_id=barn_id, switched_on=switched_on, read_only=read_only,
+                                                  now=now)
+            if outcome == "moved_on":
+                # Paid, settled or moved on around the stamp: the barn was put as that change left it.
+                return {"changed": True, "old_stage": old_stage, "new_stage": await _stage_now(db, subscription_id)}
+        elif email_key and email_key != FEE_EMAIL:
             await db.subscriptions.update_one(
                 {"stripe_subscription_id": subscription_id},
                 {"$addToSet": {"pending_emails": email_key}},
             )
+    elif recovers_notice:
+        # A same-stage pass that had something else to write (the read-only flag): its period's pending intent is
+        # recovered, by the same marked stamp, which also writes that flag, and the same confirmation.
+        await _recover_final_notice(db, sub, subscription_id, period=sub.get("dunning_started_at"), subject=subject,
+                                    barn_id=barn_id, switched_on=switched_on, read_only=read_only, now=now)
 
     if fee_recorded:
         # The reservation held back any settle that arrived while the fee was being assessed (a payment landing in
@@ -1942,6 +2104,424 @@ async def _stage_now(db, subscription_id: str) -> str:
     """The subscription's stage as stored at this moment."""
     row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0, "dunning_stage": 1})
     return (row or {}).get("dunning_stage") or STAGE_NONE
+
+
+def _as_read(value: Any) -> Any:
+    """A filter value that matches the field exactly as it was read: missing or null both read as None."""
+    return {"$in": [None]} if value is None else value
+
+
+def _billing_subject(sub: Dict[str, Any]) -> Dict[str, Any]:
+    """The two fields that decide which account a subscription's mirrors go to (``held_account``), as read."""
+    return {"barn_id": sub.get("barn_id"), HOLDS_BARN_FIELD: sub.get(HOLDS_BARN_FIELD)}
+
+
+def _subject_query(subject: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: _as_read(value) for key, value in subject.items()}
+
+
+def _same_subject(row: Dict[str, Any], subject: Dict[str, Any]) -> bool:
+    return all(row.get(key) == value for key, value in subject.items())
+
+
+def _own_pending_notice(sub: Dict[str, Any]) -> bool:
+    """Whether the row as this pass read it holds a pending final-notice intent for its own current period."""
+    period = sub.get("dunning_started_at")
+    return (sub.get(FINAL_NOTICE_STATE) == NOTICE_PENDING and period is not None
+            and sub.get(FINAL_NOTICE_PERIOD) == period)
+
+
+def _final_notice_applies(row: Dict[str, Any], period: Any) -> bool:
+    """Whether the row's pending final-notice intent is still the notice to send for ``period``, the period the
+    pass handing it off started from: the intent and the row's current period are that period, the stage is still
+    final notice, and the plan is still delinquent (past due, or ended still owing). A settled row (stage none,
+    period cleared), a newer period, a later stage or a store plan is not."""
+    status = (row.get("status") or "").strip().lower()
+    return (period is not None and row.get(FINAL_NOTICE_PERIOD) == period and row.get("dunning_started_at") == period
+            and row.get(FINAL_NOTICE_STATE) == NOTICE_PENDING
+            and row.get("dunning_stage") == STAGE_FINAL_NOTICE and not is_store_managed(row)
+            and (status in _DELINQUENT_STATUSES or (status in _ENDED_STATUSES and bool(row.get("dunning_ended_owing")))))
+
+
+async def _read_own_pending_notice(db, subscription_id: str, period: Any,
+                                   subject: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The row, read only as the pass's own period's pending intent on the billing account the pass read
+    (``period`` and ``subject`` matched in the read itself): a newer period's intent, however eligible, is never this
+    pass's to hand off (Finance QA, 5 Dec 2026), and neither is one whose plan has moved to another barn since (the
+    independent Finance HOLD, same day). None otherwise."""
+    if period is None:
+        return None
+    row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id, FINAL_NOTICE_PERIOD: period,
+                                           "dunning_started_at": period, FINAL_NOTICE_STATE: NOTICE_PENDING,
+                                           **_subject_query(subject)}, {"_id": 0})
+    return row if row and _final_notice_applies(row, period) and _same_subject(row, subject) else None
+
+
+_MARK_IDENTITY = ("barn_id", "period", "at", "token")
+
+
+def _mark_query(mark: Dict[str, Any]) -> Dict[str, Any]:
+    """Matches the stored mark that is exactly ``mark``: the same barn and period, written at the same moment by the
+    same pass (its ``token``). A mark another pass wrote for the same barn and period is not this one."""
+    return {f"{FINAL_NOTICE_MIRROR}.{key}": mark.get(key) for key in _MARK_IDENTITY}
+
+
+def _is_mark(stored: Any, mark: Dict[str, Any]) -> bool:
+    return isinstance(stored, dict) and all(stored.get(key) == mark.get(key) for key in _MARK_IDENTITY)
+
+
+def _unclaimed() -> Dict[str, Any]:
+    """Matches a row whose mark no corrector has claimed: what a pass's own clear of its mark (its handoff, or
+    "waiting") requires, so it never removes a mark a corrector is working on (the lead's round of a2ab22e1)."""
+    return {FINAL_NOTICE_CLAIM: {"$in": [None]}}
+
+
+# The fields of a subscription a final-notice correction decides from. Its mark is retired only by a write that still
+# finds them as the correction read them (the lead's round, 5 Dec 2026): a payment, a newer period, a later stage or a
+# move that lands while the barn is being put right leaves the mark, and the correction runs again from the new state.
+_CORRECTION_SOURCE = ("status", "dunning_stage", "dunning_started_at", "dunning_ended_owing", "dunning_read_only",
+                      "barn_id", HOLDS_BARN_FIELD, FINAL_NOTICE_PERIOD, FINAL_NOTICE_STATE)
+
+
+def _source_as_read(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: _as_read(row.get(key)) for key in _CORRECTION_SOURCE}
+
+
+async def _hand_off_final_notice(db, subscription_id: str, *, period: Any, subject: Dict[str, Any], now_iso: str,
+                                 mirror: Optional[Dict[str, Any]] = None,
+                                 confirmed: Optional[Dict[str, Any]] = None) -> str:
+    """FF-44-AC001: hands a pending final notice to the dispatcher, for ``period``: the exact
+    ``dunning_started_at`` of the pass that recorded or recovers it, carried in, never taken from a newer row. The
+    key goes onto the queue and the intent is marked queued in ONE conditional update of the subscription, which
+    applies only to the row as read here: the original subscription, that period (the intent's and the row's), the
+    billing account the pass read (``subject``) and, for a barn's plan, the very mark under which this pass stamped
+    and confirmed the barn (``mirror``: still stored, not taken over), the stage still final notice, the plan still
+    delinquent, the intent still pending, and the queue as read. So a write that commits with its acknowledgement lost
+    leaves both the key and the marker, and no later pass queues the occurrence again, even after the dispatcher has
+    consumed the key; of two workers recovering the same intent, one write applies; an older period's pass leaves a
+    newer period's intent alone; and a pass that read the account a plan has just moved from leaves the notice to the
+    new account's pass. A write that fails before it is applied leaves the intent pending for the next pass. The same
+    write clears this pass's mark, and only it: the stamp under it stood when the notice went. ``confirmed``: the row
+    the barn's access state was confirmed against; its read-only flag is fenced too, so a pass that writes read-only on
+    the row after that confirmation (and yields to this pass's mark) leaves the notice for a pass that brings the barn
+    to it (the lead's round, 5 Dec 2026).
+    The mark must also be unclaimed: once a corrector has claimed it, the corrector retires it (the lead's round
+    of a2ab22e1), and the notice waits for a later pass.
+
+    A queue that already holds a final-notice key this intent did not write (an earlier period's, not yet
+    dispatched, or one queued before this change) is left exactly as it is: nothing binds that key to this period,
+    so the intent is held for scoped review and never marked queued. Returns what happened, for the caller's logs
+    and the tests: queued, held, raced (the row changed meanwhile; nothing written), or nothing."""
+    key = email_key_for_stage(STAGE_FINAL_NOTICE)
+    row = await _read_own_pending_notice(db, subscription_id, period, subject)
+    if not row or not key:
+        # No intent for this period (a row that reached final notice before this change, another period's, or one
+        # already queued or held), or it no longer applies (settled, a later stage, no longer delinquent, moved).
+        return "nothing"
+    marked = {**_mark_query(mirror), **_unclaimed()} if mirror else {}
+    as_read = {"stripe_subscription_id": subscription_id, FINAL_NOTICE_PERIOD: period,
+               FINAL_NOTICE_STATE: NOTICE_PENDING, "dunning_started_at": period, "dunning_stage": STAGE_FINAL_NOTICE,
+               "status": _as_read(row.get("status")), "dunning_ended_owing": _as_read(row.get("dunning_ended_owing")),
+               **_subject_query(subject), **marked,
+               **({"dunning_read_only": _as_read(confirmed.get("dunning_read_only"))} if confirmed is not None else {}),
+               # A copy of the slot as read, so the fence never follows the stored list.
+               "pending_emails": _as_read(list(row["pending_emails"]) if isinstance(row.get("pending_emails"), list)
+                                          else row.get("pending_emails"))}
+    unmark = {FINAL_NOTICE_MIRROR: None} if mirror else {}
+    if key in (row.get("pending_emails") or []):
+        held = await db.subscriptions.update_one(as_read, {"$set": {
+            FINAL_NOTICE_STATE: NOTICE_HELD, FINAL_NOTICE_STATE_AT: now_iso,
+            FINAL_NOTICE_HELD_REASON: "queue_slot_occupied", **unmark}})
+        logger.warning("dunning: the final notice of subscription %s (period %s) is held: the queue already holds a "
+                       "final-notice key it did not write", subscription_id, period)
+        return "held" if held.matched_count == 1 else "raced"
+    queued = await db.subscriptions.update_one(as_read, {
+        "$addToSet": {"pending_emails": key},
+        "$set": {FINAL_NOTICE_STATE: NOTICE_QUEUED, FINAL_NOTICE_STATE_AT: now_iso, **unmark}})
+    return "queued" if queued.matched_count == 1 else "raced"
+
+
+async def _recover_final_notice(db, sub: Dict[str, Any], subscription_id: str, *, period: Any,
+                                subject: Dict[str, Any], barn_id: Optional[str], switched_on: bool, read_only: bool,
+                                now: datetime) -> str:
+    """FF-44-AC001: brings a pending final notice of ``period`` to the dispatcher, on the billing account the pass
+    read (``subject``, whose mirrors go to ``barn_id``). Run by the pass that first reaches final notice, and by a
+    later pass at final notice whose period's notice is still pending (the pass that reached it stopped before the
+    queue write). Nothing here restricts, assesses a fee or sends anything.
+
+    A personal plan attached to a facility never mirrors onto it: its notice is handed off as it is. For the barn's
+    own plan the notice goes only over a barn mirror this pass confirmed (independent Finance HOLD, 5 Dec 2026):
+    1. the row is read for this period and account; nothing to do if its intent no longer applies;
+    2. the barn about to be stamped is marked on the row (``_mark_final_notice_mirror``), by a write fenced on the
+       same intent and account, made only where no other pass's mark stands, so a stamp that outlasts the
+       subscription's change always leaves a record no other worker retires;
+    3. the barn is stamped final notice, as the transition stamps it (kept higher where another debt holds it), by a
+       compare-and-set that also requires the barn's ``FINAL_NOTICE_FENCE`` recorded in the mark: a pass whose mark was
+       taken over after its lease writes nothing;
+    4. the row is read again for this period and account. Paid, settled, moved on or moved to another barn around
+       the stamp: the marked barn is put as that change leaves it (``_correct_final_notice_mirror``), and no notice
+       is queued;
+    5. a fresh read of the barn must show what the mirror imposes: final notice or later, and read-only when this
+       pass's policy makes it due or the row read in 4 carries it (the lead's rounds, 5 Dec 2026; a stricter state
+       another debt holds also confirms). Whatever the stamp returned, nothing else confirms the mirror; a barn that is
+       behind or cannot be read leaves the notice pending for the next pass, and this pass's mark is cleared (the read
+       in 4 showed the notice still pending after the stamp, so a payment after it lifts the barn after the stamp)
+       unless a corrector has claimed it, which then retires it itself (the lead's round of a2ab22e1);
+    6. the one conditional handoff, fenced on the period, the account, this pass's mark (unclaimed) and the row's
+       read-only flag as confirmed in 5, which clears the mark."""
+    now_iso = now.isoformat()
+    if not (barn_id and await _bills_barn(db, sub)):
+        return await _hand_off_final_notice(db, subscription_id, period=period, subject=subject, now_iso=now_iso)
+    row = await _read_own_pending_notice(db, subscription_id, period, subject)
+    if row is None:
+        return "nothing"
+    mark = await _mark_final_notice_mirror(db, subscription_id, row, period=period, subject=subject,
+                                           barn_id=barn_id, now=now)
+    if mark is None:
+        return "waiting"
+    stamp = {"dunning_restricted": False, "dunning_stage": STAGE_FINAL_NOTICE,
+             **({"dunning_read_only": read_only} if switched_on else {})}
+    await _stamp_barn(db, barn_id, subscription_id, stamp, new_stage=STAGE_FINAL_NOTICE,
+                      switched_on=switched_on, read_only=read_only, fence={FINAL_NOTICE_FENCE: mark.get("fence")})
+    fresh = await _read_own_pending_notice(db, subscription_id, period, subject)
+    if fresh is None:
+        await _correct_final_notice_mirror(db, subscription_id, now=now, own=mark)
+        return "moved_on"
+    if not await _final_notice_mirror_confirmed(db, barn_id, switched_on=switched_on, read_only=read_only, row=fresh):
+        logger.warning("dunning: the barn %s of subscription %s does not yet show final notice%s; its final notice "
+                       "waits for the next pass", barn_id, subscription_id,
+                       " with read-only" if (switched_on and read_only) or fresh.get("dunning_read_only") else "")
+        await db.subscriptions.update_one({"stripe_subscription_id": subscription_id, **_mark_query(mark),
+                                           **_unclaimed()}, {"$set": {FINAL_NOTICE_MIRROR: None}})
+        return "waiting"
+    return await _hand_off_final_notice(db, subscription_id, period=period, subject=subject, now_iso=now_iso,
+                                        mirror=mark, confirmed=fresh)
+
+
+async def _final_notice_mirror_confirmed(db, barn_id: str, *, switched_on: bool, read_only: bool,
+                                         row: Optional[Dict[str, Any]] = None) -> bool:
+    """A fresh read of the barn shows the access state a final-notice mirror imposes: the stage at final notice or
+    later and read-only when it is due, either by this pass's policy (the switch on and read-only due) or by the row as
+    stored (``row``, read after the stamp). The row's flag counts whatever this pass's switch says (the lead's round, 5
+    Dec 2026): a pass with the switch on that wrote read-only on the row and then yielded to this pass's live mark left
+    nothing else that would bring the barn to read-only, so the notice waits until a pass whose stamp carries it (or
+    one that writes the row back, by its own policy) confirms it. A stricter state another debt holds (a later stage,
+    restricted, read-only) also confirms it; a missing barn row never does."""
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_stage": 1, "dunning_read_only": 1})
+    if barn is None or stage_index(barn.get("dunning_stage") or STAGE_NONE) < stage_index(STAGE_FINAL_NOTICE):
+        return False
+    required = (switched_on and read_only) or bool((row or {}).get("dunning_read_only"))
+    return not required or bool(barn.get("dunning_read_only"))
+
+
+async def _mark_final_notice_mirror(db, subscription_id: str, row: Dict[str, Any], *, period: Any,
+                                    subject: Dict[str, Any], barn_id: str, now: datetime) -> Optional[Dict[str, Any]]:
+    """Records on the subscription that ``barn_id`` is about to be stamped final notice for ``period``, before the
+    stamp: by one write fenced on the period's pending intent, the plan's eligibility as read and the billing account
+    as read, so nothing is marked (and nothing stamped) for a row that has moved on. The mark carries this pass's own
+    ``token`` and the barn's ``FINAL_NOTICE_FENCE`` as read just before it, which the stamp requires.
+
+    Written only where no mark is stored: a mark another pass holds is never renewed or shared. One within its lease is
+    left to its pass (this pass yields: None); an older one, or one left for another barn or period, is taken over by
+    ``_correct_final_notice_mirror`` (its writer revoked at the barn, the barn put right), and then this pass marks.
+    Returns the mark, or None."""
+    for _ in range(2):
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, FINAL_NOTICE_FENCE: 1})
+        mark = {"barn_id": barn_id, "period": period, "at": now.isoformat(), "token": uuid4().hex,
+                "fence": (barn or {}).get(FINAL_NOTICE_FENCE)}
+        fence = {"stripe_subscription_id": subscription_id, FINAL_NOTICE_PERIOD: period, "dunning_started_at": period,
+                 FINAL_NOTICE_STATE: NOTICE_PENDING, "dunning_stage": STAGE_FINAL_NOTICE,
+                 "status": _as_read(row.get("status")), "dunning_ended_owing": _as_read(row.get("dunning_ended_owing")),
+                 **_subject_query(subject), FINAL_NOTICE_MIRROR: {"$in": [None]}}
+        if (await db.subscriptions.update_one(fence, {"$set": {FINAL_NOTICE_MIRROR: mark,
+                                                               FINAL_NOTICE_CLAIM: None}})).matched_count == 1:
+            return mark
+        if not await _correct_final_notice_mirror(db, subscription_id, now=now):
+            return None
+    return None
+
+
+def _mark_is_live(mark: Dict[str, Any], now: datetime) -> bool:
+    """Whether a mark may still be its pass's own: younger than ``FINAL_NOTICE_MIRROR_LEASE``. Unreadable: no."""
+    try:
+        return now - datetime.fromisoformat(str(mark.get("at")).replace("Z", "+00:00")) < FINAL_NOTICE_MIRROR_LEASE
+    except Exception:
+        return False
+
+
+async def _revoke_final_notice_writers(db, barn_id: str, token: Optional[str] = None) -> Dict[str, Any]:
+    """Installs a new ``FINAL_NOTICE_FENCE`` at the barn (``token``, or a new one) and returns it as the fence its
+    installer's writes require: every final-notice stamp made under a mark that recorded the old one, and every
+    corrective write of a corrector that installed an older one, is refused from here on, however late its writer
+    resumes."""
+    token = token or uuid4().hex
+    await db.barns.update_one({"id": barn_id}, {"$set": {FINAL_NOTICE_FENCE: token}})
+    return {FINAL_NOTICE_FENCE: token}
+
+
+async def _correct_final_notice_mirror(db, subscription_id: str, *, now: datetime,
+                                       own: Optional[Dict[str, Any]] = None) -> bool:
+    """Takes up a final-notice mark and clears it only once nothing its stamp could leave is wrong. ``own`` is the mark
+    of the pass calling, which found its subscription moved on just after its stamp; otherwise the stored mark is
+    taken up, and left alone while it may still be its pass's own (``_mark_is_live``). True when no mark is left.
+
+    1. The corrector claims the mark: a compare-and-set of ``FINAL_NOTICE_CLAIM`` to its own token, on the mark and
+       the claim as read. From then on no other actor removes the mark: an older corrector's retire requires its own
+       claim, and a pass's clear of its own mark (its handoff, or "waiting") requires none (the lead's round of
+       a2ab22e1: two correctors of one expired mark, or a revoked pass's "waiting" clear, removed the mark while the
+       newest corrector's corrective write from a stale read was still on its way, and nothing put it right after).
+       A claim never blocks a takeover, so a claimant that stopped leaves a mark the next tick takes up.
+    2. It installs that token as its fence at the barn (``_revoke_final_notice_writers``), and only then reads the
+       subscription it decides from. The stamp of the mark's writer, and every write of an older corrector, can no
+       longer land; one that landed before is what is put right now.
+    3. From the row as stored: a notice that still applies, on the account the plan still holds, needs nothing put
+       right (its period's recovery stamps and confirms the barn again); otherwise the marked barn is put as the
+       subscription's change leaves it (``_put_final_notice_mirror_right``). Every barn write requires the fence; a
+       refused one means another corrector's fence replaced it, and this one stops. That is a newer corrector (of
+       this mark, or of another plan's mark on the same barn), or an older claimant of this mark whose fence install
+       was delayed and landed after this one's. The older claimant is safe only because of the claim check at the top
+       of each attempt: it installed its fence before its read, so its read shows the newer claim, and it stops
+       without writing (the independent review of 9e830cba, K7).
+    4. The mark (and the claim) is retired by a write fenced on the mark, this corrector's claim and the source state
+       the correction used (``_CORRECTION_SOURCE``), made after its last corrective write landed: so it finishes only
+       once the row it decided from was still current after that write. Otherwise it reads the row again and puts the
+       barn right again under its own fence, a bounded number of times.
+
+    A correction that cannot finish (an error, every compare-and-set lost, a holder's stage that could not be put
+    back, a refused write, a newer claim, or the source changing every time) leaves the mark for the next pass or
+    tick. The mark is gone after this corrector's claim only when a newer claimant retired it: that claimant claimed
+    and installed its fence before it read, so every write of this one landed before that read, and it finished from
+    a state after them."""
+    row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+    mark = own or (row or {}).get(FINAL_NOTICE_MIRROR)
+    if not row or not isinstance(mark, dict) or not mark.get("barn_id"):
+        return True
+    if not _is_mark(row.get(FINAL_NOTICE_MIRROR), mark):
+        return True   # cleared or taken over before this corrector wrote anything: nothing of its own to put right
+    if own is None and _mark_is_live(mark, now):
+        return False
+    token = uuid4().hex
+    claimed = await db.subscriptions.update_one(
+        {"stripe_subscription_id": subscription_id, **_mark_query(mark),
+         FINAL_NOTICE_CLAIM: _as_read(row.get(FINAL_NOTICE_CLAIM))}, {"$set": {FINAL_NOTICE_CLAIM: token}})
+    if claimed.matched_count != 1:
+        # Another corrector claimed the mark first (it finishes, or leaves it for the next tick), or the mark is
+        # gone; either way this one wrote nothing.
+        row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+        return not (row and _is_mark(row.get(FINAL_NOTICE_MIRROR), mark))
+    fence = await _revoke_final_notice_writers(db, mark["barn_id"], token=token)
+    row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+    for _ in range(BARN_STAMP_ATTEMPTS):
+        if not row or not _is_mark(row.get(FINAL_NOTICE_MIRROR), mark):
+            return True   # retired by a newer claimant, which read after every write of this one landed (see above)
+        if row.get(FINAL_NOTICE_CLAIM) != token:
+            return False  # a newer corrector claimed the mark: stop, even when this one's fence landed last
+        if not (_final_notice_applies(row, mark.get("period")) and held_account(row) == mark["barn_id"]):
+            if not await _put_final_notice_mirror_right(db, mark["barn_id"], row, subscription_id, fence=fence):
+                return False
+        retired = await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id, **_mark_query(mark), FINAL_NOTICE_CLAIM: token,
+             **_source_as_read(row)},
+            {"$set": {FINAL_NOTICE_MIRROR: None, FINAL_NOTICE_CLAIM: None}})
+        if retired.matched_count == 1:
+            return True
+        row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+    logger.error("dunning: the barn %s marked by subscription %s could not be put right in %d attempts; the "
+                 "subscription changed each time, and the mark is left for the next pass", mark["barn_id"],
+                 subscription_id, BARN_STAMP_ATTEMPTS)
+    return False
+
+
+async def _put_final_notice_mirror_right(db, barn_id: str, row: Dict[str, Any], subscription_id: str, *,
+                                         fence: Optional[Dict[str, Any]] = None) -> bool:
+    """A final-notice stamp on ``barn_id`` may have landed after the subscription changed: the barn is put as that
+    change leaves it, from ``row`` (as stored when the correction read it; the caller retires the mark only if it is
+    still so). True once it is (or there is nothing to put right). Every barn write requires the correction's
+    ``fence``; a refused one is not done.
+
+    - The plan no longer holds this barn (its restriction moved to another account with a barn-plan move, or the
+      hold ended): the barn is no longer this subscription's to stamp. It shows what its other debts set
+      (``_put_back_holders_stage`` for its own past-due plan), or, owing nothing, is lifted, by compare-and-set; a
+      restoration every attempt of which lost is not done.
+    - A settled ended debt: its lift is owed again and made (``_lift_owed``), marked before it is made, as the
+      transition marks it (#960 finding 4); a holder's stage it could not put back is not done.
+    - A paid plan: lifted by recovery's rule (``_lift_on_recovery``); not lifted only because something else is owed
+      is done once the holder's stage is put back where that is due; a lift or a restoration every attempt of which
+      lost is not (the lead's round, 5 Dec 2026).
+    - A newer period or a later stage: the row's own stage is stamped (kept higher where another debt holds it)."""
+    if held_account(row) != barn_id:
+        return await _put_former_account_right(db, barn_id, subscription_id, fence=fence)
+    stage = row.get("dunning_stage") or STAGE_NONE
+    status = (row.get("status") or "").strip().lower()
+    if stage == STAGE_NONE and status in _ENDED_STATUSES and not row.get("dunning_ended_owing"):
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id, "dunning_ended_owing": {"$in": [None, False]}},
+            {"$set": {"dunning_lift_pending": True}})
+        return await _lift_owed(db, subscription_id, raise_errors=True, fence=fence or {})
+    if stage == STAGE_NONE:
+        return await _lift_on_recovery(db, barn_id, row, subscription_id, own=True, fence=fence or {})
+    if await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1}) is None:
+        return True
+    switched_on, row_read_only = read_only_enabled(), bool(row.get("dunning_read_only"))
+    return await _stamp_barn(db, barn_id, subscription_id, {
+        "dunning_restricted": stage == STAGE_RESTRICTED, "dunning_stage": stage,
+        **({"dunning_read_only": row_read_only} if switched_on else {})},
+        new_stage=stage, switched_on=switched_on, read_only=row_read_only, fence=fence)
+
+
+async def _put_former_account_right(db, barn_id: str, subscription_id: str, *,
+                                    fence: Optional[Dict[str, Any]] = None) -> bool:
+    """A barn this subscription no longer holds, stamped final notice from a read made while it did. Decided from
+    what is stored, never from this subscription: if another of its debts is owed, the barn keeps what that debt set
+    (its own past-due plan's stage is put back when nothing else is owed); if nothing is owed, it is lifted. Every
+    write is a compare-and-set on the mirrors as read and is judged again after it, as ``_lift_on_recovery`` does,
+    so a debt stamping the barn meanwhile is never written over. False when a write every attempt of which lost
+    (here or in ``_put_back_holders_stage``), or one the correction's ``fence`` refused, leaves the barn not yet
+    right."""
+    for _ in range(BARN_STAMP_ATTEMPTS):
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, **{
+            key: 1 for key in (*_BARN_MIRRORS, *(fence or {}))}})
+        if barn is None:
+            return True
+        if not _fence_holds(barn, fence):
+            return False
+        if await _still_owed_elsewhere(db, barn_id, subscription_id):
+            pointer = barn.get("subscription_id")
+            if pointer and pointer != subscription_id and not await _still_owed_elsewhere(db, barn_id, pointer):
+                return await _put_back_holders_stage(db, barn_id, pointer, fence=fence)
+            return True
+        as_read = {key: (barn[key] if key in barn else {"$exists": False}) for key in _BARN_MIRRORS}
+        lifted = await db.barns.update_one({"id": barn_id, **as_read, **_fence_query(fence)}, {"$set": {
+            "dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}})
+        if lifted.matched_count and not await _still_owed_elsewhere(db, barn_id, subscription_id):
+            return True
+    logger.error("dunning: barn %s, which subscription %s no longer holds, could not be put right after its final "
+                 "notice stamp in %d attempts; another writer changed it each time", barn_id, subscription_id,
+                 BARN_STAMP_ATTEMPTS)
+    return False
+
+
+async def correct_final_notice_mirrors(db, *, now: Optional[datetime] = None) -> int:
+    """The tick's pass over final-notice marks (``FINAL_NOTICE_MIRROR``): each mark whose stamp no longer stands and
+    whose pass's lease has run out is put right (``_correct_final_notice_mirror``). This is what finds a paid plan
+    (active, stage none) whose barn kept a stale final-notice stamp: no scan of past-due plans selects it. The oldest
+    marks first, a bounded number per pass. Returns how many marks were cleared."""
+    now = now or datetime.now(timezone.utc)
+    rows = await db.subscriptions.find({FINAL_NOTICE_MIRROR: {"$nin": [None]}},
+                                       {"_id": 0, "stripe_subscription_id": 1}) \
+        .sort(f"{FINAL_NOTICE_MIRROR}.at", 1).to_list(length=SETTLE_CHECKS_PER_TICK)
+    cleared = 0
+    for row in rows:
+        subscription_id = row.get("stripe_subscription_id")
+        if not subscription_id:
+            continue
+        try:
+            if await _correct_final_notice_mirror(db, subscription_id, now=now):
+                cleared += 1
+        except Exception:
+            logger.error("dunning: the barn of subscription %s, stamped final notice after it moved on, could not be put "
+                         "right; it is tried again next pass", subscription_id, exc_info=True)
+    return cleared
 
 
 async def run_dunning_tick(db) -> Dict[str, Any]:
@@ -1993,6 +2573,9 @@ async def run_dunning_tick(db) -> Dict[str, Any]:
     for row in owed:
         if row.get("stripe_subscription_id"):
             await _lift_owed(db, row["stripe_subscription_id"], raise_errors=False)
+    # Barns a final-notice stamp outlasted their subscription's change on (FF-44-AC001): normally none. One query on
+    # the mark, which also finds a paid plan the scans above never select.
+    await correct_final_notice_mirrors(db)
     return {"stats": stats, "transitions": transitions, "store_managed_skipped": store_managed_skipped}
 
 

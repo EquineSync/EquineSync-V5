@@ -171,6 +171,11 @@ async def _backfill_barn_id(db) -> int:
     return total
 
 
+# FF-31-R002 PR A: how long shutdown gives message transactions still running (and the declines they started),
+# counted from the start of shutdown; those still running then are cancelled before the database client closes.
+MESSAGE_DRAIN_SECONDS = 10
+
+
 def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
@@ -179,10 +184,12 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
     """
 
     group_retry = None
+    calendar_expiry = None
+    safeguarding_retry = None
 
     @app.on_event("startup")
     async def on_startup():
-        nonlocal group_retry
+        nonlocal group_retry, safeguarding_retry, calendar_expiry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -288,6 +295,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await db.safeguarding_reports.create_index([("student_profile_id", 1), ("status", 1)])
                 await db.safeguarding_reports.create_index("about_user_id")         # the unscoped case-party read
                 await db.safeguarding_reports.create_index("reported_by_user_id")
+                await db.safeguarding_decision_effects.create_index([("attempt_at", 1), ("_id", 1)])
                 runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
@@ -631,6 +639,19 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
+        try:
+            from core import event_estimate_reviews
+            if event_estimate_reviews.enabled():
+                await event_estimate_reviews.indexes(db)
+                runtime_state.mark_index_block("estimate_review", True)
+            else:
+                runtime_state.mark_index_block_skipped("estimate_review")
+        except Exception:
+            logger.exception("Estimate review index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("estimate_review", False)
+            if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                raise
+
         async def _materialize_loop():
             await asyncio.sleep(60)
             engine_loop = TaskEngine(db, _track)
@@ -809,6 +830,47 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
+
+        # CAL-10: retained credentials and owed notices outlive public imports.
+        async def _calendar_link_expiry_loop():
+            from core import training_features
+
+            prepared = False
+            while True:
+                try:
+                    if training_features.calendar_link_retention_enabled():
+                        from core import calendar_link_connections
+                        if not prepared:
+                            await calendar_link_connections.prepare_expiry(db)
+                            prepared = True
+                        counts = await calendar_link_connections.sweep_expired(db)
+                        if counts["errors"]:
+                            logger.warning("Calendar link expiry pass reported %d errors", counts["errors"])
+                            runtime_state.mark_job_failure("calendar_link_expiry")
+                except Exception:
+                    # A storage exception can contain private record data.
+                    logger.error("Calendar link expiry sweep failed")
+                    runtime_state.mark_job_failure("calendar_link_expiry")
+                await asyncio.sleep(24 * 60 * 60)
+
+        if os.environ.get("DISABLE_CALENDAR_LINK_EXPIRY", "").lower() not in ("1", "true", "yes"):
+            calendar_expiry = asyncio.create_task(_calendar_link_expiry_loop())
+
+        async def _safeguarding_decision_retry_loop():
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    from core.safeguarding import sweep_decision_effects
+                    counts = await sweep_decision_effects(db)
+                    if counts["failed"]:
+                        runtime_state.mark_job_failure("safeguarding_decision_retry")
+                except Exception:
+                    # Driver exceptions can contain private document values.
+                    logger.error("Safeguarding decision recovery sweep failed")
+                    runtime_state.mark_job_failure("safeguarding_decision_retry")
+
+        if os.environ.get("DISABLE_SAFEGUARDING_DECISION_RETRY", "").lower() not in ("1", "true", "yes"):
+            safeguarding_retry = asyncio.create_task(_safeguarding_decision_retry_loop())
 
         async def _group_waitlist_booking_loop():
             from core import lesson_group_vacancies
@@ -1417,6 +1479,22 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        # FF-31-R002 PR A: the message transactions' drain (below) has 10 s from the start of shutdown, not from the
+        # end of the other drains (the transactions keep running meanwhile), so it adds at most the 1 s it gives the
+        # ones it cancels: about 21 s in all at worst, not 31 s.
+        # Like the drains below, its clock never stops shutdown: without one, the drain has its 10 s from its start.
+        try:
+            drain_messages_by = asyncio.get_running_loop().time() + MESSAGE_DRAIN_SECONDS
+        except Exception as exc:
+            drain_messages_by = None
+            logger.warning("shutdown: message drain timed from its own start", extra={"error_class": type(exc).__name__})
+        if calendar_expiry is not None:
+            calendar_expiry.cancel()
+            await asyncio.gather(calendar_expiry, return_exceptions=True)
+
+        if safeguarding_retry is not None:
+            safeguarding_retry.cancel()
+            await asyncio.gather(safeguarding_retry, return_exceptions=True)
         if group_retry is not None:
             group_retry.cancel()
             await asyncio.gather(group_retry, return_exceptions=True)
@@ -1432,5 +1510,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await asyncio.wait_for(invite_holds.drain(), timeout=10)
         except Exception as exc:
             logger.warning("shutdown: invitation sends not drained", extra={"error_class": type(exc).__name__})
+        try:   # FF-31-R002 PR A: message transactions that outlived a cancelled request (core/provider_messaging)
+            from core import provider_messaging
+            # Those still running once that time is spent (at once, if the drains above used it all) are cancelled.
+            left = (MESSAGE_DRAIN_SECONDS if drain_messages_by is None
+                    else drain_messages_by - asyncio.get_running_loop().time())
+            await provider_messaging.drain_transactions(timeout=left)
+        except Exception as exc:
+            logger.warning("shutdown: message transactions not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()

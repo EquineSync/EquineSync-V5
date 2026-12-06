@@ -148,6 +148,34 @@ test('Try again after an unreadable answer is not left waiting when that read fa
  await waitFor(()=>expect(within(screen.getByTestId('instruction-reviews-unchecked')).getByRole('button',{name:'Try again'})).toBeEnabled());
  expect(screen.getByTestId('task-instruction-review-comet')).toBeInTheDocument();   // the hold still stands
 });
+// FF-01-R006 (R006-1c-4), C3, the lead's choice B (29 Nov 2026): "So a failed later read must never lift a hold a person
+// could see before: the safe direction is to keep the last known hold. Today says "couldn't be checked" with Try again
+// and keeps the old hold (your separate flag, read only by Today)".
+test.each([[500],[403]])('a later read of held instructions that fails (%s) is said with Try again, and the old hold still stands',async(status)=>{
+ let calls=0;let release;
+ mine=()=>(++calls===1?Promise.resolve({data:{items:[{horse_id:'comet',horse_name:'Comet',version:2,urgent:true,changes:[]}]}})
+   :calls===2?Promise.reject({response:{status}}):new Promise(resolve=>{release=resolve;}));
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ await screen.findByTestId('task-instruction-review-comet');
+ expect(screen.queryByTestId('instruction-reviews-unchecked')).not.toBeInTheDocument();
+ // The page reads the reviews again, and that read fails.
+ await act(async()=>{window.dispatchEvent(new Event('focus'));});
+ await waitFor(()=>expect(calls).toBe(2));
+ const line=await screen.findByTestId('instruction-reviews-unchecked');
+ expect(line).toHaveTextContent('Held instructions could not be checked.');
+ fireEvent.click(screen.getByTestId('complete-btn-muck'));
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('Care instructions for Comet changed urgently. Review the change before marking this task done.'));
+ expect(enqueueComplete).not.toHaveBeenCalled();
+ // A task no hold covers is sent, in the unchecked words.
+ fireEvent.click(screen.getByTestId('complete-btn-gate'));
+ await waitFor(()=>expect(toast.success).toHaveBeenCalledWith(`Check gate: ${UNCHECKED}`,expect.anything()));
+ fireEvent.click(within(line).getByRole('button',{name:'Try again'}));
+ expect(within(screen.getByTestId('instruction-reviews-unchecked')).getByRole('button',{name:'Trying again…'})).toBeDisabled();
+ // The next answer holds nothing.
+ await act(async()=>{release({data:{items:[]}});});
+ await waitFor(()=>expect(screen.queryByTestId('instruction-reviews-unchecked')).not.toBeInTheDocument());
+ expect(screen.queryByTestId('task-instruction-review-comet')).not.toBeInTheDocument();
+});
 test('a bulk completion sent while held instructions could not be checked says they may still be refused',async()=>{
  mine=()=>Promise.reject({response:{status:500}});
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });

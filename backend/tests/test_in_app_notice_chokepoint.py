@@ -397,6 +397,18 @@ def test_outcome_tells_a_caller_whether_the_row_was_held_or_went_to_guardians_on
                                                           upsert=True))) == notices.HELD
 
 
+def test_direct_inbox_projection_respects_the_callers_verified_guardians(world, monkeypatch):
+    for uid, verified, direct in (
+        ("adult", set(), True), ("alone", set(), False),
+        ("teen", set(), False), ("teen", {"mom"}, True),
+        ("kid", {"mom", "dad"}, False),
+    ):
+        assert asyncio.run(notices.direct_inbox_available(world, _doc(uid), notified_guardians=verified)) is direct
+    monkeypatch.delenv("COMMS_FEATURES")
+    assert asyncio.run(notices.direct_inbox_available(world, _doc("kid"), notified_guardians=set()))
+    assert world.notifications.rows == []
+
+
 class _Attempts:
     def __init__(self, row):
         self.row = row

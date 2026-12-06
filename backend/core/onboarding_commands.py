@@ -147,6 +147,13 @@ def register_command(router, *, db, get_current_user, action, model, execute, pr
     router.add_api_route("/onboarding/receipts/" + action + "/{request_id}", receipt, methods=["GET"], name="onboarding_receipt_" + action)
 
 
+class FieldConflict(HTTPException):
+    """The requested conditional field write definitely made no change."""
+
+    def __init__(self):
+        super().__init__(409, "The setup source changed while saving.")
+
+
 async def cas_fields(collection, key, current, fields, *, identity_field="id"):
     """Atomic field update preserves unrelated fields and holds stale writers."""
     indexes = await collection.index_information()
@@ -154,7 +161,7 @@ async def cas_fields(collection, key, current, fields, *, identity_field="id"):
         await collection.create_index([(identity_field, 1)], unique=True)
     if current is None:
         try: await collection.insert_one({**key, **fields})
-        except DuplicateKeyError as error: raise HTTPException(409, "The setup source changed while saving.") from error
+        except DuplicateKeyError as error: raise FieldConflict() from error
     else:
         expected = {**key, **current}
         # Absent source fields must also remain absent when a concurrent
@@ -162,7 +169,9 @@ async def cas_fields(collection, key, current, fields, *, identity_field="id"):
         for field in fields:
             if field not in current: expected[field] = {"$exists": False}
         result = await collection.update_one(expected, {"$set": fields})
-        if result.matched_count != 1: raise HTTPException(409, "The setup source changed while saving.")
+        matched = result.matched_count
+        if matched == 0: raise FieldConflict()
+        if matched != 1: raise HTTPException(409, "The setup source changed while saving.")
 
 
 def legacy_execute(callback, *, with_request=False, extra=None):

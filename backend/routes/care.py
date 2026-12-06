@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from pymongo.errors import DuplicateKeyError
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 from pydantic import BaseModel, EmailStr, Field, FiniteFloat
@@ -73,6 +73,12 @@ class RiderIn(BaseModel):
     trainer_id: Optional[str] = None
     emergency_contact: Optional[str] = None
     photo_url: Optional[str] = None
+
+
+class RiderProfileLinkIn(BaseModel):
+    student_profile_id: Optional[str] = Field(max_length=256)
+    expected_version: int = Field(ge=0)
+    request_id: str = Field(min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class RiderAgeIn(BaseModel):
@@ -458,16 +464,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_riders(user=Depends(get_current_user)):
         if is_provider_user(user):
             return []
-        # Safeguarding, 2 Oct 2026: staff see the barn's riders; every other
-        # account sees only the riders it may act for (core/rider_access.py).
-        # Phase 6C ordering kept: newest first.
-        if rider_access.is_rider_staff(user):
+        if user.get("role") in rider_access.RIDER_MANAGE_ROLES:
             rows = await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
         else:
-            # #1736 (lead, 28 Nov 2026): a family is not shown who made a rider record, as it is not shown who made a
-            # lesson (#1745). Staff still read it.
-            rows = [{k: v for k, v in r.items() if k not in _STAFF_ONLY_RIDER_FIELDS}
-                    for r in await rider_access.riders_visible_to(db, user)]
+            related = await rider_access.riders_visible_to(
+                db, user, guardian_authority_as_of=datetime.now(timezone.utc),
+            )
+            # The family projection withholds who created the rider record (#1736).
+            rows = [{k: v for k, v in r.items() if k not in _STAFF_ONLY_RIDER_FIELDS} for r in related]
         # F-25-1: older records may carry no age; staff see which ones need it.
         return [{**r, "needs_age": rider_access.rider_needs_age(r)} for r in rows]
 
@@ -567,6 +571,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            resource_type="rider", resource_id=rider_id, metadata={"account_user_id": account_id})
         return result
 
+    @router.get("/rider-profile-links")
+    async def rider_profile_link_directory(after: Optional[str] = None, rider_id: Optional[str] = None,
+                                          limit: int = Query(50, ge=1, le=100),
+                                          user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.directory(db, user, after, limit, rider_id)
+
+    @router.get("/rider-profile-links/students")
+    async def rider_profile_link_students(after: Optional[str] = None, limit: int = Query(50, ge=1, le=100),
+                                         user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.students(db, user, after, limit)
+
+    @router.put("/rider-profile-links/{rider_id}")
+    async def change_rider_profile_link(rider_id: str, body: RiderProfileLinkIn, user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.write(db, user, rider_id, body.student_profile_id,
+                                              expected=body.expected_version, request_id=body.request_id)
+
     @router.post("/riders")
     async def create_rider(body: RiderIn, user=Depends(get_current_user)):
         if is_provider_user(user):
@@ -594,7 +617,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)
         from core.quick_add_commands import insert_record as insert_quick_record
-        await insert_quick_record(db,"riders",doc)
+        if tie:
+            from core import rider_profile_links
+            async with refusal_writes_nothing(also=(rider_profile_links.NoRiderInsert,)):
+                await rider_profile_links.write(db, user, doc["id"], tie, new_rider=doc)
+        else:
+            await insert_quick_record(db, "riders", doc)
         return clean(doc)
 
     async def _authors_for_readers(user, rows):

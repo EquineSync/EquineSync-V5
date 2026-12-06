@@ -462,12 +462,21 @@ api_router.include_router(build_horse_stays_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+from routes.google_calendar_sync import build_router as build_google_calendar_sync_router  # noqa: E402
+api_router.include_router(build_google_calendar_sync_router(
+    db=db, get_current_user=get_current_user, require_active_facility=require_active_facility,
+))
+
 # FF-05-R009: optional Gmail inbox import, behind HLC_FEATURES=inbox_gmail.
 from routes.inbox_gmail import build_router as build_inbox_gmail_router  # noqa: E402
 api_router.include_router(build_inbox_gmail_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+from routes.event_estimate_reviews import build_router as build_event_estimate_reviews_router
+api_router.include_router(build_event_estimate_reviews_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-17-R006: event cost estimates and an optional private adult budget.
 from routes.training_event_costs import build_router as build_training_event_costs_router  # noqa: E402

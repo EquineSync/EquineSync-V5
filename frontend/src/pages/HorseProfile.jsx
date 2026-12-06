@@ -1,3 +1,5 @@
+import { HorseProfileUpdatePreviews } from "../components/TrainingProgramUpdatePreviews";
+import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdates";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { TackSetupsCard } from "../components/TackSetupsCard";
 import EquipmentComparisonCard from "../components/EquipmentComparisonCard";
@@ -33,6 +35,7 @@ import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
 import MedicationOrderEntry from "../components/MedicationOrderEntry";
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
@@ -84,6 +87,7 @@ function HorseProfileBody({id,user}) {
   const [failedLists, setFailedLists] = useState({});
   const retry = () => setAttempt((n) => n + 1);  // reads only: a retry never repeats a write
   const [tab, setTab] = useState("Overview");
+  const [publicationRevision, setPublicationRevision] = useState(0);
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
   // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
   // FF-07-R009 (lead L1): Share Passport opens the reviewed share in Ledger access, and the page lands on it there.
@@ -311,8 +315,14 @@ function HorseProfileBody({id,user}) {
         <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 empty:hidden">
           <TrainingEnrollmentsPanel key={id} horseId={id} />
         </section>
+        <TrainingWeekPanel horseId={id} user={user} scope={scope} />
         {/* FF-48-R005 PR D: rides its riders added from their own device (day and length only); hidden while off. */}
         <RiderRideEntriesPanel key={`rides-added-${id}`} horseId={id} />
+      </>}
+      {canManage && <HorseProfileUpdatePreviews horseId={id} active={tab === "Training"}
+        onPublished={() => setPublicationRevision(value => value + 1)} />}
+      {tab === "Training" && <>
+        {user?.id && <TrainingProgramOwnerUpdates horseId={id} refreshVersion={publicationRevision} silentInitialRefusal />}
         <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
       </>}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}

@@ -13,6 +13,7 @@ import asyncio
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -30,11 +31,11 @@ from test_designated_adult_payers import accept, invoice, scenario
 # Q33's sentence for a session paid at the bind, written out: the one for a session that may have been paid since
 # shares its words (CodeRabbit on #1714), and a constant imported from the module would follow any change to them
 # (mutant B09 survived that way).
-PAID_Q33 = (" If its payment event can no longer be resent, the invoice stays pending until the settle step for paid "
-            "sessions exists (FF-33-R001, Q33 on #1670).")
+PAID_Q33 = (" If its payment event can no longer be resent, settle the invoice from Stripe's record of the "
+            "payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 # And Q33's sentence for a session not paid at the bind, said as a possibility, written out for the same reason.
-IF_PAID_Q33 = (" If it has since been paid and its payment event can no longer be resent, the invoice stays pending "
-               "until the settle step for paid sessions exists (FF-33-R001, Q33 on #1670).")
+IF_PAID_Q33 = (" If Stripe now shows it as paid and its payment event can no longer be resent, settle the invoice "
+               "from Stripe's record of the payment with the checkout settle step (FF-33-R001, Q33 on #1670).")
 
 LOOKUP = "/api/admin/billing/invoices/{}/checkout-lookup"
 BILLING_ADMIN = {"id": "billing-admin-1", "platform_role": "billing_admin", "role": "admin", "barn_id": "primary"}
@@ -61,8 +62,22 @@ class _Stripe:
         self.lose_reply, self.make_session = lose_reply, make_session
         self.list_error = None
         self.ignore_window = False  # a Stripe answer that disregards the `created` filter
+        # PaymentIntents the payment webhook reads for a lookup-bound session (Q37 on #1670): one set here is served as
+        # it is; any other is the destination charge the checkout asked for, paid to the account it named.
+        self.intents, self.intent_reads, self.intent_error = {}, [], None
         self.v1 = self
         self.checkout = SimpleNamespace(sessions=SimpleNamespace(create=self._create, list=self._list))
+        self.payment_intents = SimpleNamespace(retrieve=self._payment_intent)
+
+    def _payment_intent(self, intent_id, params=None, options=None):
+        self.intent_reads.append(intent_id)
+        if self.intent_error:
+            raise self.intent_error
+        if intent_id in self.intents:
+            return dict(self.intents[intent_id])
+        asked = self.created[-1]["params"]["payment_intent_data"]
+        return {"id": intent_id, "object": "payment_intent", "status": "succeeded",
+                "transfer_data": dict(asked["transfer_data"]), "metadata": dict(asked["metadata"])}
 
     def add(self, **fields):
         now = int(time.time())
@@ -102,6 +117,7 @@ async def _setup(c, actors, actor, monkeypatch, fake, *, features="checkout_look
     assert made.status_code == 200, made.text
     monkeypatch.setattr("routes.billing.stripe_client", lambda *_: fake)
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
+    monkeypatch.setattr("routes.barn_invoice_payments.stripe_client", lambda *a, **k: fake)  # Q37: its PaymentIntent read
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_no_provider")
     monkeypatch.setenv("FINANCE_FEATURES", features)
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)  # today's billing set, whatever the shell has (CodeRabbit)
@@ -193,7 +209,7 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     step = lookup_mod.already_bound(row, [])["next_step"]
     if status == "expired_row_without_payment_status":  # the eighth review: an expired session was never paid
         status = "expired"
-        assert "may already be paid" not in step and lookup_mod.SETTLE_NOT_BUILT not in step, step
+        assert "may already be paid" not in step and lookup_mod.SETTLE_STEP not in step, step
     # The eleventh review: an open session may still be open, or have become a bank transfer since returned, so its
     # resend is asked only once it was paid, expired, settled or returned.
     asked = (" If it was paid or has expired, or completed as a bank transfer that has since settled or been returned, "
@@ -210,6 +226,17 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
         assert "may since have been paid" not in step, step
+    # Past Stripe's resend limits an expired session's invoice stays held (its release is not built); any other may be
+    # paid, and the settle step follows instead (the review of the settle PR).
+    if status == "expired":
+        assert " The invoice then stays held." in step and "checkout settle step" not in step, step
+    else:
+        assert " The invoice then stays held." not in step and "checkout settle step" in step, step
+        # A complete session is a bank transfer: it is settled or returned, and cannot expire (the third review).
+        held = (" If it was returned instead, and that event can no longer be resent, the invoice stays held."
+                if status == "complete" else
+                " If it expired or was returned instead, and that event can no longer be resent, the invoice stays held.")
+        assert held in step, step
 
 
 def test_every_answer_is_true_for_what_the_session_can_still_do():
@@ -235,10 +262,12 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                            "session_expires_at": expires, **({"session_payment_status": kept} if kept else {})}
                     answers.append((f"again-{kept or 'not kept'}", kept, lookup_mod.already_bound(row, resend)["next_step"]))
                 # A row from #1676, before rows kept the session's status or payment status (the eleventh review):
-                # it may already be paid, and is answered so.
+                # it may already be paid, and is answered so; it may as well have expired or been returned, so the
+                # settle step is said as a possibility, beside what those leave (CodeRabbit on #1783).
                 first = lookup_mod.already_bound({"lookup_id": "lk_1", "session_id": "cs_1", "session_expires_at": expires},
                                                  resend)["next_step"]
-                if "may already be paid" not in first or lookup_mod.SETTLE_NOT_BUILT not in first:
+                if ("may already be paid" not in first or lookup_mod.SETTLE_STEP_IF_PAID not in first
+                        or lookup_mod.UNPAID_PAST_LIMIT not in first):
                     wrong.append((("again-neither kept", resend), "a row that kept neither status is not called possibly paid"))
                 answers.append(("again-neither kept", None, first))
                 for fn, kept, text in answers:
@@ -254,11 +283,28 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     # are named, the answer says what follows if its payment event can no longer be resent.
                     expired_then = fn != "again-neither kept" and status == "expired"
                     if (kept != "paid" and not expired_then and lookup_mod.RESEND_LIMIT in text
-                            and lookup_mod.SETTLE_NOT_BUILT not in text and lookup_mod.SETTLE_IF_PAID not in text):
+                            and lookup_mod.SETTLE_STEP not in text and lookup_mod.SETTLE_STEP_IF_PAID not in text):
                         wrong.append((case, "a session that may since have been paid is not told what follows past the limits"))
-                    if lookup_mod.SETTLE_IF_PAID in text and (kept == "paid" or expired_then
-                                                              or lookup_mod.SETTLE_NOT_BUILT in text):
+                    if lookup_mod.SETTLE_STEP_IF_PAID in text and (kept == "paid" or expired_then
+                                                              or lookup_mod.SETTLE_STEP in text):
                         wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
+                    # Past the limits the invoice stays held only where nothing can settle it: said outright for an
+                    # expired session, and otherwise only of a session that expired or was returned (the reviews of the
+                    # settle PR). It is never told to settle the invoice and, unconditionally, that it stays held.
+                    if "checkout settle step" in text and lookup_mod.STAYS_HELD in text:
+                        wrong.append((case, "tells the operator to settle the invoice and that it stays held"))
+                    if lookup_mod.SETTLE_STEP_IF_PAID in text and not (lookup_mod.UNPAID_PAST_LIMIT in text
+                                                                     or lookup_mod.RETURNED_PAST_LIMIT in text):
+                        wrong.append((case, "a session that may have expired or been returned omits that it stays held"))
+                    # Complete and not known to be paid: a bank transfer, or, where the row kept no payment status,
+                    # possibly one. Neither can expire (CodeRabbit on #1783).
+                    complete_then = (status == "complete" and fn != "again-neither kept"
+                                     and (payment != "paid" or fn == "again-not kept"))
+                    if complete_then and lookup_mod.UNPAID_PAST_LIMIT in text:
+                        wrong.append((case, "a bank transfer still to settle is told it may have expired"))
+                    if (lookup_mod.SETTLE_STEP_IF_PAID in text and not complete_then
+                            and lookup_mod.UNPAID_PAST_LIMIT not in text):  # the fourth review: both ways
+                        wrong.append((case, "a session that may have expired is not told it then stays held"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))
@@ -287,7 +333,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                         if resend == [] and "settled or been returned" not in low:
                             wrong.append((case, "asks for a resend before the transfer has settled or been returned"))
                     if (fn != "again-neither kept" and status in ("open", "expired")
-                            and ("may already be paid" in low or lookup_mod.SETTLE_NOT_BUILT in text)):
+                            and ("may already be paid" in low or lookup_mod.SETTLE_STEP in text)):
                         wrong.append((case, "a session open or expired at the bind called possibly paid"))
     assert not wrong, wrong
 
@@ -438,6 +484,89 @@ def test_a_lost_reply_is_bound_as_the_checkout_would_have_recorded_it(monkeypatc
     asyncio.run(scenario(check, monkeypatch))
 
 
+def _paid_events(session, row, rail, intent="pi_lost"):
+    """The events a payment sends: a card completes paid; a bank transfer completes authorised and then settles."""
+    if rail == "bank_transfer":
+        return [_event("evt_authorised", "checkout.session.completed", session, row, payment_intent=intent,
+                       payment_status="unpaid"),
+                _event("evt_settled", "checkout.session.async_payment_succeeded", session, row, payment_intent=intent,
+                       payment_status="paid")]
+    return [_event("evt_paid", "checkout.session.completed", session, row, payment_intent=intent, payment_status="paid")]
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+@pytest.mark.parametrize("case", ["confirmed", "paid_elsewhere", "shows_no_destination", "none_recorded_either",
+                                  "unreadable"])
+def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destination(monkeypatch, caplog, case, rail):
+    """Q37 on #1670 (Q34 point 3 and Q35: whichever path settles it): the paid event of a session the lookup bound reads
+    its PaymentIntent once and settles only if Stripe shows the money went to the recorded account. A different
+    destination holds the invoice, logged with the code the other refused barn payments use. A PaymentIntent that
+    cannot be read fails the delivery, which Stripe retries, and nothing is settled without the check."""
+    import logging
+    from routes.barn_invoice_payments import PAYMENT_EVIDENCE_MISMATCH
+
+    async def check(c, db, actors, actor):
+        fake = _Stripe()
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row, rail)
+        session = fake.sessions[0]
+        capture_audit(monkeypatch, [])
+        assert (await _lookup(db, row)).json()["verdict"] == "bound"
+        *authorise, paid = _paid_events(session, row, rail)
+        async with _hooks(db) as hook:
+            for event in authorise:  # a bank transfer's authorisation settles nothing, so it reads nothing
+                assert (await hook.post("/api/webhook/stripe-barn-invoices", json=event)).status_code == 200
+            assert fake.intent_reads == []
+            held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+            if case == "paid_elsewhere":
+                fake.intents["pi_lost"] = {"id": "pi_lost", "status": "succeeded",
+                                           "transfer_data": {"destination": "acct_someone_else"}}
+            if case in ("shows_no_destination", "none_recorded_either"):  # no destination is never the account
+                fake.intents["pi_lost"] = {"id": "pi_lost", "status": "succeeded", "transfer_data": None}
+            if case == "none_recorded_either":  # nor does an invoice that records none match it (the second review)
+                await db.invoices.update_one({"id": row["id"]}, {"$unset": {"stripe_destination_account_id": ""}})
+                held = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+            if case == "unreadable":
+                fake.intent_error = stripe.APIConnectionError("Read timed out")
+            caplog.set_level(logging.ERROR, logger="equinesync.barn_invoice_payments")
+            r = await hook.post("/api/webhook/stripe-barn-invoices", json=paid)
+            assert fake.intent_reads == ["pi_lost"]
+            delivery = await db.barn_invoice_billing_events.find_one({"id": paid["id"]})
+            if case == "confirmed":
+                assert r.status_code == 200 and delivery["processing_status"] == "ok", delivery
+                stored = await db.invoices.find_one({"id": row["id"]})
+                assert stored["status"] == "paid" and stored["financial_command"] is None
+                return
+            assert await db.invoices.find_one({"id": row["id"]}, {"_id": 0}) == held  # nothing settled
+            assert delivery["processing_status"] == "failed", delivery
+            if case in ("paid_elsewhere", "shows_no_destination", "none_recorded_either"):
+                assert r.status_code == 200 and delivery["summary"].startswith("invoice_destination_requires_reconciliation")
+                paid_to = "acct_someone_else" if case == "paid_elsewhere" else "paid_to=None"
+                assert any(PAYMENT_EVIDENCE_MISMATCH in rec.getMessage() and paid_to in rec.getMessage()
+                           for rec in caplog.records), [rec.getMessage() for rec in caplog.records]
+                return
+            assert r.status_code == 500  # Stripe retries the delivery; once its PaymentIntent reads, it settles
+            fake.intent_error = None
+            assert (await hook.post("/api/webhook/stripe-barn-invoices", json=paid)).status_code == 200
+            assert fake.intent_reads == ["pi_lost", "pi_lost"]
+            assert (await db.invoices.find_one({"id": row["id"]}))["status"] == "paid"
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_an_ordinary_checkouts_payment_never_reads_its_payment_intent(monkeypatch, rail):
+    """Q37 on #1670: only a session the lookup bound is read again; an ordinary barn checkout's live path is unchanged."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row, rail)).status_code == 200
+        async with _hooks(db) as hook:
+            for event in _paid_events(fake.sessions[0], row, rail):
+                assert (await hook.post("/api/webhook/stripe-barn-invoices", json=event)).status_code == 200
+        assert (await db.invoices.find_one({"id": row["id"]}))["status"] == "paid" and fake.intent_reads == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
 def test_a_bound_session_that_expires_releases_the_invoice_for_a_new_checkout(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe()
@@ -501,7 +630,7 @@ def test_an_event_answered_before_the_bind_is_named_and_applies_when_resent(monk
         assert "resend" in body["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in body["next_step"]
         assert "`stripe events resend` for 30" in body["next_step"]
-        # Q33 on #1670: until the settle step exists, a paid bind says what happens if its event cannot be resent.
+        # Q33 on #1670: a paid bind says what to do if its event cannot be resent: the checkout settle step.
         assert PAID_Q33 in body["next_step"]
         async with _hooks(db) as hook:  # Stripe resends the event it was answered for
             assert (await hook.post("/api/webhook/stripe-barn-invoices", json=done)).status_code == 200
@@ -752,73 +881,32 @@ def test_a_session_recorded_while_stripe_is_read_is_never_reported_missing(monke
     asyncio.run(scenario(check, monkeypatch))
 
 
-def _late_reply_around_the_answer(monkeypatch, db, row, *, after_the_hold):
-    """Write the checkout's late reply to the invoice from another client, either just before the negative
-    answer's first write in its transaction, or (after_the_hold) on another thread once the answer holds the
-    invoice, where it waits for the answer's commit."""
-    writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
-    late = {"started": False, "thread": None, "blocked": False}
-
-    def write():
-        writer[db.name].invoices.update_one({"id": row["id"]}, {"$set": {"stripe_checkout_session_id": "cs_late"}})
-
-    def in_flight():
-        ops = writer.admin.command("currentOp", {"ns": f"{db.name}.invoices", "op": "update"})["inprog"]
-        return any((op.get("command") or {}).get("u", {}).get("$set", {}).get("stripe_checkout_session_id") == "cs_late"
-                   or "cs_late" in str(op.get("command")) for op in ops)
-    cls = type(db.invoices)
-    originals = {name: getattr(cls, name) for name in ("update_one", "find_one_and_update")}
-
-    def wrapped(name):
-        async def call(coll, *args, **kwargs):
-            in_answer = coll.name in ("invoices", "invoice_financial_commands") and kwargs.get("session") is not None
-            if in_answer and not late["started"] and not after_the_hold:
-                late["started"] = True
-                write()
-            result = await originals[name](coll, *args, **kwargs)
-            update = args[1] if len(args) > 1 else kwargs.get("update")
-            holds = coll.name == "invoices" and "checkout_lookup_hold" in str((update or {}).get("$set"))
-            if holds and not late["started"] and after_the_hold:  # just after the hold, in a transaction or not
-                late["started"] = True
-                late["thread"] = threading.Thread(target=write)
-                late["thread"].start()
-                # While the answer's transaction holds the invoice, the reply's update is issued and still in
-                # flight on the server, and has not landed.
-                deadline = time.monotonic() + 10
-                while not in_flight() and time.monotonic() < deadline:
-                    await asyncio.sleep(0.05)
-                await asyncio.sleep(0.3)
-                landed = writer[db.name].invoices.find_one({"id": row["id"]}, {"stripe_checkout_session_id": 1})
-                late["blocked"] = (in_flight() and late["thread"].is_alive()
-                                   and landed.get("stripe_checkout_session_id") != "cs_late")
-            return result
-        return call
-    for name in originals:
-        monkeypatch.setattr(cls, name, wrapped(name))
-
-    def finish():
-        for name, method in originals.items():
-            monkeypatch.setattr(cls, name, method)
-        if late["thread"]:
-            late["thread"].join(timeout=30)
-        writer.close()
-        return late
-    return finish
-
-
 def test_a_late_reply_written_before_a_negative_answer_holds_the_invoice_is_never_recorded_beside_it(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe(make_session=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         await _lose_reply(c, db, row)
         command_id = (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["id"]
-        finish = _late_reply_around_the_answer(monkeypatch, db, row, after_the_hold=False)
+        collection = type(db.invoices)
+        update_one = collection.update_one
+        written = False
+
+        def write_reply_first(original):
+            async def wrapped(coll, *args, **kwargs):
+                nonlocal written
+                if (not written and coll.name in ("invoices", "invoice_financial_commands")
+                        and kwargs.get("session") is not None):
+                    await update_one(db.invoices, {"id": row["id"]}, {"$set": {"stripe_checkout_session_id": "cs_late"}})
+                    written = True
+                return await original(coll, *args, **kwargs)
+            return wrapped
+
         capture_audit(monkeypatch, [])
-        try:
+        with monkeypatch.context() as patch:
+            for name in ("update_one", "find_one_and_update"):
+                patch.setattr(collection, name, write_reply_first(getattr(collection, name)))
             r = await _lookup(db, row)
-        finally:
-            late = finish()
-        assert late["started"], "the late reply was never written"
+        assert written, "the late reply was never written"
         assert r.status_code == 409 and "nothing was bound" in r.json()["detail"], r.text
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
@@ -834,19 +922,101 @@ def test_a_late_reply_after_the_hold_waits_for_the_negative_answer_and_then_land
         fake = _Stripe(make_session=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         await _lose_reply(c, db, row)
-        finish = _late_reply_around_the_answer(monkeypatch, db, row, after_the_hold=True)
+        invoice = {"id": row["id"]}
+        collection = type(db.invoices)
+        update_one = collection.update_one
+        loop = asyncio.get_running_loop()
+        dispatched = asyncio.Event()
+        hold_observation = None
+        reply = None
+        late_reply = {"$set": {"stripe_checkout_session_id": "cs_late"}}
+
+        class ReplyCommands(pymongo.monitoring.CommandListener):
+            def started(self, event):
+                if event.command_name == "update":
+                    loop.call_soon_threadsafe(dispatched.set)
+
+            def succeeded(self, event):
+                pass
+
+            def failed(self, event):
+                pass
+
+        async def pause_at_hold(coll, *args, **kwargs):
+            nonlocal hold_observation, reply
+            result = await update_one(coll, *args, **kwargs)
+            update = args[1] if len(args) > 1 else kwargs.get("update", {})
+            hold = update.get("$set", {}).get("checkout_lookup_hold")
+            if coll.name != "invoices" or hold is None:
+                return result
+
+            inside = await coll.find_one(invoice, session=kwargs.get("session"))
+            outside = await coll.find_one(invoice)
+            hold_observation = (hold, inside.get("checkout_lookup_hold"), "checkout_lookup_hold" in outside)
+            if inside.get("checkout_lookup_hold") != hold or "checkout_lookup_hold" in outside:
+                return result  # report the observation outside the route's exception handling
+
+            # Ask MongoDB whether this row is write-locked now. A competing transaction returns a real
+            # WriteConflict; the normal write below waits instead, and is the only late reply that lands.
+            async with await db.client.start_session() as contender:
+                with pytest.raises(pymongo.errors.OperationFailure) as rejected:
+                    async with contender.start_transaction():
+                        await update_one(db.invoices, invoice, late_reply, session=contender)
+                assert rejected.value.code == 112 and rejected.value.has_error_label("TransientTransactionError")
+
+            assert reply is None, "the successful lookup must issue only one late reply"
+            reply = loop.run_in_executor(writer_thread, writer[db.name].invoices.update_one, invoice, late_reply)
+            # An early error also opens the barrier so it is reported immediately.
+            reply.add_done_callback(lambda _: dispatched.set())
+            await dispatched.wait()
+            if reply.done():
+                reply.result()
+                raise AssertionError("the late reply landed before the negative answer could commit")
+            return result
+
+        # A database change stream gives us the commit order even if Python did not run between commits.
+        changes_for_invoice = [{"$match": {"$or": [
+            {"ns.coll": "billing_actions", "operationType": "insert", "fullDocument.invoice_id": row["id"]},
+            {"ns.coll": "invoices", "operationType": "update",
+             "updateDescription.updatedFields.stripe_checkout_session_id": "cs_late"},
+        ]}}]
+
+        async def run():
+            async with db.watch(changes_for_invoice) as changes:
+                with monkeypatch.context() as patch:
+                    patch.setattr(collection, "update_one", pause_at_hold)
+                    r = await _lookup(db, row)
+                assert hold_observation is not None, "the negative answer never held the invoice"
+                expected, visible_inside, visible_outside = hold_observation
+                assert visible_inside == expected, "the answer must hold this invoice"
+                assert not visible_outside, "the negative answer exposed its uncommitted hold"
+                assert r.status_code == 200 and r.json()["verdict"] == "not_found", r.text
+                assert reply is not None, "the ordinary late write was not dispatched"
+                assert (await reply).modified_count == 1
+
+                first, second = await changes.next(), await changes.next()
+                assert first["ns"]["coll"] == "billing_actions", "the negative answer must commit before the reply"
+                entry = first["fullDocument"]
+                assert entry["verdict"] == "not_found" and entry["session_id"] is None
+                assert second["ns"]["coll"] == "invoices"
+                receipt = await db.invoice_financial_commands.find_one({"_id": entry["command_id"]})
+                assert receipt["state"] == "processing" and receipt["last_lookup_id"] == entry["lookup_id"]
+                stored = await db.invoices.find_one(invoice)
+                assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
+
         capture_audit(monkeypatch, [])
-        try:
-            r = await _lookup(db, row)
-        finally:
-            late = finish()
-        # The reply's update waited on the hold while the answer was open, and the answer was true when it
-        # committed: the reply then lands after it, as a reply arriving just after the answer would.
-        assert late["started"] and late["blocked"], "the late reply did not wait for the answer's hold"
-        assert not late["thread"].is_alive()
-        assert r.status_code == 200 and r.json()["verdict"] == "not_found", r.text
-        stored = await db.invoices.find_one({"id": row["id"]})
-        assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
+        # Join the bounded driver call before closing its client, even if the lookup or its watchdog fails.
+        with (pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], event_listeners=[ReplyCommands()],
+                                  serverSelectionTimeoutMS=5000, timeoutMS=20000) as writer,
+              ThreadPoolExecutor(max_workers=1) as writer_thread):
+            try:
+                await asyncio.wait_for(run(), timeout=30)  # infrastructure watchdog, never the ordering oracle
+            finally:
+                if reply is not None:
+                    if not reply.done():
+                        reply.cancel()
+                    elif not reply.cancelled():
+                        reply.exception()  # retrieve any driver error during an earlier failure's cleanup
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -1105,7 +1275,7 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(
             deadline = (" For this session's expiry event, the 30 days from its scheduled expiry time end at "
                         f"{ends.strftime('%d %b %Y %H:%M UTC')} (sooner if it was expired early by hand).")
             assert body["next_step"].endswith(
-                " an older event cannot be resent, and the invoice then stays held." + deadline), body
+                " an older event cannot be resent. The invoice then stays held." + deadline), body
             assert ends - datetime.now(timezone.utc) < timedelta(days=1)  # under a day left at 29 days and 6 minutes
             # A lookup again, as after a lost answer, is answered from the lookup's row and names the same end.
             again = await _lookup(db, row)
@@ -1484,8 +1654,8 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
         assert "resend them from Stripe" in detail["next_step"]
         assert "evt_early" in detail["next_step"] and "evt_late" in detail["next_step"]
         assert "from its Dashboard for 15 days after the event was created" in detail["next_step"]
-        # The session was paid when it was bound (Q33 on #1670): the answer says the invoice stays pending until the
-        # settle step exists if the payment event can no longer be resent, as the bind's own answer did.
+        # The session was paid when it was bound (Q33 on #1670): the answer names the checkout settle step for a
+        # payment event that can no longer be resent, as the bind's own answer did.
         assert entry["session_payment_status"] == "paid"
         assert PAID_Q33 in detail["next_step"]
         # Answered from the earlier lookup's row: Stripe is not read, nothing is bound or recorded again.
@@ -1501,8 +1671,9 @@ def test_a_lookup_whose_answer_was_lost_answers_again_without_binding(monkeypatc
 
 def test_a_lookup_again_on_a_row_that_kept_no_payment_status_does_not_call_it_unpaid(monkeypatch):
     """A bind row written before rows kept the session's payment status (CodeRabbit on #1714): a lookup again says
-    the status was not recorded and the session may already be paid, gives the settle-step sentence (Q33 on #1670),
-    and does not speak of the session as one still to be paid."""
+    the status was not recorded and the session may already be paid, and does not speak of the session as one still to
+    be paid. Its settle-step sentence is said as a possibility, with what a complete session can have become instead:
+    a returned bank transfer, which leaves the invoice held (Q33 on #1670; CodeRabbit on #1783)."""
     async def check(c, db, actors, actor):
         fake = _Stripe()
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
@@ -1519,7 +1690,8 @@ def test_a_lookup_again_on_a_row_that_kept_no_payment_status_does_not_call_it_un
         step = detail["next_step"]
         assert "payment status was not recorded" in step and "may already be paid" in step
         assert "once the session is paid or expired" not in step
-        assert PAID_Q33 in step
+        assert PAID_Q33 not in step and IF_PAID_Q33 in step, step
+        assert " If it was returned instead, and that event can no longer be resent, the invoice stays held." in step
     asyncio.run(scenario(check, monkeypatch))
 
 

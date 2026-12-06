@@ -35,7 +35,7 @@ What the webhook does:
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 import uuid
 import os
 from datetime import datetime, timezone
@@ -45,12 +45,13 @@ from fastapi import APIRouter, HTTPException, Request
 from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
 from core import financial_evidence as fe
+from core import checkout_settle
 from core import invoice_financial_commands as financial_commands
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core.provider_payments import connect_status_from_account
-from core.stripe_client import construct_webhook_event, construct_webhook_event_any
+from core.stripe_client import construct_webhook_event, construct_webhook_event_any, stripe_client
 
 logger = logging.getLogger("equinesync.barn_invoice_payments")
 
@@ -78,85 +79,187 @@ def _is_production() -> bool:
 from core.trainer_billing_authority import program_bound
 
 
+async def _bound_by_lookup(db, invoice: Dict[str, Any], obj: Dict[str, Any],
+                           operator_checkout: Optional[checkout_settle.OperatorCheckout] = None) -> bool:
+    """Whether the checkout lookup bound the session `obj` to the invoice's held claim (FF-33-R001): its receipt names
+    the session and the lookup that bound it. An invoice with no claim held has none."""
+    command = invoice.get("financial_command") or {}
+    if not command.get("id"):
+        return False
+    receipt = await db[financial_commands.COLLECTION].find_one({"_id": command["id"]},
+                                                               {"bound_by_lookup": 1, "session_id": 1})
+    if not receipt or not receipt.get("bound_by_lookup") or receipt.get("session_id") != obj.get("id"):
+        return False
+    return operator_checkout is None or receipt["bound_by_lookup"] == operator_checkout.binding.get("lookup_id")
+
+
+def _operator_claim_eligible(invoice, claim, session_id):
+    """The lookup's original checkout still owns this invoice and has no recorded return or expiry."""
+    return (invoice.get("financial_command") == claim and claim.get("state") == "provider_pending"
+            and invoice.get("settlement_status") != "returned"
+            and invoice.get("last_expired_checkout_session_id") != session_id)
+
+
+async def _finish_paid_claim(db, invoice, session, outcome):
+    if outcome is not None:
+        outcome["release_before"] = checkout_settle.barn_state(invoice)
+    released = await financial_commands.finish_webhook(db, invoice, session, state="settled")
+    if released and outcome is not None:
+        outcome["released"] = True
+
+
+async def mark_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None,
+                            outcome: Optional[Dict[str, Any]] = None, operator_claim: Optional[Dict[str, Any]] = None,
+                            operator_checkout: Optional[checkout_settle.OperatorCheckout] = None):
+    """Settle a barn invoice from its paid Checkout Session `obj`, as the payment webhook does. The one settle path:
+    the webhook calls it for each paid event, and the checkout settle step (FF-33-R001, Q33 on #1670) calls it with a
+    session read fresh from Stripe. Returns (ledger status, summary, invoice id); a second call changes nothing.
+    `outcome`, when given, gets `wrote` True once this call's own write lands, and `released` True once this call's own
+    release of the checkout's claim lands: the settle step records what this call did, never what it infers from the
+    invoice. Only the operator supplies its originally authorized checkout claim."""
+    existing = await db.invoices.find_one(
+        {"id": invoice_id}, {"_id": 0},
+    )
+    if existing is None:
+        return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+    if program_bound(existing):
+        return ledger.STATUS_FAILED, f"trainer_payee_adapter_required {invoice_id}", invoice_id
+    if not financial_commands.webhook_matches(existing, obj):
+        return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
+    # FF-33-R005 (#1614): every invoice, with a saved command or without one (the legacy shape), is
+    # paid only by the amount it was charged, as an integer number of cents, in its currency, on a
+    # Session that says it is paid. A legacy invoice with no stored amount cannot be checked and is
+    # refused for an operator.
+    charged = obj.get("amount_total")
+    if (type(charged) is not int or charged != existing.get("amount_charged_cents")
+            or str(obj.get("currency", "")).lower() != "usd" or obj.get("payment_status") != "paid"):
+        # Money may have been received and is not applied (the lead, 23 Nov 2026): never silent. "absent" is the
+        # legacy shape, a checkout made before the amount charged was stored.
+        logger.error("%s: a payment event did not match what the invoice was charged; nothing was applied. "
+                     "invoice=%s checkout_session=%s payment_intent=%s stored_amount=%s",
+                     PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
+                     "absent" if existing.get("amount_charged_cents") is None else "present")
+        return ledger.STATUS_FAILED, f"invoice_payment_evidence_mismatch {invoice_id}", invoice_id
+    already_paid = existing.get("status") in {"paid", "refunded", "partially_refunded"}
+    if operator_claim is not None and not _operator_claim_eligible(existing, operator_claim, obj["id"]):
+        if already_paid and not existing.get("financial_command"):
+            return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
+        return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
+    if already_paid:
+        if (existing.get("financial_command") and existing.get("stripe_payment_intent_id") != obj.get("payment_intent")
+                and (operator_claim is not None or await _bound_by_lookup(db, existing, obj))):
+            # FF-33-R001 (the eighth review of the settle PR): a claim the checkout lookup bound is released only for
+            # the payment the invoice records, as the re-read below requires; another PaymentIntent's payment is never
+            # taken for it, and the recorded payment's own event or the settle step releases the claim.
+            logger.error("%s: the recorded payment did not identify the lookup-bound PaymentIntent; nothing was applied. "
+                         "invoice=%s checkout_session=%s payment_intent=%s recorded=%s",
+                         PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
+                         existing.get("stripe_payment_intent_id"))
+            refusal = checkout_settle.unmatched_payment(existing)
+            return ledger.STATUS_FAILED, f"{refusal} {invoice_id}", invoice_id
+        await _finish_paid_claim(db, existing, obj, outcome)
+        return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
+    if existing.get("status") not in {"open", "overdue"}:
+        return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
+    bound_session = await _bound_by_lookup(db, existing, obj, operator_checkout)
+    if operator_claim is not None and (operator_checkout is None or not bound_session):
+        return ledger.STATUS_FAILED, f"checkout_binding_not_confirmed {invoice_id}", invoice_id
+    if bound_session:
+        # FF-33-R001 (Q37 on #1670; Q34 point 3 and Q35: whichever path settles it): a session the checkout lookup
+        # bound settles only once Stripe's PaymentIntent shows the money went to the account recorded for the attempt.
+        # Ordinary checkouts are not read. A PaymentIntent that cannot be read raises, so the delivery fails and is
+        # retried; nothing is settled without the check.
+        paid_to = None
+        if obj.get("payment_intent"):
+            paid_to = await checkout_settle.read_payment_destination(
+                stripe_client(os.environ.get("STRIPE_API_KEY")), obj["payment_intent"],
+                existing.get("stripe_destination_account_id"), operator_checkout=operator_checkout)
+        if paid_to is None or paid_to != existing.get("stripe_destination_account_id"):
+            logger.error("%s: a lookup-bound payment did not go to the account recorded for the attempt; nothing was "
+                         "applied. invoice=%s checkout_session=%s payment_intent=%s paid_to=%s recorded=%s",
+                         PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"), paid_to,
+                         existing.get("stripe_destination_account_id"))
+            return ledger.STATUS_FAILED, f"invoice_destination_requires_reconciliation {invoice_id}", invoice_id
+    paid_at = _iso(_now())
+    terminal = fe.envelope(existing, action="invoice.processor_settled", operation_id=(event_evidence or {}).get('event_id'),
+        links={'command_id':(existing.get('financial_command') or {}).get('id'), 'provider_event_id':(event_evidence or {}).get('event_id'),
+               'checkout_session_id':obj.get('id'), 'payment_intent_id':obj.get('payment_intent')},
+        effective_at=paid_at, source_at=(event_evidence or {}).get('source_created'), provider=event_evidence, state='completed')
+    update = {
+        "payment_evidence": terminal,
+        "status": "paid",
+        "paid_at": paid_at,
+        "paid_via": "stripe_connect",
+        "stripe_payment_intent_id": obj.get("payment_intent"),
+    }
+    if existing.get('financial_ledger'):
+        from core.financial_journal import PROCESSOR_BASIS, position
+        from copy import deepcopy
+        try:
+            balance = position(existing)
+            claim = await db[financial_commands.COLLECTION].find_one({'_id': (existing.get('financial_command') or {}).get('id')})
+            amount = (claim or {}).get('details', {}).get('proceeds_cents')
+            if amount != balance['remaining_service_cents'] or not obj.get('payment_intent'):
+                raise ValueError('Payment allocation differs from the saved quote')
+            entries = deepcopy(existing['financial_ledger'])
+            # Refunds and manual reversals rely on the processor basis. The nested provider evidence
+            # distinguishes an authenticated operator read from a delivered webhook event.
+            entries['entries'].append({'id': 'processor:' + obj['id'], 'kind': 'processor_payment',
+                'currency': 'USD', 'amount_cents': amount, 'charged_cents': existing.get('amount_charged_cents'), 'destination_account': existing.get('stripe_destination_account_id'), 'evidence_reference': obj['payment_intent'],
+                'recorded_at': paid_at, 'payment_basis': PROCESSOR_BASIS,
+                'evidence': {**terminal, 'amount_cents':amount, 'links':{**terminal['links'],'entry_id':'processor:' + obj['id']}}})
+            position({**existing, 'financial_ledger': entries})
+            update['financial_ledger'] = entries
+        except ValueError:
+            return ledger.STATUS_FAILED, f"invoice_allocation_requires_reconciliation {invoice_id}", invoice_id
+    # The platform fee is collected only when payment actually collects.
+    # Checkout recorded it as pending; this is the moment it becomes collected.
+    if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
+        update.update({
+            "platform_fee_status": FEE_STATUS_COLLECTED,
+            "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
+            "platform_fee_collected_at": paid_at,
+        })
+    if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
+        update["settlement_status"] = "settled"
+        update["settled_at"] = paid_at
+    scope = financial_commands.webhook_scope(existing)
+    if operator_claim is not None:
+        # webhook_scope compares the entire claim as read above. A return or expiry may be recorded
+        # without changing that claim until its event finishes releasing it.
+        scope.update(settlement_status={"$ne": "returned"}, last_expired_checkout_session_id={"$ne": obj["id"]})
+    changed = await db.invoices.update_one(scope, {"$set": update})
+    if changed.matched_count != 1:
+        if bound_session:
+            # A lookup-bound settle waits for Stripe between its read and its write (Q37's check), so a settle of the
+            # same payment can land meanwhile: the settle step, or this session's other event. Read again, an invoice
+            # paid by this PaymentIntent is answered as already paid (the second review of the settle PR).
+            again = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+            if ((again or {}).get("status") == "paid"
+                    and again.get("stripe_payment_intent_id") == obj.get("payment_intent")):
+                # As the already-paid branch above: the claim is released here too, so a release the other writer
+                # could not finish is finished by this event (the third review of the settle PR), from the invoice as
+                # it is now, so a release already made is left as it is (the fourth review).
+                if operator_claim is None or _operator_claim_eligible(again, operator_claim, obj["id"]):
+                    await _finish_paid_claim(db, again, obj, outcome)
+                return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
+        return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
+    if outcome is not None:
+        outcome["wrote"] = True
+    try:
+        await _finish_paid_claim(db, existing, obj, outcome)
+    finally:
+        # This call's payment write was acknowledged. A failed claim release must not skip its
+        # best-effort financial audit; a claim-only retry never reaches this point.
+        await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
+    return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+
+
 def build_router(*, db) -> APIRouter:
     router = APIRouter(tags=["barn-invoice-payments"])
 
     async def _mark_invoice_paid(invoice_id: str, obj: Dict[str, Any], *, settled: bool = False, event_evidence=None):
-        existing = await db.invoices.find_one(
-            {"id": invoice_id}, {"_id": 0},
-        )
-        if existing is None:
-            return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
-        if program_bound(existing):
-            return ledger.STATUS_FAILED, f"trainer_payee_adapter_required {invoice_id}", invoice_id
-        if not financial_commands.webhook_matches(existing, obj):
-            return ledger.STATUS_FAILED, f"invoice_command_requires_reconciliation {invoice_id}", invoice_id
-        # FF-33-R005 (#1614): every invoice, with a saved command or without one (the legacy shape), is
-        # paid only by the amount it was charged, as an integer number of cents, in its currency, on a
-        # Session that says it is paid. A legacy invoice with no stored amount cannot be checked and is
-        # refused for an operator.
-        charged = obj.get("amount_total")
-        if (type(charged) is not int or charged != existing.get("amount_charged_cents")
-                or str(obj.get("currency", "")).lower() != "usd" or obj.get("payment_status") != "paid"):
-            # Money may have been received and is not applied (the lead, 23 Nov 2026): never silent. "absent" is the
-            # legacy shape, a checkout made before the amount charged was stored.
-            logger.error("%s: a payment event did not match what the invoice was charged; nothing was applied. "
-                         "invoice=%s checkout_session=%s payment_intent=%s stored_amount=%s",
-                         PAYMENT_EVIDENCE_MISMATCH, invoice_id, obj.get("id"), obj.get("payment_intent"),
-                         "absent" if existing.get("amount_charged_cents") is None else "present")
-            return ledger.STATUS_FAILED, f"invoice_payment_evidence_mismatch {invoice_id}", invoice_id
-        if existing.get("status") in {"paid", "refunded", "partially_refunded"}:
-            await financial_commands.finish_webhook(db, existing, obj, state="settled")
-            return ledger.STATUS_OK, f"invoice_already_paid {invoice_id}", invoice_id
-        if existing.get("status") not in {"open", "overdue"}:
-            return ledger.STATUS_FAILED, f"invoice_not_collectable {invoice_id}", invoice_id
-        paid_at = _iso(_now())
-        terminal = fe.envelope(existing, action="invoice.processor_settled", operation_id=(event_evidence or {}).get('event_id'),
-            links={'command_id':(existing.get('financial_command') or {}).get('id'), 'provider_event_id':(event_evidence or {}).get('event_id'),
-                   'checkout_session_id':obj.get('id'), 'payment_intent_id':obj.get('payment_intent')},
-            effective_at=paid_at, source_at=(event_evidence or {}).get('source_created'), provider=event_evidence, state='completed')
-        update = {
-            "payment_evidence": terminal,
-            "status": "paid",
-            "paid_at": paid_at,
-            "paid_via": "stripe_connect",
-            "stripe_payment_intent_id": obj.get("payment_intent"),
-        }
-        if existing.get('financial_ledger'):
-            from core.financial_journal import position
-            from copy import deepcopy
-            try:
-                balance = position(existing)
-                claim = await db[financial_commands.COLLECTION].find_one({'_id': (existing.get('financial_command') or {}).get('id')})
-                amount = (claim or {}).get('details', {}).get('proceeds_cents')
-                if amount != balance['remaining_service_cents'] or not obj.get('payment_intent'):
-                    raise ValueError('Payment allocation differs from the saved quote')
-                entries = deepcopy(existing['financial_ledger'])
-                entries['entries'].append({'id': 'processor:' + obj['id'], 'kind': 'processor_payment',
-                    'currency': 'USD', 'amount_cents': amount, 'charged_cents': existing.get('amount_charged_cents'), 'destination_account': existing.get('stripe_destination_account_id'), 'evidence_reference': obj['payment_intent'],
-                    'recorded_at': paid_at, 'payment_basis': 'verified_processor_terminal_event',
-                    'evidence': {**terminal, 'amount_cents':amount, 'links':{**terminal['links'],'entry_id':'processor:' + obj['id']}}})
-                position({**existing, 'financial_ledger': entries})
-                update['financial_ledger'] = entries
-            except ValueError:
-                return ledger.STATUS_FAILED, f"invoice_allocation_requires_reconciliation {invoice_id}", invoice_id
-        # The platform fee is collected only when payment actually collects.
-        # Checkout recorded it as pending; this is the moment it becomes collected.
-        if existing.get("platform_fee_status") == FEE_STATUS_PENDING:
-            update.update({
-                "platform_fee_status": FEE_STATUS_COLLECTED,
-                "platform_fee_collected_cents": int(existing.get("platform_fee_cents") or 0),
-                "platform_fee_collected_at": paid_at,
-            })
-        if settled or existing.get("payment_rail") == psf.RAIL_BANK_TRANSFER:
-            update["settlement_status"] = "settled"
-            update["settled_at"] = paid_at
-        changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": update})
-        if changed.matched_count != 1:
-            return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
-        await financial_commands.finish_webhook(db, existing, obj, state="settled")
-        await fe.record_audit(db, existing, action="invoice.processor_settled", metadata=terminal['links'])
-        return ledger.STATUS_OK, f"invoice_paid {invoice_id}", invoice_id
+        return await mark_invoice_paid(db, invoice_id, obj, settled=settled, event_evidence=event_evidence)
 
     async def _mark_invoice_returned(invoice_id: str, obj: Dict[str, Any], *, event_evidence=None):
         """A returned bank transfer leaves the invoice open and unpaid, records

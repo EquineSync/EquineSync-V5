@@ -23,10 +23,10 @@ list give no ground. Nor does a client link to the child's parent or guardian.
 
 **The tie to the child is a stored id, never a name.** The agreement names a student profile
 (``subject_student_profile_id``). A rider record is the child's when its own ``student_profile_id`` is that id
-(routes/care.py sets it when barn staff add the rider; nothing fills it in later). A lesson may also carry its own
+(barn management can set it when adding the rider or through the rider profile link editor). A lesson may also carry its own
 ``student_profile_id``. If a lesson's and its rider record's ids are both set and differ, there is no tie. A rider
 record without the id gives no trainer a ground through it. And the id ties only while a student profile with that
-id exists in the agreement's barn and has not ended: the rider form stores whatever id it is given.
+id exists in the agreement's barn and has not ended. Both routes check a new tie against the current profiles in the barn.
 
 ``FINDERS`` is the whole list: a further ground is one more entry, with its yes or no beside it in ``GROUNDS``.
 ``qualifies`` is ``first_record``'s yes or no, so the reader rule and the panel ask the one list (#1747 PR 2).

@@ -8,7 +8,7 @@ import React, { useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { api } from "../../lib/api";
 
-export default function StepUpDialog({ onClose, onVerified }) {
+export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -19,7 +19,8 @@ export default function StepUpDialog({ onClose, onVerified }) {
     if (!code.trim() || busy) return;
     setBusy(true); setError(null);
     try {
-      const { data } = await api.post("/auth/mfa/step-up", { code: code.trim() });
+      const proof = { code: code.trim() };
+      const { data } = requestConfig ? await api.post("/auth/mfa/step-up", proof, requestConfig) : await api.post("/auth/mfa/step-up", proof);
       setVerified(data);
       setCode("");
       if (onVerified) onVerified(data);

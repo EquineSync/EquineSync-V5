@@ -12,6 +12,7 @@ import MigrationSourceReview from "./onboarding/MigrationSourceReview";
 import { asksVetName } from "./CertificateVetName";
 import BarnWalkCarePanel from "./BarnWalkCarePanel";
 import { MigrationInboxNote, MigrationInboxPicker, inboxBoundary, inboxOffer, inboxSearchable, useMigrationInbox } from "./onboarding/MigrationInbox";
+import MigrationManualImport from "./onboarding/MigrationManualImport";
 import { connectionProblem, errorText, importRequestId, typeLabel } from "../lib/inboxGmail";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
@@ -552,6 +553,7 @@ export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guid
     {guidedMigration && <div className="space-y-2 my-3">
       <p>Start with the records you have. Add a feed-board photo and a care spreadsheet, tell the assistant what needs clarification, then review its source-based response. You can ask a deliberate follow-up using the same source.</p>
       <p>Upload PNG, JPEG, WebP, PDF or CSV, or paste text. Export spreadsheets as CSV; native Excel, Numbers and OpenDocument files are not supported here.</p>
+      <MigrationManualImport />
       <MigrationInboxNote caps={inboxCaps} onConnection={amendInbox} />
       <p>Care instructions remain private review candidates. Only existing authorized inventory and work-ticket destinations offer separate official-save controls. Setup readiness changes only when owning records are actually saved.</p>
     </div>}

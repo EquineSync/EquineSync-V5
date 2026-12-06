@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hmac
 import contextvars
 import hashlib
@@ -425,9 +426,8 @@ def _storable_rules(rules):
     return {event: sorted(cats) if isinstance(cats, (set, frozenset)) else cats for event, cats in rules.items()}
 
 
-async def _get_user_prefs(db, user_id: str) -> dict:
-    rec = await db.notification_preferences.find_one({"user_id": user_id}, {"_id": 0})
-    defaults = {
+def _default_prefs(user_id: str) -> dict:
+    return {
         "user_id": user_id,
         "inbox_enabled": True,
         "email_enabled": True,
@@ -439,9 +439,16 @@ async def _get_user_prefs(db, user_id: str) -> dict:
         "sms_consent_source": None,
         "sms_consent_language": SMS_CONSENT_LANGUAGE,
         "digest_enabled": True,
-        "inbox_rules": DEFAULT_INBOX_RULES,
-        "email_rules": DEFAULT_EMAIL_RULES,
+        # Copies, with sets as sorted lists: Mongo can store them, JSON gets a stable order, and no caller
+        # shares the module's rules.
+        "inbox_rules": _storable_rules(copy.deepcopy(DEFAULT_INBOX_RULES)),
+        "email_rules": _storable_rules(copy.deepcopy(DEFAULT_EMAIL_RULES)),
     }
+
+
+async def _get_user_prefs(db, user_id: str) -> dict:
+    rec = await db.notification_preferences.find_one({"user_id": user_id}, {"_id": 0})
+    defaults = _default_prefs(user_id)
     if rec:
         # Merge in any new defaults that were added after this row was first saved.
         for k, v in defaults.items():
@@ -1389,29 +1396,23 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         incoming = getattr(body, "model_extra", None) or {}
         if any(str(key).startswith("sms_") for key in incoming):
             raise HTTPException(400, "Use /notifications/sms-consent to change SMS preferences")
-        doc = {
+        # FF-29-R006: this save writes only the fields it was sent. It used to write every
+        # field back, SMS consent included, from a read taken before the write, so a STOP,
+        # an SMS opt-out or another screen's change that landed in between was undone.
+        # Defaults fill a row only when this save creates it: `_get_user_prefs` and the
+        # modules that read the row directly treat a missing field as its default.
+        sent = {
             key: value
             for key, value in body.model_dump(exclude_unset=True).items()
             if key not in incoming
         }
-        doc["user_id"] = user["id"]
-        doc["updated_at"] = _iso(_now())
-        # Fill any missing fields with defaults so the doc is complete.
-        existing = await _get_user_prefs(db, user["id"])
-        for key in ("inbox_enabled", "email_enabled", "push_enabled",
-                     "digest_enabled", "inbox_rules", "email_rules",
-                     "sms_enabled", "sms_phone_number", "sms_phone_hash",
-                     "sms_consent_status", "sms_consent_source",
-                     "sms_consent_language"):
-            doc.setdefault(key, existing.get(key))
-        # The defaults hold categories as sets, which Mongo cannot store; a
-        # partial save by someone who never saved rules used to fail here.
-        for key in ("inbox_rules", "email_rules"):
-            doc[key] = _storable_rules(doc.get(key))
+        sent["user_id"] = user["id"]
+        sent["updated_at"] = _iso(_now())
+        new_row = {key: value for key, value in _default_prefs(user["id"]).items() if key not in sent}
         await db.notification_preferences.update_one(
-            {"user_id": user["id"]}, {"$set": doc}, upsert=True,
+            {"user_id": user["id"]}, {"$set": sent, "$setOnInsert": new_row}, upsert=True,
         )
-        return doc
+        return await _get_user_prefs(db, user["id"])
 
 
 

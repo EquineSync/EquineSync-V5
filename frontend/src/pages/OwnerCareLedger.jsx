@@ -35,6 +35,8 @@ import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel";
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdates";
+import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
@@ -118,7 +120,7 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
   const lessons = summary?.upcoming_lessons || [];
   const training = summary?.recent_training || [];
   const plans = summary?.active_plans || [];
-  if (!lessons.length && !training.length && !plans.length) return showEmpty ? <p role="status">No shared training updates, lesson summaries or plan summaries were returned for this horse.</p> : null;
+  if (!lessons.length && !training.length && !plans.length) return showEmpty ? <p role="status">No shared training logs, lesson summaries or plan summaries were returned for this horse.</p> : null;
 
   return (
     <section
@@ -190,7 +192,8 @@ export default function OwnerCareLedger({ purpose = null }) {
 }
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
-  const { user } = useAuth();
+  const scope = useOperationalContext();
+  const { user } = scope;
   const [accessRead, setAccessRead] = useState(0);   // an accepted handover or ended access: Ledger access reads again
   const location = useLocation();
   const cameFrom = returnTargetFor(location);   // FF-06-R009: Back returns to the page this was opened from
@@ -210,6 +213,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [requestNotice, setRequestNotice] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const readEpoch = useRef(0);
+  const [familyRefresh, setFamilyRefresh] = useState(0);
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
@@ -318,6 +322,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
+      {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section
@@ -367,6 +372,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </section>
       <HorseWeek horseId={horseId} />
       </>}
+      {!staffPreview && (!purpose || purpose.key === "training") && <TrainingProgramOwnerUpdates horseId={horseId} refreshVersion={familyRefresh} />}
       {purpose?.key === "training" && <section className="space-y-4" data-testid="owner-purpose-training">
         <p className="text-sm text-equine-inkMuted">Recent shared training, returned lesson and plan summaries, and recorded riding instructions. This is not a complete training history.</p>
         <TrainingSummarySection summary={data.training_summary} showEmpty />
@@ -381,7 +387,10 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </section>}
       {purpose?.key === "requests" && <RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />}
       {purpose && <Link className="inline-flex min-h-11 items-center underline" to={`/owner/horses/${encodeURIComponent(horseId)}?from=${purpose.key}`}>View full horse care</Link>}
-      <button type="button" onClick={refetch} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
+      <button type="button" onClick={() => {
+        refetch();
+        setFamilyRefresh(version => version + 1);
+      }} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
 
       {(!purpose || purpose.key === "requests") && !data.owner_writes_closed && <button
         type="button"

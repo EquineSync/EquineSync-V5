@@ -55,6 +55,7 @@ NON_CARE_ADAPTERS = {
     "care_editor_correction": "Horse lifecycle", "care_editor_reconcile": "Horse lifecycle",
     "document_editor_reason": "Documents", "document_editor_request": "Documents",
     "document_editor_scan": "Documents", "document_editor_upload": "Documents",
+    "paperwork_renewal": "Documents",
     "lesson_action": "Training", "lesson_completion": "Training", "training_action": "Training",
     "notification_barn_clock": "Communications", "notification_preferences": "Communications",
     "notification_sms_proof": "Communications",
@@ -68,6 +69,7 @@ OUT_OF_SCOPE = {
     ("POST", "/api/riders"): "Rider record (Identity), not a care action",
     ("PUT", "/api/riders/{rider_id}/age"): "Rider record (Identity), not a care action",
     ("PUT", "/api/riders/{rider_id}/account"): "Rider record (Identity), not a care action",
+    ("PUT", "/api/rider-profile-links/{rider_id}"): "Rider-to-student identity link and guardian notices (Facilities, #1751)",
     # FF-06-R008-A (HLC): corrects or marks a vet record or injury the barn already entered, keeping every earlier
     # version; mounted with the care routes, answering 404 unless HLC_FEATURES includes clinical_corrections.
     ("POST", "/api/vet-records/{record_id}/correction"): "Clinical correction (HLC, FF-06-R008), not a new care action",

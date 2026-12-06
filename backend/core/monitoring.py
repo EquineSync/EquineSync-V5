@@ -10,7 +10,7 @@ import os
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-from core.logging_config import mask_token_paths
+from core.logging_config import mask_token_paths, request_path_var
 
 _SENSITIVE_KEYS = (
     "authorization",
@@ -59,13 +59,36 @@ def _redact_mapping(value: Any) -> Any:
 # Rider health (FF-48-R005) is consumer health data: its frames lose their variables wherever they run (export,
 # account deletion), and so does every frame of a request to the routes below, because FastAPI's own frames hold the
 # parsed body too.
+# A message send's frames (FF-31-R002) hold the message itself (subject, body, recipients), its sender and any
+# database error, whose text can name a host; its error logs carry the stack, so they drop their variables too, and,
+# since they run in the request's scope, its request body (_NO_BODY_LOGGERS).
 _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
-                      "httpx", "httpcore", "core.rider_health", "routes.rider_health")
+                      "httpx", "httpcore", "core.rider_health", "routes.rider_health",
+                      "core.provider_messaging", "core.communication_commands")
 # Requests whose body or working data can carry rider-health readings: no request body and no frame variables are
 # sent for them, from any module. The account export carries the person's readings in its working data.
 # A share link's token is a working bearer token (FF-31-R006): the route's frames hold it as a variable, so they
 # send none, like the paths above.
 _NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document")
+
+
+_PRIVATE_OAUTH_PATHS = ("/api/calendar-import/", "/api/calendar-sync/google/", "/api/auth/google/")
+
+
+def _private_oauth_request(event=None) -> bool:
+    # A provider may put its credential in any part of a redirect, error, span or frame.
+    # Drop this request's telemetry as a unit. The ordinary API status and count-only audit remain available.
+    event = event or {}
+    paths = (request_path_var.get(), (event.get("request") or {}).get("url"), event.get("transaction"))
+    for raw in paths:
+        if isinstance(raw, str):
+            path = raw.split(" ", 1)[-1].split("?", 1)[0]
+            if path.startswith(("http://", "https://")):
+                path = path.split("/", 3)[3] if path.count("/") >= 3 else ""
+                path = "/" + path
+            if path.startswith(_PRIVATE_OAUTH_PATHS):
+                return True
+    return False
 
 
 def _is_no_data_request(event: dict[str, Any]) -> bool:
@@ -89,9 +112,13 @@ def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
                     frame.pop("vars", None)
 
 
+_NO_BODY_LOGGERS = ("core.provider_messaging", "core.communication_commands")
+
+
 def _drop_request_body(event: dict[str, Any]) -> None:
     request = event.get("request")
-    if isinstance(request, dict) and "data" in request and _is_no_data_request(event):
+    if isinstance(request, dict) and "data" in request and (
+            _is_no_data_request(event) or str(event.get("logger") or "") in _NO_BODY_LOGGERS):
         request["data"] = "[Filtered]"
 
 
@@ -120,6 +147,8 @@ def _mask_crumb(crumb: dict[str, Any]) -> None:
 
 
 def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    if _private_oauth_request():
+        return None
     _scrub_google_http(crumb.get("data"))
     _mask_crumb(crumb)
     return crumb
@@ -145,6 +174,8 @@ def _scrub_request(event: dict[str, Any]) -> None:
 
 
 def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    if _private_oauth_request(event):
+        return None
     for span in event.get("spans") or []:
         _scrub_google_http(span.get("data"))
     _scrub_request(event)
@@ -153,6 +184,8 @@ def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dic
 
 
 def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    if _private_oauth_request(event):
+        return None
     _drop_sensitive_frame_vars(event)
     _drop_request_body(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
@@ -168,6 +201,8 @@ def _before_send_log(log: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any
     """Sentry Logs (enable_logs): a share-link token never leaves in a log's body or attributes (FF-31-R006). Only
     ``sentry_sdk.logger`` calls reach Sentry Logs today: stdlib logging does not (LoggingIntegration's
     capture_sentry_logs is off), so this covers those calls and any future capture_sentry_logs=True."""
+    if _private_oauth_request():
+        return None
     if isinstance(log.get("body"), str):
         log["body"] = mask_token_paths(log["body"])
     attributes = log.get("attributes")
