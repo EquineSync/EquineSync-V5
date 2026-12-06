@@ -28,6 +28,10 @@ INFECTED = "infected"
 UNAVAILABLE = "unavailable"
 RESULTS = (CLEAN, INFECTED, UNAVAILABLE)
 
+# Exactly the value "clean". A bare {"scan_state": CLEAN} would also match a stored list holding it, which is_clean
+# (Python ==) doesn't count; every database check uses this, so all of them agree.
+CLEAN_MATCH: Dict[str, Any] = {"$eq": CLEAN, "$not": {"$type": "array"}}
+
 # What a sender is told when a file they chose hasn't been found clean. It reads true in every state, an infected
 # file included, and only the uploader ever sees it.
 NOT_CLEAN = "A file hasn't passed its safety check, so it can't be sent."
@@ -48,7 +52,7 @@ def new_file_fields(at: str) -> Dict[str, Any]:
 
 def clean_clause() -> Dict[str, Any]:
     """A filter on message attachments that keeps only clean files. Matches everything while the switch is off."""
-    return {"scan_state": CLEAN} if enabled() else {}
+    return {"scan_state": dict(CLEAN_MATCH)} if enabled() else {}
 
 
 def is_clean(row: Optional[Dict[str, Any]]) -> bool:
@@ -63,16 +67,24 @@ async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dic
     rows = list(rows)
     if not enabled():
         return rows
-    ids = sorted({a["id"] for row in rows for a in (row.get("attachments") or []) if _string_id(a)})
+    ids = sorted({a["id"] for row in rows for a in _files(row) if _string_id(a)})
     clean = set()
     if ids:
+        # A file row whose own id isn't a string (legacy data) can't be one of these files.
         clean = {r["id"] for r in await db.message_attachments.find(
-            {"id": {"$in": ids}, "scan_state": CLEAN}, {"_id": 0, "id": 1}).to_list(len(ids))}
+            {"id": {"$in": ids}, "scan_state": dict(CLEAN_MATCH)}, {"_id": 0, "id": 1}).to_list(len(ids))
+            if isinstance(r.get("id"), str)}
     for row in rows:
         if row.get("attachments"):
-            # The same check as above: an id that isn't a string (legacy data) is left out, never looked up.
-            row["attachments"] = [a for a in row["attachments"] if _string_id(a) and a["id"] in clean]
+            # The same checks as above: a list that isn't a list holds no files, and an id that isn't a string
+            # (legacy data) is left out, never looked up.
+            row["attachments"] = [a for a in _files(row) if _string_id(a) and a["id"] in clean]
     return rows
+
+
+def _files(row: Dict[str, Any]) -> List[Any]:
+    files = row.get("attachments")
+    return files if isinstance(files, list) else []
 
 
 def _string_id(entry: Any) -> bool:
@@ -92,8 +104,9 @@ async def record_result(db, attachment_id: str, *, state: str, scanner: str, at:
     Moves a file from pending, unavailable or no state (a file confirmed before the switch) to ``state``, and from
     nothing else. Returns False, and changes nothing, when there's no such confirmed file, when it is already clean or
     infected (final), when its stored state is anything else (unknown or malformed: it stays as it is, and held), or
-    when the same answer at the same moment is already recorded. Two answers for the same file can't both land: the
-    second finds the first's final state."""
+    when the same answer at the same moment is already recorded. Two final answers (clean or infected) for the same
+    file can't both land: the second finds the first's final state. An unavailable answer can be followed by another:
+    that is the retry."""
     if state not in RESULTS:
         raise ValueError(f"a scan result is one of {RESULTS}")
     if not isinstance(attachment_id, str) or not attachment_id:

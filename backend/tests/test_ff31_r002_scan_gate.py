@@ -572,7 +572,8 @@ def test_a_file_id_that_cannot_be_compared_does_not_break_the_list(client, isola
     db.messages.insert_one({"id": "odd-ids", "barn_id": BARN, "from_user_id": "ma_admin", "subject": "Hay",
                             "body": "Order placed", "visibility": "staff_only",
                             "created_at": "2026-12-06T00:00:00+00:00", "read": False, "read_by": [],
-                            "attachments": [{"id": {"$ne": None}}, {"id": ["clean-file"]}, {"id": "clean-file"}]})
+                            "attachments": [{"id": {"$ne": None}}, {"id": ["clean-file"]}, {"id": None}, {},
+                                            {"id": "clean-file"}]})
     db.message_attachments.insert_one({"id": "clean-file", "message_id": "odd-ids", "barn_id": BARN,
                                        "status": "uploaded", "scan_state": "clean"})
     assert [a["id"] for a in _listed(client, GROOM, "odd-ids")] == ["clean-file"]
@@ -606,3 +607,70 @@ def test_a_scan_result_moves_a_file_only_from_its_documented_starting_states(cli
             db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": start}})
         assert _record(db, att, "clean"), start
         assert db.message_attachments.find_one({"id": att})["scan_state"] == "clean"
+
+
+MALFORMED_CLEAN = [["clean"], ["infected", "clean"], ["pending", "clean"], "CLEAN", {"state": "clean"}]
+
+
+@pytest.mark.parametrize("stored", MALFORMED_CLEAN, ids=["array-clean", "array-infected-clean", "array-pending-clean",
+                                                          "upper-case", "object"])
+def test_a_malformed_scan_state_is_never_read_as_clean(client, isolated_app_database, monkeypatch, stored):
+    """Only the plain value "clean" is clean, in every check: a list holding it, another letter case or an object
+    is held. It isn't listed or opened, and a send refuses it, with the same answer from each check."""
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    kept, other = _uploaded(client), _uploaded(client)
+    sent = _send(client, _headers(*ADMIN), [kept, other])
+    assert sent.status_code == 200, sent.text
+    message_id = sent.json()["id"]
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    _set_state(db, kept, "clean")
+    db.message_attachments.update_one({"id": other}, {"$set": {"scan_state": stored}})
+    for actor in (GROOM, ADMIN):                                                  # the recipient and the sender
+        assert [a["id"] for a in _listed(client, actor, message_id)] == [kept]
+        assert _download(client, actor, message_id, other).status_code == 404
+    unsent = _uploaded(client)
+    db.message_attachments.update_one({"id": unsent}, {"$set": {"scan_state": stored}})
+    refused = _send(client, _headers(*ADMIN), [unsent])
+    assert refused.status_code == 422 and refused.json()["detail"] == attachment_scan.NOT_CLEAN
+    row = db.message_attachments.find_one({"id": unsent})
+    assert row["message_id"] is None and row["scan_state"] == stored
+
+
+def test_malformed_attachment_data_never_breaks_a_read(client, isolated_app_database, gate_on):
+    """A message whose file list isn't a list reads as having no files, and a file row whose id isn't a string is
+    never taken for a listed file: the read itself always answers."""
+    db = isolated_app_database
+    _seed(db)
+    base = {"barn_id": BARN, "from_user_id": "ma_admin", "subject": "Hay", "body": "Order placed",
+            "visibility": "staff_only", "created_at": "2026-12-06T00:00:00+00:00", "read": False, "read_by": []}
+    for i, odd in enumerate([5, 1.5, True, "files", {"id": "clean-file"}]):
+        db.messages.insert_one({**base, "id": f"odd-list-{i}", "attachments": odd})
+    db.messages.insert_one({**base, "id": "array-row", "attachments": [{"id": "arr-file"}, {"id": "clean-file"}]})
+    db.message_attachments.insert_many([
+        {"id": ["arr-file", "other"], "message_id": "array-row", "barn_id": BARN, "status": "uploaded",
+         "scan_state": "clean"},
+        {"id": "clean-file", "message_id": "array-row", "barn_id": BARN, "status": "uploaded", "scan_state": "clean"}])
+    for i in range(5):
+        assert _listed(client, GROOM, f"odd-list-{i}") == []
+    assert [a["id"] for a in _listed(client, GROOM, "array-row")] == ["clean-file"]
+
+
+@pytest.mark.parametrize("stored", [["clean"], "CLEAN"], ids=["array-clean", "upper-case"])
+def test_a_correction_request_refuses_evidence_with_a_malformed_clean_state(client, isolated_app_database, gate_on,
+                                                                           monkeypatch, stored):
+    """The correction claim reads "clean" exactly as the other checks do: a list holding it is not clean, and the
+    owner is told the same thing the composer would tell them."""
+    from core import hlc_features
+    from test_clinical_correction_requests import _ask, _typed, _upload
+    from test_clinical_corrections import _injury, _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    db = isolated_app_database
+    hlc_seed(db)
+    att = _upload(client)
+    db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": stored}})
+    refused = _ask(client, **_typed(_injury(client), attachment_ids=[att]))
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == attachment_scan.NOT_CLEAN
+    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
