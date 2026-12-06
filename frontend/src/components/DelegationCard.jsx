@@ -27,9 +27,10 @@ import CareEditorStatus from "./CareEditorStatus";
 // unconfirmed from the moment it is sent until a read of the list asked for after it came back succeeds; until then
 // its offer cannot be answered again. While any answer is unconfirmed, a read that fails (whichever read it is: the
 // answer's own, a grant's or a withdrawal's reload, or Check again) keeps the last list, says it may be out of date,
-// turns the list's actions off and offers a Check again that only reads the list. A refusal (4xx), a change of
-// context or a lock clears the card, as before, but not the answers still to be confirmed. While an answer is on its
-// way no other is sent. Clicks read whether an answer is on its way, and whether the list is unconfirmed, from a ref, as
+// turns the list's actions off and offers a Check again that only reads the list. A refusal (a 4xx other than a
+// timeout, 408, or a throttle, 429, which say nothing about access: the hold of 6 Dec, 09:40), a change of context or
+// a lock clears the card, as before, but not the answers still to be confirmed. While an answer is on its way no
+// other is sent. Clicks read whether an answer is on its way, and whether the list is unconfirmed, from a ref, as
 // they are when the click lands; an answered offer is turned off by the render of the click that sent its answer.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
@@ -40,6 +41,8 @@ import { Card, StatusPill } from "./Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
+// A read refused: a 4xx, except a timeout (408) or a throttle (429), which fail like a lost response or a 5xx.
+const refused = (status) => status >= 400 && status < 500 && status !== 408 && status !== 429;
 
 export default function DelegationCard({ className = "", offersOnly = false }) {
   const [data, setData] = useState(null);
@@ -79,7 +82,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     }).catch((err) => {
       if (n !== listRead.current) return;
       const a = answers.current; const status = err?.response?.status;
-      a.failed = a.sent.size > 0 && current() && !(status >= 400 && status < 500);
+      a.failed = a.sent.size > 0 && current() && !refused(status);
       if (a.failed) setUnconfirmed(true);
       else clearCard();
     });
