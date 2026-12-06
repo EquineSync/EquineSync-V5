@@ -15,13 +15,21 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
   const [baseVersion, setBaseVersion] = useState("");
   const [sourceError, setSourceError] = useState("");
   const [sourceReview, setSourceReview] = useState(null);
-  // Every read of the source (a refresh or a review) is numbered when it is asked for, and a response or failure asked for
-  // no later than the latest one applied is dropped: an older record never replaces a newer one or flags it as
-  // unreadable, whatever order the answers come back in. Each review the person asks for (reviewSource without acceptIf)
-  // is theirs from the moment they ask until it settles (the acting lead's review on #1778, 6 Dec), and accepted records
-  // the latest read asked for when they last accepted a review. A lock or a restore drops every read still outstanding.
-  const reads = useRef({ asked: 0, applied: 0, accepted: 0, mine: new Set() });
-  const closeReviews = () => { reads.current.applied = reads.current.asked; reads.current.mine.clear(); };
+  // The review on show, kept in step as it changes (not at the next render), so two responses handled before React
+  // renders again still see each other.
+  const reviewRef = useRef(null);
+  const showReview = (data) => { reviewRef.current = data; setSourceReview(data); };
+  // Every read of the source (a refresh or a review) is numbered when it is asked for, so an older record never replaces
+  // a newer one, whatever order the answers come back in. based is the latest read the baseline came from (a refresh, a
+  // quiet acceptance or a review the person accepted) or a refresh that failed; shown is the latest review that opened
+  // or failed; erred is the read whose failure is flagged. A refresh is dropped only behind a newer baseline (a newer
+  // review on show stays on show); a review behind either. A failure is flagged unless something newer of its kind
+  // stands, and an older read's success never clears a newer failure. Each review the person asks for (reviewSource
+  // without acceptIf) is theirs from the moment they ask until it settles (the acting lead's review on #1778, 6 Dec), and
+  // accepted is the latest read asked for when they last accepted a review. A lock or a restore drops every read still
+  // outstanding.
+  const reads = useRef({ asked: 0, based: 0, shown: 0, erred: 0, accepted: 0, mine: new Set() });
+  const closeReviews = () => { const l = reads.current; l.based = l.shown = l.asked; l.mine.clear(); };
   const [noticeRepair, setNoticeRepair] = useState(null);
   const [repairBusy, setRepairBusy] = useState(false);
   const repairGate = useRef(false);
@@ -34,13 +42,12 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
       metadataChanged(n => n + 1);
       return { ...snapshot, ...metadata.current };
     },
-    onRestore: saved => { metadata.current.acknowledged = saved.acknowledged || null; metadata.current.submittedAction = saved.submittedAction || null; closeReviews(); setSourceReview(null); onRestore?.(saved); }, onLock: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; closeReviews(); setSourceReview(null); onLock?.(); }, onDiscard: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; completed.current = null; onDiscard?.(); }, onSuccess: async (result, action) => {
+    onRestore: saved => { metadata.current.acknowledged = saved.acknowledged || null; metadata.current.submittedAction = saved.submittedAction || null; closeReviews(); showReview(null); onRestore?.(saved); }, onLock: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; closeReviews(); showReview(null); onLock?.(); }, onDiscard: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; completed.current = null; onDiscard?.(); }, onSuccess: async (result, action) => {
       completed.current = submitted.current && submitted.current.action === action ? submitted.current : null;
       await onSuccess?.(result, action); await refreshSource();
     }, retainOnSuccess: () => true });
   const editorRef = useRef(editor); editorRef.current = editor;
   const baseRef = useRef(baseVersion); baseRef.current = baseVersion;
-  const reviewRef = useRef(sourceReview); reviewRef.current = sourceReview;
   const read = useCallback(async (path, config = {}) => {
     const active = editorRef.current; const current = active.capture();
     if (active.locked) throw new Error("This editor's context changed.");
@@ -49,38 +56,46 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
     return response;
   }, []);
   // acceptIf (reviewSource({ acceptIf }) only): a review a caller asks for after a change of its own (DelegationCard,
-  // after an Accept or Decline). When it arrives (and no read asked after it has applied) it quietly becomes the baseline
-  // only if the person has not accepted a review since it was asked (their acceptance stands), the editor does not
-  // require a review (a rejected payment or completion), no review of the person's is outstanding and none is on show
-  // (theirs is theirs to accept, from the moment they ask), no command is pending or locked, and acceptIf() says nothing
-  // would be lost; otherwise it opens as any review.
+  // after an Accept or Decline). When it arrives (and nothing newer stands) it quietly becomes the baseline only if the
+  // person has not accepted a review since it was asked (their acceptance stands), the editor does not require a review
+  // (a rejected payment or completion), no review of the person's is outstanding and none is on show (theirs is theirs
+  // to accept, from the moment they ask), no command is pending or locked, and acceptIf() says nothing would be lost;
+  // otherwise it opens as any review, but leaves a flagged failure for the person (it opened without them asking).
   const refreshSource = async (review = false, acceptIf = null) => {
     const active = editorRef.current;
     if (!enabled || active.locked) return false;
     const current = active.capture();
     const ledger = reads.current;
     const order = ++ledger.asked;
-    if (review === true && !acceptIf) ledger.mine.add(order);
+    const isReview = review === true;
+    if (isReview && !acceptIf) ledger.mine.add(order);
+    const clearOlderFailure = () => { if (ledger.erred < order) { ledger.erred = 0; setSourceError(""); } };
+    const setBase = (version) => { ledger.based = order; baseRef.current = version; setBaseVersion(version); clearOlderFailure(); };
     try {
-      const r = await api.get(`${routePrefix}/editor-sources/care_editor_${name}`, { ...active.requestConfig, params: { ...(review === true ? { review: true } : {}), subject_id: subjectId || active.barnId, ...(recordId ? { record_id: recordId } : {}) } });
+      const r = await api.get(`${routePrefix}/editor-sources/care_editor_${name}`, { ...active.requestConfig, params: { ...(isReview ? { review: true } : {}), subject_id: subjectId || active.barnId, ...(recordId ? { record_id: recordId } : {}) } });
       ledger.mine.delete(order);
       if (!current()) return false;
-      if (order <= ledger.applied) return true;  // asked for before the latest read applied: dropped
-      if (review === true && acceptIf) {
-        const now = editorRef.current;
-        ledger.applied = order;
-        if (ledger.accepted < order && baseRef.current !== REVIEW_REQUIRED && ledger.mine.size === 0 && !reviewRef.current
-            && !now.locked && !now.pending && acceptIf()) {
-          baseRef.current = r.data.source_version; setBaseVersion(r.data.source_version); setSourceReview(null); setSourceError(""); return true;
-        }
-        setSourceReview(r.data);
-      } else if (review === true) { ledger.applied = order; setSourceReview(r.data); }
-      else { ledger.applied = order; baseRef.current = r.data.source_version; setBaseVersion(r.data.source_version); setSourceReview(null); }
-      setSourceError(""); return true;
+      if (!isReview) {
+        if (order <= ledger.based) return true;  // a newer baseline stands
+        setBase(r.data.source_version);
+        if (ledger.shown < order) { ledger.shown = order; showReview(null); }  // an older review closes; a newer one stays
+        return true;
+      }
+      if (order <= ledger.based || order <= ledger.shown) return true;  // a newer baseline or review stands
+      ledger.shown = order;
+      const now = editorRef.current;
+      if (acceptIf && ledger.accepted < order && baseRef.current !== REVIEW_REQUIRED && ledger.mine.size === 0 && !reviewRef.current
+          && !now.locked && !now.pending && acceptIf()) {
+        setBase(r.data.source_version); showReview(null); return true;
+      }
+      showReview(r.data);
+      if (!acceptIf) clearOlderFailure();
+      return true;
     } catch {
       ledger.mine.delete(order);
-      if (!current() || order <= ledger.applied) return false;  // an older read's failure says nothing of the newer one
-      ledger.applied = order;
+      if (!current() || order <= ledger.based || (isReview && order <= ledger.shown)) return false;  // something newer stands
+      if (isReview) ledger.shown = order; else ledger.based = order;  // older reads of its kind say nothing more
+      ledger.erred = order;
       setSourceError("The current record could not be checked. Your private input is retained; retry before submitting."); return false;
     }
   };
@@ -118,7 +133,11 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
   };
   return { ...editor, busy: editor.busy || preparingInput || repairBusy, noticeRepair: editor.pending && !editor.locked ? noticeRepair : null, repairNotices, sourceError, sourceReview, refreshSource, read,
     reviewSource: (options) => refreshSource(true, typeof options?.acceptIf === "function" ? options.acceptIf : null),
-    acceptReviewedSource: () => { if (editor.locked || editor.pending || !sourceReview?.source_version) return; reads.current.accepted = reads.current.asked; baseRef.current = sourceReview.source_version; setBaseVersion(sourceReview.source_version); setSourceReview(null); setSourceError(""); editor.setError(""); },
+    acceptReviewedSource: () => {
+      if (editor.locked || editor.pending || !sourceReview?.source_version) return;
+      const ledger = reads.current; ledger.accepted = ledger.asked; ledger.based = Math.max(ledger.based, ledger.shown); ledger.erred = 0;
+      baseRef.current = sourceReview.source_version; setBaseVersion(sourceReview.source_version); showReview(null); setSourceError(""); editor.setError("");
+    },
     disabled: editor.disabled || preparingInput || !baseVersion || Boolean(sourceError),
     execute: async (...args) => {
       if (!baseVersion || sourceError) { setSourceError("Review the current record before submitting this private input."); return null; }
