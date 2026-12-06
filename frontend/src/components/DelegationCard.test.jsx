@@ -352,6 +352,12 @@ const failAll = async (reads, from, status = 503) => {
     await act(async () => { for (const read of batch) read.reject({ response: { status } }); });
   }
 };
+const succeedAll = async (reads, from, listing) => {  // the same, each read answering with the listing
+  for (let done = from; done < reads.length;) {
+    const batch = reads.slice(done); done = reads.length;
+    await act(async () => { for (const read of batch) read.resolve(listing); });
+  }
+};
 
 test("only the newest read of the list updates it: an older reload that lands last brings back no answered offer", async () => {
   const reads = queued(page([offer({ can_respond: true }), offer({ id: "d3", can_respond: true })]));
@@ -507,6 +513,8 @@ test("a withdrawal already open cannot be confirmed while the list is unconfirme
   await waitFor(() => expect(reads).toHaveLength(3));
   await act(async () => { reads[2].resolve(page([answered("d3"), withdrawable])); });
   expect(screen.getByText("Confirm withdraw")).toBeEnabled();
+  fireEvent.click(screen.getByText("Confirm withdraw"));  // and it works again
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("revoke", expect.objectContaining({ delegation_id: "d4" })));
 });
 
 test("a decline already open cannot be confirmed while the list is unconfirmed after an answer whose response was lost", async () => {
@@ -663,10 +671,13 @@ test("an offer whose answer the server refused can be answered again once the li
 });
 
 test("a click that lands after a list read failed, before the card has rendered it, sends nothing", async () => {
-  const reads = queued(page([offer({ can_respond: true }), offer({ id: "d3", can_respond: true })]));
+  const withdrawable = offer({ id: "d4", from_name: "Gus", to_name: "Ada", can_withdraw: true });
+  const reads = queued(page([offer({ can_respond: true }), offer({ id: "d3", can_respond: true }), withdrawable]));
   api.post.mockResolvedValue({ data: {} });
   render(<DelegationCard />);
-  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  fireEvent.click(await screen.findByTestId("delegation-withdraw-d4"));
+  fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
   await waitFor(() => expect(reads).toHaveLength(2));
   await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).toBeEnabled());
   // Outside act on purpose: the failure is handled and its render is still to come, which is the moment under test.
@@ -677,10 +688,79 @@ test("a click that lands after a list read failed, before the card has rendered 
     reads[1].reject({ response: { status: 503 } });
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
     fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+    fireEvent.click(screen.getByText("Confirm withdraw"));
     expect(api.post).toHaveBeenCalledTimes(1);
+    expect(mockAccessExecute).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByTestId("delegation-unconfirmed")).toBeInTheDocument());
   } finally { quiet.mockRestore(); }
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an answer still being sent when the list is read successfully stays unconfirmed until a read after it succeeds", async () => {
+  const delegator = { can_delegate: true, delegable_capabilities: ["incident:resolve"] };
+  const reads = queued(page([offer({ can_respond: true })], delegator));
+  const command = settle(); mockAccessExecute.mockReturnValue(command.promise);
+  const answer = settle(); api.post.mockReturnValue(answer.promise);
+  render(<DelegationCard />);
+  await screen.findByTestId("delegation-accept-d2");
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.anything()));
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  await act(async () => { command.resolve({ data: { ok: true } }); });
+  await waitFor(() => expect(reads.length).toBeGreaterThan(1));
+  await succeedAll(reads, 1, page([offer({ can_respond: true })], delegator));  // read before the answer is back
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  const n = reads.length;
+  await act(async () => { answer.resolve({ data: {} }); });
+  await waitFor(() => expect(reads).toHaveLength(n + 1));
+  await failAll(reads, n);  // the answer's own read fails: the answer is still unconfirmed
+  expect(screen.getByTestId("delegation-unconfirmed")).toHaveTextContent(UNCONFIRMED);
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an answer still being sent when the card is cleared by a refused read cannot be sent again once the card is back", async () => {
+  const delegator = { can_delegate: true, delegable_capabilities: ["incident:resolve"] };
+  const reads = queued(page([offer({ can_respond: true })], delegator));
+  const command = settle(); mockAccessExecute.mockReturnValue(command.promise);
+  const answer = settle(); api.post.mockReturnValue(answer.promise);
+  render(<DelegationCard />);
+  await screen.findByTestId("delegation-accept-d2");
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.anything()));
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // the answer is on its way
+  await act(async () => { command.resolve({ data: { ok: true } }); });
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await act(async () => { reads[1].reject({ response: { status: 429 } }); });  // the grant's first reload is refused
+  expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
+  await waitFor(() => expect(reads).toHaveLength(3));
+  await act(async () => { reads[2].resolve(page([offer({ can_respond: true })], delegator)); });  // its second, before the answer is back
+  await act(async () => { answer.resolve({ data: {} }); });
+  await waitFor(() => expect(reads).toHaveLength(4));  // the answer's own read, still outstanding
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  expect(screen.getByTestId("delegation-decline-d2")).toBeDisabled();
+  await act(async () => { reads[3].resolve(page([answered()], delegator)); });
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("two answers clicked before the card renders send only the first", async () => {
+  queued(page([offer({ can_respond: true }), offer({ id: "d3", can_respond: true })]));
+  const answer = settle(); api.post.mockReturnValue(answer.promise);
+  render(<DelegationCard />);
+  const first = await screen.findByTestId("delegation-accept-d2"); const second = screen.getByTestId("delegation-accept-d3");
+  act(() => { first.click(); second.click(); });  // both handled before React renders the first
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post.mock.calls[0][0]).toBe("/delegations/d2/respond");
+  await act(async () => { answer.resolve({ data: {} }); });
 });
 
 test("once Check again confirms the list, an offer whose reload fails hides the card, as before", async () => {

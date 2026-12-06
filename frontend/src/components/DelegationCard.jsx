@@ -28,7 +28,8 @@ import CareEditorStatus from "./CareEditorStatus";
 // its offer cannot be answered again. While any answer is unconfirmed, a read that fails (whichever read it is: the
 // answer's own, a grant's or a withdrawal's reload, or Check again) keeps the last list, says it may be out of date,
 // turns the list's actions off and offers a Check again that only reads the list. A refusal (4xx), a change of
-// context or a lock clears the card, as before. Clicks read this from a ref, as it is when they land.
+// context or a lock clears the card, as before, but not the answers still to be confirmed. While an answer is on its
+// way no other is sent. Clicks read all this from a ref, as it is when they land.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -48,14 +49,17 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const [answering, setAnswering] = useState(""); const [declineId, setDeclineId] = useState(""); const [declineReason, setDeclineReason] = useState("");
   const [unconfirmed, setUnconfirmed] = useState(false); const [sent, setSent] = useState([]);
   const listRead = useRef(0);  // the newest read of the list asked for; a lock drops every read still outstanding
-  // sending: an answer is on its way; sent: offers answered that no read since shows; settled: the newest read asked
-  // for when the last answer came back (a read after it shows that answer); failed: the newest read failed with an
-  // answer unconfirmed, so the list is unconfirmed and its actions are off.
-  const answers = useRef({ sending: false, sent: new Set(), settled: 0, failed: false });
-  const forget = () => { const a = answers.current; a.sent.clear(); a.failed = false; setSent([]); setUnconfirmed(false); };
+  // sending: an answer is on its way (its own read of the list is asked for before this clears, so a read that
+  // succeeds once it has cleared was asked for after the answer came back and shows it); sent: offers answered that
+  // no such read has shown yet; failed: the newest read failed with an answer unconfirmed, so the list is unconfirmed
+  // and its actions are off.
+  const answers = useRef({ sending: false, sent: new Set(), failed: false });
+  // A refusal, a change of context or a lock clears the card and its notice. An answer stays counted until a read
+  // shows it, so one still on its way, or one whose read is outstanding, cannot be sent again once the card is back.
+  const clearCard = () => { answers.current.failed = false; setUnconfirmed(false); setData(null); };
   const editor = useCareEditor({ name: "access_delegation", subjectId: null, form: { ...form, revokeId, revokeReason },
     setForm: saved => { const { revokeId: id, revokeReason: reason, ...raw } = saved; setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "", ...raw }); setRevokeId(id || ""); setRevokeReason(reason || ""); },
-    label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { listRead.current += 1; forget(); setData(null); setStaff([]); } });
+    label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { listRead.current += 1; clearCard(); setStaff([]); } });
   // Read when the review after an answer arrives, not when the answer was clicked: a draft can start in between.
   const latest = useRef(null);
   latest.current = { form, revokeId, revokeReason, editor };
@@ -69,14 +73,14 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     return read("/delegations").then((r) => {
       if (n !== listRead.current) return;
       const a = answers.current;
-      if (!a.sending && n > a.settled) { a.sent.clear(); setSent([]); }  // asked for after the answer came back: it shows
+      if (!a.sending) { a.sent.clear(); setSent([]); }  // asked for after any answer came back: it shows them
       a.failed = false; setData(r.data); setUnconfirmed(false);
     }).catch((err) => {
       if (n !== listRead.current) return;
       const a = answers.current; const status = err?.response?.status;
       a.failed = a.sent.size > 0 && current() && !(status >= 400 && status < 500);
       if (a.failed) setUnconfirmed(true);
-      else { forget(); setData(null); }
+      else clearCard();
     });
   }, [read]);
   useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
@@ -99,16 +103,15 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   };
   const respond = async (d, decision, reason = "") => {
     const a = answers.current;
-    if (a.sending || a.failed || a.sent.has(d.id)) return;  // as it is now: a click can land before the render that shows it
+    if (a.sending || a.failed) return;  // as it is now: a click can land before the render that shows it
     a.sending = true; a.sent.add(d.id); setSent([...a.sent]); setAnswering(d.id);
-    const reread = () => { a.sending = false; a.settled = listRead.current; load(); };
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); reread();
+      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load();
       editor.reviewSource({ acceptIf: nothingToLose });  // nothing is fetched while the editor is off
     } catch (err) {
       toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
-      reread();  // the answer may have been saved though its response was lost: show what was saved, never send it again
+      load();  // the answer may have been saved though its response was lost: show what was saved, never send it again
       if (!err?.response || err.response.status >= 500) editor.reviewSource({ acceptIf: nothingToLose });  // and read the record
     } finally { a.sending = false; setAnswering(""); }
   };
