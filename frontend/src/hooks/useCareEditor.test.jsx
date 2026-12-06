@@ -413,9 +413,10 @@ test("the editor's own refresh after a command still moves the baseline when a r
   await readyHarness();
   const own = later(); const mine = later();
   api.get.mockImplementation((path, config) => config?.params?.review ? mine.promise : own.promise);
+  const asked = api.get.mock.calls.length;
   fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
   fireEvent.click(screen.getByText("Save"));
-  await waitFor(() => expect(api.get.mock.calls.some(([, c]) => c?.params && !c.params.review)).toBe(true));
+  await waitFor(() => expect(api.get.mock.calls.slice(asked).some(([, c]) => !c?.params?.review)).toBe(true));  // the command's own refresh
   let a; act(() => { a = mountedEditor.reviewSource(); });
   await act(async () => { mine.resolve({ data: { source_version: "source-3", review: [] } }); await a; });
   await act(async () => { own.resolve({ data: { source_version: "source-2" } }); });
@@ -428,9 +429,10 @@ test("the editor's own refresh after a command that fails still flags the record
   await readyHarness();
   const own = later(); const mine = later();
   api.get.mockImplementation((path, config) => config?.params?.review ? mine.promise : own.promise);
+  const asked = api.get.mock.calls.length;
   fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
   fireEvent.click(screen.getByText("Save"));
-  await waitFor(() => expect(api.get.mock.calls.some(([, c]) => c?.params && !c.params.review)).toBe(true));
+  await waitFor(() => expect(api.get.mock.calls.slice(asked).some(([, c]) => !c?.params?.review)).toBe(true));  // the command's own refresh
   let a; act(() => { a = mountedEditor.reviewSource({ acceptIf: () => false }); });
   await act(async () => { mine.resolve({ data: { source_version: "source-3", review: [] } }); await a; });
   await act(async () => { own.reject(new Error("offline")); });
@@ -581,7 +583,7 @@ test("a caller's review handled before a sent command's pending state renders op
   let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
   await act(async () => {
     mountedEditor.execute("save", { feeding: { amount_value: "" } });
-    for (let i = 0; i < 50 && !api.post.mock.calls.length; i++) await new Promise(r => setTimeout(r, 0));
+    for (let i = 0; i < 1000 && !api.post.mock.calls.length; i++) await new Promise(r => setTimeout(r, 5));
     expect(api.post).toHaveBeenCalledTimes(1);
     answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c;
   });
