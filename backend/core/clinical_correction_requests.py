@@ -247,11 +247,20 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
     wanted = sorted(set(ids))
     if len(wanted) > ATTACHMENT_LIMIT:
         raise HTTPException(422, TOO_MANY_FILES)
+    from core import attachment_scan
     claimable = {"id": {"$in": wanted}, "uploader_user_id": user["id"], "status": "uploaded",
-                 "message_id": None, "inbox_root_id": None, "storage_provider": {"$ne": "protected_recovery"}}
+                 "message_id": None, "inbox_root_id": None, "storage_provider": {"$ne": "protected_recovery"},
+                 **attachment_scan.clean_clause()}   # FF-31-R002 PR B: evidence is a clean file, with the gate on
     claimed = await db.message_attachments.update_many({**claimable, "correction_request_id": None},
                                                        {"$set": {"correction_request_id": request_id}}, session=session)
     if claimed.modified_count != len(wanted):
+        unchecked = {**{k: v for k, v in claimable.items() if k != "scan_state"},
+                     "correction_request_id": None, "$nor": [{"scan_state": dict(attachment_scan.CLEAN_MATCH)}]}
+        # "Not clean" only when every file named is the owner's to use but for its scan: a missing or used file is
+        # the problem to tell them about first, as the composer and a reply do.
+        if attachment_scan.enabled() and (claimed.modified_count + await db.message_attachments.count_documents(
+                unchecked, session=session)) == len(wanted):
+            raise HTTPException(422, attachment_scan.NOT_CLEAN)   # the owner's own file, not found clean
         raise HTTPException(422, FILES_NOT_USABLE)   # the transaction ends here, and with it any file it changed
     rows = await db.message_attachments.find({"correction_request_id": request_id},
                                              {"_id": 0, "id": 1, "filename": 1, "mime_type": 1},
@@ -719,8 +728,11 @@ async def _shown(db, row: Dict[str, Any], *, limited: bool, requester: bool = Fa
     decision = row.get("decision") or {}
     words = _words(row, limited=limited, newer=newer,
                    state="" if limited else await _blocked(db, row, reviewers=requester))
+    from core import attachment_scan   # FF-31-R002 PR B: evidence is listed only once it's clean, with the gate on
+    files = await attachment_scan.clean_attachments_of(
+        db, {"attachments": [dict(a) for a in row.get("attachments") or []]})
     out = {**{k: row.get(k) for k in SHOWN if row.get(k) is not None and not (limited and k == "horse_name")},
-           "attachments": [dict(a) for a in row.get("attachments") or []], "words": words,
+           "attachments": files["attachments"], "words": words,
            "decided_at": decision.get("at"), "limited": limited}
     if newer:
         out["newer_result"] = newer
@@ -1036,8 +1048,9 @@ async def evidence(db, user: Dict[str, Any], request_id: str, attachment_id: str
     row = await _readable(db, user, request_id)
     if attachment_id not in (row.get("attachment_ids") or []):
         raise HTTPException(404, "File not found")
+    from core import attachment_scan
     held = await db.message_attachments.find_one({"id": attachment_id, "correction_request_id": request_id,
-                                                  "status": "uploaded"}, {"_id": 0})
+                                                  "status": "uploaded", **attachment_scan.clean_clause()}, {"_id": 0})
     if not held:
         raise HTTPException(404, "File not found")
     try:

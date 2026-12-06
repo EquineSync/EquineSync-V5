@@ -730,4 +730,6 @@ async def messages_for(db, *, user, barn_id: str, horse_id: str, rid: str) -> Li
     if clause:
         q = {"$and": [q, clause]}
     rows = await db.messages.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)  # the newest 200
+    from core import attachment_scan
+    rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
     return [message_response_projection(r, viewer_id=user.get('id')) for r in reversed(rows)]

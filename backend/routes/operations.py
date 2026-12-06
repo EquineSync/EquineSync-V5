@@ -2730,6 +2730,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.minor_communication import with_minor_reader
         user = await with_minor_reader(db, user)   # founder C47: a minor reads only what names them
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
+        from core import attachment_scan
+        rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         return message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
 
     @router.get("/messages/recipient-contexts")
@@ -2853,6 +2855,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stored = await upload_verification.require_stored_object(
             get_provider(), row.get("storage_key"), byte_size=row.get("byte_size"), mime=row.get("mime_type"))
         update = {"status": "uploaded", "uploaded_at": _iso(_now_utc())}
+        from core import attachment_scan
+        update.update(attachment_scan.new_file_fields(update["uploaded_at"]))   # FF-31-R002 PR B: pending its scan
         if supplied_hash is not None:
             update["sha256"] = supplied_hash
         if stored is not None:
@@ -2876,7 +2880,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.minor_communication import with_minor_reader
         if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
             raise HTTPException(404, "Attachment not found")
-        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded"}, {"_id": 0})
+        from core import attachment_scan
+        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded",
+                                                     **attachment_scan.clean_clause()}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Attachment not found")
         if message.get("participant_reply_v1"):
