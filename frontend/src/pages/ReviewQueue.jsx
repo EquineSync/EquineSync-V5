@@ -157,7 +157,7 @@ function ReviewQueueWorkspace({ user }) {
                   </button>
                   <ReviewNoteEditor key={`${u.id}:${u.updated_at}`} update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { ping(); load(); }} />
                 </div>
-                {confirm?.id === u.id && (
+                {confirm?.id === u.id && confirm.shown.reviewed_version === u.updated_at && (
                   <PublicationConfirm shown={confirm.shown} verb="approve" busy={busy} onConfirm={confirmApproval}
                     onCancel={() => setConfirm(null)} testid={`review-approve-confirm-${u.id}`} />
                 )}

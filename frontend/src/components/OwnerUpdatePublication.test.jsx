@@ -1,7 +1,7 @@
 // FF-11-R005 (#1615; lead CQ10, #1700): publishing and approving an owner update show the exact owner-facing copy and
 // who will read it first, then send exactly that, under one request id that a retry reuses.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -114,6 +114,22 @@ test("an approval that failed in transit is retried under the same request id, a
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
   await waitFor(() => expect(screen.queryByTestId("review-approve-confirm-u1")).not.toBeInTheDocument());
+});
+
+test("a resubmission while the approval is open hides the copy shown before it", async () => {
+  let list = [{ ...DRAFT, status: "pending_review", author_user_id: "tr" }];
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/owner-updates/u1/publication-preview")) return Promise.resolve({ data: SHOWN });
+    if (url.startsWith("/owner-updates")) return Promise.resolve({ data: list });
+    return Promise.resolve({ data: [] });
+  });
+  render(<MemoryRouter><ReviewQueue /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("review-approve-u1"));
+  await screen.findByTestId("review-approve-confirm-u1");
+  list = [{ ...DRAFT, status: "pending_review", author_user_id: "tr", body: "Mercury was lame on the walk.", updated_at: "v5" }];
+  act(() => { window.dispatchEvent(new Event("owner-updates-changed")); });   // sent back and resubmitted meanwhile
+  await waitFor(() => expect(screen.queryByTestId("review-approve-confirm-u1")).not.toBeInTheDocument());
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("an internal note's preview says no owner reads it", async () => {

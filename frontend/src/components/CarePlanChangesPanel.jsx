@@ -112,11 +112,12 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       const told = notify && shownCopy ? { owner_copy: shownCopy.body, owner_reviewed_version: shownCopy.reviewed_version,
         owner_audience_user_ids: shownCopy.audience_user_ids } : {};
       const result = await editor.execute("save", { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null, notify_owner: notify, ...told });
-      if (!result) return;
+      // Not saved: the editor shows why (a refusal, or a held save to check). The owner's copy may have changed since it
+      // was shown, so it is shown again before another save tells the owner.
+      if (!result) { if (notify) setOwnerCopy(null); return; }
       toast.success(notify ? "Care plan changed; the owner has been told" : "Care plan changed");
       setValue(""); setReason(""); setNotify(false); setOwnerCopy(null); load();
     } catch (err) {
-      if (err?.response?.status === 409) setOwnerCopy(null);   // changed since the owner's copy was shown: show it again
       const detail = err?.response?.data?.detail;
       toast.error(detail?.message || detail || "Could not record the change");
     }

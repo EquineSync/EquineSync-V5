@@ -3,7 +3,11 @@ import React from "react";
 const mockCareExecute = jest.fn();
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
   read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
-  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  // As the real hook does, a refused or held save resolves to null rather than throwing (useRegisteredEditor.execute).
+  guardLeave: action => action(), execute: async (action, data) => {
+    let result;
+    try { result = await mockCareExecute(action, data); } catch { return null; }
+    if (result) await options.onSuccess?.(result.data, action); return result; }
 }) }));
 beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
 
