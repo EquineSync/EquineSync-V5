@@ -174,12 +174,36 @@ def test_a_later_owner_reads_no_reason_told_only_to_the_owner_before_them(_requi
 
 
 @pytest.mark.requires_mongo
-def test_a_plan_only_editor_gets_no_owner_preview(_require_mongo):
+def test_a_plan_only_editor_cannot_tell_the_owner(_require_mongo, monkeypatch):
+    """A trainer with plan authority for this horse (QR-094) may change its plan but not publish an owner update:
+    the preview, the save and the editor command each refuse with plan_fields_only, before anything is claimed or
+    written."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")   # turnout plans on; trainer approvals (C72) off
+    trainer = {"id": "trainer", "barn_id": "barn", "role": "trainer"}
+
     async def check(db):
+        from core import care_plan_authority
         await seed(db)
-        async with _client(db, {"id": "trainer", "barn_id": "barn", "role": "trainer"}) as client:
-            refused = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=CHANGE)
-        assert refused.status_code == 403, refused.text
+        await db.horses.update_one({"id": "horse"}, {"$set": {"trainer_id": "trainer"}})   # on the trainer's roster
+        assert await care_plan_authority.plan_editor(db, trainer, await db.horses.find_one({"id": "horse"}))
+        async with _client(db) as manager:
+            shown = await _preview(manager)
+            source = await manager.get("/editor-sources/care_editor_plan_change", params={"subject_id": "horse"})
+        async with _client(db, trainer) as client:
+            previewed = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=CHANGE)
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=_told(shown))
+            commanded = await client.post("/editor-commands/care_editor_plan_change/save", json={
+                "request_id": "care-tell-plan-only", "base_version": source.json()["source_version"], "data": _told(shown),
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        for refused in (previewed, saved):
+            assert refused.status_code == 403, refused.text
+            assert refused.json()["detail"]["code"] == "plan_fields_only", refused.text
+        # The editor framework reports its validator's refusal as editor_command_rejected, with the validator's words.
+        assert commanded.status_code == 403, commanded.text
+        assert commanded.json()["detail"] == {"code": "editor_command_rejected",
+                                              "message": "Ask a barn manager to tell the owner about this change."}
+        assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
+        await _nothing_written(db)
     run_db(check)
 
 
