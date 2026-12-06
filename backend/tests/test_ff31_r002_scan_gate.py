@@ -793,3 +793,61 @@ def test_correction_evidence_with_a_malformed_clean_state_does_not_open(client, 
     assert client.get(evidence, headers=_as("owner_o")).status_code == 200
     db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": ["clean"]}})
     assert client.get(evidence, headers=_as("owner_o")).status_code == 404
+
+
+def test_a_message_naming_a_held_file_is_refused_as_not_claimable_first(client, isolated_app_database, gate_on):
+    """With a file a correction request holds among them, the send can't happen whatever the scans say: the sender
+    is told that, not to wait for a pending file of theirs."""
+    from core.provider_messaging import ATTACHMENT_NOT_CLAIMABLE
+    db = isolated_app_database
+    _seed(db)
+    pending, held = _uploaded(client), _uploaded(client)
+    _set_state(db, held, "clean")
+    db.message_attachments.update_one({"id": held}, {"$set": {"correction_request_id": "synthetic-request"}})
+    refused = _send(client, _headers(*ADMIN), [pending, held])
+    assert refused.status_code == 422 and refused.json()["detail"] == ATTACHMENT_NOT_CLAIMABLE
+    assert db.messages.count_documents({}) == 0
+
+
+def _correction_files_case(client, db, monkeypatch, kind):
+    """The owner's own pending file plus one other file of the given kind; returns the ids to name."""
+    from test_clinical_correction_requests import _upload
+    pending = _upload(client)
+    if kind == "clean":
+        other = _upload(client)
+        assert _record(db, other, "clean")
+    elif kind == "another-person":
+        other = _upload(client, "groom_g")
+    elif kind == "sent-unscanned":
+        other = _upload(client)
+        db.message_attachments.update_one({"id": other}, {"$set": {"message_id": "sent-elsewhere"},
+                                                          "$unset": {"scan_state": ""}})
+    elif kind == "unconfirmed":
+        other = _upload(client, confirm=False)
+    elif kind == "protected-recovery":
+        other = _upload(client)
+        db.message_attachments.update_one({"id": other}, {"$set": {"storage_provider": "protected_recovery"}})
+    else:   # "reply-draft": bound to a protected participant reply
+        other = _upload(client)
+        db.message_attachments.update_one({"id": other}, {"$set": {"inbox_root_id": "some-root"}})
+    return [pending, other]
+
+
+@pytest.mark.parametrize("kind", ["clean", "another-person", "sent-unscanned", "unconfirmed", "protected-recovery",
+                                  "reply-draft"])
+def test_a_correction_request_says_not_clean_only_when_waiting_would_do(client, isolated_app_database, gate_on,
+                                                                       monkeypatch, kind):
+    """With the owner's own pending file, a clean file of theirs leaves only the scan to wait for (not clean); any
+    other file the claim can't take is told first (not usable), whatever its own scan state."""
+    from core import hlc_features
+    from core.clinical_correction_requests import FILES_NOT_USABLE
+    from test_clinical_correction_requests import _ask, _typed
+    from test_clinical_corrections import _injury, _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    db = isolated_app_database
+    hlc_seed(db)
+    named = _correction_files_case(client, db, monkeypatch, kind)
+    refused = _ask(client, **_typed(_injury(client), attachment_ids=named))
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == (attachment_scan.NOT_CLEAN if kind == "clean" else FILES_NOT_USABLE)
+    assert db.message_attachments.count_documents({"correction_request_id": {"$ne": None}}) == 0
