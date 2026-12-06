@@ -76,8 +76,10 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
       toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load();
       editor.reviewSource({ acceptIf: nothingToLose });  // nothing is fetched while the editor is off
-    } catch (err) { toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline")); }
-    finally { setAnswering(""); }
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
+      load();  // the answer may have been saved though its response was lost: show what was saved, never send it again
+    } finally { setAnswering(""); }
   };
   const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
   const pill = (d) => d.live ? "live" : d.status === "active" ? "scheduled or ended" : d.status === "pending" ? (d.lapsed ? "offer lapsed" : "offered, not answered") : unanswered(d) ? "offer ended" : d.status;
