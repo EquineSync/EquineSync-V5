@@ -726,6 +726,35 @@ test("an answer still being sent when the list is read successfully stays unconf
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+test("a read that succeeds while an answer is still being sent does not confirm it: a later read that fails keeps the list, unconfirmed", async () => {
+  const delegator = { can_delegate: true, delegable_capabilities: ["incident:resolve"] };
+  const reads = queued(page([offer({ can_respond: true })], delegator));
+  const command = settle(); mockAccessExecute.mockReturnValue(command.promise);
+  const answer = settle(); api.post.mockReturnValue(answer.promise);
+  render(<DelegationCard />);
+  await screen.findByTestId("delegation-accept-d2");
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.anything()));
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // the answer is on its way
+  await act(async () => { command.resolve({ data: { ok: true } }); });
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await act(async () => { reads[1].resolve(page([offer({ can_respond: true })], delegator)); });  // the grant's first reload succeeds
+  await waitFor(() => expect(reads).toHaveLength(3));
+  await act(async () => { reads[2].reject({ response: { status: 503 } }); });  // its second fails, the answer still not back
+  expect(screen.getByTestId("delegation-unconfirmed")).toHaveTextContent(UNCONFIRMED);
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
+  await act(async () => { answer.resolve({ data: {} }); });
+  await waitFor(() => expect(reads).toHaveLength(4));
+  await act(async () => { reads[3].resolve(page([answered()], delegator)); });
+  expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
 test("an answer still being sent when the card is cleared by a refused read cannot be sent again once the card is back", async () => {
   const delegator = { can_delegate: true, delegable_capabilities: ["incident:resolve"] };
   const reads = queued(page([offer({ can_respond: true })], delegator));
