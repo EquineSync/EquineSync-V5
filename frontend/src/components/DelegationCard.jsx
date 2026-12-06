@@ -24,8 +24,9 @@ import CareEditorStatus from "./CareEditorStatus";
 // roles that never had the card) it shows only while offers are on and the
 // person has a delegation, and offers no Revoke, which those roles cannot use.
 // The lead's hold on #1778 (6 Dec): only the newest read of the list updates it or its error state. After an
-// answer, a read that fails keeps the last list, unconfirmed and with its actions off, and offers a Check again
-// that only reads the list; a refusal (4xx), a change of context or a lock clears the card, as before.
+// answer, a read that fails keeps the last list, unconfirmed and with the list's actions off, and offers a Check
+// again that only reads the list; it stays so through any later read that fails the same way (an offer's own reload
+// too) until a read succeeds. A refusal (4xx), a change of context or a lock clears the card, as before.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -45,9 +46,10 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const [answering, setAnswering] = useState(""); const [declineId, setDeclineId] = useState(""); const [declineReason, setDeclineReason] = useState("");
   const [unconfirmed, setUnconfirmed] = useState(false);
   const listRead = useRef(0);  // the newest read of the list asked for; a lock drops every read still outstanding
+  const unsure = useRef(false);  // unconfirmed, as a read's failure sees it when it lands
   const editor = useCareEditor({ name: "access_delegation", subjectId: null, form: { ...form, revokeId, revokeReason },
     setForm: saved => { const { revokeId: id, revokeReason: reason, ...raw } = saved; setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "", ...raw }); setRevokeId(id || ""); setRevokeReason(reason || ""); },
-    label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { listRead.current += 1; setData(null); setUnconfirmed(false); setStaff([]); } });
+    label: "Delegation", enabled: Boolean(data?.can_delegate), onSuccess: () => load(), onLock: () => { listRead.current += 1; unsure.current = false; setData(null); setUnconfirmed(false); setStaff([]); } });
   // Read when the review after an answer arrives, not when the answer was clicked: a draft can start in between.
   const latest = useRef(null);
   latest.current = { form, revokeId, revokeReason, editor };
@@ -58,12 +60,13 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const read = editor.read;
   const load = useCallback((afterAnswer = false) => {
     const n = ++listRead.current; const current = latest.current.editor.capture();
-    return read("/delegations").then((r) => { if (n === listRead.current) { setData(r.data); setUnconfirmed(false); } })
+    return read("/delegations").then((r) => { if (n === listRead.current) { unsure.current = false; setData(r.data); setUnconfirmed(false); } })
       .catch((err) => {
         if (n !== listRead.current) return;
         const status = err?.response?.status;
-        if (afterAnswer && current() && !(status >= 400 && status < 500)) setUnconfirmed(true);
-        else { setData(null); setUnconfirmed(false); }
+        const keep = (afterAnswer || unsure.current) && current() && !(status >= 400 && status < 500);
+        unsure.current = keep; setUnconfirmed(keep);
+        if (!keep) setData(null);
       });
   }, [read]);
   useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
