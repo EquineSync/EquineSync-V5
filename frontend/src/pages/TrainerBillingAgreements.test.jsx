@@ -202,6 +202,23 @@ test.each([
   expect(screen.getByText('Each Monday–Sunday week in a partial month counts for one quarter of the monthly allowance. The total rounds up to a whole number, up to the monthly allowance.')).toBeInTheDocument();
 });
 
+test.each([
+  [2, 'half'],
+  [1, 'quarter'],
+])('the payer sees the accepted %s-quarter group lesson rate', async (quarters, fraction) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const version = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer',
+    beneficiary: { kind: 'rider', id: 'rider' }, allowance_period: 'monthly', allowance_count: 8,
+    allowance_unit: 'lesson units', group_lesson_quarters: quarters, reviewed_terms: 'Eight lesson units per month.',
+    source_hash: 'accepted-terms', accepted_source_hash: 'accepted-terms', accepted_by: 'payer' };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [version] },
+  ] } });
+  render(page());
+  expect(await screen.findByText('8 lesson units (monthly)', { exact: false })).toBeInTheDocument();
+  expect(screen.getByText(`Each covered group lesson uses one ${fraction} of a lesson unit.`)).toBeInTheDocument();
+});
+
 test('minor account has no agreement fetch or authoring surface', () => {
   mockUser = { ...mockUser, minor_status: 'minor_13_to_17' };
   render(page()); expect(screen.getByText('Billing is not available on this account.')).toBeInTheDocument();
