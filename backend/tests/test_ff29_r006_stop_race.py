@@ -10,19 +10,26 @@ How the race is placed: the save runs once to count its calls to the preferences
 a cursor counts once, at its first read). Then, on a fresh database each time, it runs again with the opposing change
 landing just before each of those calls in turn. Every outcome must be one a serial run gives: the change then the
 save, or the save then the change, each on a fresh database, compared on every stored field with the clock fixed. The
-answer must be what GET returns afterwards. The body is each field the save accepts in turn, so a save that reads
-first only for some fields is raced too. A save that reads and later writes back anything it read is caught at the
-call after its read, however it reads and writes.
+answer must be what GET returns afterwards. Values compare with their types, so `1` is not `True`. Each database
+has production's unique `user_id` index on the collection (a test checks it against `notifications.ensure_indexes`;
+the rest of that function is left out, since every race builds and drops many databases). The body
+is each field the save accepts on its own, then all six together, none, and both rule sets null, so a save that
+reads first only for some of these bodies is raced too. A save that reads and later writes back anything it read is
+caught at the call after its read, however it reads and writes through the database it is given.
 
 The collection refuses any method it can't place a change around, so a save that uses one fails here until the proxy
-learns it. A command listener on the client counts every command that reaches the collection by any route
-(`with_options`, `client[...]`, ...); in the dry run that count must equal the proxy's, so a save that goes around the
-proxy fails too.
+learns it. A command listener on the test's client counts every command that reaches the collection through that
+client by any route (`with_options`, `client[...]`, ...); in the dry run that count must equal the proxy's, so a save
+that goes around the proxy fails too.
 
-Not covered: a save that runs inside a transaction. The change would wait on the transaction's lock while the
-transaction waits on the change, until the server aborts it; such a save needs a different harness. A retried
-command (after a network error or a failover) would count twice and fail the dry run: a false failure, never a
-false pass.
+Not covered:
+- A save that uses a client of its own (in production every route is handed the one shared database), or reads the
+  collection from inside another collection's command (`$lookup`, `$unionWith`): the listener doesn't see either.
+- A save in a transaction that writes before a later call: the change would wait on the transaction's lock while the
+  transaction waits on the change, until the server aborts it. (A transaction that only reads before it writes runs
+  like any other save.)
+- A retried command (after a network error or a failover) would count twice and fail the dry run: a false failure,
+  never a false pass.
 """
 import asyncio
 import contextlib
@@ -43,12 +50,22 @@ PHONE = "+15555550123"   # fictional (555-01xx)
 USER = {"id": "u1", "barn_id": "b1", "role": "owner"}
 DIGEST_OFF = {"digest_enabled": False}
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)   # the clock during a race, so serial runs compare exactly
-# One body per field the save accepts: a save may take a different path for each.
+OLD = "2026-01-01T00:00:00+00:00"       # the time a seeded row was last written
+# Each field the save accepts on its own, then the whole form, nothing, and null rules: a save may take a different
+# path for each.
 BODIES = {
     "digest": {"digest_enabled": False}, "inbox": {"inbox_enabled": False}, "email": {"email_enabled": False},
     "push": {"push_enabled": True}, "inbox_rules": {"inbox_rules": {"task.voided": ["vet"]}},
     "email_rules": {"email_rules": {"task.voided": ["vet"]}},
+    "all": {"digest_enabled": False, "inbox_enabled": False, "email_enabled": False, "push_enabled": True,
+            "inbox_rules": {"task.voided": ["vet"]}, "email_rules": {"task.voided": ["vet"]}},
+    "none": {}, "null_rules": {"inbox_rules": None, "email_rules": None},
 }
+# The preferences index production creates at startup (`notifications.ensure_indexes`); each race database gets it.
+PREFS_INDEX = (([("user_id", 1)],), {"unique": True})
+# What another screen sets: every field the save accepts, each away from its seeded value.
+ELSEWHERE = {"inbox_enabled": False, "email_enabled": False, "push_enabled": True, "digest_enabled": False,
+             "inbox_rules": {"task.completed": []}, "email_rules": {"task.completed": []}}
 each_body = pytest.mark.parametrize("body", list(BODIES.values()), ids=list(BODIES))
 # What an SMS opt-in on the contact-preferences screen writes, besides user_id and updated_at.
 SMS_CONSENT_FIELDS = {"sms_enabled", "sms_phone_number", "sms_phone_hash", "sms_consent_status", "sms_consent_source",
@@ -180,6 +197,7 @@ async def _world():
     app = FastAPI()
     app.include_router(N.build_router(db, current_user), prefix="/api")
     try:
+        await real.notification_preferences.create_index(*PREFS_INDEX[0], **PREFS_INDEX[1])
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
             yield db, real, api
     finally:
@@ -194,10 +212,19 @@ def _scenario(callback):
     asyncio.run(run())
 
 
+def _typed(value):
+    """`value` with every leaf paired with its type, so that `1` and `True` (or `0` and `False`) compare unequal."""
+    if isinstance(value, dict):
+        return {key: _typed(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_typed(item) for item in value]
+    return type(value).__name__, value
+
+
 def _differs(stored, serial):
     """The fields where `stored` and a serial run's row differ: field -> (stored, serial)."""
     pairs = {key: (stored.get(key, "<missing>"), serial.get(key, "<missing>")) for key in set(stored) | set(serial)}
-    return {key: pair for key, pair in sorted(pairs.items()) if pair[0] != pair[1]}
+    return {key: pair for key, pair in sorted(pairs.items()) if _typed(pair[0]) != _typed(pair[1])}
 
 
 def _race(seed, change, body, check=None):
@@ -240,16 +267,17 @@ def _race(seed, change, body, check=None):
                 races.append((at, await _stored(real), answer, shown))
         # Checked in this order so that a failure names the race first.
         for at, stored, _, _ in races:
-            assert stored in (change_then_save, save_then_change), (
+            assert _typed(stored) in (_typed(change_then_save), _typed(save_then_change)), (
                 f"change landed before call {at}: the outcome matches neither serial run. "
                 f"Against change-then-save: {_differs(stored, change_then_save)}. "
                 f"Against save-then-change: {_differs(stored, save_then_change)}")
         for at, _, answer, shown in races:
-            assert answer == shown, (f"change landed before call {at}: the answer is not what GET returns "
-                                     f"afterwards: {_differs(answer, shown)}")
+            assert _typed(answer) == _typed(shown), (
+                f"change landed before call {at}: the answer is not what GET returns afterwards: "
+                f"{_differs(answer, shown)}")
         # Writing last, the save stores what it was sent and its time, and leaves every other field as it found it.
         expected = {**changed, **body, "updated_at": N._iso(NOW)}
-        assert change_then_save == expected, (
+        assert _typed(change_then_save) == _typed(expected), (
             f"the save changed more or less than it was sent: {_differs(change_then_save, expected)}")
         for at, stored, answer, _ in races:
             if check:
@@ -264,7 +292,7 @@ async def _opted_in(real):
         "digest_enabled": True, "inbox_rules": None, "email_rules": None,
         "sms_enabled": True, "sms_phone_number": PHONE, "sms_phone_hash": N._hash_value(PHONE),
         "sms_consent_status": "opted_in", "sms_consent_source": "contact_preferences",
-        "sms_consent_language": N.SMS_CONSENT_LANGUAGE,
+        "sms_consent_language": N.SMS_CONSENT_LANGUAGE, "sms_consent_updated_at": OLD, "updated_at": OLD,
     })
 
 
@@ -319,19 +347,19 @@ def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force
 @each_body
 def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(body):
     """Another screen changes every field the save accepts, rules included, away from what the save would read."""
-    before = {"inbox_rules": {"task.completed": ["medication"]}, "email_rules": {"task.completed": ["medication"]},
-              "updated_at": "2026-01-01T00:00:00+00:00"}
-    elsewhere = {"inbox_enabled": False, "email_enabled": False, "push_enabled": True, "digest_enabled": False,
-                 "inbox_rules": {"task.completed": []}, "email_rules": {"task.completed": []}}
+    before = {"inbox_rules": {"task.completed": ["medication"]}, "email_rules": {"task.completed": ["medication"]}}
 
     async def seed(real):
         await _opted_in(real)
         await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": before})
 
-    async def changed_on_another_screen(real, api):
-        await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": elsewhere})
+    _race(seed, _changed_on_another_screen, body)
 
-    _race(seed, changed_on_another_screen, body)
+
+async def _changed_on_another_screen(real, api):
+    """Another screen (the editor, or a second device) sets every field the save accepts, creating the row if
+    there is none."""
+    await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": ELSEWHERE}, upsert=True)
 
 
 @each_body
@@ -360,18 +388,43 @@ def test_a_first_save_keeps_an_opt_in_that_lands_meanwhile(body):
     _race(no_row, _member_opts_in, body)
 
 
+@each_body
+def test_a_first_save_keeps_a_change_another_screen_makes_meanwhile(body):
+    """No row yet: another screen creates it while the save is in flight; the save's defaults must not undo it."""
+    async def no_row(real):
+        pass
+
+    _race(no_row, _changed_on_another_screen, body)
+
+
+def test_the_race_databases_have_the_preferences_indexes_production_creates():
+    async def check(db, real, api):
+        theirs = real.client[f"{real.name}_production"]
+        try:
+            await N.ensure_indexes(theirs)
+            production = await theirs.notification_preferences.index_information()
+        finally:
+            await real.client.drop_database(theirs.name)
+        assert await real.notification_preferences.index_information() == production
+    _scenario(check)
+
+
 def test_the_race_bodies_cover_every_field_a_save_accepts():
     assert {key for body in BODIES.values() for key in body} == set(N.NotificationPrefsIn.model_fields)
 
 
-def test_the_race_refuses_a_save_that_reads_around_the_proxy(monkeypatch):
-    """The dry run's listener check, shown on a save whose fresh read goes through `db.client[...]`."""
+def test_the_race_refuses_a_save_that_goes_around_the_proxy(monkeypatch):
+    """The dry run's cross-check, whatever the save looks like: the proxy misses the save's first call, as it would
+    a call made around it (the listener's side of that is shown with `db.client[...]` in the test below)."""
     monkeypatch.delenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", raising=False)
-    read = N._get_user_prefs
+    counted = _Preferences._call
 
-    async def around_the_proxy(db, user_id):
-        return await read(db.client[db.name], user_id)
-    monkeypatch.setattr(N, "_get_user_prefs", around_the_proxy)
+    async def misses_the_first_call(self):
+        if self.__dict__.setdefault("missed", 0) == 0:
+            self.missed = 1
+            return
+        await counted(self)
+    monkeypatch.setattr(_Preferences, "_call", misses_the_first_call)
 
     async def stop(real, api):
         await api.post("/api/notifications/sms/inbound", data={"From": PHONE, "Body": "STOP", "MessageSid": "SM-t"})
@@ -420,7 +473,7 @@ def test_the_race_proxy_counts_a_cursor_once_however_it_is_paged_or_closed_and_k
         closed_early = db.notification_preferences.find({}).batch_size(1)
         await closed_early.to_list(1)
         await closed_early.close()
-        await db.notification_preferences.create_index("user_id")
+        await db.notification_preferences.create_index("updated_at")
         db.commands.on = False
         assert len(pages) == 3
         assert (db.notification_preferences.calls, db.commands.count) == (3, 3)   # two finds and the index
