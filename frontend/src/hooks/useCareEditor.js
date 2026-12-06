@@ -75,9 +75,9 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
     const isReview = review === true;
     if (isReview && !acceptIf) ledger.mine.add(order);
     const setBase = (version) => { ledger.based = order; baseRef.current = version; setBaseVersion(version); clearFailuresBefore(order); };
-    // A refresh closes a review on show that is older than it, whatever newer review has failed meanwhile, and keeps
-    // any review asked before it from opening later.
-    const closeOlderReview = () => { ledger.shown = Math.max(ledger.shown, order); if (ledger.onShow && ledger.onShow < order) showReview(null); };
+    // A refresh closes a review on show that is older than it, whatever newer review has failed meanwhile. (A review
+    // asked before it can no longer open: the baseline, which only moves forward, now stands at this refresh.)
+    const closeOlderReview = () => { if (ledger.onShow && ledger.onShow < order) showReview(null); };
     try {
       const r = await api.get(`${routePrefix}/editor-sources/care_editor_${name}`, { ...active.requestConfig, params: { ...(isReview ? { review: true } : {}), subject_id: subjectId || active.barnId, ...(recordId ? { record_id: recordId } : {}) } });
       ledger.mine.delete(order);
