@@ -265,6 +265,30 @@ def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, qua
 
 
 @pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_exhausted_group_allowance_holds_an_ordinary_package(ctx, monkeypatch, quarters):
+    _, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    purchase_id = ctx.package(credits=4)
+    packages = ctx.db.trainer_package_purchases
+    before = packages.find_one({"id": purchase_id})
+    assert before["lesson_credits_remaining"] == 4 and before["lesson_credit_events"] == []
+    for lesson in lessons[:-1]:
+        ok(ctx.complete(lesson))
+        assert one_use(ctx, lesson)["unit_quarters"] == quarters
+    assert packages.find_one({"id": purchase_id}) == before
+
+    last = lessons[-1]
+    listed = next(row for row in ok(ctx.call("GET", "/lessons")) if row["id"] == last)
+    result = ctx.complete(last)
+    after = packages.find_one({"id": purchase_id})
+    hold = "lesson_coverage_review_required"
+    assert ((listed.get("completion_review") or {}).get("code"), result.status_code,
+            after["lesson_credits_remaining"], len(after["lesson_credit_events"])) == (hold, 409, 4, 0)
+    refused(result, hold)
+    assert after == before
+    assert not ctx.stored(last).get("completed") and not ctx.uses(lesson_id=last)
+
+
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
 def test_reopening_group_lesson_restores_its_fraction_once(ctx, monkeypatch, quarters):
     agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
     first, replacement = lessons[0], lessons[-1]
