@@ -221,3 +221,127 @@ test("a review the person asks for counts as open from the moment they ask, and 
   fireEvent.click(screen.getByText("Save")); await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1].base_version).toBe("source-new");
 });
+
+// The focused review of e280e202 (6 Dec): every read of the source is ordered when it is asked for, and each review the
+// person asks for is tracked on its own, so no response order or failure can let an older record in or leave the person's
+// request stuck. Each case names the order it pins.
+const later = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
+const readyHarness = async () => { render(<Harness />); await waitFor(() => expect(screen.getByText("Save")).not.toBeDisabled()); };
+
+test("the editor's own refresh after a command drops a review asked before it", async () => {
+  await readyHarness();
+  const own = later();
+  api.get.mockImplementation((path, config) => config?.params?.review ? own.promise : Promise.resolve({ data: { source_version: "source-3" } }));
+  let asked; act(() => { asked = mountedEditor.reviewSource(); });
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(options.value.baseVersion).toBe("source-3"));
+  await act(async () => { own.resolve({ data: { source_version: "source-2", review: [{ label: "older", values: {} }] } }); await asked; });
+  expect(mountedEditor.sourceReview).toBe(null);
+  expect(options.value.baseVersion).toBe("source-3");
+});
+
+test("a review of the person's still loading stays theirs after a later one of theirs fails", async () => {
+  await readyHarness();
+  const one = later(); const two = later(); const answer = later();
+  api.get.mockReturnValueOnce(one.promise).mockReturnValueOnce(two.promise).mockReturnValueOnce(answer.promise);
+  let a, b, c;
+  act(() => { a = mountedEditor.reviewSource(); });
+  act(() => { b = mountedEditor.reviewSource(); });
+  await act(async () => { two.reject(new Error("timeout")); await b; });
+  act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+  expect(options.value.baseVersion).toBe("source-1");
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+  await act(async () => { one.resolve({ data: { source_version: "source-older", review: [] } }); await a; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+});
+
+test("the quiet path works again once the person has accepted their review", async () => {
+  await readyHarness();
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-2", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource(); });
+  act(() => mountedEditor.acceptReviewedSource());
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-3", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource({ acceptIf: () => true }); });
+  expect(options.value.baseVersion).toBe("source-3");
+  expect(mountedEditor.sourceReview).toBe(null);
+});
+
+test("the quiet path works again once the person's review has failed, even if a caller's failed first", async () => {
+  await readyHarness();
+  const own = later(); const answer = later();
+  api.get.mockReturnValueOnce(own.promise).mockReturnValueOnce(answer.promise);
+  let a, c;
+  act(() => { a = mountedEditor.reviewSource(); });
+  act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => { answer.reject(new Error("offline")); await c; });
+  await act(async () => { own.reject(new Error("offline")); await a; });
+  api.get.mockResolvedValueOnce({ data: { source_version: "source-5", review: [] } });
+  await act(async () => { await mountedEditor.reviewSource({ acceptIf: () => true }); });
+  expect(options.value.baseVersion).toBe("source-5");
+  expect(mountedEditor.sourceReview).toBe(null);
+});
+
+test("an older read that fails after a newer review is on show does not flag it as unreadable", async () => {
+  await readyHarness();
+  const own = later(); const answer = later();
+  api.get.mockReturnValueOnce(own.promise).mockReturnValueOnce(answer.promise);
+  let a, c;
+  act(() => { a = mountedEditor.reviewSource(); });
+  act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+  await act(async () => { own.reject(new Error("offline")); await a; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+  expect(mountedEditor.sourceError).toBe("");
+});
+
+test("a restore drops a review the person asked for before it", async () => {
+  await readyHarness();
+  const own = later();
+  api.get.mockReturnValueOnce(own.promise);
+  let a; act(() => { a = mountedEditor.reviewSource(); });
+  act(() => options.onRestore({ form: { amount_value: "2." }, baseVersion: "old-source", pendingCreate: null }));
+  await act(async () => { own.resolve({ data: { source_version: "source-2", review: [] } }); await a; });
+  expect(mountedEditor.sourceReview).toBe(null);
+});
+
+test("with two reviews of the person's outstanding, accepting the first still keeps the second theirs", async () => {
+  await readyHarness();
+  const one = later(); const two = later(); const answer = later();
+  api.get.mockReturnValueOnce(one.promise).mockReturnValueOnce(two.promise).mockReturnValueOnce(answer.promise);
+  let a, b, c;
+  act(() => { a = mountedEditor.reviewSource(); });
+  act(() => { b = mountedEditor.reviewSource(); });
+  await act(async () => { one.resolve({ data: { source_version: "source-2", review: [] } }); await a; });
+  act(() => mountedEditor.acceptReviewedSource());
+  act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+  expect(options.value.baseVersion).toBe("source-2");                              // not accepted for them
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+  await act(async () => { two.resolve({ data: { source_version: "source-two", review: [] } }); await b; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });   // older than the one on show
+});
+
+test("a failed refresh after a command keeps a caller's review asked before the command from becoming the baseline", async () => {
+  await readyHarness();
+  const answer = later();
+  api.get.mockImplementation((path, config) => config?.params?.review ? answer.promise : Promise.reject(new Error("offline")));
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await screen.findByText(/current record could not be checked/);
+  await act(async () => { answer.resolve({ data: { source_version: "source-pre-command", review: [] } }); await c; });
+  expect(options.value.baseVersion).toBe("source-1");
+  expect(mountedEditor.sourceError).not.toBe("");
+});
+
+test("of two reviews of the person's answered out of order, the newer stays", async () => {
+  await readyHarness();
+  const one = later(); const two = later();
+  api.get.mockReturnValueOnce(one.promise).mockReturnValueOnce(two.promise);
+  let a, b; act(() => { a = mountedEditor.reviewSource(); }); act(() => { b = mountedEditor.reviewSource(); });
+  await act(async () => { two.resolve({ data: { source_version: "source-new", review: [] } }); await b; });
+  await act(async () => { one.resolve({ data: { source_version: "source-old", review: [] } }); await a; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-new", review: [] });
+});
