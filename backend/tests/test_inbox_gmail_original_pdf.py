@@ -249,6 +249,20 @@ def test_a_stored_copy_that_is_not_the_imported_file_is_never_served(world, prob
     assert b"999.99" not in response.content and b"appended" not in response.content
 
 
+def test_matching_plain_text_labelled_as_pdf_gets_the_generic_refusal(world):
+    text = b"Synthetic hay receipt for one delivery"
+    row = world["db"]["ai_draft_sources"].rows[0]
+    row.update(byte_size=len(text), confirmed_byte_size=len(text), sha256=hashlib.sha256(text).hexdigest())
+    world["storage"].objects[KEY] = text
+
+    response = world["as_user"](IMPORTER).get(PATH)
+
+    assert world["storage"].reads == [{"key": KEY, "mime_type": "application/pdf", "max_bytes": len(text)}]
+    _refused(response, 503)
+    assert response.json() == {"detail": {"code": "inbox_gmail_original_unavailable",
+                                          "message": "This imported file isn't available to you here."}}
+
+
 @pytest.mark.parametrize("kind", ["upload", "inline_text", "image", "not_yet_stored", "deleted", "discarded",
                                   "no_digest"])
 def test_only_a_retained_pdf_from_a_gmail_import_opens_here(world, kind):

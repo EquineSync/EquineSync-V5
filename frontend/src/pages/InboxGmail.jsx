@@ -56,7 +56,7 @@ function PartRow({ messageId, subject, part, onImported }) {
   // nothing about the file, so neither does this.
   const isPdf = part.kind !== "body" && part.mime_type === "application/pdf";
   const openPdf = () => runOnce(async () => {
-    try { await openProtectedFile(`/inbox/gmail/imports/${encodeURIComponent(state.sourceId)}/original`, part.filename || "imported.pdf"); }
+    try { await openProtectedFile(`/inbox/gmail/imports/${encodeURIComponent(state.sourceId)}/original`, "imported.pdf"); }
     catch { setError("The imported PDF couldn't be opened here. Nothing was changed."); }
   });
 

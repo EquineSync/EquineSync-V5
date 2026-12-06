@@ -663,14 +663,13 @@ def _retained_pdf(source: Optional[Dict[str, Any]]) -> bool:
 
 
 async def _stored_copy(storage, source: Dict[str, Any]) -> Optional[bytes]:
-    """The stored private copy, only if it is byte for byte the file the import recorded: the recorded size bounds
-    the read, and the size and SHA-256 must match. Anything else, a storage failure included, is None."""
+    """Return the stored bytes if they have a PDF header and match the import's recorded size and digest."""
     try:
         data = (await asyncio.to_thread(storage.read_bytes, key=source["storage_key"],
                                         mime_type=source["mime_type"], max_bytes=source["byte_size"])).bytes_value
     except Exception:   # an unreachable store, or an object longer than recorded; the error goes no further
         return None
-    if (not isinstance(data, bytes) or len(data) != source["byte_size"]
+    if (not isinstance(data, bytes) or len(data) != source["byte_size"] or not data.startswith(b"%PDF-")
             or hashlib.sha256(data).hexdigest() != source["sha256"]):
         return None
     return data

@@ -299,7 +299,7 @@ test("monitoring drops the sign-in code and state from callback addresses", () =
 });
 
 // FF-40-R002: the importer opens the exact PDF the import kept, before any draft. The real openProtectedFile runs: one
-// private GET of the bytes (never a link handed out), saved under the attachment's own name; nothing is posted.
+// private GET of the bytes, saved as imported.pdf; the page keeps the attachment's original label.
 const ORIGINAL = "/inbox/gmail/imports/ai_src_1/original";
 const RECEIPT = "%PDF-1.4 synthetic receipt";
 function servePdf(extra = {}) {
@@ -309,7 +309,7 @@ function servePdf(extra = {}) {
     if (url.endsWith("/original")) {
       if (extra.refuse) throw Object.assign(new Error("refused"), { response: { status: 404, data: new Blob(["{}"]) } });
       expect(config).toEqual({ responseType: "blob" });
-      return { data: new Blob([RECEIPT], { type: "application/pdf" }) };
+      return { data: new Blob([extra.receipt || RECEIPT], { type: "application/pdf" }) };
     }
     throw new Error(`Unexpected GET ${url}`);
   });
@@ -349,11 +349,26 @@ test("the importer opens the imported PDF before any draft: one private read, no
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(api.get).toHaveBeenCalledWith(ORIGINAL, { responseType: "blob" });
   expect(await readBlob(saved[0].blob)).toBe(RECEIPT);
-  expect(saved[0]).toMatchObject({ href: "blob:receipt", name: "invoice.pdf" });
+  expect(saved[0]).toMatchObject({ href: "blob:receipt", name: "imported.pdf" });
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:receipt");
   expect(api.post.mock.calls.map((c) => c[0])).toEqual(["/inbox/gmail/search", "/inbox/gmail/import"]);   // no draft
   expect(screen.getByRole("button", { name: "Create AI draft from invoice.pdf (Invoice 1)" })).toBeEnabled();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a PDF labelled receipt.txt keeps its visible name and downloads as imported.pdf", async () => {
+  const receipt = require("fs").readFileSync(require.resolve("./__fixtures__/synthetic-hay-receipt.pdf"), "ascii");
+  servePdf({ receipt });
+  const saved = catchDownloads();
+  const part = { ...MESSAGE.parts[0], filename: "receipt.txt", size: receipt.length };
+  await importPdf({ ...MESSAGE, parts: [part] });
+  fireEvent.click(await screen.findByRole("button", { name: "Import receipt.txt (Invoice 1)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Open the imported PDF receipt.txt (Invoice 1)" }));
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(screen.getByText("receipt.txt", { selector: "p" })).toBeVisible();
+  expect(saved[0].name).toBe("imported.pdf");
+  expect(saved[0].blob.type).toBe("application/pdf");
+  expect(await readBlob(saved[0].blob)).toBe(receipt);
 });
 
 test("an already-imported PDF opens without importing again; text and other files offer no PDF to open", async () => {
