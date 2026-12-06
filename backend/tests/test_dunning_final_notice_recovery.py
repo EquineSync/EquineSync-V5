@@ -1800,7 +1800,10 @@ def test_a_revoked_pass_never_clears_the_mark_a_corrector_has_claimed(monkeypatc
 
 
 def _move_back(db):
-    """The plan's barn-plan move undone within the same period: the mirrors come back to the old account."""
+    """A hand-built state: the plan's barn-plan move undone within the same period, the mirrors back on the old
+    account and the row's hold cleared. No current path writes this: the hold is written only from None to the barn
+    (core.barn_plan) and cleared only by core.dunning._end_hold on recovery, with the stage none; nothing moves the
+    mirrors back."""
     new = _barn(db, NEW_BARN)
     _barn(db).update({key: new.pop(key) for key in ("dunning_stage", "dunning_restricted", "dunning_read_only")
                       if key in new})
@@ -1808,11 +1811,17 @@ def _move_back(db):
 
 
 def test_a_pass_never_hands_off_its_notice_over_a_barn_a_corrector_has_claimed(monkeypatch):
-    """The handoff side of the claim. P marked the barn and stalled past its lease; C takes the mark over. The plan
-    moves to another barn, so C reads a former account and lifts it; before that lift lands the move is undone, and P's
-    confirmation finds the old barn at final notice again. P may hand off only over an unclaimed mark: otherwise the
-    notice went over a barn C's lift then left without final notice, and no later pass stamps it. With the claim the
-    notice stays pending, and the next pass stamps the barn, confirms it and queues the notice once."""
+    """The handoff side of the claim, on a HAND-BUILT state that no current path writes (``_move_back``). It is not
+    proof of a reachable case. P marked the barn and stalled past its lease; C takes the mark over. The plan moves to
+    another barn, so C reads a former account and lifts it; before that lift lands the test puts the old account's
+    mirrors back and clears the row's hold by hand, so P's confirmation finds the old barn at final notice again and
+    P's handoff filter (which binds the account as P read it) matches. In production the hold, once written, stays
+    until recovery clears it with the stage none, so P's handoff misses on the account or the stage, and no reachable
+    interleaving was found in which a claimed mark is the only thing that stops a handoff. The handoff's claim
+    condition (``_unclaimed``) stays as defence in depth: it costs at most a one-pass delay of the notice, and it
+    keeps the claimant the only writer that retires a claimed mark. This test pins that condition: P may hand off only
+    over an unclaimed mark, so the notice stays pending, and the next pass stamps the barn, confirms it and queues the
+    notice once."""
     db = _world()
     _interrupt(db, monkeypatch, _adds_the_notice, commit=False)
     assert _pass(db, 32) == "failed" and _stored(db)["state"] == "pending"
@@ -2003,3 +2012,107 @@ def test_a_claim_lands_only_on_the_mark_its_corrector_read(monkeypatch):
     assert _stored_queue(db) == 1, "a claim on the newer pass's mark held its notice back"
     assert (_stored(db)["state"], _access(db)) == ("queued", ("final_notice", False, False))
     assert (_row(db).get(MIRROR), _row(db).get(CLAIM), seen["C1_claimed"]) == (None, None, 0)
+
+
+def test_an_older_claimant_whose_fence_lands_late_never_lifts_over_a_new_warning(monkeypatch):
+    """The independent reviewer's K7 probe (surviving mutant K7 on 9e830cba: the claim check at the loop top removed).
+    Two ticks take up one expired mark of a paid plan whose barn kept a stale final-notice stamp. C1 claims the mark
+    and stalls before installing its fence. C2 claims over it, installs its fence, lifts the paid barn and is about to
+    retire. C1's fence then lands, after C2's, so the barn now accepts C1's writes and refuses C2's; C1 reads the row,
+    which shows C2's claim. C2 retires the mark, and the plan falls behind: its own sync stamps warning. C1 must stop
+    on seeing another claim: a lift decided from the paid row it read would land over the new warning (its fence
+    holds), and with no mark left nothing would put the barn right."""
+    import threading
+    stale_mark = {"barn_id": OLD_BARN, "period": STARTED, "at": (START + timedelta(days=32)).isoformat()}
+    db = _world(**{"status": "active", "dunning_stage": dunning.STAGE_NONE, "dunning_started_at": None,
+                   PERIOD: STARTED, STATE: "pending", MIRROR: stale_mark})
+    db.barns.rows[0].update(dunning_stage=dunning.STAGE_FINAL_NOTICE)     # the stale stamp
+    t, behind_at = START + timedelta(days=33), START + timedelta(days=40)
+    ev = {name: threading.Event() for name in (
+        "C1_at_fence", "go_C1_fence", "C2_at_retire", "go_C2_retire", "C1_at_write", "go_C1_write")}
+    seen = {"order": []}
+    real_sub, real_barn = db.subscriptions.update_one, db.barns.update_one
+
+    def wait(event):
+        assert event.wait(timeout=10), "the interleaving did not reach its next step"
+
+    async def sub_write(query, update, upsert=False):
+        who, fields = threading.current_thread().name, (update or {}).get("$set") or {}
+        if who in ("C1", "C2") and set(fields) == {CLAIM} and fields[CLAIM]:
+            written = await real_sub(query, update, upsert=upsert)
+            seen["order"].append((who, "claim", written.matched_count))
+            return written
+        if who == "C2" and MIRROR in fields and fields[MIRROR] is None and "C2_retire" not in seen:
+            seen["C2_retire"] = True
+            ev["C2_at_retire"].set()
+            wait(ev["go_C2_retire"])
+            written = await real_sub(query, update, upsert=upsert)
+            seen["order"].append(("C2", "retire", written.matched_count))
+            return written
+        return await real_sub(query, update, upsert=upsert)
+
+    async def barn_write(query, update, upsert=False):
+        who, fields = threading.current_thread().name, (update or {}).get("$set") or {}
+        if who == "C1" and fields.get(FENCE) and "C1_fence" not in seen:
+            seen["C1_fence"] = True
+            ev["C1_at_fence"].set()
+            wait(ev["go_C1_fence"])                                # C1 stalls between its claim and its fence
+            written = await real_barn(query, update, upsert=upsert)
+            seen["order"].append(("C1", "fence", written.matched_count))
+            return written
+        if who == "C2" and fields.get(FENCE):
+            written = await real_barn(query, update, upsert=upsert)
+            seen["order"].append(("C2", "fence", written.matched_count))
+            return written
+        if who == "C1" and query.get(FENCE) and fields.get("dunning_stage") == dunning.STAGE_NONE \
+                and "C1_write" not in seen:
+            seen["C1_write"] = True
+            ev["C1_at_write"].set()
+            wait(ev["go_C1_write"])
+        return await real_barn(query, update, upsert=upsert)
+
+    def corrector(name, now):
+        def run():
+            seen[f"{name}_returned"] = asyncio.run(dunning._correct_final_notice_mirror(db, SUB, now=now))
+        thread = threading.Thread(target=run, name=name)
+        thread.start()
+        return thread
+
+    def until(event, thread):
+        for _ in range(1000):
+            if event.is_set() or not thread.is_alive():
+                return
+            event.wait(timeout=0.01)
+        raise AssertionError("the interleaving did not reach its next step")
+
+    monkeypatch.setattr(db.subscriptions, "update_one", sub_write)
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
+    c1 = corrector("C1", t)
+    until(ev["C1_at_fence"], c1)                     # 1. C1 claimed; it stalls before its fence
+    c2 = corrector("C2", t + timedelta(minutes=1))
+    until(ev["C2_at_retire"], c2)                    # 2. C2 claimed over it, fenced, read, lifted; about to retire
+    ev["go_C1_fence"].set()
+    until(ev["C1_at_write"], c1)                     # 3. C1's fence lands late and C1 reads the row
+    ev["go_C2_retire"].set()
+    c2.join(timeout=10)                              # 4. C2 retires the mark
+    _row(db)["status"] = "past_due"
+    _sync(db, behind_at)                             # 5. the plan falls behind: a newer warning, stamped
+    assert (_row(db)["dunning_stage"], _access(db)) == ("warning", ("warning", False, False))
+    ev["go_C1_write"].set()
+    c1.join(timeout=10)                              # 6. C1 finishes
+    monkeypatch.setattr(db.subscriptions, "update_one", real_sub)
+    monkeypatch.setattr(db.barns, "update_one", real_barn)
+    assert not c1.is_alive() and not c2.is_alive()
+    assert _access(db) == ("warning", False, False), (
+        "the older claimant, whose fence landed after the newer one's, lifted the barn over the plan's new warning "
+        "after the newer claimant retired the mark")
+    assert "C1_write" not in seen and seen["C1_returned"] is False, (
+        "the older claimant wrote after seeing another claim")
+    claims = [(who, ok) for who, what, ok in seen["order"] if what == "claim"]
+    fences = [who for who, what, _ in seen["order"] if what == "fence"]
+    assert claims == [("C1", 1), ("C2", 1)] and fences == ["C2", "C1"], seen["order"]
+    assert ("C2", "retire", 1) in seen["order"] and seen["C2_returned"] is True
+    assert (_row(db)["status"], _row(db)["dunning_stage"], _row(db).get(MIRROR)) == ("past_due", "warning", None)
+    asyncio.run(dunning.correct_final_notice_mirrors(db, now=behind_at + timedelta(hours=1)))
+    _sync(db, behind_at + timedelta(hours=1))        # the plan's next scheduled pass, same stage
+    assert (_access(db), _row(db).get(MIRROR), _stored_queue(db)) == (("warning", False, False), None, 0)

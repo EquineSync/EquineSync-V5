@@ -2377,8 +2377,11 @@ async def _correct_final_notice_mirror(db, subscription_id: str, *, now: datetim
     3. From the row as stored: a notice that still applies, on the account the plan still holds, needs nothing put
        right (its period's recovery stamps and confirms the barn again); otherwise the marked barn is put as the
        subscription's change leaves it (``_put_final_notice_mirror_right``). Every barn write requires the fence; a
-       refused one means a newer corrector (of this mark, or of another plan's mark on the same barn) replaced it,
-       and this one stops.
+       refused one means another corrector's fence replaced it, and this one stops. That is a newer corrector (of
+       this mark, or of another plan's mark on the same barn), or an older claimant of this mark whose fence install
+       was delayed and landed after this one's. The older claimant is safe only because of the claim check at the top
+       of each attempt: it installed its fence before its read, so its read shows the newer claim, and it stops
+       without writing (the independent review of 9e830cba, K7).
     4. The mark (and the claim) is retired by a write fenced on the mark, this corrector's claim and the source state
        the correction used (``_CORRECTION_SOURCE``), made after its last corrective write landed: so it finishes only
        once the row it decided from was still current after that write. Otherwise it reads the row again and puts the
@@ -2412,7 +2415,7 @@ async def _correct_final_notice_mirror(db, subscription_id: str, *, now: datetim
         if not row or not _is_mark(row.get(FINAL_NOTICE_MIRROR), mark):
             return True   # retired by a newer claimant, which read after every write of this one landed (see above)
         if row.get(FINAL_NOTICE_CLAIM) != token:
-            return False  # a newer corrector claimed the mark; its fence refuses this one's writes
+            return False  # a newer corrector claimed the mark: stop, even when this one's fence landed last
         if not (_final_notice_applies(row, mark.get("period")) and held_account(row) == mark["barn_id"]):
             if not await _put_final_notice_mirror_right(db, mark["barn_id"], row, subscription_id, fence=fence):
                 return False
