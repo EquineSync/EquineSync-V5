@@ -19,23 +19,27 @@ a save that reads first only for some of these bodies is raced too.
 What is raced: an SMS opt-out (STOP, or the contact-preferences screen), a START, an SMS opt-in, another screen
 setting every field the save accepts plus the fields other screens keep on the row (quiet hours, the owner-update
 cadence and its history, the everyday editor's marker), those other screens changing only their own fields, and
-another device saving the whole form. Seeded SMS consent is also in the consent ledger (`sms_consent_records`), as
-production writes it, so a save may read it. A save that reads any of that and later writes the preferences row back
-from what it read is caught at the call after its read, however it reads and writes through the database it is
-given. The change lands before each of the save's calls on this collection, so a read of another collection made
-before the first of them sits before the change, at call 0.
+another device saving the whole form, rules included. Seeded SMS consent is also in the consent ledger
+(`sms_consent_records`), shaped as production writes it, so a save may read it. A save that reads any of that in one
+command and writes the preferences row back from it in a later one is caught at the call after its read, however it
+reads and writes through the database it is given. The change lands, whole, before each of the save's calls on this
+collection, so a read of another collection made before the first of them sits before the change, at call 0.
 
 The collection refuses any method it can't place a change around, so a save that uses one fails here until the proxy
 learns it. A command listener on the test's client counts every command that reaches the collection through that
-client by any route (`with_options`, `client[...]`, ...), or names it anywhere in its body (a `$merge` or `$out`
-into it, a `$lookup` or `$unionWith` from it); in the dry run that count must equal the proxy's, so a save that goes
-around the proxy fails too. A save must stamp `updated_at` whenever it writes, so one that skips a write when
-nothing changed fails on that alone.
+client by any route (`with_options`, `client[...]`, ...), or names it in a pipeline (a `$merge` or `$out` into it,
+a `$lookup`, `$graphLookup` or `$unionWith` from it); in the dry run that count must equal the proxy's, so a save
+that goes around the proxy fails too. A save must answer 200, and must stamp `updated_at` whenever it writes: one
+that refuses a conflicting save (409), or skips a write when nothing changed, fails here although it loses nothing.
 
 Not covered:
 - A change these tests don't make: a field no screen above writes, the row being deleted (retention purges it only
   long after the account is gone), or state in other collections than the consent ledger.
 - Two or more changes landing during one save: each race lands one change.
+- A save that lands inside a change, for example between a STOP's row write and its consent record: each change
+  runs whole between two of the save's calls.
+- A read and write-back inside one command (an aggregation that `$merge`s the row back into itself): changes land
+  only between commands.
 - What a save writes to other collections, the consent ledger included: only the preferences row is compared.
 - A save that uses a client of its own: the listener doesn't see it (in production every route is handed the one
   shared database).
@@ -188,14 +192,27 @@ class _Db:
         raise AssertionError("the race proxy can't place a change around with_options; teach it")
 
 
-def _names_the_collection(value):
-    """Whether a command names the preferences collection anywhere: as its target, or inside a pipeline stage."""
-    if isinstance(value, str):
-        return value == "notification_preferences"
-    if hasattr(value, "items"):
-        return any(_names_the_collection(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_names_the_collection(item) for item in value)
+def _names_the_collection(event):
+    """Whether a command targets the preferences collection, or a stage of its pipeline reads or writes it. A value
+    that merely equals the name (say, a field of a document written elsewhere) doesn't count."""
+    return (event.command.get(event.command_name) == "notification_preferences"
+            or _pipeline_names_it(event.command.get("pipeline")))
+
+
+def _pipeline_names_it(pipeline):
+    for stage in pipeline or []:
+        for op, spec in stage.items():
+            if op in ("$lookup", "$graphLookup"):
+                if spec.get("from") == "notification_preferences" or _pipeline_names_it(spec.get("pipeline")):
+                    return True
+            elif op in ("$unionWith", "$merge", "$out"):
+                target = spec.get("into" if op == "$merge" else "coll") if hasattr(spec, "get") else spec
+                target = target.get("coll") if hasattr(target, "get") else target
+                inner = spec.get("pipeline") if op == "$unionWith" and hasattr(spec, "get") else None
+                if target == "notification_preferences" or _pipeline_names_it(inner):
+                    return True
+            elif op == "$facet" and any(_pipeline_names_it(branch) for branch in spec.values()):
+                return True
     return False
 
 
@@ -207,7 +224,7 @@ class _Commands(monitoring.CommandListener):
 
     def started(self, event):
         # getMore and killCursors only page or close a cursor whose first read was already counted.
-        if self.on and event.command_name not in ("getMore", "killCursors") and _names_the_collection(event.command):
+        if self.on and event.command_name not in ("getMore", "killCursors") and _names_the_collection(event):
             self.count += 1
 
     def succeeded(self, event):
@@ -340,10 +357,14 @@ async def _ledger(real, status, at):
 
 
 async def _opted_out(real):
+    """Opted out by a STOP, as production records one: the number stays, and the consent record has no user."""
     await _opted_in(real)
-    await _ledger(real, "opted_out", "2026-01-02T00:00:00+00:00")
-    await real.notification_preferences.update_one(
-        {"user_id": USER["id"]}, {"$set": {"sms_enabled": False, "sms_consent_status": "opted_out"}})
+    await real.sms_consent_records.insert_one({
+        "id": uuid.uuid4().hex, "phone_hash": N._hash_value(PHONE), "status": "opted_out",
+        "source": "twilio_keyword", "keyword": "STOP", "created_at": "2026-01-02T00:00:00+00:00"})
+    await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": {
+        "sms_enabled": False, "sms_consent_status": "opted_out", "sms_consent_updated_at": "2026-01-02T00:00:00+00:00",
+        "updated_at": "2026-01-02T00:00:00+00:00"}})
 
 
 async def _stored(real):
@@ -450,15 +471,21 @@ def test_a_preferences_save_leaves_what_other_screens_keep_on_the_row(body):
 
 
 def test_two_whole_form_saves_end_as_one_form_or_the_other():
-    """This save sends the whole form with Email turned off while another device saves the same starting form with
-    Inbox turned off: the row ends as one form or the other, never with both off."""
-    form = {"digest_enabled": True, "inbox_enabled": True, "email_enabled": True, "push_enabled": False}
+    """This save sends the whole form, rules included, with Email turned off, while another device saves the same
+    starting form with Inbox turned off and the rules changed: the row ends as one form or the other."""
+    rules = {"task.completed": ["medication"]}
+    form = {"digest_enabled": True, "inbox_enabled": True, "email_enabled": True, "push_enabled": False,
+            "inbox_rules": rules, "email_rules": rules}
+
+    async def seed(real):
+        await _opted_in(real)
+        await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": form})
 
     async def other_device_turns_inbox_off(real, api):
-        await real.notification_preferences.update_one(
-            {"user_id": USER["id"]}, {"$set": {**form, "inbox_enabled": False}})
+        changed = {"inbox_enabled": False, "inbox_rules": {"task.completed": []}, "email_rules": {"task.completed": []}}
+        await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": {**form, **changed}})
 
-    _race(_opted_in, other_device_turns_inbox_off, {**form, "email_enabled": False})
+    _race(seed, other_device_turns_inbox_off, {**form, "email_enabled": False})
 
 
 @each_body
@@ -539,8 +566,10 @@ def test_the_race_proxy_counts_cursor_reads_and_refuses_what_it_cannot_place_a_c
                             {"$merge": {"into": "notification_preferences", "on": "user_id"}}]).to_list(None)
         await db.other.aggregate([{"$lookup": {"from": "notification_preferences", "pipeline": [],
                                                "as": "prefs"}}]).to_list(None)
+        # A document elsewhere that merely holds the name (as the editor's effect records do) isn't a reference.
+        await db.other.insert_one({"adapter": "notification_preferences"})
         db.commands.on = False
-        assert db.commands.count == 5 and db.notification_preferences.calls == 5
+        assert db.commands.count == 5 and db.notification_preferences.calls == 3 + 2
     _scenario(check)
 
 
