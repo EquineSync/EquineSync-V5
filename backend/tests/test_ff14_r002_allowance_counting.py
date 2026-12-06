@@ -256,6 +256,7 @@ def _join_group_lessons(ctx, monkeypatch, number):
     pytest.param(2, {}, 2, id="price-only-half"),
     pytest.param(1, {}, 1, id="price-only-quarter"),
     pytest.param(2, {"group_lesson_quarters": 1}, 1, id="explicit-quarter"),
+    pytest.param(2, {"group_lesson_quarters": None}, None, id="remove-group-only"),
     pytest.param(None, {}, None, id="historical-no-rate"),
     pytest.param(2, {"allowance_period": "not_included", "allowance_count": 0}, None, id="no-allowance"),
 ])
@@ -298,6 +299,7 @@ def test_group_rate_amendment_through_payer_acceptance_and_completion(ctx, monke
     assert pending["status"] == "pending" and pending.get("group_lesson_quarters") == expected
     effective = {k: v for k, v in payload.items() if k not in {"request_id", "issuer_review_confirmed"}}
     effective["pricing_disclosure"] = v2["pricing_disclosure"]
+    effective.pop("group_lesson_quarters", None)
     if expected is not None:
         effective["group_lesson_quarters"] = expected
     encoded = json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()
@@ -312,6 +314,19 @@ def test_group_rate_amendment_through_payer_acceptance_and_completion(ctx, monke
         assert (use["version"], use["unit_quarters"]) == (1, original)
     else:
         assert not ctx.uses(lesson_id=first)
+
+    if original and expected is None and payload["allowance_count"]:
+        private = ctx.lesson("2026-04-06T10:00:00-05:00")
+        ok(ctx.complete(private))
+        use = one_use(ctx, private)
+        assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 2, 4)
+    if original and payload["allowance_count"] and changes.get("group_lesson_quarters") is None:
+        alternate = dict(payload)
+        if "group_lesson_quarters" in alternate:
+            del alternate["group_lesson_quarters"]
+        else:
+            alternate["group_lesson_quarters"] = None
+        assert ctx.call("POST", path, alternate).status_code == 409
 
 
 @pytest.mark.parametrize(("quarters", "covered"), [(2, 2), (1, 4)], ids=["half", "quarter"])
