@@ -209,15 +209,25 @@ NOTICE_HELD = "held"          # the queue already held a final-notice key this i
 # past-due plans selects.
 #
 # The mark is exclusive (the lead's round, 5 Dec 2026, on both HOLDs of 8d2a24a2): it is written only where none is
-# stored, and only its own pass (by its ``token``) clears it, so no other worker's handoff retires the record of a
-# stamp still on its way. A mark younger than ``FINAL_NOTICE_MIRROR_LEASE`` is its pass's own; another pass yields to
-# it. An older one is taken over: its writer is first revoked AT THE BARN, by a new ``FINAL_NOTICE_FENCE`` there, and
+# stored, and of the passes only its own (by its ``token``) clears it, so no other worker's handoff retires the record
+# of a stamp still on its way. A mark younger than ``FINAL_NOTICE_MIRROR_LEASE`` is its pass's own; another pass yields
+# to it. An older one is taken over: its writer is first revoked AT THE BARN, by a new ``FINAL_NOTICE_FENCE`` there, and
 # every stamp made under a mark is a compare-and-set on the fence its mark recorded, so a writer paused past its lease
 # can never land its stamp afterwards. The barn is then put right from the subscription as stored, and the mark is
 # cleared only by a write fenced on that same source state: a payment or newer period that wins meanwhile makes the
 # correction run again. Every corrector (a pass's own correction too) installs its own fence before it reads, and each
-# of its barn writes requires it, so of two correctors only the newest one's writes land (the lead's round of 1c5a7061).
+# of its barn writes requires it, so once a newer corrector's fence is in place no write of an older one lands (the
+# lead's round of 1c5a7061).
+#
+# A corrector first CLAIMS the mark (``FINAL_NOTICE_CLAIM``, by a compare-and-set on the mark and the claim as read),
+# and only then installs its fence and reads (the lead's round of a2ab22e1). Only the claim's holder retires the mark,
+# and a pass clears its own mark (its handoff, or "waiting") only while no corrector has claimed it. So a claimed mark
+# goes only when its newest corrector found the row it decided from unchanged after its last write: an older
+# corrector's retire, or a revoked pass's clear, can no longer remove it while a newer corrector's write from a stale
+# read is still on its way. A claim never blocks a takeover: a claimant that stops leaves its mark, which the next tick
+# takes over (with a new claim) once the mark's own lease has run out.
 FINAL_NOTICE_MIRROR = "dunning_final_notice_mirror"
+FINAL_NOTICE_CLAIM = "dunning_final_notice_claim"   # on the subscription: the token of the newest corrector of its mark
 FINAL_NOTICE_MIRROR_LEASE = FEE_ASSESSING_STALE
 FINAL_NOTICE_FENCE = "dunning_final_notice_fence"   # on the barn: replaced to revoke its final-notice writers
 FEE_ALERT_AFTER = 2   # failed assessments of one fee before support is told (routes/admin_portal/alerts.py)
@@ -2160,6 +2170,12 @@ def _is_mark(stored: Any, mark: Dict[str, Any]) -> bool:
     return isinstance(stored, dict) and all(stored.get(key) == mark.get(key) for key in _MARK_IDENTITY)
 
 
+def _unclaimed() -> Dict[str, Any]:
+    """Matches a row whose mark no corrector has claimed: what a pass's own clear of its mark (its handoff, or
+    "waiting") requires, so it never removes a mark a corrector is working on (the lead's round of a2ab22e1)."""
+    return {FINAL_NOTICE_CLAIM: {"$in": [None]}}
+
+
 # The fields of a subscription a final-notice correction decides from. Its mark is retired only by a write that still
 # finds them as the correction read them (the lead's round, 5 Dec 2026): a payment, a newer period, a later stage or a
 # move that lands while the barn is being put right leaves the mark, and the correction runs again from the new state.
@@ -2189,6 +2205,8 @@ async def _hand_off_final_notice(db, subscription_id: str, *, period: Any, subje
     the barn's access state was confirmed against; its read-only flag is fenced too, so a pass that writes read-only on
     the row after that confirmation (and yields to this pass's mark) leaves the notice for a pass that brings the barn
     to it (the lead's round, 5 Dec 2026).
+    The mark must also be unclaimed: once a corrector has claimed it, the corrector retires it (the lead's round
+    of a2ab22e1), and the notice waits for a later pass.
 
     A queue that already holds a final-notice key this intent did not write (an earlier period's, not yet
     dispatched, or one queued before this change) is left exactly as it is: nothing binds that key to this period,
@@ -2200,7 +2218,7 @@ async def _hand_off_final_notice(db, subscription_id: str, *, period: Any, subje
         # No intent for this period (a row that reached final notice before this change, another period's, or one
         # already queued or held), or it no longer applies (settled, a later stage, no longer delinquent, moved).
         return "nothing"
-    marked = _mark_query(mirror) if mirror else {}
+    marked = {**_mark_query(mirror), **_unclaimed()} if mirror else {}
     as_read = {"stripe_subscription_id": subscription_id, FINAL_NOTICE_PERIOD: period,
                FINAL_NOTICE_STATE: NOTICE_PENDING, "dunning_started_at": period, "dunning_stage": STAGE_FINAL_NOTICE,
                "status": _as_read(row.get("status")), "dunning_ended_owing": _as_read(row.get("dunning_ended_owing")),
@@ -2247,9 +2265,10 @@ async def _recover_final_notice(db, sub: Dict[str, Any], subscription_id: str, *
        pass's policy makes it due or the row read in 4 carries it (the lead's rounds, 5 Dec 2026; a stricter state
        another debt holds also confirms). Whatever the stamp returned, nothing else confirms the mirror; a barn that is
        behind or cannot be read leaves the notice pending for the next pass, and this pass's mark is cleared (the read
-       in 4 showed the notice still pending after the stamp, so a payment after it lifts the barn after the stamp);
-    6. the one conditional handoff, fenced on the period, the account, this pass's mark and the row's read-only flag
-       as confirmed in 5, which clears the mark."""
+       in 4 showed the notice still pending after the stamp, so a payment after it lifts the barn after the stamp)
+       unless a corrector has claimed it, which then retires it itself (the lead's round of a2ab22e1);
+    6. the one conditional handoff, fenced on the period, the account, this pass's mark (unclaimed) and the row's
+       read-only flag as confirmed in 5, which clears the mark."""
     now_iso = now.isoformat()
     if not (barn_id and await _bills_barn(db, sub)):
         return await _hand_off_final_notice(db, subscription_id, period=period, subject=subject, now_iso=now_iso)
@@ -2272,8 +2291,8 @@ async def _recover_final_notice(db, sub: Dict[str, Any], subscription_id: str, *
         logger.warning("dunning: the barn %s of subscription %s does not yet show final notice%s; its final notice "
                        "waits for the next pass", barn_id, subscription_id,
                        " with read-only" if (switched_on and read_only) or fresh.get("dunning_read_only") else "")
-        await db.subscriptions.update_one({"stripe_subscription_id": subscription_id, **_mark_query(mark)},
-                                          {"$set": {FINAL_NOTICE_MIRROR: None}})
+        await db.subscriptions.update_one({"stripe_subscription_id": subscription_id, **_mark_query(mark),
+                                           **_unclaimed()}, {"$set": {FINAL_NOTICE_MIRROR: None}})
         return "waiting"
     return await _hand_off_final_notice(db, subscription_id, period=period, subject=subject, now_iso=now_iso,
                                         mirror=mark, confirmed=fresh)
@@ -2314,7 +2333,8 @@ async def _mark_final_notice_mirror(db, subscription_id: str, row: Dict[str, Any
                  FINAL_NOTICE_STATE: NOTICE_PENDING, "dunning_stage": STAGE_FINAL_NOTICE,
                  "status": _as_read(row.get("status")), "dunning_ended_owing": _as_read(row.get("dunning_ended_owing")),
                  **_subject_query(subject), FINAL_NOTICE_MIRROR: {"$in": [None]}}
-        if (await db.subscriptions.update_one(fence, {"$set": {FINAL_NOTICE_MIRROR: mark}})).matched_count == 1:
+        if (await db.subscriptions.update_one(fence, {"$set": {FINAL_NOTICE_MIRROR: mark,
+                                                               FINAL_NOTICE_CLAIM: None}})).matched_count == 1:
             return mark
         if not await _correct_final_notice_mirror(db, subscription_id, now=now):
             return None
@@ -2329,11 +2349,12 @@ def _mark_is_live(mark: Dict[str, Any], now: datetime) -> bool:
         return False
 
 
-async def _revoke_final_notice_writers(db, barn_id: str) -> Dict[str, Any]:
-    """Installs a new ``FINAL_NOTICE_FENCE`` at the barn and returns it as the fence its installer's writes require:
-    every final-notice stamp made under a mark that recorded the old one, and every corrective write of a corrector
-    that installed an older one, is refused from here on, however late its writer resumes."""
-    token = uuid4().hex
+async def _revoke_final_notice_writers(db, barn_id: str, token: Optional[str] = None) -> Dict[str, Any]:
+    """Installs a new ``FINAL_NOTICE_FENCE`` at the barn (``token``, or a new one) and returns it as the fence its
+    installer's writes require: every final-notice stamp made under a mark that recorded the old one, and every
+    corrective write of a corrector that installed an older one, is refused from here on, however late its writer
+    resumes."""
+    token = token or uuid4().hex
     await db.barns.update_one({"id": barn_id}, {"$set": {FINAL_NOTICE_FENCE: token}})
     return {FINAL_NOTICE_FENCE: token}
 
@@ -2344,47 +2365,64 @@ async def _correct_final_notice_mirror(db, subscription_id: str, *, now: datetim
     of the pass calling, which found its subscription moved on just after its stamp; otherwise the stored mark is
     taken up, and left alone while it may still be its pass's own (``_mark_is_live``). True when no mark is left.
 
-    Every corrector, a pass's own correction included, first installs its own fence at the barn
-    (``_revoke_final_notice_writers``), and only then reads the subscription it decides from: the stamp of the mark's
-    writer, and every write of a corrector that installed an earlier fence, can no longer land, and one that landed
-    before is what is put right now (the lead's round, 5 Dec 2026: two correctors of one mark, or a pass's own
-    correction and a takeover after its lease, each read a different row, and the slower one's corrective stamp landed
-    after the faster one retired the mark). Every barn write this correction makes requires its fence; one refused
-    means a newer corrector holds the barn, and this one stops, leaving the mark to it.
+    1. The corrector claims the mark: a compare-and-set of ``FINAL_NOTICE_CLAIM`` to its own token, on the mark and
+       the claim as read. From then on no other actor removes the mark: an older corrector's retire requires its own
+       claim, and a pass's clear of its own mark (its handoff, or "waiting") requires none (the lead's round of
+       a2ab22e1: two correctors of one expired mark, or a revoked pass's "waiting" clear, removed the mark while the
+       newest corrector's corrective write from a stale read was still on its way, and nothing put it right after).
+       A claim never blocks a takeover, so a claimant that stopped leaves a mark the next tick takes up.
+    2. It installs that token as its fence at the barn (``_revoke_final_notice_writers``), and only then reads the
+       subscription it decides from. The stamp of the mark's writer, and every write of an older corrector, can no
+       longer land; one that landed before is what is put right now.
+    3. From the row as stored: a notice that still applies, on the account the plan still holds, needs nothing put
+       right (its period's recovery stamps and confirms the barn again); otherwise the marked barn is put as the
+       subscription's change leaves it (``_put_final_notice_mirror_right``). Every barn write requires the fence; a
+       refused one means a newer corrector (of this mark, or of another plan's mark on the same barn) replaced it,
+       and this one stops.
+    4. The mark (and the claim) is retired by a write fenced on the mark, this corrector's claim and the source state
+       the correction used (``_CORRECTION_SOURCE``), made after its last corrective write landed: so it finishes only
+       once the row it decided from was still current after that write. Otherwise it reads the row again and puts the
+       barn right again under its own fence, a bounded number of times.
 
-    Then, from the row as stored: a notice that still applies, on the account the plan still holds, needs nothing put
-    right (its period's recovery stamps and confirms the barn again); otherwise the marked barn is put as the
-    subscription's change leaves it (``_put_final_notice_mirror_right``). The mark is cleared by a write fenced on that
-    very mark and on the source state the correction used (``_CORRECTION_SOURCE``): a newer state that wins meanwhile
-    makes it run again, and a correction that cannot finish (an error, every compare-and-set lost, a holder's stage
-    that could not be put back, a refused write, or the source changing every time) leaves the mark for the next pass
-    or tick."""
+    A correction that cannot finish (an error, every compare-and-set lost, a holder's stage that could not be put
+    back, a refused write, a newer claim, or the source changing every time) leaves the mark for the next pass or
+    tick. The mark is gone after this corrector's claim only when a newer claimant retired it: that claimant claimed
+    and installed its fence before it read, so every write of this one landed before that read, and it finished from
+    a state after them."""
     row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
     mark = own or (row or {}).get(FINAL_NOTICE_MIRROR)
     if not row or not isinstance(mark, dict) or not mark.get("barn_id"):
         return True
     if not _is_mark(row.get(FINAL_NOTICE_MIRROR), mark):
-        return True   # cleared or taken over by another pass: nothing of this mark's to put right
+        return True   # cleared or taken over before this corrector wrote anything: nothing of its own to put right
     if own is None and _mark_is_live(mark, now):
         return False
-    fence = await _revoke_final_notice_writers(db, mark["barn_id"])
+    token = uuid4().hex
+    claimed = await db.subscriptions.update_one(
+        {"stripe_subscription_id": subscription_id, **_mark_query(mark),
+         FINAL_NOTICE_CLAIM: _as_read(row.get(FINAL_NOTICE_CLAIM))}, {"$set": {FINAL_NOTICE_CLAIM: token}})
+    if claimed.matched_count != 1:
+        # Another corrector claimed the mark first (it finishes, or leaves it for the next tick), or the mark is
+        # gone; either way this one wrote nothing.
+        row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+        return not (row and _is_mark(row.get(FINAL_NOTICE_MIRROR), mark))
+    fence = await _revoke_final_notice_writers(db, mark["barn_id"], token=token)
     row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
-    if not row:
-        return True
     for _ in range(BARN_STAMP_ATTEMPTS):
-        if not _is_mark(row.get(FINAL_NOTICE_MIRROR), mark):
-            return True   # cleared or taken over by another pass, which revoked this one and put the barn right
+        if not row or not _is_mark(row.get(FINAL_NOTICE_MIRROR), mark):
+            return True   # retired by a newer claimant, which read after every write of this one landed (see above)
+        if row.get(FINAL_NOTICE_CLAIM) != token:
+            return False  # a newer corrector claimed the mark; its fence refuses this one's writes
         if not (_final_notice_applies(row, mark.get("period")) and held_account(row) == mark["barn_id"]):
             if not await _put_final_notice_mirror_right(db, mark["barn_id"], row, subscription_id, fence=fence):
                 return False
         retired = await db.subscriptions.update_one(
-            {"stripe_subscription_id": subscription_id, **_mark_query(mark), **_source_as_read(row)},
-            {"$set": {FINAL_NOTICE_MIRROR: None}})
+            {"stripe_subscription_id": subscription_id, **_mark_query(mark), FINAL_NOTICE_CLAIM: token,
+             **_source_as_read(row)},
+            {"$set": {FINAL_NOTICE_MIRROR: None, FINAL_NOTICE_CLAIM: None}})
         if retired.matched_count == 1:
             return True
         row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
-        if not row:
-            return True
     logger.error("dunning: the barn %s marked by subscription %s could not be put right in %d attempts; the "
                  "subscription changed each time, and the mark is left for the next pass", mark["barn_id"],
                  subscription_id, BARN_STAMP_ATTEMPTS)
