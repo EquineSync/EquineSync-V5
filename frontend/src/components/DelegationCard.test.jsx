@@ -392,7 +392,7 @@ test("an older reload that succeeds after the newest one failed changes neither 
 
 test("after an answer, a list read that fails keeps the last list, unconfirmed with its actions off, and Check again only reads it", async () => {
   const withdrawable = offer({ id: "d4", from_name: "Gus", to_name: "Ada", can_withdraw: true });
-  const reads = queued(page([offer({ can_respond: true }), withdrawable]));
+  const reads = queued(page([offer({ can_respond: true }), withdrawable, answered("d5")]));
   api.post.mockResolvedValue({ data: {} });
   render(<DelegationCard />);
   fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
@@ -400,15 +400,16 @@ test("after an answer, a list read that fails keeps the last list, unconfirmed w
   await act(async () => { reads[1].reject({ response: { status: 503 } }); });
   expect(screen.getByTestId("delegation-unconfirmed")).toHaveTextContent(UNCONFIRMED);
   expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
-  for (const id of ["delegation-accept-d2", "delegation-decline-d2", "delegation-withdraw-d4"]) expect(screen.getByTestId(id)).toBeDisabled();
+  for (const id of ["delegation-accept-d2", "delegation-decline-d2", "delegation-withdraw-d4", "delegation-revoke-d5"]) expect(screen.getByTestId(id)).toBeDisabled();
   fireEvent.click(screen.getByTestId("delegation-accept-d2"));
   fireEvent.click(screen.getByTestId("delegation-check-again"));
   await waitFor(() => expect(reads).toHaveLength(3));
   expect(api.post).toHaveBeenCalledTimes(1);
-  await act(async () => { reads[2].resolve(page([answered(), withdrawable])); });
+  await act(async () => { reads[2].resolve(page([answered(), withdrawable, answered("d5")])); });
   expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
   expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
   expect(screen.getByTestId("delegation-withdraw-d4")).toBeEnabled();
+  expect(screen.getByTestId("delegation-revoke-d5")).toBeEnabled();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -497,4 +498,22 @@ test("a withdrawal already open cannot be confirmed while the list is unconfirme
   await waitFor(() => expect(reads).toHaveLength(3));
   await act(async () => { reads[2].resolve(page([answered("d3"), withdrawable])); });
   expect(screen.getByText("Confirm withdraw")).toBeEnabled();
+});
+
+test("a decline already open cannot be confirmed while the list is unconfirmed after an answer whose response was lost", async () => {
+  const reads = queued(page([offer({ can_respond: true }), offer({ id: "d3", can_respond: true })]));
+  api.post.mockRejectedValue(new Error("Network Error"));  // a failed answer leaves an open decline open
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await act(async () => { reads[1].reject(new Error("Network Error")); });
+  expect(screen.getByTestId("delegation-unconfirmed")).toBeInTheDocument();
+  expect(screen.getByTestId("delegation-decline-confirm-d2")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByTestId("delegation-check-again"));
+  await waitFor(() => expect(reads).toHaveLength(3));
+  await act(async () => { reads[2].resolve(page([offer({ can_respond: true }), answered("d3")])); });
+  expect(screen.getByTestId("delegation-decline-confirm-d2")).toBeEnabled();
 });
