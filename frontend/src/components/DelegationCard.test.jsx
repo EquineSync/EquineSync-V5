@@ -477,3 +477,24 @@ test("a first read of the list that fails shows no card, as before", async () =>
   await act(async () => {});
   expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
 });
+
+test("a withdrawal already open cannot be confirmed while the list is unconfirmed, until Check again confirms it", async () => {
+  const withdrawable = offer({ id: "d4", from_name: "Gus", to_name: "Ada", can_withdraw: true });
+  const reads = queued(page([offer({ id: "d3", can_respond: true }), withdrawable]));
+  api.post.mockResolvedValue({ data: {} });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-withdraw-d4"));
+  fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));  // an answer leaves an open withdrawal open
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await act(async () => { reads[1].reject({ response: { status: 503 } }); });
+  expect(screen.getByTestId("delegation-unconfirmed")).toBeInTheDocument();
+  expect(screen.getByText("Confirm withdraw")).toBeDisabled();
+  fireEvent.click(screen.getByText("Confirm withdraw"));
+  expect(mockAccessExecute).not.toHaveBeenCalled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByTestId("delegation-check-again"));
+  await waitFor(() => expect(reads).toHaveLength(3));
+  await act(async () => { reads[2].resolve(page([answered("d3"), withdrawable])); });
+  expect(screen.getByText("Confirm withdraw")).toBeEnabled();
+});
