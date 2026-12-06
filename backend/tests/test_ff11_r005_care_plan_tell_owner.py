@@ -175,9 +175,9 @@ def test_a_later_owner_reads_no_reason_told_only_to_the_owner_before_them(_requi
 
 @pytest.mark.requires_mongo
 def test_a_plan_only_editor_cannot_tell_the_owner(_require_mongo, monkeypatch):
-    """A trainer with plan authority for this horse (QR-094) may change its plan but not publish an owner update:
-    the preview, the save and the editor command each refuse with plan_fields_only, before anything is claimed or
-    written."""
+    """A trainer with plan authority for this horse (QR-094) may change its turnout location but not publish an owner
+    update about it: the preview, the save and the editor command each refuse with plan_fields_only, before anything
+    is claimed or written. The change is one the trainer may save, so only the refusal to tell the owner applies."""
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")   # turnout plans on; trainer approvals (C72) off
     trainer = {"id": "trainer", "barn_id": "barn", "role": "trainer"}
 
@@ -186,24 +186,35 @@ def test_a_plan_only_editor_cannot_tell_the_owner(_require_mongo, monkeypatch):
         await seed(db)
         await db.horses.update_one({"id": "horse"}, {"$set": {"trainer_id": "trainer"}})   # on the trainer's roster
         assert await care_plan_authority.plan_editor(db, trainer, await db.horses.find_one({"id": "horse"}))
+        moved = {"sections": {"turnout": {"pasture_paddock_assignment": "North paddock"}}, "reason": "Moved for the winter",
+                 "effective_date": "2026-12-10"}
         async with _client(db) as manager:
-            shown = await _preview(manager)
+            shown = await _preview(manager, moved)
             source = await manager.get("/editor-sources/care_editor_plan_change", params={"subject_id": "horse"})
         async with _client(db, trainer) as client:
-            previewed = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=CHANGE)
-            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=_told(shown))
+            previewed = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=moved)
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=_told(shown, moved))
             commanded = await client.post("/editor-commands/care_editor_plan_change/save", json={
-                "request_id": "care-tell-plan-only", "base_version": source.json()["source_version"], "data": _told(shown),
+                "request_id": "care-tell-plan-only", "base_version": source.json()["source_version"],
+                "data": _told(shown, moved),
                 "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        refusal = "Ask a barn manager to tell the owner about this change."
         for refused in (previewed, saved):
             assert refused.status_code == 403, refused.text
-            assert refused.json()["detail"]["code"] == "plan_fields_only", refused.text
+            assert refused.json()["detail"] == {"code": "plan_fields_only", "message": refusal}, refused.text
         # The editor framework reports its validator's refusal as editor_command_rejected, with the validator's words.
         assert commanded.status_code == 403, commanded.text
-        assert commanded.json()["detail"] == {"code": "editor_command_rejected",
-                                              "message": "Ask a barn manager to tell the owner about this change."}
+        assert commanded.json()["detail"] == {"code": "editor_command_rejected", "message": refusal}
         assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
-        await _nothing_written(db)
+        assert await db.care_plan_changes.count_documents({}) == 0
+        assert await db.owner_updates.count_documents({}) == 0
+        profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}) or {}
+        assert (profile.get("turnout") or {}).get("pasture_paddock_assignment") != "North paddock"
+        # Without telling the owner, the same change is the trainer's to save.
+        async with _client(db, trainer) as client:
+            plain = await client.post("/horse-ledger/horse/care-plan-changes", json={**moved, "notify_owner": False})
+        assert plain.status_code == 200, plain.text
+        assert await db.owner_updates.count_documents({}) == 0
     run_db(check)
 
 
