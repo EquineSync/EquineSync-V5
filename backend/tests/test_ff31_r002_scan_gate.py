@@ -546,3 +546,19 @@ def test_a_file_another_request_holds_is_refused_as_already_used(client, isolate
     again = _ask(client, **_typed(_injury(client), attachment_ids=[att]))
     assert again.status_code == 422, again.text
     assert again.json()["detail"] == FILES_NOT_USABLE
+
+
+def test_a_message_refuses_a_file_a_correction_request_holds_as_already_used(client, isolated_app_database, gate_on):
+    """The composer's "not clean" refusal is only for a file the send could otherwise take. A file held as a correction
+    request's evidence (the field that request's claim writes) gets the existing refusal, whatever its scan says."""
+    from core.provider_messaging import ATTACHMENT_NOT_CLAIMABLE
+    db = isolated_app_database
+    _seed(db)
+    att = _uploaded(client)
+    db.message_attachments.update_one({"id": att}, {"$set": {"correction_request_id": "synthetic-request"}})
+    for state in NOT_CLEAN + ["clean"]:
+        _set_state(db, att, state)
+        refused = _send(client, _headers(*ADMIN), [att])
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"] == ATTACHMENT_NOT_CLAIMABLE, state
+    assert db.messages.count_documents({}) == 0

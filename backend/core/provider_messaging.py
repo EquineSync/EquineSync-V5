@@ -654,8 +654,10 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         if any(r.get("inbox_root_id") for r in rows):
             raise HTTPException(422, "This attachment belongs to a protected participant reply.")
         from core import attachment_scan
-        if not all(attachment_scan.is_clean(r) for r in rows):
-            raise HTTPException(422, attachment_scan.NOT_CLEAN)   # FF-31-R002 PR B: pending, infected or unscanned
+        # FF-31-R002 PR B: pending, infected or unscanned. Only for a file the claim could take; one held as a
+        # correction request's evidence is refused by the claim as not claimable, as it is with the switch off.
+        if not all(attachment_scan.is_clean(r) for r in rows if not r.get("correction_request_id")):
+            raise HTTPException(422, attachment_scan.NOT_CLEAN)
         doc["attachments"] = [{"id": r["id"], "filename": r["filename"], "mime_type": r["mime_type"], "byte_size": r["byte_size"]} for r in rows]
     recipient_ids = set(doc.get("participant_user_ids") or [])
     if doc.get("to_user_id"):
