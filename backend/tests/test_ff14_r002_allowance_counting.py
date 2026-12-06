@@ -216,14 +216,14 @@ def test_switch_off_an_allowance_alone_completes_with_nothing_counted(ctx, monke
 
 # ---------------- counting ----------------
 
-@pytest.mark.parametrize(("quarters", "covered"), [(2, 2), (1, 4)], ids=["half", "quarter"])
-def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, quarters, covered):
+def _book_group_lessons(ctx, monkeypatch, quarters):
     from core import lesson_openings
 
     monkeypatch.setenv("TRAINING_FEATURES", ON + ",group_lessons")
     monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 1, 12, tzinfo=timezone.utc))
     student = _student(ctx)
     ctx.db.student_profiles.update_one({"id": student}, {"$set": {"linked_user_id": ctx.payer}})
+    covered = 4 // quarters
     agreement = ctx.agreement(count=1, period="monthly", allowance_unit="lesson units",
                               group_lesson_quarters=quarters,
                               reviewed_terms=f"One monthly lesson unit covers {covered} group lessons.")
@@ -235,13 +235,21 @@ def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, qua
         "valid_from": "2026-03-01", "notice_hours": 0, "horizon_days": 40, "group": True,
         "capacity": 2, "eligible": [{"rider_id": ctx.rider, "starts_on": None}],
     }))
+    lessons = []
     for index in range(covered + 1):
         day = date(2026, 3, 2) + timedelta(weeks=index)
         joined = ok(ctx.call("POST", "/my-lessons/group-lessons/join", {
             "opening_id": opening["id"], "date": day.isoformat(), "rider_id": ctx.rider,
             "request_id": f"{ctx.key}-join-{index}",
         }, role="rider"))
-        lesson = joined["lesson_id"]
+        lessons.append(joined["lesson_id"])
+    return agreement, lessons
+
+
+@pytest.mark.parametrize(("quarters", "covered"), [(2, 2), (1, 4)], ids=["half", "quarter"])
+def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, quarters, covered):
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    for index, lesson in enumerate(lessons):
         ok(ctx.complete(lesson))
         if index < covered:
             assert state(ctx, lesson) == "used"
@@ -254,6 +262,32 @@ def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, qua
         else:
             assert state(ctx, lesson) == "none_left"
             assert not ctx.uses(lesson_id=lesson)
+
+
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_reopening_group_lesson_restores_its_fraction_once(ctx, monkeypatch, quarters):
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    first, replacement = lessons[0], lessons[-1]
+    for lesson in lessons[:-1]:
+        ok(ctx.complete(lesson))
+    original = one_use(ctx, first)
+    assert sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used")) == 4
+
+    request = {"request_id": ctx.key + "-reopen", "reason": "Correcting attendance"}
+    ok(ctx.call("POST", f"/lessons/{first}/reopen", request))
+    returned = ctx.uses(lesson_id=first)
+    assert len(returned) == 1
+    assert (returned[0]["id"], returned[0]["state"], returned[0]["unit_quarters"]) == (
+        original["id"], "returned", quarters)
+    assert sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used")) == 4 - quarters
+    ok(ctx.complete(replacement))
+    assert one_use(ctx, replacement)["unit_quarters"] == quarters
+
+    ok(ctx.call("POST", f"/lessons/{first}/reopen", request))
+    assert ctx.uses(lesson_id=first) == returned
+    ok(ctx.complete(first))
+    assert state(ctx, first) == "none_left"
+    assert sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used")) == 4
 
 
 def test_weekly_uses_are_counted_and_unused_units_lapse(ctx):
@@ -914,12 +948,33 @@ def _join_rival(tasks, watch):
 def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     """A rival completion starts while the first holds its transaction open, after the first has counted. The trainer's
     coverage fence makes the rival wait and count again, so the last unit is used once."""
-    import httpx
-    import server
-    from core import lesson_allowance
     c = ctx
     c.agreement(count=1, period="weekly")
     first, rival = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
+    _race_for_last_use(c, monkeypatch, first, rival)
+    assert len(c.uses(state="used")) == 1
+
+
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_competing_group_completions_spend_last_fraction_once(ctx, monkeypatch, quarters):
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    for lesson in lessons[:-2]:
+        ok(ctx.complete(lesson))
+    def used_quarters():
+        return sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used"))
+
+    assert used_quarters() == 4 - quarters
+    first, rival = lessons[-2:]
+    _race_for_last_use(ctx, monkeypatch, first, rival)
+    assert one_use(ctx, first)["unit_quarters"] == quarters
+    assert not ctx.uses(lesson_id=rival)
+    assert used_quarters() == 4
+
+
+def _race_for_last_use(c, monkeypatch, first, rival):
+    import httpx
+    import server
+    from core import lesson_allowance
     original = lesson_allowance.open_uses
     results, tasks, started, held = [], [], [], []
     fence_tries, watch = _count_fence_tries(monkeypatch)
@@ -947,7 +1002,6 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
             time.sleep(0.1)
         assert results and results[0][0] == 200, results
         assert (state(c, first), state(c, rival)) == ("used", "none_left")
-        assert len(c.uses(state="used")) == 1
     finally:
         _join_rival(tasks, watch)
 
