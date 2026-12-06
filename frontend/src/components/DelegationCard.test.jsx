@@ -406,7 +406,8 @@ test("an older reload that succeeds after the newest one failed changes neither 
 
 test("after an answer, a list read that fails keeps the last list, unconfirmed with its actions off, and Check again only reads it", async () => {
   const withdrawable = offer({ id: "d4", from_name: "Gus", to_name: "Ada", can_withdraw: true });
-  const reads = queued(page([offer({ can_respond: true }), withdrawable, answered("d5")]));
+  const unanswered = offer({ id: "d3", can_respond: true });  // not answered: its actions are off only while unconfirmed
+  const reads = queued(page([offer({ can_respond: true }), unanswered, withdrawable, answered("d5")]));
   api.post.mockResolvedValue({ data: {} });
   render(<DelegationCard />);
   fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
@@ -414,14 +415,16 @@ test("after an answer, a list read that fails keeps the last list, unconfirmed w
   await act(async () => { reads[1].reject({ response: { status: 503 } }); });
   expect(screen.getByTestId("delegation-unconfirmed")).toHaveTextContent(UNCONFIRMED);
   expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
-  for (const id of ["delegation-accept-d2", "delegation-decline-d2", "delegation-withdraw-d4", "delegation-revoke-d5"]) expect(screen.getByTestId(id)).toBeDisabled();
+  for (const id of ["delegation-accept-d2", "delegation-decline-d2", "delegation-accept-d3", "delegation-decline-d3", "delegation-withdraw-d4", "delegation-revoke-d5"]) expect(screen.getByTestId(id)).toBeDisabled();
   fireEvent.click(screen.getByTestId("delegation-accept-d2"));
   fireEvent.click(screen.getByTestId("delegation-check-again"));
   await waitFor(() => expect(reads).toHaveLength(3));
   expect(api.post).toHaveBeenCalledTimes(1);
-  await act(async () => { reads[2].resolve(page([answered(), withdrawable, answered("d5")])); });
+  await act(async () => { reads[2].resolve(page([answered(), unanswered, withdrawable, answered("d5")])); });
   expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
   expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+  expect(screen.getByTestId("delegation-accept-d3")).toBeEnabled();
+  expect(screen.getByTestId("delegation-decline-d3")).toBeEnabled();
   expect(screen.getByTestId("delegation-withdraw-d4")).toBeEnabled();
   expect(screen.getByTestId("delegation-revoke-d5")).toBeEnabled();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -750,6 +753,26 @@ test("an answer still being sent when the card is cleared by a refused read cann
   await act(async () => { reads[3].resolve(page([answered()], delegator)); });
   expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an offer whose answer was refused can be answered again once a read after it succeeds, while another answer is on its way", async () => {
+  const reads = queued(page([offer({ can_respond: true }), offer({ id: "d3", can_respond: true })]));
+  const second = settle();
+  api.post.mockRejectedValueOnce({ response: { status: 503 } }).mockReturnValueOnce(second.promise);
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));  // not saved
+  await waitFor(() => expect(reads).toHaveLength(2));
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).toBeEnabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));  // on its way
+  await act(async () => { reads[1].resolve(page([offer({ can_respond: true }), offer({ id: "d3", can_respond: true })])); });
+  await act(async () => { second.resolve({ data: {} }); });
+  await waitFor(() => expect(reads).toHaveLength(3));  // d3's own read, still outstanding
+  expect(screen.getByTestId("delegation-accept-d2")).toBeEnabled();  // the read after d2's answer showed it
+  expect(screen.getByTestId("delegation-accept-d3")).toBeDisabled();
+  await act(async () => { reads[2].resolve(page([offer({ can_respond: true }), answered("d3")])); });
+  expect(screen.getByTestId("delegation-accept-d2")).toBeEnabled();
+  expect(screen.getByTestId("delegation-d3")).toHaveTextContent("live");
+  expect(api.post).toHaveBeenCalledTimes(2);
 });
 
 test("two answers clicked before the card renders send only the first", async () => {

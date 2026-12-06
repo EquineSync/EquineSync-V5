@@ -29,7 +29,8 @@ import CareEditorStatus from "./CareEditorStatus";
 // answer's own, a grant's or a withdrawal's reload, or Check again) keeps the last list, says it may be out of date,
 // turns the list's actions off and offers a Check again that only reads the list. A refusal (4xx), a change of
 // context or a lock clears the card, as before, but not the answers still to be confirmed. While an answer is on its
-// way no other is sent. Clicks read all this from a ref, as it is when they land.
+// way no other is sent. Clicks read whether an answer is on its way, and whether the list is unconfirmed, from a ref, as
+// they are when the click lands; an answered offer is turned off by the render of the click that sent its answer.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -49,11 +50,10 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const [answering, setAnswering] = useState(""); const [declineId, setDeclineId] = useState(""); const [declineReason, setDeclineReason] = useState("");
   const [unconfirmed, setUnconfirmed] = useState(false); const [sent, setSent] = useState([]);
   const listRead = useRef(0);  // the newest read of the list asked for; a lock drops every read still outstanding
-  // sending: an answer is on its way (its own read of the list is asked for before this clears, so a read that
-  // succeeds once it has cleared was asked for after the answer came back and shows it); sent: offers answered that
-  // no such read has shown yet; failed: the newest read failed with an answer unconfirmed, so the list is unconfirmed
-  // and its actions are off.
-  const answers = useRef({ sending: false, sent: new Set(), failed: false });
+  // sending: an answer is on its way; sent: each offer answered that no read has shown yet, with the newest read
+  // asked for when its answer came back (Infinity while it is on its way), so only a read asked for after that shows
+  // it; failed: the newest read failed with an answer unconfirmed, so the list is unconfirmed and its actions are off.
+  const answers = useRef({ sending: false, sent: new Map(), failed: false });
   // A refusal, a change of context or a lock clears the card and its notice. An answer stays counted until a read
   // shows it, so one still on its way, or one whose read is outstanding, cannot be sent again once the card is back.
   const clearCard = () => { answers.current.failed = false; setUnconfirmed(false); setData(null); };
@@ -73,7 +73,8 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     return read("/delegations").then((r) => {
       if (n !== listRead.current) return;
       const a = answers.current;
-      if (!a.sending) { a.sent.clear(); setSent([]); }  // asked for after any answer came back: it shows them
+      for (const [id, back] of a.sent) if (back < n) a.sent.delete(id);  // asked for after that answer came back: it shows it
+      setSent([...a.sent.keys()]);
       a.failed = false; setData(r.data); setUnconfirmed(false);
     }).catch((err) => {
       if (n !== listRead.current) return;
@@ -104,14 +105,15 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   const respond = async (d, decision, reason = "") => {
     const a = answers.current;
     if (a.sending || a.failed) return;  // as it is now: a click can land before the render that shows it
-    a.sending = true; a.sent.add(d.id); setSent([...a.sent]); setAnswering(d.id);
+    a.sending = true; a.sent.set(d.id, Infinity); setSent([...a.sent.keys()]); setAnswering(d.id);
+    const back = () => { a.sent.set(d.id, listRead.current); load(); };  // a read asked for from here on shows the answer
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); load();
+      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); back();
       editor.reviewSource({ acceptIf: nothingToLose });  // nothing is fetched while the editor is off
     } catch (err) {
       toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
-      load();  // the answer may have been saved though its response was lost: show what was saved, never send it again
+      back();  // the answer may have been saved though its response was lost: show what was saved, never send it again
       if (!err?.response || err.response.status >= 500) editor.reviewSource({ acceptIf: nothingToLose });  // and read the record
     } finally { a.sending = false; setAnswering(""); }
   };
