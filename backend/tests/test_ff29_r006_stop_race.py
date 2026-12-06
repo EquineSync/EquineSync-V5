@@ -14,8 +14,16 @@ answer must be what GET returns afterwards. Values compare with their types, so 
 has production's unique `user_id` index on the collection (a test checks it against `notifications.ensure_indexes`;
 the rest of that function is left out, since every race builds and drops many databases). The body
 is each field the save accepts on its own, then all six together, none, and both rule sets null, so a save that
-reads first only for some of these bodies is raced too. A save that reads and later writes back anything it read is
-caught at the call after its read, however it reads and writes through the database it is given.
+reads first only for some of these bodies is raced too.
+
+What is raced: an SMS opt-out (STOP, or the contact-preferences screen), a START, an SMS opt-in, another screen
+setting every field the save accepts plus the fields other screens keep on the row (quiet hours, the owner-update
+cadence and its history, the everyday editor's marker), those other screens changing only their own fields, and
+another device saving the whole form. Seeded SMS
+consent is also in the consent ledger (`sms_consent_records`), as production writes it. A save that reads any of
+that and later writes back what it read is caught at the call after its read, however it reads and writes through
+the database it is given. The change lands before each of the save's calls on this collection, so a read of another
+collection made before the first of them sits before the change, at call 0.
 
 The collection refuses any method it can't place a change around, so a save that uses one fails here until the proxy
 learns it. A command listener on the test's client counts every command that reaches the collection through that
@@ -23,6 +31,8 @@ client by any route (`with_options`, `client[...]`, ...); in the dry run that co
 that goes around the proxy fails too.
 
 Not covered:
+- A change these tests don't make: a field no screen above writes, the row being deleted (retention purges it only
+  long after the account is gone), or state in other collections than the consent ledger.
 - A save that uses a client of its own (in production every route is handed the one shared database), or reads the
   collection from inside another collection's command (`$lookup`, `$unionWith`): the listener doesn't see either.
 - A save in a transaction that writes before a later call: the change would wait on the transaction's lock while the
@@ -63,9 +73,18 @@ BODIES = {
 }
 # The preferences index production creates at startup (`notifications.ensure_indexes`); each race database gets it.
 PREFS_INDEX = (([("user_id", 1)],), {"unique": True})
-# What another screen sets: every field the save accepts, each away from its seeded value.
+# What other screens keep on the row besides the form: quiet hours, the owner-update cadence and its history, and the
+# everyday editor's marker. Seeded rows hold OTHERS; another screen changes them to ELSEWHERE's.
+OTHERS = {"quiet_hours": {"source": "barn", "updated_at": OLD}, "owner_update_email": "daily",
+          "owner_update_email_changed_at": OLD, "owner_update_email_history": [{"cadence": "daily", "since": None}],
+          "notification_preferences_command": {"request_id": "r-old", "actor_id": "u1", "source_version": "v-old"}}
+# What another screen sets: every field the save accepts and every field in OTHERS, each away from its seeded value.
 ELSEWHERE = {"inbox_enabled": False, "email_enabled": False, "push_enabled": True, "digest_enabled": False,
-             "inbox_rules": {"task.completed": []}, "email_rules": {"task.completed": []}}
+             "inbox_rules": {"task.completed": []}, "email_rules": {"task.completed": []},
+             "quiet_hours": {"source": "own", "start": "21:30", "end": "06:00", "updated_at": OLD},
+             "owner_update_email": "off", "owner_update_email_changed_at": "2026-12-05T11:00:00+00:00",
+             "owner_update_email_history": [{"cadence": "daily", "since": None}, {"cadence": "daily", "since": OLD}],
+             "notification_preferences_command": {"request_id": "r-new", "actor_id": "u1", "source_version": "v-new"}}
 each_body = pytest.mark.parametrize("body", list(BODIES.values()), ids=list(BODIES))
 # What an SMS opt-in on the contact-preferences screen writes, besides user_id and updated_at.
 SMS_CONSENT_FIELDS = {"sms_enabled", "sms_phone_number", "sms_phone_hash", "sms_consent_status", "sms_consent_source",
@@ -257,7 +276,7 @@ def _race(seed, change, body, check=None):
         changed = await serial(change)
         change_then_save, save_then_change = await serial(change, save), await serial(save, change)
         races = []
-        for at in range(calls):      # at 0 the change lands before the save starts: the first serial run
+        for at in range(calls):      # at 0: before the save's first call on this collection
             async with _world() as (db, real, api):
                 await seed(real)
                 db.notification_preferences.arm(lambda: change(real, api), at)
@@ -294,10 +313,20 @@ async def _opted_in(real):
         "sms_consent_status": "opted_in", "sms_consent_source": "contact_preferences",
         "sms_consent_language": N.SMS_CONSENT_LANGUAGE, "sms_consent_updated_at": OLD, "updated_at": OLD,
     })
+    await _ledger(real, "opted_in", OLD)
+
+
+async def _ledger(real, status, at):
+    """The consent record production appends with each SMS consent change on the contact-preferences screen."""
+    await real.sms_consent_records.insert_one({
+        "id": uuid.uuid4().hex, "user_id": USER["id"], "role": USER["role"], "barn_id": USER["barn_id"],
+        "phone_hash": N._hash_value(PHONE), "status": status, "source": "contact_preferences",
+        "consent_language": N.SMS_CONSENT_LANGUAGE, "created_at": at})
 
 
 async def _opted_out(real):
     await _opted_in(real)
+    await _ledger(real, "opted_out", "2026-01-02T00:00:00+00:00")
     await real.notification_preferences.update_one(
         {"user_id": USER["id"]}, {"$set": {"sms_enabled": False, "sms_consent_status": "opted_out"}})
 
@@ -346,8 +375,10 @@ def test_a_start_that_lands_while_a_preferences_save_is_in_flight_stays_in_force
 
 @each_body
 def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(body):
-    """Another screen changes every field the save accepts, rules included, away from what the save would read."""
-    before = {"inbox_rules": {"task.completed": ["medication"]}, "email_rules": {"task.completed": ["medication"]}}
+    """Another screen changes every field the save accepts, rules included, and the fields other screens keep on the
+    row, away from what the save would read."""
+    before = {"inbox_rules": {"task.completed": ["medication"]}, "email_rules": {"task.completed": ["medication"]},
+              **OTHERS}
 
     async def seed(real):
         await _opted_in(real)
@@ -357,8 +388,8 @@ def test_a_preferences_save_leaves_settings_changed_meanwhile_on_another_screen(
 
 
 async def _changed_on_another_screen(real, api):
-    """Another screen (the editor, or a second device) sets every field the save accepts, creating the row if
-    there is none."""
+    """Another screen (the editor, quiet hours, owner updates, or a second device) sets every field the save accepts and
+    the fields other screens keep on the row, creating the row if there is none."""
     await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": ELSEWHERE}, upsert=True)
 
 
@@ -386,6 +417,33 @@ def test_a_first_save_keeps_an_opt_in_that_lands_meanwhile(body):
         pass
 
     _race(no_row, _member_opts_in, body)
+
+
+@each_body
+def test_a_preferences_save_leaves_what_other_screens_keep_on_the_row(body):
+    """Quiet hours, the owner-update cadence and the everyday editor change only their own fields on the row, which a
+    save guarding only the form's fields would miss."""
+    async def seed(real):
+        await _opted_in(real)
+        await real.notification_preferences.update_one({"user_id": USER["id"]}, {"$set": OTHERS})
+
+    async def other_screens_save_their_own_fields(real, api):
+        await real.notification_preferences.update_one(
+            {"user_id": USER["id"]}, {"$set": {key: ELSEWHERE[key] for key in OTHERS}})
+
+    _race(seed, other_screens_save_their_own_fields, body)
+
+
+def test_two_whole_form_saves_end_as_one_form_or_the_other():
+    """This save sends the whole form with Email turned off while another device saves the same starting form with
+    Inbox turned off: the row ends as one form or the other, never with both off."""
+    form = {"digest_enabled": True, "inbox_enabled": True, "email_enabled": True, "push_enabled": False}
+
+    async def other_device_turns_inbox_off(real, api):
+        await real.notification_preferences.update_one(
+            {"user_id": USER["id"]}, {"$set": {**form, "inbox_enabled": False}})
+
+    _race(_opted_in, other_device_turns_inbox_off, {**form, "email_enabled": False})
 
 
 @each_body
