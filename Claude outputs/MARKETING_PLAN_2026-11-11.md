@@ -5,7 +5,9 @@ Section 13, a recommended answer to each of the eighteen questions, was added
 on 12 November 2026. Section 14 was added the same day, after the founder
 reported creating a Google Ads account and a Render.AI account. Section 14.8
 records the founder's decision of 12 November about the Google Ads tag. The
-draft was corrected the same day after an independent review.
+draft was corrected the same day after an independent review. Section 14.9
+records the founder's direction, also of 12 November, that barns, facilities,
+trainers and providers need no additional verification when they sign up.
 
 Dates in this plan are in UTC. The founder's local date for an entry may be a
 day earlier.
@@ -21,7 +23,7 @@ Section 12 gathers every assumption the plan makes about budget, people or
 timing as a numbered question (Q1 to Q18). Four of them (Q3, Q4, Q7 and Q8)
 are also marked **Assumption** where they appear in the text. Section 13 gives
 a recommended answer to each question. Section 14 covers the two new accounts
-and adds questions Q19 to Q22. Sections 12 and 14 together are the complete
+and adds questions Q19 to Q24. Sections 12 and 14 together are the complete
 list of questions.
 
 **The standing direction this plan follows** (founder, 11 November 2026):
@@ -86,6 +88,7 @@ rows are in a working file that is not in the repository (see Sources).
 | Testimonials | Each needs written consent naming the person, the media, the channels, the audience and an end date. Revocable at any time. No payment or credit in exchange. A child's testimonial needs a guardian's authorisation and the child's own assent. | Founder rows A11, B10 (27 Oct 2026) |
 | Referrals | A two-sided referral credit, in months of the member's own plan, earned once the new member has paid for 60 days. Veterinarians are excluded until a separate review. | FD-2026-09-20-24; founder row B19 (27 Oct 2026) |
 | The Google Ads tag | Stays off the website for now. To be added before public launch. That is the whole of the decision. What this plan recommends is finished first is in section 14.8, and awaits the founder's acceptance. | Founder, 12 Nov 2026 (UTC) |
+| Sign-up review | Barns, facilities, trainers and providers do not go through an additional verification process. Looking around EquineSync before joining belongs to a demonstration. The change that removes the hold was merged on 13 November and is not live yet. Until it is, the live product still holds these sign-ups for review (section 14.9). | Founder, 12 Nov 2026 (UTC) |
 
 The build plan also carries its own rules for marketing (requirement family
 FF-45). They are restated as the ground rules in section 3.
@@ -225,9 +228,11 @@ care plan change, staff acknowledging it, a task done with no signal, the
 owner's view, the invoice line that results.
 
 **How they join.** **Sign up directly**, or begin from a conversation with the
-founder. A barn's sign-up then **waits for review**: EquineSync reviews barn
-accounts before giving access to the workspace. Until then the barn can
-finish signing up and cannot use the workspace. Marketing says so.
+founder. The founder's direction of 12 November is that a barn needs no
+additional verification. The change is built but not live yet: the live
+product still holds a new barn account for review before it can use the
+workspace. Until the two agree, publish nothing about what happens after a
+barn signs up (section 14.9).
 
 **Avoid.** Leading with transparency. To an owner, seeing their horse's record
 is the promise. To a barn manager, heard cold, it can sound like being watched.
@@ -261,11 +266,11 @@ lesson packages and credits (FF-14).
 **What to show.** The trainer's daily queue on the sample barn, a ride marked
 done with notes added later, and a client's view of their credits.
 
-**How they join.** **Sign up directly.** A trainer's sign-up then **waits for
-review**: EquineSync reviews trainer accounts before giving access to the
-workspace. Until then the trainer can finish signing up and complete their
-intake, and cannot use the workspace.
-Marketing says so. A trainer's riders, guardians and owners then arrive by
+**How they join.** **Sign up directly.** The founder's direction of 12
+November is that a trainer needs no additional verification. The change is
+built but not live yet: the live product still holds a new trainer account for
+review before it can use the workspace. Until the two agree, publish nothing
+about what happens after a trainer signs up (section 14.9). A trainer's riders, guardians and owners then arrive by
 invitation, so a trainer also brings people with them.
 
 **Avoid.** Suggesting EquineSync judges riders or horses. Assessments compare
@@ -303,9 +308,11 @@ out, and a dose recorded as given once, with an overlapping entry held for
 review.
 
 **How they join.** Most arrive by **invitation** when a barn or owner grants
-them a horse. A provider can also **sign up directly**. A provider's own
-sign-up **waits for review** before EquineSync gives access to the
-workspace, and marketing says so.
+them a horse. A provider can also **sign up directly**. The founder's
+direction of 12 November is that a provider needs no additional
+verification. The change is built but not live yet: the live product still
+holds a provider's own sign-up for review. Until the two agree, publish
+nothing about what happens after a provider signs up (section 14.9).
 
 **Avoid.** Any wording that suggests EquineSync gives clinical advice. Do not mention the referral programme to
 veterinarians: the founder excluded them from it pending a separate review.
@@ -1479,6 +1486,99 @@ launch without it.
 |---|---|---|---|
 | Q22 | The founder's decision is that the tag stays off now and goes on before public launch. The four steps, their suggested owners and timing, and the Phase 3 and Phase 4 wording in section 7 are this plan's additions. | Do you accept the four steps and that wording, or do you want the tag to go on before launch without them? | Accept them. The first step, rewording the privacy policy, is the one that should not be skipped: without it the site would set an advertising cookie while the policy says it sets none. |
 
+### 14.9 The founder's direction on sign-up review
+
+On 12 November 2026 (UTC) the founder said that barns, facilities, trainers
+and providers do not need to undergo an additional verification process. So
+nobody needs to look around EquineSync while waiting, and looking around
+belongs to a demonstration.
+
+**What this changes in the plan.**
+
+- Sections 4.2, 4.3 and 4.4 no longer tell marketing to say that a barn, a
+  trainer or a provider waits for review.
+- A person looks around EquineSync before joining only in a demonstration, on
+  the labelled sample barn (ground rule 4). No piece of marketing invites
+  anyone to sign up in order to look around.
+
+**What the product does as this is written.** It does not yet match the
+direction. This was read in the product's code on 12 November:
+
+- A person who signs up as a trainer, a barn owner or a service provider is
+  marked as awaiting review. Horse owners and riders are not.
+- Until an EquineSync administrator approves the account, it can finish
+  signing up and cannot use the workspace. The product tells the person:
+  "Your account is awaiting review. You will be able to use this once it is
+  approved."
+- The product says two other things to the same person, and they do not
+  agree with that refusal. The welcome email sent at sign-up says: "Our team
+  is reviewing your application to make sure your credentials check out.
+  You'll have full read access in the meantime — we'll email you the moment
+  you're verified." The banner inside the app tells a barn or a provider:
+  "You can complete your profile and explore in the meantime." In fact the
+  account cannot read the workspace, its horses included, until it is
+  approved. These messages need correcting whatever is decided on Q23, and
+  both describe a verification step the founder's direction says is not
+  needed.
+- The hold was added on 2 October. An internal check had found that an
+  unreviewed sign-up in one of these roles held that role's full authority in
+  the barn that public sign-ups land in.
+
+**Why this matters for marketing.** Ground rule 1 says each piece names the
+route that applies to the person reading it. If marketing says "sign up and
+start" while the product holds the account, the first thing a new barn meets
+contradicts what it was told. If marketing says "wait for review", it
+contradicts the founder. So until the product and the direction agree, these
+three audiences are told "sign up directly" and nothing is published about
+what happens next. The Phase 4 condition that each route is walked through on
+the live site is where the two are confirmed to agree.
+
+If the product follows the direction, "wait for review" no longer applies to
+any of the four audiences at sign-up, and ground rule 1 has two routes, not
+three.
+
+**What this plan does not do.** It changes nothing in the product. Removing
+the hold is product work with a safety question attached.
+
+**Decided on 12 November.** The founder answered Q23: the hold is to be
+removed from the product. That is now product work, done and reviewed
+separately from this plan. One thing found in the code bears on the safety
+question. Since a decision of 2 October, a new sign-up starts in a private
+workspace of its own and not in a barn shared with other sign-ups. Whether
+that fully answers the question is checked as part of the product change.
+The wording in sections 4.2 to 4.4 stays as it is until that change is live:
+say "sign up directly", and publish nothing about what happens next. Q24 is
+still open.
+
+**Built and merged on 13 November; not live yet.** The product change was
+reviewed by the engineering lead and merged on 13 November 2026 (pull request
+1442). A new sign-up as a trainer, a barn or facility, or a provider is now
+active at once in the version waiting for release. The live product still
+holds these sign-ups until the lead's next release, which the lead calls
+promotion 78. Three things to know:
+
+- **Accounts already waiting for review stay held.** The change does not
+  release them. Releasing them is a change to live data and needs the
+  founder's own go-ahead.
+- **The review found more than the sign-up step.** The hold had been the only
+  check in front of two provider routes. Both were closed in separate changes
+  before this one merged.
+- **The release has conditions the lead holds.** By the lead's list they
+  include a limit on how many invitations one account can send, and the
+  founder's answers to three questions the lead is raising: whether trainers
+  and barns pay before they get access, a line shown on a trainer's request
+  to join a barn, and what the invitation limit should be.
+
+Nothing in sections 4.2 to 4.4 changes yet. They change when the release is
+live and each route has been walked through on the live site.
+
+**Two questions this adds.**
+
+| # | The plan assumes | The question | Recommended answer |
+|---|---|---|---|
+| Q23 | The direction means the product should stop holding these sign-ups for review, and not only that marketing should stop mentioning the hold. | Should the hold be removed from the product? | Yes, if that is what is meant, and only once the engineering lead confirms in writing that a new account in these roles cannot act in a barn that is not its own. That is the problem the hold was added to solve. **Answered by the founder on 12 November (UTC):** yes, remove the hold from the product. |
+| Q24 | The direction is about the sign-up step. It leaves two later checks for providers in place: a professional credential is shown as verified only once it has been checked, and a public profile is published after review (section 4.4). | Does the direction also remove those two checks? | Keep both. They decide what EquineSync itself shows the public as verified. That is a statement EquineSync makes, not a hurdle for the provider. |
+
 ---
 
 ## Sources
@@ -1487,7 +1587,10 @@ Read on 11 November 2026 (dates here are UTC). The privacy policy wording quoted
 14 was read on 12 November 2026. For section 14, the website's code was also
 searched on 12 November for any advertising tag, and none was found. For
 section 14.8 it was searched the same day for a prompt asking visitors to
-agree to cookies, and none was found.
+agree to cookies, and none was found. For section 14.9 the product's sign-up
+and review code was read on 12 November (`backend/routes/auth.py`,
+`backend/core/auth.py` and `backend/routes/admin_review.py`), with the banner
+in `frontend/src/components/AppShell.jsx`.
 
 - The proposed positioning: the landing page and founder's story copy
   (`frontend/src/lib/landingContent.js`, on the branch for PR #1392). That
