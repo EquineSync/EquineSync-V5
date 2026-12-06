@@ -79,6 +79,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     } catch (err) {
       toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
       load();  // the answer may have been saved though its response was lost: show what was saved, never send it again
+      if (!err?.response || err.response.status >= 500) editor.reviewSource({ acceptIf: nothingToLose });  // and read the record
     } finally { setAnswering(""); }
   };
   const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
