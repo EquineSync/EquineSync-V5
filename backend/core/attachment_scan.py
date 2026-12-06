@@ -63,16 +63,20 @@ async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dic
     rows = list(rows)
     if not enabled():
         return rows
-    ids = sorted({a["id"] for row in rows for a in (row.get("attachments") or [])
-                  if isinstance(a, dict) and isinstance(a.get("id"), str)})
+    ids = sorted({a["id"] for row in rows for a in (row.get("attachments") or []) if _string_id(a)})
     clean = set()
     if ids:
         clean = {r["id"] for r in await db.message_attachments.find(
             {"id": {"$in": ids}, "scan_state": CLEAN}, {"_id": 0, "id": 1}).to_list(len(ids))}
     for row in rows:
         if row.get("attachments"):
-            row["attachments"] = [a for a in row["attachments"] if isinstance(a, dict) and a.get("id") in clean]
+            # The same check as above: an id that isn't a string (legacy data) is left out, never looked up.
+            row["attachments"] = [a for a in row["attachments"] if _string_id(a) and a["id"] in clean]
     return rows
+
+
+def _string_id(entry: Any) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("id"), str)
 
 
 async def clean_attachments_of(db, row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -85,8 +89,9 @@ async def clean_attachments_of(db, row: Optional[Dict[str, Any]]) -> Optional[Di
 async def record_result(db, attachment_id: str, *, state: str, scanner: str, at: Optional[str] = None) -> bool:
     """Record a scanner's answer for one confirmed file. This is the only writer of a result.
 
-    Moves a file from pending, unavailable or no state (a file confirmed before the switch) to ``state``. Returns
-    False, and changes nothing, when there's no such confirmed file, when it is already clean or infected (final), or
+    Moves a file from pending, unavailable or no state (a file confirmed before the switch) to ``state``, and from
+    nothing else. Returns False, and changes nothing, when there's no such confirmed file, when it is already clean or
+    infected (final), when its stored state is anything else (unknown or malformed: it stays as it is, and held), or
     when the same answer at the same moment is already recorded. Two answers for the same file can't both land: the
     second finds the first's final state."""
     if state not in RESULTS:
@@ -95,7 +100,10 @@ async def record_result(db, attachment_id: str, *, state: str, scanner: str, at:
         return False   # an id, never a filter
     at = at or _now_iso()
     changed = await db.message_attachments.update_one(
-        {"id": attachment_id, "status": "uploaded", "scan_state": {"$nin": [CLEAN, INFECTED]}},
+        {"id": attachment_id, "status": "uploaded", "$or": [
+            # exactly pending or unavailable: $in alone would also take an array holding one of them
+            {"scan_state": {"$in": [PENDING, UNAVAILABLE], "$not": {"$type": "array"}}},
+            {"scan_state": {"$exists": False}}]},   # a file confirmed before the switch
         {"$set": {"scan_state": state, "scan_state_at": at,
                   "scan_result": {"state": state, "scanner": scanner, "at": at}}})
     return changed.modified_count == 1

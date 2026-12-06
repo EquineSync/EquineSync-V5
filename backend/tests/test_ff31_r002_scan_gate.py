@@ -562,3 +562,47 @@ def test_a_message_refuses_a_file_a_correction_request_holds_as_already_used(cli
         assert refused.status_code == 422, refused.text
         assert refused.json()["detail"] == ATTACHMENT_NOT_CLAIMABLE, state
     assert db.messages.count_documents({}) == 0
+
+
+def test_a_file_id_that_cannot_be_compared_does_not_break_the_list(client, isolated_app_database, gate_on):
+    """Both passes over a message's files take only a string id: an id stored as an object or a list (legacy data)
+    is left out, and the clean file beside it is still listed."""
+    db = isolated_app_database
+    _seed(db)
+    db.messages.insert_one({"id": "odd-ids", "barn_id": BARN, "from_user_id": "ma_admin", "subject": "Hay",
+                            "body": "Order placed", "visibility": "staff_only",
+                            "created_at": "2026-12-06T00:00:00+00:00", "read": False, "read_by": [],
+                            "attachments": [{"id": {"$ne": None}}, {"id": ["clean-file"]}, {"id": "clean-file"}]})
+    db.message_attachments.insert_one({"id": "clean-file", "message_id": "odd-ids", "barn_id": BARN,
+                                       "status": "uploaded", "scan_state": "clean"})
+    assert [a["id"] for a in _listed(client, GROOM, "odd-ids")] == ["clean-file"]
+
+
+UNKNOWN_STATES = ["quarantined", "", "CLEAN", "Pending", None, {"state": "pending"}, ["pending"]]
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_scan_result_moves_a_file_only_from_its_documented_starting_states(client, isolated_app_database,
+                                                                              monkeypatch, switch):
+    """Pending, unavailable, or no state at all (a file confirmed before the switch) can take a result. Any other
+    stored state, unknown or malformed, stays as it is and the file stays held, whichever way the switch is."""
+    if switch == "on":
+        monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    else:
+        monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    db = isolated_app_database
+    _seed(db)
+    for stored in UNKNOWN_STATES:
+        att = _uploaded(client)
+        db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": stored}})
+        assert not _record(db, att, "clean"), stored
+        row = db.message_attachments.find_one({"id": att})
+        assert row["scan_state"] == stored and "scan_result" not in row, stored
+    for start in ("pending", "unavailable", "absent"):
+        att = _uploaded(client)
+        if start == "absent":
+            db.message_attachments.update_one({"id": att}, {"$unset": {"scan_state": ""}})
+        else:
+            db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": start}})
+        assert _record(db, att, "clean"), start
+        assert db.message_attachments.find_one({"id": att})["scan_state"] == "clean"
