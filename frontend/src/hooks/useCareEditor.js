@@ -32,6 +32,8 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
       await onSuccess?.(result, action); await refreshSource();
     }, retainOnSuccess: () => true });
   const editorRef = useRef(editor); editorRef.current = editor;
+  const baseRef = useRef(baseVersion); baseRef.current = baseVersion;
+  const reviewRef = useRef(sourceReview); reviewRef.current = sourceReview;
   const read = useCallback(async (path, config = {}) => {
     const active = editorRef.current; const current = active.capture();
     if (active.locked) throw new Error("This editor's context changed.");
@@ -39,15 +41,27 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
     if (!current()) throw new Error("This editor's context changed.");
     return response;
   }, []);
-  const refreshSource = async (review = false) => {
+  // acceptIf (reviewSource({ acceptIf }) only): a review a caller asks for after a change of its own (DelegationCard,
+  // after an Accept or Decline). When it arrives it quietly becomes the baseline only if the baseline has not moved since
+  // it was asked for (else a newer one stands and nothing changes), no review is open (one the person opened is theirs to
+  // accept), no command is pending or locked, and acceptIf() says nothing would be lost; otherwise it opens as any review.
+  const refreshSource = async (review = false, acceptIf = null) => {
     const active = editorRef.current;
     if (!enabled || active.locked) return false;
     const current = active.capture();
+    const askedAt = baseRef.current;
     try {
       const r = await api.get(`${routePrefix}/editor-sources/care_editor_${name}`, { ...active.requestConfig, params: { ...(review === true ? { review: true } : {}), subject_id: subjectId || active.barnId, ...(recordId ? { record_id: recordId } : {}) } });
       if (!current()) return false;
-      if (review === true) setSourceReview(r.data);
-      else { setBaseVersion(r.data.source_version); setSourceReview(null); }
+      if (review === true && acceptIf) {
+        if (baseRef.current !== askedAt) return true;
+        const now = editorRef.current;
+        if (!reviewRef.current && !now.locked && !now.pending && acceptIf()) {
+          baseRef.current = r.data.source_version; setBaseVersion(r.data.source_version); setSourceReview(null); setSourceError(""); return true;
+        }
+        setSourceReview(r.data);
+      } else if (review === true) setSourceReview(r.data);
+      else { baseRef.current = r.data.source_version; setBaseVersion(r.data.source_version); setSourceReview(null); }
       setSourceError(""); return true;
     } catch { if (current()) setSourceError("The current record could not be checked. Your private input is retained; retry before submitting."); return false; }
   };
@@ -84,7 +98,7 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
     finally { repairGate.current = false; if (current()) setRepairBusy(false); }
   };
   return { ...editor, busy: editor.busy || preparingInput || repairBusy, noticeRepair: editor.pending && !editor.locked ? noticeRepair : null, repairNotices, sourceError, sourceReview, refreshSource, read,
-    reviewSource: () => refreshSource(true),
+    reviewSource: (options) => refreshSource(true, typeof options?.acceptIf === "function" ? options.acceptIf : null),
     acceptReviewedSource: () => { if (editor.locked || editor.pending || !sourceReview?.source_version) return; setBaseVersion(sourceReview.source_version); setSourceReview(null); setSourceError(""); editor.setError(""); },
     disabled: editor.disabled || preparingInput || !baseVersion || Boolean(sourceError),
     execute: async (...args) => {
