@@ -1783,7 +1783,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 coverage.reject(user,lesson_id,"lesson_parties_review_required","Completion not recorded — the substituted lesson parties and coverage need review.")
             # FF-14-R002: with allowance_counting on, rider and student agreements are counted, not refused, and
             # decided first (GP5b): the package checks below are for a package credit this lesson will use.
-            decision = await allowance.decide(db, user, existing, session) if allowance.counts(existing) else None
+            decision = await allowance.decide(db, user, existing, session) if allowance.on() else None
             if decision is not None and decision.state == "review":
                 coverage.reject(user, lesson_id, allowance.REVIEW_CODE, allowance.REVIEW_MESSAGE)
             purchase = await coverage.purchase_for(db, user, existing, session) if allowance.package_used(decision) else None
@@ -1793,7 +1793,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     coverage.reject(user,lesson_id,condition['code'],condition['message'])
                 if coverage.package_hold(purchase):
                     coverage.reject(user,lesson_id,"lesson_package_review_required","Completion not recorded — package status needs review.")
-            if purchase and await coverage.needs_review(db, user, existing, session, decided=allowance.decided_kinds(existing)):
+            if purchase and await coverage.needs_review(db, user, existing, session, decision=decision):
                 coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
             await coverage.bind_authority(db,user,existing,session)
             updates = {"completed": True, "completed_at": completed_at,
