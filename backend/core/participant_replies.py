@@ -243,7 +243,8 @@ async def send(db,user,root_id,payload):
         await db.message_send_commands.insert_one(deepcopy(claim),session=session)
         await db.messages.insert_one(deepcopy(doc),session=session)
         for row in attachments:
-            changed=await db.message_attachments.update_one({'_id':row['_id'],'message_id':None,'status':'uploaded'},
+            from core import attachment_scan
+            changed=await db.message_attachments.update_one({'_id':row['_id'],'message_id':None,'status':'uploaded',**attachment_scan.clean_clause()},
                 {'$set':{'message_id':message_id}},session=session)
             if changed.matched_count!=1:held()
             await accept_attachment(db,user,row,message_id,session)
@@ -266,6 +267,8 @@ async def attachment_rows(db,user,context,root_id,payload):
         if row.get('status')!='uploaded' or row.get('message_id') is not None or row.get('inbox_root_id')!=root_id or row.get('inbox_parent_id')!=payload['parent_message_id'] or row.get('inbox_context_version')!=payload['expected_context_version']:
             held()
         if row.get('storage_provider')!='protected_recovery':held()
+        from core import attachment_scan
+        if not attachment_scan.is_clean(row):held()   # FF-31-R002 PR B: a file waits for a clean scan
         draft=await unique(db,'private_input_recovery',{'draft_id':row.get('private_draft_id'),'user_id':user['id'],'barn_id':context['barn_id'],'state':'active'})
         item=await unique(db,'private_recovery_attachments',{'draft_id':draft['draft_id'],'attachment_id':row.get('private_attachment_id'),'user_id':user['id'],'state':'ready'})
         require_current_policy(draft)

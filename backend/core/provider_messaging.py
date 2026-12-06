@@ -262,8 +262,10 @@ async def claim_attachments(db, user: Dict[str, Any], attachment_ids: List[str],
         raise ValueError("claim_attachments binds files to a message: bind takes the message's id and its barn only")
     if session is None or not session.in_transaction:
         raise ValueError("claim_attachments runs inside the caller's transaction, which aborts a partial claim")
+    from core import attachment_scan
     claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded",
-                 "message_id": None, "inbox_root_id": None, "correction_request_id": None}
+                 "message_id": None, "inbox_root_id": None, "correction_request_id": None,
+                 **attachment_scan.clean_clause()}   # FF-31-R002 PR B: only a clean file, with the gate on
     claimed = await db.message_attachments.update_many(claimable, {"$set": dict(bind)}, session=session)
     if claimed.modified_count != len(set(attachment_ids)):
         raise HTTPException(422, ATTACHMENT_NOT_CLAIMABLE)
@@ -651,6 +653,9 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             raise HTTPException(422, "An attachment was not found, not finished uploading, or already sent")
         if any(r.get("inbox_root_id") for r in rows):
             raise HTTPException(422, "This attachment belongs to a protected participant reply.")
+        from core import attachment_scan
+        if not all(attachment_scan.is_clean(r) for r in rows):
+            raise HTTPException(422, attachment_scan.NOT_CLEAN)   # FF-31-R002 PR B: pending, infected or unscanned
         doc["attachments"] = [{"id": r["id"], "filename": r["filename"], "mime_type": r["mime_type"], "byte_size": r["byte_size"]} for r in rows]
     recipient_ids = set(doc.get("participant_user_ids") or [])
     if doc.get("to_user_id"):
@@ -725,7 +730,8 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expecte
         raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
     version = current_wording(row)
     if acknowledged_current(row, user.get("id")):
-        return message_response_projection(row, viewer_id=user.get('id'))
+        from core import attachment_scan
+        return message_response_projection(await attachment_scan.clean_attachments_of(db, row), viewer_id=user.get('id'))
     entry = {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role"), "at": _now_iso()}
     if version > 1:
         entry["version"] = version
@@ -736,7 +742,9 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expecte
         {"id": message_id, "correction_version": row.get("correction_version") if version > 1 else {"$in": [None, 1]}}, update)
     if result.matched_count != 1:
         raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
-    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}), viewer_id=user.get('id'))
+    from core import attachment_scan
+    return message_response_projection(await attachment_scan.clean_attachments_of(
+        db, await db.messages.find_one({"id": message_id}, {"_id": 0})), viewer_id=user.get('id'))
 
 
 async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
@@ -804,4 +812,6 @@ async def list_provider_messages(db, user: Dict[str, Any], *, horse_id: Optional
     if horse_id:
         query["horse_id"] = horse_id
     rows = await db.messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(int(limit or 200), 500)))
+    from core import attachment_scan
+    rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
     return [message_response_projection(r, viewer_id=user.get('id')) for r in rows]

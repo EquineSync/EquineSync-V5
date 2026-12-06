@@ -1,0 +1,377 @@
+"""FF-31-R002 PR B: a message attachment opens only once a scan has found it clean (``attachment_scan_gate``, dormant).
+
+With ``COMMS_FEATURES=attachment_scan_gate`` every file a message can carry starts ``pending`` when it is confirmed (or
+prepared from a private draft). Only ``core.attachment_scan.record_result`` moves it on: to ``clean``, ``infected`` or
+``unavailable`` (the scanner couldn't answer, so it may be tried again); ``clean`` and ``infected`` are final. Then:
+
+- a send refuses any file that isn't clean (a new message, a participant reply, a correction request's evidence);
+- a download needs clean, and so does every list of a message's files (the message list, the conversation read, the
+  owner-message read);
+- with no scanner, nothing records a result, so every file stays pending and nothing opens.
+
+A file confirmed while the switch was off has no scan state, and counts as not clean once it is on. With the switch
+off nothing here changes. Real Mongo, the app's own routes, synthetic people and files; nothing is scanned or sent.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import motor.motor_asyncio
+import pytest
+
+from core import attachment_scan
+from test_message_attachment_confirm_bind import BARN, _confirm, _headers, _intent, _seed, _send
+
+assert BARN   # the barn the generic message tests seed
+
+ADMIN = ("ma_admin", "admin")
+GROOM = ("ma_groom", "groom")
+NOT_CLEAN = ["pending", "infected", "unavailable", "unscanned"]
+
+
+@pytest.fixture
+def gate_on(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+
+
+@pytest.fixture
+def gate_off(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+
+
+def _record(db, attachment_id, state):
+    """What a scanner would do: record its result through the one writer."""
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await attachment_scan.record_result(client[db.name], attachment_id, state=state, scanner="test-stub")
+        finally:
+            client.close()
+    return asyncio.run(run())
+
+
+def _set_state(db, attachment_id, state):
+    """Put a file straight into a state (``unscanned``: no state at all, as a file confirmed before the switch)."""
+    if state == "unscanned":
+        db.message_attachments.update_one({"id": attachment_id}, {"$unset": {"scan_state": ""}})
+    else:
+        db.message_attachments.update_one({"id": attachment_id}, {"$set": {"scan_state": state}})
+
+
+def _uploaded(client, actor=ADMIN):
+    attachment_id = _intent(client, _headers(*actor))
+    assert _confirm(client, _headers(*actor), attachment_id).status_code == 200
+    return attachment_id
+
+
+def _listed(client, actor, message_id):
+    listed = client.get("/api/messages", headers=_headers(*actor))
+    assert listed.status_code == 200, listed.text
+    return next(m for m in listed.json() if m["id"] == message_id)["attachments"]
+
+
+def _download(client, actor, message_id, attachment_id):
+    return client.get(f"/api/messages/{message_id}/attachments/{attachment_id}/download", headers=_headers(*actor))
+
+
+# ---------------- The switch ----------------
+
+def test_with_the_gate_off_nothing_changes(client, isolated_app_database, gate_off):
+    db = isolated_app_database
+    _seed(db)
+    att = _uploaded(client)
+    assert "scan_state" not in db.message_attachments.find_one({"id": att})       # no state is written
+    _set_state(db, att, "infected")                                               # and a recorded one is ignored
+    sent = _send(client, _headers(*ADMIN), [att])
+    assert sent.status_code == 200, sent.text
+    message_id = sent.json()["id"]
+    assert [a["id"] for a in _listed(client, GROOM, message_id)] == [att]
+    assert _download(client, GROOM, message_id, att).status_code == 200
+
+
+# ---------------- A new file waits for its scan ----------------
+
+def test_a_confirmed_file_starts_pending(client, isolated_app_database, gate_on):
+    db = isolated_app_database
+    _seed(db)
+    att = _uploaded(client)
+    row = db.message_attachments.find_one({"id": att})
+    assert row["scan_state"] == "pending" and row["scan_state_at"] == row["uploaded_at"]
+    assert _confirm(client, _headers(*ADMIN), att).status_code == 200               # a replay doesn't reset it
+    _set_state(db, att, "clean")
+    assert _confirm(client, _headers(*ADMIN), att).status_code == 200
+    assert db.message_attachments.find_one({"id": att})["scan_state"] == "clean"
+
+
+@pytest.mark.parametrize("state", NOT_CLEAN)
+def test_a_send_refuses_a_file_that_is_not_clean(client, isolated_app_database, gate_on, state):
+    db = isolated_app_database
+    _seed(db)
+    clean, other = _uploaded(client), _uploaded(client)
+    assert _record(db, clean, "clean")
+    _set_state(db, other, state)
+    refused = _send(client, _headers(*ADMIN), [clean, other])
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == attachment_scan.NOT_CLEAN
+    assert db.messages.count_documents({}) == 0
+    assert [r.get("message_id") for r in db.message_attachments.find({})] == [None, None]   # nothing bound
+
+
+def test_a_clean_file_is_sent_listed_and_opened(client, isolated_app_database, gate_on):
+    db = isolated_app_database
+    _seed(db)
+    att = _uploaded(client)
+    assert _record(db, att, "clean")
+    sent = _send(client, _headers(*ADMIN), [att])
+    assert sent.status_code == 200, sent.text
+    message_id = sent.json()["id"]
+    assert [a["id"] for a in _listed(client, GROOM, message_id)] == [att]
+    opened = _download(client, GROOM, message_id, att)
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["filename"] == "schedule.pdf"
+
+
+@pytest.mark.parametrize("state", NOT_CLEAN)
+def test_a_sent_file_that_is_not_clean_is_not_listed_and_does_not_open(
+        client, isolated_app_database, monkeypatch, state):
+    """Sent before the switch went on (so never scanned), or found otherwise since."""
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    kept, other = _uploaded(client), _uploaded(client)
+    sent = _send(client, _headers(*ADMIN), [kept, other])
+    assert sent.status_code == 200, sent.text
+    message_id = sent.json()["id"]
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    _set_state(db, kept, "clean")
+    _set_state(db, other, state)
+    for actor in (GROOM, ADMIN):                                                  # the recipient and the sender
+        assert [a["id"] for a in _listed(client, actor, message_id)] == [kept]
+        assert _download(client, actor, message_id, kept).status_code == 200
+        refused = _download(client, actor, message_id, other)
+        assert refused.status_code == 404 and "schedule.pdf" not in refused.text
+
+
+def test_with_no_scanner_every_file_stays_pending_and_nothing_opens(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    earlier = _uploaded(client)
+    sent = _send(client, _headers(*ADMIN), [earlier])
+    message_id = sent.json()["id"]
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    new = [_uploaded(client) for _ in range(3)]
+    assert {r["scan_state"] for r in db.message_attachments.find({"id": {"$in": new}})} == {"pending"}
+    assert _send(client, _headers(*ADMIN), new[:1]).status_code == 422
+    assert _listed(client, GROOM, message_id) == []
+    assert _download(client, GROOM, message_id, earlier).status_code == 404
+
+
+# ---------------- Recording a result ----------------
+
+def test_a_scan_result_only_moves_a_file_forward(client, isolated_app_database, gate_on):
+    db = isolated_app_database
+    _seed(db)
+    att = _uploaded(client)
+    assert _record(db, att, "unavailable")                     # the scanner couldn't answer: try again later
+    assert _record(db, att, "clean")
+    assert not _record(db, att, "infected")                    # clean is final
+    row = db.message_attachments.find_one({"id": att})
+    assert row["scan_state"] == "clean" and row["scan_result"]["scanner"] == "test-stub"
+
+    bad = _uploaded(client)
+    assert _record(db, bad, "infected")
+    assert not _record(db, bad, "clean")                       # infected is final too
+    assert db.message_attachments.find_one({"id": bad})["scan_state"] == "infected"
+
+    earlier = _uploaded(client)
+    _set_state(db, earlier, "unscanned")                       # a file from before the switch can be scanned
+    assert _record(db, earlier, "clean")
+
+    unfinished = _intent(client, _headers(*ADMIN))             # nothing to scan before the upload is confirmed
+    assert not _record(db, unfinished, "clean")
+    assert not _record(db, "no-such-file", "clean")
+    with pytest.raises(ValueError):
+        _record(db, att, "pending")                            # a scan answers; it doesn't reset
+
+
+# ---------------- Replies, correction evidence and the conversation reads ----------------
+
+def test_a_participant_reply_holds_a_private_file_until_it_is_clean(client, isolated_app_database, gate_on):
+    from test_participant_inbox_reads import headers as inbox_headers, seed as inbox_seed
+    from test_participant_replies import counts, open_draft, payload, private_file, url
+    db = inbox_seed(isolated_app_database)
+    body = payload(client)
+    opened = open_draft(client, body)
+    identity, content = private_file(client, opened)
+    assert db.message_attachments.find_one({"id": identity})["scan_state"] == "pending"
+    body["attachment_ids"] = [identity]
+    before = counts(db)
+    held = client.post(url() + "/replies", headers=inbox_headers(), json=body)
+    assert held.status_code == 409, held.text
+    assert counts(db) == before and db.message_attachments.find_one({"id": identity})["message_id"] is None
+    assert _record(db, identity, "clean")
+    sent = client.post(url() + "/replies", headers=inbox_headers(), json=body)
+    assert sent.status_code == 201, sent.text
+    message_id = sent.json()["result"]["id"]
+    opened_file = client.get(f"/api/messages/{message_id}/attachments/{identity}/download",
+                             headers=inbox_headers("trainer", "trainer"))
+    assert opened_file.status_code == 200 and opened_file.content == content
+
+
+def test_a_correction_request_takes_and_opens_only_clean_evidence(client, isolated_app_database, gate_on, monkeypatch):
+    from core import hlc_features
+    from test_clinical_correction_requests import _ask, _asked, _injury, _typed, _upload
+    from test_clinical_corrections import _as, _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    db = isolated_app_database
+    hlc_seed(db)
+    rid = _injury(client)
+    att = _upload(client)
+    refused = _ask(client, **_typed(rid, attachment_ids=[att]))
+    assert refused.status_code == 422, refused.text
+    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+    assert _record(db, att, "clean")
+    request_id = _asked(client, rid, attachment_ids=[att])
+    from core.clinical_correction_requests import evidence_path
+    import storage
+    from test_clinical_correction_requests import _Holding
+    monkeypatch.setattr(storage, "_provider", _Holding())           # a store that holds the file's bytes
+    evidence = evidence_path(request_id, att)
+    assert client.get(evidence, headers=_as("owner_o")).status_code == 200
+    _set_state(db, att, "infected")
+    assert client.get(evidence, headers=_as("owner_o")).status_code == 404
+
+
+def test_the_conversation_read_lists_only_clean_files(client, isolated_app_database, gate_on):
+    from test_participant_inbox_reads import BARN as INBOX_BARN, headers as inbox_headers, seed as inbox_seed
+    db = inbox_seed(isolated_app_database)
+    db.messages.update_one({"id": "incoming-owner"},
+                           {"$set": {"attachments": [{"id": "clean-file"}, {"id": "held-file"}]}})
+    db.message_attachments.insert_many([
+        {"id": name, "message_id": "incoming-owner", "barn_id": INBOX_BARN, "status": "uploaded",
+         "filename": name + ".pdf", "mime_type": "application/pdf", "byte_size": 21, "scan_state": state}
+        for name, state in (("clean-file", "clean"), ("held-file", "pending"))])
+    read = client.get("/api/messages/conversations/incoming-owner", headers=inbox_headers())
+    assert read.status_code == 200, read.text
+    assert [a["id"] for a in read.json()["messages"][0]["attachments"]] == ["clean-file"]
+
+
+def test_the_owner_message_read_lists_only_clean_files(client, isolated_app_database, gate_on):
+    from test_ordinary_owner_messages import canonical_root, setup, staff_read
+    from test_participant_inbox_reads import BARN as INBOX_BARN
+    db = setup(isolated_app_database)
+    root = canonical_root(client)
+    db.messages.update_one({"id": root}, {"$set": {"attachments": [{"id": "clean-file"}, {"id": "held-file"}]}})
+    db.message_attachments.insert_many([
+        {"id": name, "message_id": root, "barn_id": INBOX_BARN, "status": "uploaded", "filename": name + ".txt",
+         "mime_type": "text/plain", "byte_size": 9, "scan_state": state}
+        for name, state in (("clean-file", "clean"), ("held-file", "unavailable"))])
+    read = staff_read(client, root)
+    assert read.status_code == 200, read.text
+    assert [a["id"] for a in read.json()["messages"][0]["attachments"]] == ["clean-file"]
+
+
+# ---------------- Every other read of a message's files ----------------
+
+def _sent_before_the_gate(client, db, monkeypatch, **extra):
+    """A message with two files, sent with the switch off; then the switch goes on and only one is found clean."""
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    kept, held = _uploaded(client), _uploaded(client)
+    sent = client.post("/api/messages", headers=_headers(*ADMIN),
+                       json={"subject": "Farrier Friday", "body": "Bring Comet in", "attachment_ids": [kept, held],
+                             **extra})
+    assert sent.status_code == 200, sent.text
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE)
+    _set_state(db, kept, "clean")
+    return sent.json()["id"], kept
+
+
+def _motor(db, call):
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await call(client[db.name])
+        finally:
+            client.close()
+    return asyncio.run(run())
+
+
+def test_the_staff_conversation_lists_only_clean_files(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    message_id, kept = _sent_before_the_gate(client, db, monkeypatch)
+    read = client.get(f"/api/messages/{message_id}/conversation", headers=_headers(*ADMIN))
+    assert read.status_code == 200, read.text
+    assert [a["id"] for a in read.json()["messages"][0]["attachments"]] == [kept]
+
+
+def test_an_acknowledged_message_lists_only_clean_files(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    message_id, kept = _sent_before_the_gate(client, db, monkeypatch)
+    for _ in range(2):                                             # the first read and an acknowledgement again
+        read = client.post(f"/api/messages/{message_id}/read", headers=_headers(*GROOM))
+        assert read.status_code == 200, read.text
+        assert [a["id"] for a in read.json()["attachments"]] == [kept]
+
+
+def test_a_replayed_send_lists_only_clean_files(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    message_id, kept = _sent_before_the_gate(client, db, monkeypatch, request_id="scan-gate-replay-01")
+    held = next(r["id"] for r in db.message_attachments.find({"message_id": message_id}) if r["id"] != kept)
+    again = client.post("/api/messages", headers=_headers(*ADMIN),
+                        json={"subject": "Farrier Friday", "body": "Bring Comet in", "attachment_ids": [kept, held],
+                              "request_id": "scan-gate-replay-01"})
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == message_id and [a["id"] for a in again.json()["attachments"]] == [kept]
+
+
+def test_the_provider_message_list_lists_only_clean_files(client, isolated_app_database, monkeypatch):
+    from core import provider_messaging
+    db = isolated_app_database
+    _seed(db)
+    message_id, kept = _sent_before_the_gate(client, db, monkeypatch)
+    rows = _motor(db, lambda mdb: provider_messaging.list_provider_messages(mdb, {"id": "ma_admin"}))
+    assert [a["id"] for a in next(r for r in rows if r["id"] == message_id)["attachments"]] == [kept]
+
+
+def test_the_care_request_conversation_lists_only_clean_files(client, isolated_app_database, gate_on, monkeypatch):
+    from core import care_owner_requests
+    db = isolated_app_database
+    _seed(db)
+
+    async def visible(db, user, barn_id, horse_id, rid):
+        return {"id": rid}, None, None, None
+    monkeypatch.setattr(care_owner_requests, "_visible", visible)
+    db.messages.insert_one({"id": "care-thread-1", "barn_id": BARN, "care_owner_request_id": "care-req-1",
+                            "from_user_id": "ma_admin", "subject": "Hay", "body": "Order placed",
+                            "created_at": "2026-12-06T00:00:00+00:00",
+                            "attachments": [{"id": "clean-file"}, {"id": "held-file"}]})
+    db.message_attachments.insert_many([
+        {"id": name, "message_id": "care-thread-1", "barn_id": BARN, "status": "uploaded", "scan_state": state}
+        for name, state in (("clean-file", "clean"), ("held-file", "infected"))])
+    user = {"id": "ma_admin", "role": "admin", "barn_id": BARN}
+    rows = _motor(db, lambda mdb: care_owner_requests.messages_for(
+        mdb, user=user, barn_id=BARN, horse_id="h1", rid="care-req-1"))
+    assert [a["id"] for a in rows[0]["attachments"]] == ["clean-file"]
+
+
+def test_a_corrected_message_lists_only_clean_files(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.setenv("COMMS_FEATURES", attachment_scan.GATE + ",message_corrections")
+    db.messages.insert_one({"id": "to-correct", "barn_id": BARN, "from_user_id": "ma_admin", "to_user_id": "ma_groom",
+                            "subject": "Farrier", "body": "Friday at ten", "visibility": "staff_only",
+                            "created_at": "2026-12-06T00:00:00+00:00", "read": False, "read_by": [],
+                            "attachments": [{"id": "clean-file"}, {"id": "held-file"}]})
+    db.message_attachments.insert_many([
+        {"id": name, "message_id": "to-correct", "barn_id": BARN, "status": "uploaded", "scan_state": state}
+        for name, state in (("clean-file", "clean"), ("held-file", "unavailable"))])
+    body = {"body": "Friday at eleven", "expected_version": 1, "request_id": "cor-scan-0001"}
+    for _ in range(2):                                             # the correction and its replay
+        fixed = client.post("/api/messages/to-correct/corrections", headers=_headers(*ADMIN), json=body)
+        assert fixed.status_code == 200, fixed.text
+        assert [a["id"] for a in fixed.json()["attachments"]] == ["clean-file"]

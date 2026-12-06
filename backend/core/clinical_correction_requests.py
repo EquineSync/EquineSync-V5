@@ -247,8 +247,10 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
     wanted = sorted(set(ids))
     if len(wanted) > ATTACHMENT_LIMIT:
         raise HTTPException(422, TOO_MANY_FILES)
+    from core import attachment_scan
     claimable = {"id": {"$in": wanted}, "uploader_user_id": user["id"], "status": "uploaded",
-                 "message_id": None, "inbox_root_id": None, "storage_provider": {"$ne": "protected_recovery"}}
+                 "message_id": None, "inbox_root_id": None, "storage_provider": {"$ne": "protected_recovery"},
+                 **attachment_scan.clean_clause()}   # FF-31-R002 PR B: evidence is a clean file, with the gate on
     claimed = await db.message_attachments.update_many({**claimable, "correction_request_id": None},
                                                        {"$set": {"correction_request_id": request_id}}, session=session)
     if claimed.modified_count != len(wanted):
@@ -1036,8 +1038,9 @@ async def evidence(db, user: Dict[str, Any], request_id: str, attachment_id: str
     row = await _readable(db, user, request_id)
     if attachment_id not in (row.get("attachment_ids") or []):
         raise HTTPException(404, "File not found")
+    from core import attachment_scan
     held = await db.message_attachments.find_one({"id": attachment_id, "correction_request_id": request_id,
-                                                  "status": "uploaded"}, {"_id": 0})
+                                                  "status": "uploaded", **attachment_scan.clean_clause()}, {"_id": 0})
     if not held:
         raise HTTPException(404, "File not found")
     try:

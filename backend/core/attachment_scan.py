@@ -1,0 +1,95 @@
+"""FF-31-R002 PR B: a message attachment opens only once a scan has found it clean. Dormant.
+
+Behind ``COMMS_FEATURES=attachment_scan_gate``. Every file a message can carry starts ``pending`` when it is confirmed,
+or prepared from a private draft. Only ``record_result`` moves it on:
+- ``clean``, which is final;
+- ``infected``, which is final;
+- ``unavailable``: the scanner couldn't answer, so it may be tried again.
+
+With the switch on, a send refuses any file that isn't clean, and a download or a list of a message's files shows
+only clean ones. No scanner is chosen yet (Q18), so with the switch on every file stays pending and nothing opens.
+A file confirmed while the switch was off has no state, and counts as not clean once it is on; a scanner may still
+record a result for it. With the switch off nothing here applies and no state is written.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+from core import comms_features
+
+GATE = "attachment_scan_gate"
+
+PENDING = "pending"
+CLEAN = "clean"
+INFECTED = "infected"
+UNAVAILABLE = "unavailable"
+RESULTS = (CLEAN, INFECTED, UNAVAILABLE)
+
+# What a sender is told when a file they chose hasn't been found clean (whatever the reason: their own file).
+NOT_CLEAN = "A file hasn't passed its safety check yet, so it can't be sent."
+
+
+def enabled() -> bool:
+    return comms_features.enabled(GATE)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def new_file_fields(at: str) -> Dict[str, Any]:
+    """The state a newly confirmed file starts in: pending, from ``at``. Nothing while the switch is off."""
+    return {"scan_state": PENDING, "scan_state_at": at} if enabled() else {}
+
+
+def clean_clause() -> Dict[str, Any]:
+    """A filter on message attachments that keeps only clean files. Matches everything while the switch is off."""
+    return {"scan_state": CLEAN} if enabled() else {}
+
+
+def is_clean(row: Optional[Dict[str, Any]]) -> bool:
+    """Whether a file may be sent, listed or opened. Always true while the switch is off."""
+    return not enabled() or (row or {}).get("scan_state") == CLEAN
+
+
+async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """With the switch on, drop from each message's ``attachments`` every file that isn't clean, with one read for
+    them all. The rows are changed in place and returned. While the switch is off they are returned untouched,
+    with no read."""
+    rows = list(rows)
+    if not enabled():
+        return rows
+    ids = sorted({a["id"] for row in rows for a in (row.get("attachments") or [])
+                  if isinstance(a, dict) and isinstance(a.get("id"), str)})
+    clean = set()
+    if ids:
+        clean = {r["id"] for r in await db.message_attachments.find(
+            {"id": {"$in": ids}, "scan_state": CLEAN}, {"_id": 0, "id": 1}).to_list(len(ids))}
+    for row in rows:
+        if row.get("attachments"):
+            row["attachments"] = [a for a in row["attachments"] if isinstance(a, dict) and a.get("id") in clean]
+    return rows
+
+
+async def clean_attachments_of(db, row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """``clean_attachments_only`` for one message, which may be missing."""
+    if row:
+        await clean_attachments_only(db, [row])
+    return row
+
+
+async def record_result(db, attachment_id: str, *, state: str, scanner: str, at: Optional[str] = None) -> bool:
+    """Record a scanner's answer for one confirmed file. This is the only writer of a result.
+
+    Moves a file from pending, unavailable or no state (a file confirmed before the switch) to ``state``. Returns
+    False, and changes nothing, when there's no such confirmed file, or when it is already clean or infected (final).
+    Two answers for the same file can't both land: the second finds the first's final state."""
+    if state not in RESULTS:
+        raise ValueError(f"a scan result is one of {RESULTS}")
+    at = at or _now_iso()
+    changed = await db.message_attachments.update_one(
+        {"id": attachment_id, "status": "uploaded", "scan_state": {"$nin": [CLEAN, INFECTED]}},
+        {"$set": {"scan_state": state, "scan_state_at": at,
+                  "scan_result": {"state": state, "scanner": scanner, "at": at}}})
+    return changed.modified_count == 1
