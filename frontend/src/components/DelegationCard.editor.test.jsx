@@ -1,9 +1,9 @@
 // FF-04-R004 PR 2: the card with the real useCareEditor (only useRegisteredEditor and the api are stood in for), so the
 // editor's baseline and review after an answer are the hook's own. The acting lead's review on #1778 (30 Nov) and the
 // batched review of its fix: after an Accept or Decline, the current record becomes the baseline quietly only if, when
-// it arrives, nothing is typed, no command is in flight, the baseline has not moved since it was asked for and no review
-// is open; a draft keeps its baseline and sees the review; a review the person opened is never accepted for them; a
-// newer baseline is never replaced by an older review.
+// it arrives, nothing newer stands, nothing is typed, no command is in flight and no review of the person's is open or
+// still loading; a draft keeps its baseline and sees the review; a review the person opened is never accepted for them;
+// a newer baseline is never replaced by an older review.
 import React from "react";
 const mockRegistered = { pending: false, opts: null };
 jest.mock("../hooks/useRegisteredEditor", () => ({ __esModule: true, default: (opts) => {
@@ -162,4 +162,25 @@ test("a command pending when the answer's review arrives keeps its baseline", as
   await act(async () => { sources[1].d.resolve({ data: { source_version: "v1", review: [] } }); });
   expect(base()).toBe("v0");
   expect(panel()).not.toBeInTheDocument();                                        // held: the review waits behind the pending command
+});
+
+// Focused review of 1bdc3841: a grant's own refresh is asked, the person types and answers an offer, and the answer's
+// review opens before the refresh fails. The failure still flags the record: the baseline from before the grant is kept
+// and the person is told to check it again before submitting.
+test("a grant's own refresh that fails after the answer's review has opened still flags the record", async () => {
+  setup(true);
+  api.post.mockResolvedValue({ data: {} });
+  render(<DelegationCard />);
+  await firstBase("v0");
+  act(() => { mockRegistered.opts.onSuccess({ ok: true }, "grant"); });
+  await waitFor(() => expect(sources).toHaveLength(2));
+  expect(sources[1].review).toBe(false);                                          // the editor's own refresh
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Next one" } });
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(sources).toHaveLength(3));                           // the answer's review, asked after
+  await act(async () => { sources[2].d.resolve({ data: { source_version: "v2-after-answer", review: [] } }); });
+  expect(panel()).toBeInTheDocument();
+  await act(async () => { sources[1].d.reject(new Error("offline")); });
+  expect(base()).toBe("v0");
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not be checked/);
 });

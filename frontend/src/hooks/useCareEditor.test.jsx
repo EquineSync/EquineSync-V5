@@ -389,3 +389,121 @@ test("a caller's review is never accepted quietly over a review the editor requi
   expect(options.value.baseVersion).toBe(REVIEW_REQUIRED);
   expect(mountedEditor.sourceReview).toEqual({ source_version: "source-2", review: [] });
 });
+
+// Focused review of 1bdc3841. Two responses can be handled before React renders again: the person's review then counts
+// as on show at once, so a caller's review that lands in the same batch is never accepted over it.
+test("a review of the person's and a caller's review answered before a render: nothing is accepted for them", async () => {
+  await readyHarness();
+  const one = later(); const answer = later();
+  api.get.mockReturnValueOnce(one.promise).mockReturnValueOnce(answer.promise);
+  let a, c;
+  act(() => { a = mountedEditor.reviewSource(); });
+  act(() => { c = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => {
+    one.resolve({ data: { source_version: "source-mine", review: [] } }); await a;
+    answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c;
+  });
+  expect(options.value.baseVersion).toBe("source-1");
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+});
+
+// Focused review of 1bdc3841: a review that only opens does not stand in for a baseline, so a refresh asked before it
+// still sets the baseline (the newer review stays on show), and still flags the record when it fails.
+test("the editor's own refresh after a command still moves the baseline when a review asked after it opens first", async () => {
+  await readyHarness();
+  const own = later(); const mine = later();
+  api.get.mockImplementation((path, config) => config?.params?.review ? mine.promise : own.promise);
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(api.get.mock.calls.some(([, c]) => c?.params && !c.params.review)).toBe(true));
+  let a; act(() => { a = mountedEditor.reviewSource(); });
+  await act(async () => { mine.resolve({ data: { source_version: "source-3", review: [] } }); await a; });
+  await act(async () => { own.resolve({ data: { source_version: "source-2" } }); });
+  await waitFor(() => expect(screen.getByText("Save")).not.toBeDisabled());
+  expect(options.value.baseVersion).toBe("source-2");
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-3", review: [] });
+});
+
+test("the editor's own refresh after a command that fails still flags the record when a review asked after it opens first", async () => {
+  await readyHarness();
+  const own = later(); const mine = later();
+  api.get.mockImplementation((path, config) => config?.params?.review ? mine.promise : own.promise);
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(api.get.mock.calls.some(([, c]) => c?.params && !c.params.review)).toBe(true));
+  let a; act(() => { a = mountedEditor.reviewSource({ acceptIf: () => false }); });
+  await act(async () => { mine.resolve({ data: { source_version: "source-3", review: [] } }); await a; });
+  await act(async () => { own.reject(new Error("offline")); });
+  expect(options.value.baseVersion).toBe("source-1");
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  expect(screen.getByText("Save")).toBeDisabled();
+});
+
+test("a read on mount still sets the first baseline when a caller's review asked after it opens first", async () => {
+  const first = later(); const answer = later();
+  api.get.mockReset(); api.get.mockReturnValueOnce(first.promise).mockReturnValueOnce(answer.promise);
+  render(<Harness />); await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "9" } });
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => false }); });
+  await act(async () => { answer.resolve({ data: { source_version: "source-answer", review: [] } }); await c; });
+  await act(async () => { first.resolve({ data: { source_version: "source-first" } }); });
+  expect(options.value.baseVersion).toBe("source-first");
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-answer", review: [] });
+  expect(mountedEditor.sourceError).toBe("");
+  expect(screen.getByText("Save")).not.toBeDisabled();
+});
+
+test("of two caller's reviews, the newer still lands when the older arrives first", async () => {
+  await readyHarness();
+  const c1 = later(); const c2 = later();
+  api.get.mockReturnValueOnce(c1.promise).mockReturnValueOnce(c2.promise);
+  let x, y;
+  act(() => { x = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  act(() => { y = mountedEditor.reviewSource({ acceptIf: () => true }); });
+  await act(async () => { c1.resolve({ data: { source_version: "after-answer-1", review: [] } }); await x; });
+  await act(async () => { c2.resolve({ data: { source_version: "after-answer-2", review: [] } }); await y; });
+  expect(options.value.baseVersion).toBe("after-answer-2");
+  expect(mountedEditor.sourceReview).toBe(null);
+});
+
+// Focused review of 1bdc3841: a caller's review opens without the person doing anything, so it leaves a failed refresh
+// flagged; the person's acceptance of a review sets the baseline and clears it.
+test("a caller's review that opens after the refresh failed leaves the record flagged until the person accepts it", async () => {
+  await readyHarness();
+  const answer = later();
+  api.get.mockImplementation((path, config) => config?.params?.review ? answer.promise : Promise.reject(new Error("offline")));
+  fireEvent.change(screen.getByLabelText("raw amount"), { target: { value: "7" } });
+  fireEvent.click(screen.getByText("Save"));
+  await screen.findByText(/current record could not be checked/);
+  let c; act(() => { c = mountedEditor.reviewSource({ acceptIf: () => false }); });
+  await act(async () => { answer.resolve({ data: { source_version: "source-after", review: [] } }); await c; });
+  expect(mountedEditor.sourceReview).toEqual({ source_version: "source-after", review: [] });
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  expect(screen.getByText("Save")).toBeDisabled();
+  act(() => mountedEditor.acceptReviewedSource());
+  expect(options.value.baseVersion).toBe("source-after");
+  expect(mountedEditor.sourceError).toBe("");
+});
+
+test("an older read that succeeds after a newer one failed leaves the failure flagged", async () => {
+  const first = later(); const mine = later();
+  api.get.mockReset(); api.get.mockReturnValueOnce(first.promise).mockReturnValueOnce(mine.promise);
+  render(<Harness />); await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  let a; act(() => { a = mountedEditor.reviewSource(); });
+  await act(async () => { mine.reject(new Error("offline")); await a; });
+  await act(async () => { first.resolve({ data: { source_version: "source-first" } }); });
+  expect(options.value.baseVersion).toBe("source-first");
+  expect(mountedEditor.sourceError).toMatch(/could not be checked/);
+  expect(screen.getByText("Save")).toBeDisabled();
+});
+
+test("a review the person accepts is not replaced by an older refresh that lands after", async () => {
+  const first = later();
+  api.get.mockReset();
+  api.get.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ data: { source_version: "source-mine", review: [] } });
+  render(<Harness />); await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  await act(async () => { await mountedEditor.reviewSource(); });
+  act(() => mountedEditor.acceptReviewedSource());
+  await act(async () => { first.resolve({ data: { source_version: "source-first" } }); });
+  expect(options.value.baseVersion).toBe("source-mine");
+});
