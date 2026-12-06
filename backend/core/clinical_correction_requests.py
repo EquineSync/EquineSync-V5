@@ -721,8 +721,11 @@ async def _shown(db, row: Dict[str, Any], *, limited: bool, requester: bool = Fa
     decision = row.get("decision") or {}
     words = _words(row, limited=limited, newer=newer,
                    state="" if limited else await _blocked(db, row, reviewers=requester))
+    from core import attachment_scan   # FF-31-R002 PR B: evidence is listed only once it's clean, with the gate on
+    files = await attachment_scan.clean_attachments_of(
+        db, {"attachments": [dict(a) for a in row.get("attachments") or []]})
     out = {**{k: row.get(k) for k in SHOWN if row.get(k) is not None and not (limited and k == "horse_name")},
-           "attachments": [dict(a) for a in row.get("attachments") or []], "words": words,
+           "attachments": files["attachments"], "words": words,
            "decided_at": decision.get("at"), "limited": limited}
     if newer:
         out["newer_result"] = newer

@@ -9,7 +9,9 @@ or prepared from a private draft. Only ``record_result`` moves it on:
 With the switch on, a send refuses any file that isn't clean, and a download or a list of a message's files shows
 only clean ones. No scanner is chosen yet (Q18), so with the switch on every file stays pending and nothing opens.
 A file confirmed while the switch was off has no state, and counts as not clean once it is on; a scanner may still
-record a result for it. With the switch off nothing here applies and no state is written.
+record a result for it. With the switch off no state is written when a file arrives and nothing is gated. The one
+exception is ``record_result``, the scanner's writer, which works either way, so files can be scanned before the
+switch goes on.
 """
 from __future__ import annotations
 
@@ -83,10 +85,13 @@ async def record_result(db, attachment_id: str, *, state: str, scanner: str, at:
     """Record a scanner's answer for one confirmed file. This is the only writer of a result.
 
     Moves a file from pending, unavailable or no state (a file confirmed before the switch) to ``state``. Returns
-    False, and changes nothing, when there's no such confirmed file, or when it is already clean or infected (final).
-    Two answers for the same file can't both land: the second finds the first's final state."""
+    False, and changes nothing, when there's no such confirmed file, when it is already clean or infected (final), or
+    when the same answer at the same moment is already recorded. Two answers for the same file can't both land: the
+    second finds the first's final state."""
     if state not in RESULTS:
         raise ValueError(f"a scan result is one of {RESULTS}")
+    if not isinstance(attachment_id, str) or not attachment_id:
+        return False   # an id, never a filter
     at = at or _now_iso()
     changed = await db.message_attachments.update_one(
         {"id": attachment_id, "status": "uploaded", "scan_state": {"$nin": [CLEAN, INFECTED]}},

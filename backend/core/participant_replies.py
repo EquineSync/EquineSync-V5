@@ -267,8 +267,6 @@ async def attachment_rows(db,user,context,root_id,payload):
         if row.get('status')!='uploaded' or row.get('message_id') is not None or row.get('inbox_root_id')!=root_id or row.get('inbox_parent_id')!=payload['parent_message_id'] or row.get('inbox_context_version')!=payload['expected_context_version']:
             held()
         if row.get('storage_provider')!='protected_recovery':held()
-        from core import attachment_scan
-        if not attachment_scan.is_clean(row):held()   # FF-31-R002 PR B: a file waits for a clean scan
         draft=await unique(db,'private_input_recovery',{'draft_id':row.get('private_draft_id'),'user_id':user['id'],'barn_id':context['barn_id'],'state':'active'})
         item=await unique(db,'private_recovery_attachments',{'draft_id':draft['draft_id'],'attachment_id':row.get('private_attachment_id'),'user_id':user['id'],'state':'ready'})
         require_current_policy(draft)
