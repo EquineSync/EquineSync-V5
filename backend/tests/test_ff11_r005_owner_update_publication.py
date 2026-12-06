@@ -449,6 +449,44 @@ def test_an_older_update_reads_for_a_lessee_only_when_the_lease_was_active_at_pu
     _scenario(check)
 
 
+def test_a_delivery_record_from_another_barn_proves_nothing():
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        await db.owner_updates.insert_one(_older("older", NOV_1))
+        await _delivery_record(db, "older", ["own"], NOV_1)
+        await db.task_events.update_one({"id": oue.event_id("older")}, {"$set": {"barn_id": "barn-other"}})
+        assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404
+    _scenario(check)
+
+
+def test_a_lease_that_ran_out_before_publication_proves_nothing_even_unmarked():
+    """The old lease ran out by its end date before the update (the expiry pass had not yet marked it); the lessee's
+    present lease began after it. Neither was active when it was published."""
+    async def check(db, as_):
+        await db.owner_updates.insert_one(_older("older", NOV_1))
+        await _lease(db, "les", activated_at="2026-11-05T09:00:00+00:00")   # the lease that gives them the horse now
+        await db.horse_access_grants.insert_one({
+            "id": "lease-les-old", "horse_id": "h1", "barn_id": BARN, "grant_type": "lessee", "status": "active",
+            "grantee_user_id": "les", "starts_at": "2026-10-01T09:00:00+00:00", "activated_at": "2026-10-01T09:00:00+00:00",
+            "revoked_at": None, "ends_at": "2026-10-15T09:00:00+00:00",
+            "history": [{"at": "2026-10-01T09:00:00+00:00", "event": "granted", "actor_user_id": "own", "status": "active"}]})
+        assert await _listed(as_, "les") == [] and await _single(as_, "les", "older") == 404
+        assert "les" not in await _email_audience(db, "older")
+    _scenario(check)
+
+
+@pytest.mark.parametrize("audience", [None, "own", {"own": True}])
+def test_an_audience_that_is_not_a_list_is_unreadable_and_withholds_the_update(audience):
+    """Not written by any path: an unreadable audience proves nothing, even beside a delivery record naming the
+    reader."""
+    async def check(db, as_):
+        await db.owner_updates.insert_one({**_older("odd", NOV_1), "audience_user_ids": audience})
+        await _delivery_record(db, "odd", ["own"], NOV_1)
+        expected = ["odd"] if audience is None else []   # a null field is no audience recorded: the delivery record decides
+        assert await _listed(as_, "own") == expected
+    _scenario(check)
+
+
 # ---------------- Every delivery path: the same decision ----------------
 
 def test_the_email_audience_is_the_audience_recorded_at_publish():

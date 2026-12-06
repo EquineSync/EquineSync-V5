@@ -397,3 +397,19 @@ def test_a_guardian_is_judged_as_their_ward_for_an_older_told_reason(client, wor
         "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [guardian_id],
         "payload_snapshot": {"owner_update_id": update["id"], "priority": "routine"}, "dispatched_at": update["published_at"]})
     assert _reason_read_by(client, world, headers) is None
+
+
+def test_a_guardian_reads_no_reason_told_before_their_ward_joined_the_owner_record(client, world):
+    # FF-11-R005: the horse names an owner record; the minor joined it after the owner was told. The update was published
+    # to the record's people then, which the minor was not, so their guardian reads no reason (no record id stands in).
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    db.owners.insert_one({"id": "rec_x", "barn_id": world["bid"], "user_ids": []})
+    db.horses.update_one({"id": hid}, {"$set": {"owner_id": "rec_x"}})
+    change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10"}
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={**change, "notify_owner": True})
+    assert saved.status_code == 200, saved.text
+    assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == ["rec_x"]
+    db.owners.update_one({"id": "rec_x"}, {"$push": {"user_ids": world["owner_id"]}})   # the minor joins the record now
+    assert _reason_read_by(client, world, headers) is None

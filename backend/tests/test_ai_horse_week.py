@@ -62,7 +62,8 @@ def setup(*, role="horse_owner", plan="individual_owner", status="active", owner
     ]
     db.owner_updates.rows = [
         {"id": "u1", "barn_id": "barn", "horse_id": "h1", "status": "published", "visibility": "owner_facing",
-         "published_at": RECENT, "kind": "routine", "body": "June was a star."},
+         "published_at": RECENT, "kind": "routine", "body": "June was a star.",
+         "audience_user_ids": [owner]},   # FF-11-R005, FF11-1: published to the horse's owner of the time
         {"id": "u-draft", "barn_id": "barn", "horse_id": "h1", "status": "draft", "visibility": "owner_facing",
          "published_at": RECENT, "body": "draft text"},
     ]
