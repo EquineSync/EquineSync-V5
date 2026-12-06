@@ -22,6 +22,8 @@ its lesson, so those lessons start hours from now, under a contract-term allowan
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -280,6 +282,8 @@ def test_group_rate_amendment_through_payer_acceptance_and_completion(ctx, monke
     assert receipt["version"] == 2
     assert ok(ctx.call("POST", path, payload)) == receipt
     assert ctx.call("POST", path, {**payload, "price_cents": 32000}).status_code == 409
+    visible = ok(ctx.call("GET", path, role="rider"))["agreements"]
+    pending = next(v for row in visible if row["id"] == agreement for v in row["versions"] if v["version"] == 2)
     answer = {"version": 2, "accept": True, "confirmed": True}
     accepted = ok(ctx.call("POST", f"{path}/agreements/{agreement}/respond", answer, role="rider"))
     assert accepted["status"] == "accepted"
@@ -291,6 +295,13 @@ def test_group_rate_amendment_through_payer_acceptance_and_completion(ctx, monke
     assert v2["accepted_source_hash"] == v2["source_hash"]
     assert ok(ctx.call("POST", path, payload)) == receipt
     assert (v2.get("group_lesson_quarters"), state(ctx, second)) == (expected, "used" if expected else None)
+    assert pending["status"] == "pending" and pending.get("group_lesson_quarters") == expected
+    effective = {k: v for k, v in payload.items() if k not in {"request_id", "issuer_review_confirmed"}}
+    effective["pricing_disclosure"] = v2["pricing_disclosure"]
+    if expected is not None:
+        effective["group_lesson_quarters"] = expected
+    encoded = json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(encoded).hexdigest() == pending["source_hash"] == v2["accepted_source_hash"]
     if expected is None:
         assert "group_lesson_quarters" not in v2 and not ctx.uses(lesson_id=second)
     else:
