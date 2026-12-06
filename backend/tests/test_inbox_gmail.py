@@ -331,8 +331,8 @@ def test_the_importer_opens_the_imported_pdf_before_any_draft(monkeypatch):
         rows_before = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
         opened = await as_user("mgr").get(url)
         assert opened.status_code == 200, opened.text
-        assert opened.content == PDF and opened.headers["content-type"] == "application/pdf"
-        assert "no-store" in opened.headers["cache-control"]
+        assert opened.content == PDF and opened.headers.get("content-type", "") == "application/pdf"
+        assert "no-store" in opened.headers.get("cache-control", "")
         refused = await as_user("other").get(url)   # another manager in the same barn
         assert refused.status_code == 404 and PDF not in refused.content
         assert refused.json()["detail"]["code"] == "inbox_gmail_original_unavailable"

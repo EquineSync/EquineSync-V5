@@ -128,7 +128,7 @@ def world(monkeypatch):
 def _refused(response, status):
     assert response.status_code == status, response.text
     assert not response.content.startswith(b"%PDF") and RECEIPT not in response.content
-    assert response.headers["content-type"].startswith("application/json")
+    assert response.headers.get("content-type", "").startswith("application/json")
     for word in IDENTIFYING:
         assert word not in response.text, word
     assert "no-store" in response.headers.get("cache-control", "")
@@ -151,11 +151,12 @@ def test_one_receipt_across_the_five_access_cases(world):
     opened = as_user(IMPORTER).get(PATH)
     assert opened.status_code == 200, opened.text
     assert opened.content == RECEIPT and hashlib.sha256(opened.content).hexdigest() == DIGEST
-    assert opened.headers["content-type"] == "application/pdf"
-    assert "no-store" in opened.headers["cache-control"] and "private" in opened.headers["cache-control"]
-    assert "authorization" in opened.headers["vary"].lower() and "x-active-barn" in opened.headers["vary"].lower()
-    assert opened.headers["x-content-type-options"] == "nosniff"
-    assert opened.headers["content-disposition"] == 'attachment; filename="imported.pdf"'   # never Gmail's name
+    assert opened.headers.get("content-type", "") == "application/pdf"
+    cache, vary = opened.headers.get("cache-control", ""), opened.headers.get("vary", "").lower()
+    assert "no-store" in cache and "private" in cache
+    assert "authorization" in vary and "x-active-barn" in vary
+    assert opened.headers.get("x-content-type-options", "") == "nosniff"
+    assert opened.headers.get("content-disposition", "") == 'attachment; filename="imported.pdf"'   # never Gmail's name
     # The stored private copy, read once and bounded by the size the import recorded.
     assert storage.reads == [{"key": KEY, "mime_type": "application/pdf", "max_bytes": len(RECEIPT)}]
 
