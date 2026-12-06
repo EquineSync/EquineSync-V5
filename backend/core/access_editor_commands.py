@@ -131,6 +131,26 @@ def register(router, db, get_current_user, group, namespace):
                 # FF-07-R002: input and state checks before the receipt is
                 # claimed, so a mistake comes back rejected, never held pending.
                 await _validate_lease_terms(db,body,user,context,action)
+            if name=='access_delegation' and action=='grant':
+                # FF-04-R004 PR 2: with offers on, a delegator its acceptance would refuse is refused before the
+                # receipt is claimed, so they see it refused, not held. Only for a list of capabilities (anything else
+                # is left to the field check below) and only where grant's own role and capability checks on the
+                # session pass, so those keep their own words. With offers off nothing here runs.
+                from core import delegation as dlg
+                if dlg.acceptance_enabled() and isinstance(body.get('capabilities'), list):
+                    from core.permissions import has_capability
+                    from pymongo.errors import PyMongoError
+                    caps = sorted({c.strip() for c in body['capabilities'] if isinstance(c, str) and c.strip()})
+                    if (caps and (user.get('role') or '').strip().lower() in dlg.DELEGATOR_ROLES
+                            and all(c in dlg.DELEGABLE_CAPABILITIES and has_capability(user, c) for c in caps)):
+                        # The lead's hold on #1778 (6 Dec): a store failure in this read comes before the claim, so it
+                        # is refused (the client releases the attempt); any other error stays unclassified, and held.
+                        try:
+                            current = await dlg.may_offer(db, user.get('id'), user.get('barn_id'), caps)
+                        except PyMongoError as exc:
+                            raise HTTPException(503, dlg.NOT_CHECKED) from exc
+                        if not current:
+                            raise HTTPException(403, dlg.NOT_CURRENT)
             if name=='access_sharing':
                 from core.horse_sharing import clean_settings
                 try: clean_settings(body)
