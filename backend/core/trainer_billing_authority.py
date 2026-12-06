@@ -260,13 +260,37 @@ async def create_binding(db, user, payload):
     return await _create_binding(db, user, payload)
 
 
+def _terms_hash(terms):
+    return hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _resolve_amended_group_rate(terms, agreement):
+    if 'group_lesson_quarters' in terms:
+        if terms['group_lesson_quarters'] is None:
+            del terms['group_lesson_quarters']  # private-only versions have no group rate
+        return
+    if not terms['allowance_count'] or terms['beneficiary']['kind'] not in ('rider', 'student'):
+        return
+    prior = max((v for v in agreement['versions'] if v['status'] == 'accepted'),
+                key=lambda v: (v['effective_from'], v['version']), default=None)
+    if (not prior or 'group_lesson_quarters' not in prior or prior['beneficiary'] != terms['beneficiary']
+            or prior['payer_user_id'] != terms['payer_user_id']):
+        return
+    rate = prior['group_lesson_quarters']
+    if (type(rate) is not int or rate not in (1, 2) or not prior.get('source_hash')
+            or prior.get('accepted_source_hash') != prior['source_hash'] or prior.get('accepted_by') != prior['payer_user_id']):
+        raise HTTPException(409, 'Review the previous group lesson rate before proposing this amendment')
+    terms['group_lesson_quarters'] = rate
+
+
 async def _create_binding(db, user, payload):
     await require_trainer(db, user)
     raw = dict(payload)
     request_id = raw.pop('request_id')
     raw.pop('issuer_review_confirmed')
     raw['pricing_disclosure'] = pricing_disclosure(raw['price_cents'], raw['currency'])
-    fingerprint = hashlib.sha256(json.dumps(raw, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    # Receipts identify the submitted request even when the amendment retains an accepted term.
+    fingerprint = _terms_hash(raw)
     key = request_key(user, request_id)
     previous = await db[RECEIPTS].find_one({'_id': key})
     if previous:
@@ -287,15 +311,17 @@ async def _create_binding(db, user, payload):
             raise HTTPException(409, 'Resolve the pending version before proposing another')
         if any(v['status'] == 'accepted' and v['effective_from'] >= raw['effective_from'] for v in agreement['versions']):
             raise HTTPException(409, 'An amendment must begin after the previously accepted version')
+        _resolve_amended_group_rate(raw, agreement)
     program_id = prog['id'] if prog else f'tbp_{key}'
     agreement_id = agreement['id'] if agreement else f'tba_{key}'
     number = len(agreement['versions']) + 1 if agreement else 1
     version = {k: raw[k] for k in ('payer_user_id', 'beneficiary', 'source_reference', 'source_version', 'reviewed_terms',
         'price_cents', 'currency', 'cadence', 'allowance_count', 'allowance_unit', 'allowance_period', 'effective_from', 'effective_through', 'pricing_disclosure')}
     version['proration_method'] = raw.get('proration_method', 'by_day')
-    if 'custom_count' in raw:
-        version['custom_count'] = raw['custom_count']
-    version.update(version=number, status='pending', reviewed_by=user['id'], reviewed_at=now(), source_hash=fingerprint,
+    for term in ('custom_count', 'group_lesson_quarters'):
+        if term in raw:
+            version[term] = raw[term]
+    version.update(version=number, status='pending', reviewed_by=user['id'], reviewed_at=now(), source_hash=_terms_hash(raw),
         beneficiary_name=beneficiary_row.get('name') or beneficiary_row.get('full_name') or beneficiary['id'],
         legal_signature_claim=False, evidence_kind='reviewed_source_and_separate_payer_acceptance', create_request_key=key)
     receipt_row = {'_id': key, 'barn_id': resolve_barn_id(user), 'actor_id': user['id'], 'request_id': request_id,
