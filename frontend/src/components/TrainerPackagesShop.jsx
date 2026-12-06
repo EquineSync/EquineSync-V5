@@ -15,12 +15,17 @@ import { Card, StatusPill } from "./Primitives";
 import { describeTerms, purchaseExpiry } from "../lib/packageExpiry";
 import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
 
+export const LESSON_PACKAGE_DESCRIPTION =
+  "Buy a block of lesson credits from a trainer in your barn. " +
+  "When a package covers a lesson, one credit is used when that rider’s lesson with the trainer is completed. " +
+  "A rider's credits are shared: any of them can be used for the rider's lessons with that trainer, whoever bought them.";
+
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
 
 const expiry = (purchase) => purchaseExpiry(purchase, undefined, purchase.barn_timezone); // it is a cutoff against lesson times, so it reads on the barn's clock
 
-export default function TrainerPackagesShop({ className = "" }) {
+export default function TrainerPackagesShop({ className = "", showDescription = true }) {
   const [packages, setPackages] = useState(null);
   const [purchases, setPurchases] = useState([]);
   const [riders, setRiders] = useState([]);
@@ -84,9 +89,9 @@ export default function TrainerPackagesShop({ className = "" }) {
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <div>
           <h2 className="font-display text-2xl">Lesson packages</h2>
-          <p className="text-[12.5px] text-equine-inkMuted mt-1">
-            Buy a block of lesson credits from a trainer in your barn. One credit is used each time a lesson is completed for the rider.
-          </p>
+          {showDescription && (
+            <p className="text-[12.5px] text-equine-inkMuted mt-1">{LESSON_PACKAGE_DESCRIPTION}</p>
+          )}
         </div>
         {riders.length > 0 && (
           <label className="text-[12px] text-equine-inkMuted">
@@ -160,6 +165,8 @@ export default function TrainerPackagesShop({ className = "" }) {
 
 export function purchaseLabel(s) {
   if (s.status === "pending" && s.payment_rail === "bank_transfer") return "awaiting bank transfer";
+  // #1775: a bank account that failed microdeposit verification was never debited, so nothing was returned.
+  if (s.status === "failed" && s.settlement_status === "verification_failed") return "bank account not verified";
   if (s.status === "failed") return "payment returned";
   return s.status;
 }

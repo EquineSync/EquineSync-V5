@@ -23,12 +23,13 @@ list give no ground. Nor does a client link to the child's parent or guardian.
 
 **The tie to the child is a stored id, never a name.** The agreement names a student profile
 (``subject_student_profile_id``). A rider record is the child's when its own ``student_profile_id`` is that id
-(routes/care.py sets it when barn staff add the rider; nothing fills it in later). A lesson may also carry its own
+(barn management can set it when adding the rider or through the rider profile link editor). A lesson may also carry its own
 ``student_profile_id``. If a lesson's and its rider record's ids are both set and differ, there is no tie. A rider
 record without the id gives no trainer a ground through it. And the id ties only while a student profile with that
-id exists in the agreement's barn and has not ended: the rider form stores whatever id it is given.
+id exists in the agreement's barn and has not ended. Both routes check a new tie against the current profiles in the barn.
 
-``GROUNDS`` is the whole list: a further ground is one more entry.
+``FINDERS`` is the whole list: a further ground is one more entry, with its yes or no beside it in ``GROUNDS``.
+``qualifies`` is ``first_record``'s yes or no, so the reader rule and the panel ask the one list (#1747 PR 2).
 
 **Each ground hands back the records it rests on** (#1747). ``lessons_to_come``, ``standing_places`` and
 ``agreements_in_force`` return those records, each with what ties it to the child; the yes or no of a ground is
@@ -230,20 +231,53 @@ GROUNDS = (lesson_to_come, standing_place, agreement_in_force)
 FINDERS = (lessons_to_come, standing_places, agreements_in_force)    # the same three, handing back their records
 
 
-async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> bool:
-    """Whether this trainer is this child's own trainer now: a current member of the barn with one ground at least."""
+async def _asked(db, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> Optional[Dict[str, Dict[str, Any]]]:
+    """What is asked before any ground: the ids are strings, the trainer is a current member of the barn, and the
+    child's profile stands. The child's rider records ({} when there are none), or None where a check fails."""
     from core import trainer_authority
     if not all(isinstance(value, str) and value for value in (barn_id, student_profile_id, trainer_id)):
-        return False
+        return None
     if not await trainer_authority.current_here(db, barn_id, trainer_id):
-        return False
+        return None
     if not await profile_stands(db, barn_id, student_profile_id):
-        return False
-    riders = await rider_rows(db, barn_id, student_profile_id)
-    for ground in GROUNDS:
-        if await ground(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders, trainer_id=trainer_id):
-            return True
-    return False
+        return None
+    return await rider_rows(db, barn_id, student_profile_id)
+
+
+async def qualifies(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> bool:
+    """Whether this trainer is this child's own trainer now: a current member of the barn with one ground at least.
+    The yes or no of ``first_record``: the same checks and the same grounds, in the same order."""
+    return await first_record(db, barn_id=barn_id, student_profile_id=student_profile_id, trainer_id=trainer_id) is not None
+
+
+async def first_record(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any) -> Optional[Dict[str, Any]]:
+    """The record this trainer is this child's own trainer on now, or None: the checks ``_asked`` makes, then the
+    grounds in their order (a lesson still to come, a standing place, an agreement in force), the first record found,
+    with what ties it to the child. A trainer's open records it (#1747 PR 2), so the open and its record are one
+    answer; ``qualifies`` is its yes or no."""
+    riders = await _asked(db, barn_id, student_profile_id, trainer_id)
+    if riders is None:
+        return None
+    for finder in FINDERS:
+        found = await finder(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                             trainer_id=trainer_id, limit=1)
+        if found:
+            return found[0]
+    return None
+
+
+async def records_now(db, *, barn_id: Any, student_profile_id: Any, trainer_id: Any, limit: int) -> List[Dict[str, Any]]:
+    """Every record this trainer is this child's own trainer on now, up to ``limit`` of each kind: the checks
+    ``_asked`` makes, then each ground. For the barn's management, to say whether a footing recorded at an open still
+    holds."""
+    riders = await _asked(db, barn_id, student_profile_id, trainer_id)
+    if riders is None:
+        return []
+    facts: List[Dict[str, Any]] = []
+    for finder in FINDERS:
+        facts += await finder(db, barn_id=barn_id, student_profile_id=student_profile_id, riders=riders,
+                              trainer_id=trainer_id, limit=limit)
+    return facts
 
 
 async def footing(db, *, barn_id: Any, student_profile_id: Any, limit: int = 5) -> List[Dict[str, Any]]:

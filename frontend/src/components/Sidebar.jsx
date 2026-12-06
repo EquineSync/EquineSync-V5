@@ -11,6 +11,7 @@ import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
+import { useEstimateReviewLink } from "./EventEstimateReview";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
@@ -18,6 +19,7 @@ import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
+import { canBrowseRiderDirectory } from "../lib/riderProfiles";
 import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
@@ -198,13 +200,20 @@ export default function Sidebar({ onNavigate }) {
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
   const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
-  const riderPractice = useRiderPracticeAvailable(RIDER_PRACTICE_ROLES.includes(user?.role) && navSections.some(hasTrainingLog));
+  const directoryAllowed = canBrowseRiderDirectory(user);
+  const practiceAvailable = useRiderPracticeAvailable(directoryAllowed);
+  const riderPractice = practiceAvailable && RIDER_PRACTICE_ROLES.includes(user?.role);
   const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
   const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
-  const shownSections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
+  const sections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
     withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
     groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse);
+  const shownSections = practiceAvailable && directoryAllowed
+    ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
+      { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)
+    : sections;
   const { pathname } = useLocation();
+  const estimateReviews = useEstimateReviewLink(user, pathname);
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.
   const activeItem = shownSections.flatMap(section => section.items).reduce((current, entry) => {
@@ -341,6 +350,9 @@ export default function Sidebar({ onNavigate }) {
           </div>
           );
         })}
+        {estimateReviews && <Link to="/estimate-reviews" onClick={onNavigate}
+          className="block px-3 py-3 text-equine-ivory" aria-current={pathname === "/estimate-reviews" ? "page" : undefined}>
+          Estimate reviews</Link>}
       </nav>
 
       <div className="px-3 pb-5 pt-4 border-t border-white/[0.08]">

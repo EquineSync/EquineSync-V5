@@ -34,6 +34,78 @@ test('restored review keeps exact raw input but never approval or submission', a
   expect(screen.queryByLabelText('Reviewed terms')).not.toBeInTheDocument();
 });
 
+test.each([
+  ['by_week', undefined], ['by_day', undefined], ['full', undefined], ['custom', 0], ['custom', 8],
+])('trainer proposes a monthly allowance using %s with custom count %s', async (method, custom) => {
+  api.post.mockResolvedValue({ data: { state: 'complete' } });
+  render(page());
+  await screen.findByText('Record reviewed agreement');
+  const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill('Program name', 'Winter program');
+  fill('Adult payer', 'payer');
+  fill('Services for', 'rider:rider');
+  fill('Source agreement reference', 'winter-001');
+  fill('Source version', '1');
+  fill('Trainer service amount', '300');
+  fill('Allowance period', 'monthly');
+  fill('Included allowance count', '8');
+  fill('Reviewed terms', 'Eight lessons per month for the named rider.');
+  expect(screen.getByLabelText('Partial-period method')).toHaveValue('by_day');
+  fill('Partial-period method', method);
+  if (custom !== undefined) fill('Partial-period count (lessons)', String(custom));
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  fireEvent.click(screen.getByText('Record for adult review'));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const [route, proposal, context] = api.post.mock.calls[0];
+  expect(route).toBe('/billing/trainer-bindings');
+  expect(context).toMatchObject({ _expectedUser: 'trainer', _expectedBarn: 'barn' });
+  expect(proposal).toMatchObject({ allowance_period: 'monthly', allowance_unit: 'lessons', allowance_count: 8 });
+  expect(proposal.proration_method ?? 'by_day').toBe(method);
+  if (custom === undefined) expect(proposal).not.toHaveProperty('custom_count');
+  else expect(proposal.custom_count).toBe(custom);
+});
+
+test('restoring a custom horse-session count requires confirmation and excludes it from a full proposal', async () => {
+  const form = { ...saved, allowance_period: 'monthly', allowance_unit: 'training sessions',
+    proration_method: 'custom', custom_count: '1', subject: 'horse:horse' };
+  api.get.mockResolvedValue({ data: { ...workspace, beneficiaries: [{ kind: 'horse', id: 'horse', name: 'Horse' }] } });
+  api.post.mockResolvedValue({ data: { state: 'complete' } });
+  render(page()); await screen.findByText('Record reviewed agreement');
+  restore({ form, pendingCreate: null });
+  expect(screen.getByLabelText('Partial-period count (training sessions)')).toHaveValue(1);
+  expect(screen.getByLabelText(/I reviewed the source/)).not.toBeChecked();
+  fireEvent.change(screen.getByLabelText('Partial-period method'), { target: { value: 'full' } });
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  fireEvent.click(screen.getByText('Record for adult review'));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const proposal = api.post.mock.calls[0][1];
+  expect(proposal).toMatchObject({ proration_method: 'full', allowance_unit: 'training sessions' });
+  expect(proposal).not.toHaveProperty('custom_count');
+});
+
+test('changing the allowance period drops a method the new period cannot use', async () => {
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  const method = screen.getByLabelText('Partial-period method');
+  fireEvent.change(method, { target: { value: 'by_week' } });
+  fireEvent.change(screen.getByLabelText('Allowance period'), { target: { value: 'contract_term' } });
+  expect(method).toHaveValue('by_day');
+  expect(method.querySelector('option[value="by_week"]')).toBeNull();
+  fireEvent.change(method, { target: { value: 'full' } });
+  fireEvent.change(screen.getByLabelText('Allowance period'), { target: { value: 'not_included' } });
+  expect(screen.queryByLabelText('Partial-period method')).toBeNull();
+  expect(mockOptions.value.form).not.toHaveProperty('proration_method');
+});
+
+test('an out-of-range custom count cannot be proposed through draft submission', async () => {
+  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  fireEvent.change(screen.getByLabelText('Partial-period method'), { target: { value: 'custom' } });
+  fireEvent.change(screen.getByLabelText('Partial-period count (private lessons)'), { target: { value: '3' } });
+  fireEvent.click(screen.getByLabelText(/I reviewed the source/));
+  await act(async () => { expect(await mockOptions.onSubmit()).toBe(false); });
+  expect(screen.getByRole('alert')).toHaveTextContent('from zero to the included allowance count');
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test('storage failure prevents official proposal and keeps editable text', async () => {
   mockPreserve.mockRejectedValue(new Error('Storage failed'));
   render(page()); await screen.findByText('Record reviewed agreement'); restore();
@@ -84,9 +156,10 @@ test.each(['lock', 'account'])('a deferred proposal cannot repopulate or complet
 
 test('payer reviews exact price/allowance/source and explicitly accepts without payment', async () => {
   mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
-  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure:{hash:'quote-hash',quote:{buyer_price_cents:32100}}, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: saved.reviewed_terms }] }] } });
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure:{hash:'quote-hash',quote:{buyer_price_cents:32100}}, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', proration_method: 'custom', custom_count: 0, effective_from: '2026-10-14', reviewed_terms: saved.reviewed_terms }] }] } });
   api.post.mockResolvedValue({ data: { status: 'accepted' } });
   render(page()); await screen.findByText('Agreement source-123 (v1)');
+  expect(screen.getByText('Each partial period includes 0 lessons.')).toBeInTheDocument();
   expect(screen.getByText(/300 USD per monthly/)).toBeInTheDocument();
   expect(screen.getByText(/including the platform service fee: \$321.00 per monthly/)).toBeInTheDocument();
   expect(screen.getByText('Accept responsibility')).toBeDisabled();
@@ -94,6 +167,39 @@ test('payer reviews exact price/allowance/source and explicitly accepts without 
   await waitFor(() => expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings/agreements/agreement/respond', { version: 1, accept: true, confirmed: true }, expect.objectContaining({ _expectedUser: 'payer', _expectedBarn: 'barn' })));
   expect(api.post.mock.calls).toHaveLength(1);
   expect(mockPreserve).not.toHaveBeenCalled();
+});
+
+test.each([
+  [{}, 'Partial periods are counted by day, rounded up.'],
+  [{ version: 2, proration_method: 'custom', custom_count: 3 },
+    'If this version starts during an existing monthly allowance, that allowance keeps its starting terms until it ends.'],
+  [{ allowance_period: 'contract_term', proration_method: 'custom', custom_count: 3 },
+    'This open-ended term keeps its full allowance even if a later version ends it early.'],
+])('the payer sees the effective part-period rule for %o', async (terms, explanation) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const version = { ...saved, version: 1, status: 'pending', payer_user_id: 'payer',
+    allowance_period: 'monthly', allowance_count: 8, ...terms };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [version] },
+  ] } });
+  render(page());
+  expect(await screen.findByText(explanation)).toBeInTheDocument();
+});
+
+test.each([
+  ['horse', 'training sessions'],
+  ['rider', 'lessons'],
+])('the payer sees the monthly by-week rule for a %s allowance', async (kind, unit) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const version = { ...saved, version: 1, status: 'pending', payer_user_id: 'payer',
+    beneficiary: { kind, id: 'participant' }, allowance_period: 'monthly', allowance_count: 8,
+    allowance_unit: unit, proration_method: 'by_week', reviewed_terms: `Eight ${unit} per month.` };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [version] },
+  ] } });
+  render(page());
+  expect(await screen.findByText(`8 ${unit} (monthly)`, { exact: false })).toBeInTheDocument();
+  expect(screen.getByText('Each Monday–Sunday week in a partial month counts for one quarter of the monthly allowance. The total rounds up to a whole number, up to the monthly allowance.')).toBeInTheDocument();
 });
 
 test('minor account has no agreement fetch or authoring surface', () => {

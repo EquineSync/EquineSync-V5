@@ -3414,17 +3414,45 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if not invoice_clauses:
                 return {"invoices": [], "payment_profiles": [], "recurring_rules": [], "payment_provider": "stripe_ready"}
             invoice_q["$or"] = invoice_clauses
+            invoice_q["status"] = {"$ne": "draft"}
             payment_q["$or"] = invoice_clauses
             recurring_q["$or"] = invoice_clauses
         elif role not in ("admin", "barn_manager"):
             raise HTTPException(403, "Permission denied")
 
-        invoices = await db.invoices.find(invoice_q, {"_id": 0}).sort("due_date", -1).to_list(100)
+        cursor = db.invoices.find(invoice_q, {"_id": 0}).sort("due_date", -1)
         payment_profiles = await db.payment_profiles.find(payment_q, {"_id": 0}).sort("updated_at", -1).to_list(50)
         recurring_rules = await db.recurring_billing_rules.find(recurring_q, {"_id": 0}).sort("data.next_run_date", 1).to_list(100)
-        from core.financial_evidence import public_invoice
+        from core.financial_evidence import payer_invoice, public_invoice
+        if role in ("horse_owner", "parent"):
+            from core.billing_responsibility import can_read_personal
+            from core.trainer_billing_authority import program_bound
+            visible = []
+            try:
+                while len(visible) < 100:
+                    batch = await cursor.to_list(100)
+                    for row in batch:
+                        if program_bound(row):
+                            continue
+                        assigned = row.get("payer_assignment_id") is not None or row.get("payer_assignment_version") is not None
+                        if assigned and not row.get("payer_assignment_id"):
+                            continue
+                        if (assigned or row.get("tax_details")) and not await can_read_personal(db, user, row):
+                            continue
+                        # Historical unassigned invoices use the existing owner links above.
+                        visible.append(payer_invoice(row))
+                        if len(visible) == 100:
+                            break
+                    if len(batch) < 100:
+                        break
+            finally:
+                if getattr(cursor, "alive", False):
+                    await cursor.close()
+        else:
+            invoices = await cursor.to_list(100)
+            visible = [public_invoice(row) for row in invoices]
         return {
-            "invoices": [public_invoice(row) for row in invoices],
+            "invoices": visible,
             "payment_profiles": payment_profiles,
             "recurring_rules": recurring_rules,
             "payment_provider": "stripe_ready",

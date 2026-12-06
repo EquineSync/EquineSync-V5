@@ -39,6 +39,19 @@ const BLOCK = { id: "b1", data: { arena_name: "Indoor", title: "Lesson block", d
 
 beforeEach(() => { jest.resetAllMocks(); mockUser.role = "barn_manager"; });
 
+test("the unpublished sharing metric lets its readable value and warning badge reflow", async () => {
+  serve();
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+
+  const badge = await screen.findByText("not published");
+  const value = screen.getByText("Not published");
+
+  expect(badge).toHaveAttribute("data-tone", "warning");
+  expect(badge.parentElement).toContainElement(value);
+  expect(badge.parentElement).toHaveClass("flex-wrap");
+  expect(value).toHaveClass("min-w-0", "break-words");
+});
+
 test("only lessons still to come are offered, soonest first, never a cancelled one", () => {
   const rows = [lesson("later", "2026-11-06T10:00:00Z"), lesson("soon", "2026-11-05T10:00:00Z", { rider_name: "Riley" }),
     lesson("past", "2026-11-03T10:00:00Z"), lesson("off", "2026-11-05T11:00:00Z", { status: "Cancelled" }),

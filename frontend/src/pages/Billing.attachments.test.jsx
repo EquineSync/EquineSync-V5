@@ -127,12 +127,17 @@ test("a late attachment-review response after actor/facility change does not exp
   api.get.mockImplementation((url, ...rest) => url.endsWith("attachment-review") ? new Promise((done) => { resolve = done; }) : get(url, ...rest));
   const view = mount(); await openSaved();
   const oldResolve = resolve;
+  expect(screen.getByRole("dialog", { name: "Review invoice attachments" })).toBeVisible();
+  invoices = [];
   useAuth.mockReturnValue({ user: { id: "other", barn_id: "barn-b", role: "barn_manager" } });
   view.rerender(<MemoryRouter><Billing /></MemoryRouter>);
   await act(async () => oldResolve({ data: { invoice_id: draft.id, attachments: [officialFile], payer: { id: "payer-1", display_name: "PRIVATE PAYER" }, attachment_review_hash: "b".repeat(64) } }));
   expect(screen.queryByText("Recipient: PRIVATE PAYER")).not.toBeInTheDocument();
+  expect(screen.queryByText(officialFile.name, { exact: true })).not.toBeInTheDocument();
+  expect(await screen.findByText("No invoices yet.")).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Review invoice attachments" })).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: /approve sharing/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Continue to send" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Continue to send" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -149,7 +154,7 @@ test("unknown creation checks the same receipt despite unavailable files, withou
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test.each(["network", "unknown409"])("an unresolved %s send retains the exact reviewed hash and command identity on an explicit receipt retry", async (kind) => {
+test.each(["network", "unknown409"])("an unresolved %s send retains the exact reviewed hash and command identity on an explicit original Send retry", async (kind) => {
   invoices = [draft]; mount(); await openSaved();
   await userEvent.click(await screen.findByRole("checkbox", { name: /approve sharing/ }));
   api.post.mockRejectedValueOnce(kind === "network" ? new Error("response lost") : { response: { status: 409, data: { detail: "Still processing" } } });
@@ -158,7 +163,7 @@ test.each(["network", "unknown409"])("an unresolved %s send retains the exact re
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
   const sentBody = api.post.mock.calls[0][1];
   const reviewReads = api.get.mock.calls.filter(([url]) => url.endsWith("attachment-review")).length;
-  await userEvent.click(screen.getByTestId("send-invoice-1"));
+  await userEvent.click(screen.getByRole("button", { name: "Retry original Send" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(sentBody);
   expect(sentBody.attachment_review_hash).toBe("b".repeat(64));

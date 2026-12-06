@@ -101,7 +101,7 @@ def test_the_gated_webhook_leaves_the_lease_waiting_for_the_check(_require_mongo
 
 def test_once_its_copy_is_verified_the_check_starts_the_lease(_require_mongo, monkeypatch, leases):
     copies_on(monkeypatch)
-    wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+    wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease", envelopeId="env-lease-1")))
 
     async def check(db):
         gid, row = await lease_request(db)
@@ -112,7 +112,7 @@ def test_once_its_copy_is_verified_the_check_starts_the_lease(_require_mongo, mo
 
 def test_a_lease_whose_copy_cannot_be_verified_never_starts(_require_mongo, monkeypatch, leases):
     copies_on(monkeypatch)
-    wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease", status="sent")))
+    wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease", envelopeId="env-lease-1", status="sent")))
 
     async def check(db):
         gid, row = await lease_request(db)
@@ -147,7 +147,7 @@ def test_what_waited_on_a_verified_copy_runs_again_until_it_has_run(_require_mon
     # Review at c74c9382: a lease start that fails after the copy is verified must not be lost. The copy stays
     # verified, is not marked followed up, and the next pass of the retry starts the lease and marks it.
     copies_on(monkeypatch)
-    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease", envelopeId="env-lease-1")))
     real = lease_agreements.start_linked_lease
 
     async def broken(db, request_id):
@@ -344,7 +344,7 @@ def child_envelope(row, **over):
     """DocuSign's envelope for a guardian's copy, completed by that copy's own signers."""
     signers = [{"recipientId": str(s["routing_order"]), "routingOrder": str(s["routing_order"]), "status": "completed",
                 "signedDateTime": "2026-10-28T10:00:00Z"} for s in row["docusign_send"]["sent"]["signers"]]
-    return envelope(row["id"], recipients={"signers": signers}, **over)
+    return envelope(row["id"], envelopeId=row["provider_envelope_id"], recipients={"signers": signers}, **over)
 
 
 def test_the_next_copy_counts_once_an_earlier_one_ends_mismatched(on_mongo, ds, voids, monkeypatch):
@@ -829,10 +829,7 @@ def test_once_a_guardians_copy_is_verified_the_check_records_the_consent(on_mong
         await send(api)
         dad, mom = await children(db)
         mom = await complete(db, mom, "2026-10-28T10:00:00Z")
-        signers = [{"recipientId": str(s["routing_order"]), "routingOrder": str(s["routing_order"]),
-                    "status": "completed", "signedDateTime": "2026-10-28T10:00:00Z"}
-                   for s in mom["docusign_send"]["sent"]["signers"]]
-        wire(monkeypatch, FakeDocuSign(envelope_json=envelope(mom["id"], recipients={"signers": signers})))
+        wire(monkeypatch, FakeDocuSign(envelope_json=child_envelope(mom)))
         assert await copies.fetch_and_verify(db, mom, now=NOW) == copies.VERIFIED
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert parent[fanout.CONSENT_FIELD]["row_id"] == mom["id"] and parent["local_status"] == "completed"
@@ -845,7 +842,7 @@ def test_once_a_guardians_copy_is_verified_the_check_records_the_consent(on_mong
 def test_the_retry_checks_a_completed_sent_row_that_was_never_marked(_require_mongo, monkeypatch, leases):
     # Its mark failed and DocuSign never sent the event again (review at 12b49a67).
     copies_on(monkeypatch)
-    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease", envelopeId="env-lease-1")))
 
     async def check(db):
         gid, row = await lease_request(db)
@@ -871,7 +868,7 @@ def test_the_retry_takes_a_due_copy_before_an_old_unmarked_one(_require_mongo, m
     # Review at c74c9382: completed envelopes sent before the switch went on are checked too, but never ahead of a
     # copy whose retry is due.
     copies_on(monkeypatch)
-    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease")))
+    docusign, _ = wire(monkeypatch, FakeDocuSign(envelope_json=envelope("doc_req_lease", envelopeId="env-lease-1")))
 
     async def check(db):
         await lease_request(db, signed_copy={"state": "pending", "attempts": 1,

@@ -120,7 +120,7 @@ def period_count(accepted: List[Dict[str, Any]], version: Dict[str, Any], start:
     count = _count(counted)
     if count is None:
         return counted, None, first, last
-    return counted, prorated_count(count, (last - first).days + 1, (end - start).days + 1, counted), first, last
+    return counted, prorated_count(count, first, last, start, end, counted), first, last
 
 
 def _version_on(accepted: List[Dict[str, Any]], day: date) -> Optional[Dict[str, Any]]:
@@ -161,26 +161,32 @@ def segment(accepted: List[Dict[str, Any]], version: Dict[str, Any], start: date
     return spans[low][0], spans[high][1]
 
 
-# AQ4 "if an agreement begins mid way through the month, the partial month is pro-rated" (22 Nov 2026 00:41:09Z), and
-# AQ4b "AQ4b yes, worked out the same way" (02:38:16Z) for an agreement ending partway through one. The lead's reading:
-# a period's count is the full count x the days the agreement is in force in it / the days in the period, on the
-# barn's clock, a week the same over its 7 days. The days are the allowance's own run in the period (period_count):
-# an agreement's first and last periods, a change of kind (each side its own run) and a dated term cut short all have
-# fewer; a count change within one week's or month's run keeps the run-start count, whole.
-def prorated_count(count: int, days: int, period_days: int, version: Dict[str, Any]) -> int:
-    if proration_method(version) != "by_day":
-        raise RuntimeError("Only by-day pro-rating is built (round 1)")
-    return round_share(count * days, period_days)
+# AQ4a-r (22 Nov 04:44:55Z): count each Monday-Sunday week touched by a partial month
+# as one quarter of its allowance. TR-3 (10:47:36Z) keeps full and custom choices too.
+def prorated_count(count: int, first: date, last: date, start: date, end: date, version: Dict[str, Any]) -> int:
+    method = proration_method(version)
+    if (first == start and last == end) or method == "full":
+        return count
+    if method == "custom":
+        return version["custom_count"]
+    if method == "by_week" and version["allowance_period"] == "monthly":
+        weeks = 1 + (first.weekday() + (last - first).days) // 7
+        return min(count, round_share(count * weeks, 4))
+    return round_share(count * ((last - first).days + 1), (end - start).days + 1)
 
 
-# AQ4a "Most trainers split monthly across weeks. trainer may choose to split lessons by week, or to round partial
-# credits up. So if agreement allows for 8 lessons a month and theres only one week left in the month 2 lessons credits
-# are given. Other wise- always round up" (22 Nov 2026 02:38:33Z), and AQ4a-r "AQ4a-r yes, that's it" (04:44:55Z): the
-# trainer picks the method per agreement, by day by default; TR-3 "TR-3 no, keep full and custom as choices too"
-# (10:47:36Z). Round 1 pro-rates by day for every agreement; by week, full and custom, and the trainer's choice, come
-# in round 2 as a term of the version the payer accepts, each a new case here.
 def proration_method(version: Dict[str, Any]) -> str:
-    return "by_day"
+    return version.get("proration_method", "by_day")
+
+
+def valid_part_period_terms(method: str, custom: Optional[int], period: str, count: int) -> bool:
+    if method == "custom":
+        return period != "not_included" and type(custom) is int and 0 <= custom <= count
+    if custom is not None:
+        return False
+    if method == "by_week":
+        return period in ("weekly", "monthly")
+    return method == "by_day" or (method == "full" and period != "not_included")
 
 
 def round_share(numerator: int, denominator: int) -> int:
@@ -254,6 +260,10 @@ def _accepted(row: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
         if not isinstance(version, dict):
             return None
         status = version.get("status")
+        if status == "withdrawn":
+            from core.trainer_agreement_changes import recorded_withdrawal
+            if recorded_withdrawal(row, version):
+                continue
         if not isinstance(status, str) or status not in {"pending", "accepted", "declined"}:
             return None
         if status != "accepted":
@@ -274,7 +284,8 @@ def _count(version: Optional[Dict[str, Any]]) -> Optional[int]:
     if version is None:
         return None
     count, period = version.get("allowance_count"), version.get("allowance_period")
-    if type(count) is not int:
+    if type(count) is not int or not valid_part_period_terms(
+            proration_method(version), version.get("custom_count"), period, count):
         return None
     if period == "not_included":
         return 0 if count == 0 else None

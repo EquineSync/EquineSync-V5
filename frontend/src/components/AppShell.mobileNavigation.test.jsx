@@ -96,3 +96,15 @@ test("outside overlay interaction dismisses the mobile modal", async () => {
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   expect(screen.getByRole("button", { name: "Open menu" })).toHaveFocus();
 });
+
+test.each([390, 1440])("a named adult reaches estimate reviews from navigation at width %i", async viewWidth => {
+  width = viewWidth;
+  auth.user = { ...auth.user, role: "barn_owner" };
+  api.get.mockImplementation(async path => ({
+    data: path === "/event-estimate-designations/capabilities" ? { available: true } : [],
+  }));
+  show();
+  if (width < 1024) await open();
+  const link = await screen.findByRole("link", { name: "Estimate reviews" });
+  expect(link).toHaveAttribute("href", "/estimate-reviews");
+});

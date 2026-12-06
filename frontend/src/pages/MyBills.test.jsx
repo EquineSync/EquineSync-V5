@@ -215,3 +215,23 @@ test("successful billing confirmation announces its scope after refreshing billi
   expect(await screen.findByText("Your age declaration is confirmed for billing. Other billing permissions still apply.")).toBeInTheDocument();
   expect(mockUser.minor_status).toBeUndefined();
 });
+
+test("round3 My Bills preserves the recorded legacy trainer reconciliation explanation", async () => {
+  const reconciliation = "This historical trainer invoice needs an explicit reviewed program and payee binding.";
+  const ordinaryGet = api.get.getMockImplementation();
+  api.get.mockImplementation((url, ...args) => url === "/billing/my-invoices"
+    ? Promise.resolve({ data: [{
+      id: "legacy-trainer", barn_id: "barn", created_by_role: "trainer", created_by_user_id: "fictional-trainer",
+      invoice_number: "INV-LEGACY", status: "open", total: 50, due_date: "2099-01-01",
+      financial_projection: {
+        version: "invoice-financial-projection-v1", invoice_id: "legacy-trainer", currency: "USD",
+        issuer_kind: "trainer", issuer_id: "fictional-trainer", issued_amount_cents: 5000,
+        state: "review_required", collectable: false, collection_hold: reconciliation,
+      },
+    }] })
+    : ordinaryGet(url, ...args));
+  render(view());
+  expect(await screen.findByText(reconciliation, { exact: true })).toBeVisible();
+  expect(screen.queryByTestId("owner-invoice-pay-legacy-trainer")).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});

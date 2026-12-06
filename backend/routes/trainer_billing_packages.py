@@ -78,9 +78,12 @@ from core.trainer_billing_packages import (
     RAIL_BANK_TRANSFER,
     RAIL_CARD,
     RETURNED_PAYMENT_FEE_CENTS,
+    SETTLEMENT_RETURNED,
+    SETTLEMENT_VERIFICATION_FAILED,
     STRIPE_PAYMENT_METHOD_TYPES,
     ach_authorisation_text,
     charge_for_rail,
+    failed_bank_payment_settlement,
     refund_disclosure,
     refund_plan,
     package_pricing,
@@ -1376,6 +1379,48 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
 
+    async def _tell_buyer_not_verified(purchase: Dict[str, Any], at: str) -> None:
+        """#1775 (the lead's words, 29 Nov): the bank account could not be verified, so nothing was taken and no fee
+        applies. Keyed on the purchase and written once, as the return notice is."""
+        if not purchase.get("purchased_by_user_id"):
+            return
+        purchase_id = purchase["id"]
+        notice = {
+            "id": f"trainer-package-bank-not-verified-{purchase_id}",
+            "user_id": purchase["purchased_by_user_id"],
+            "event_id": purchase_id,
+            "event_type": "trainer_package.bank_verification_failed",
+            "category": "trainer_packages",
+            "title": f"Bank account not verified for {purchase.get('package_name') or 'a package'}",
+            "summary": ("Your bank account could not be verified, so no payment was taken and no lesson credits were "
+                        "issued. No fee applies. You can buy the package again with a card or another bank account."),
+            "link": f"/billing/trainer-packages/{purchase_id}",
+            "link_label": "View purchase",
+            "task_id": None,
+            "subject_horse_ids": [],
+            "occurred_at": at,
+            "read_at": None,
+            "created_at": at,
+        }
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+
+    async def _tell_buyer_of_failure(purchase: Dict[str, Any], at: str) -> None:
+        if purchase.get("settlement_status") == SETTLEMENT_VERIFICATION_FAILED:
+            await _tell_buyer_not_verified(purchase, at)
+        else:
+            await _tell_buyer_of_return(purchase, at)
+
+    async def _failed_payment_settlement(purchase: Dict[str, Any], obj: Dict[str, Any]) -> str:
+        """#1775: read the PaymentIntent the failure names (else the one the purchase recorded) and classify it. If it
+        cannot be read, raise: the delivery fails and Stripe retries it, and nothing is recorded. Never the fee by
+        default."""
+        intent_id = obj.get("payment_intent") or purchase.get("stripe_payment_intent_id")
+        if not intent_id:
+            raise RuntimeError(f"failed_payment_intent_unknown {purchase.get('id')}")
+        intent = stripe_client(os.environ.get("STRIPE_API_KEY")).v1.payment_intents.retrieve(intent_id)
+        return failed_bank_payment_settlement(intent if isinstance(intent, dict) else intent.to_dict())
+
     async def _activate_purchase(purchase_id: str, obj: Dict[str, Any], *, settled: bool = False, reread: bool = False):
         """Credits issued: on card at checkout.session.completed (paid), on bank
         transfer at checkout.session.async_payment_succeeded (clause 3.5).
@@ -1469,12 +1514,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return await _authorise_purchase(purchase_id, obj, reread=True)
         return ledger.STATUS_OK, f"purchase_awaiting_settlement {purchase_id}", purchase_id
 
-    async def _fail_purchase(purchase_id: str, obj: Dict[str, Any], *, reread: bool = False):
+    async def _fail_purchase(purchase_id: str, obj: Dict[str, Any], *, settlement: Optional[str] = None,
+                             reread: bool = False):
         """Terms clause 3.4 and 3.6: a returned bank transfer cancels the
         purchase, issues no credits, and records the returned-payment fee as
         due (collection is a later directive). The buyer is told. FF-33-R005:
         only for the purchase's own Session and only while it is pending, so
-        the fee is recorded and the buyer told once."""
+        the fee is recorded and the buyer told once. #1775: a bank account that
+        failed microdeposit verification cancels it too, with settlement
+        verification_failed and no fee. `settlement` is the caller's reading of
+        the PaymentIntent; without it, the PaymentIntent is read here."""
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         if not purchase:
             return ledger.STATUS_FAILED, f"purchase_missing {purchase_id}", purchase_id
@@ -1484,31 +1533,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if purchase.get("status") == "failed":
             # Already cancelled by this Session: no second fee. The buyer's notice is written if an
             # earlier delivery failed before it.
-            await _tell_buyer_of_return(purchase, purchase.get("failed_at") or _iso(_now()))
+            await _tell_buyer_of_failure(purchase, purchase.get("failed_at") or _iso(_now()))
             return ledger.STATUS_OK, f"purchase_already_failed {purchase_id}", purchase_id
         if purchase.get("status") != "pending":
             # Credits already issued on a settled payment (active, used up, or since voided); a late
             # failure is a dispute-shaped event for an operator, not an automatic void.
             return ledger.STATUS_FAILED, f"failure_after_activation {purchase_id}", purchase_id
+        if settlement is None:
+            settlement = await _failed_payment_settlement(purchase, obj)
         ts = _iso(_now())
-        cancelled = await db.trainer_package_purchases.update_one(
-            {"id": purchase_id, "status": "pending"},
-            {"$set": {
-                "status": "failed",
-                "settlement_status": "returned",
-                "failed_at": ts,
-                "lesson_credits_remaining": 0,
-                "returned_payment_fee_due_cents": RETURNED_PAYMENT_FEE_CENTS,
-                "returned_payment_fee_status": "uncollected",
-                "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
-            }},
-        )
+        fields = {
+            "status": "failed",
+            "settlement_status": settlement,
+            "failed_at": ts,
+            "lesson_credits_remaining": 0,
+            "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
+        }
+        if settlement == SETTLEMENT_RETURNED:
+            fields.update(returned_payment_fee_due_cents=RETURNED_PAYMENT_FEE_CENTS, returned_payment_fee_status="uncollected")
+        cancelled = await db.trainer_package_purchases.update_one({"id": purchase_id, "status": "pending"}, {"$set": fields})
         if not getattr(cancelled, "matched_count", 0):
             # Another delivery wrote first: answer from what the purchase now is (as activation does).
             if reread:
                 return ledger.STATUS_FAILED, f"purchase_changed_during_failure {purchase_id}", purchase_id
-            return await _fail_purchase(purchase_id, obj, reread=True)
-        await _tell_buyer_of_return(purchase, ts)
+            return await _fail_purchase(purchase_id, obj, settlement=settlement, reread=True)
+        await _tell_buyer_of_failure({**purchase, "settlement_status": settlement}, ts)
+        if settlement == SETTLEMENT_VERIFICATION_FAILED:
+            return ledger.STATUS_OK, f"purchase_verification_failed {purchase_id}", purchase_id
         return ledger.STATUS_OK, f"purchase_failed {purchase_id}", purchase_id
 
     @router.post("/admin/billing/trainer-package-purchases/{purchase_id}/resync")
@@ -1518,8 +1569,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         subscribed when it fired, cannot be resent from Stripe, and Stripe's
         own retries stop after three days. This reads the purchase's Checkout
         Session and PaymentIntent from Stripe and applies the state the
-        webhooks would have applied: activated on a paid session, failed on a
-        failed intent, otherwise reported unchanged. Platform billing roles only
+        webhooks would have applied: activated on a paid session, failed with the
+        returned-payment fee only for a transfer Stripe shows was returned (a
+        completed Checkout whose PaymentIntent then failed), otherwise reported
+        unchanged (#1655). Platform billing roles only
         (the founder alone with IDENTITY_FEATURES=platform_role_matrix on);
         audited; a real Stripe read, never a webhook replay."""
         billing_access.require_not_minor(user)
@@ -1547,10 +1600,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         payment_status = session_obj.get("payment_status")
         intent_id = session_obj.get("payment_intent") or purchase.get("stripe_payment_intent_id")
         intent_status = None
+        intent_failure = None
         if intent_id:
             intent = client.v1.payment_intents.retrieve(intent_id)
             intent_obj = intent if isinstance(intent, dict) else intent.to_dict()
             intent_status = intent_obj.get("status")
+            intent_failure = intent_obj.get("last_payment_error")
+        session_status = session_obj.get("status")
 
         synthetic = {"id": session_obj.get("id"), "object": "checkout.session", "payment_intent": intent_id,
                      "payment_status": payment_status, "metadata": session_obj.get("metadata") or {},
@@ -1561,8 +1617,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "Stripe reports this payment succeeded but the purchase is recorded failed; review before changing it.")
             outcome, summary, resource_id = await _activate_purchase(purchase_id, synthetic, settled=purchase.get("payment_rail") == RAIL_BANK_TRANSFER)
             applied = "activated" if outcome == ledger.STATUS_OK else "refused"
-        elif intent_status in ("canceled", "requires_payment_method") and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization"):
-            outcome, summary, resource_id = await _fail_purchase(purchase_id, synthetic)
+        # #1655 (the lead, 29 Nov): a failure only when Stripe shows one. The buyer completed the Checkout (so the
+        # transfer was authorised) and the PaymentIntent's own payment then failed: requires_payment_method with its
+        # last_payment_error, what checkout.session.async_payment_failed reports. A Checkout never authorised,
+        # abandoned or expired, or authorised and then cancelled, is answered unchanged, with no fee and no notice.
+        # #1775: what the failure was (a return, with the fee, or a failed microdeposit verification, without) is
+        # decided by the same classifier the webhook uses.
+        elif (session_status == "complete" and intent_status == "requires_payment_method" and intent_failure
+              and purchase.get("status") == "pending" and purchase.get("settlement_status") in ("processing", "awaiting_authorization")):
+            outcome, summary, resource_id = await _fail_purchase(
+                purchase_id, synthetic, settlement=failed_bank_payment_settlement({"last_payment_error": intent_failure}))
             applied = "failed" if outcome == ledger.STATUS_OK else "refused"
         else:
             outcome, summary, resource_id, applied = ledger.STATUS_IGNORED, f"resync_unchanged {purchase_id}", purchase_id, "unchanged"
@@ -1577,12 +1641,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="admin.billing.trainer_package_purchase.resync", user=user, request=request,
             resource_type="trainer_package_purchase", resource_id=purchase_id,
-            metadata={"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
+            metadata={"applied": applied, "session_status": session_status, "session_payment_status": payment_status,
+                      "intent_status": intent_status,
                       "ledger_event_id": resync_event["id"]},
             _db=db,
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
-        return {"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
+        return {"applied": applied, "session_status": session_status, "session_payment_status": payment_status,
+                "intent_status": intent_status,
                 # Refused: nothing was changed; the reason says why (Stripe's Session is not this
                 # purchase's own payment, or the purchase is recorded failed).
                 **({"reason": summary} if applied == "refused" else {}),

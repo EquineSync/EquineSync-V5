@@ -54,6 +54,59 @@ def test_unknown_coverage_and_legacy_request_fingerprint_are_preserved():
         'status':'unknown','lines':[{'index':0,'status':'unknown'}]}
 
 
+def test_canonical_request_distinguishes_supplied_tax_token_and_line_service_null():
+    from core.invoice_service_periods import canonical_request
+
+    omitted = canonical_request(InvoiceIn(**LEGACY_BODY))
+    explicit_null = canonical_request(InvoiceIn(**LEGACY_BODY, tax_review_version=None, service_from=None))
+    assert explicit_null == omitted
+    assert "service_from" not in omitted and "service_from" not in omitted["items"][0]
+    line = {**LEGACY_BODY["items"][0], "service_from": None}
+    line_null = canonical_request(InvoiceIn(**{**LEGACY_BODY, "items": [line]}))
+    assert line_null == {**omitted, "items": [{**omitted["items"][0], "service_from": None}]}
+    token = "b" * 64
+    supplied = canonical_request(InvoiceIn(**LEGACY_BODY, tax_review_version=token))
+    assert {**omitted, "tax_review_version": token} == supplied
+
+
+@pytest.mark.parametrize("supplied", [False, True], ids=["omitted-and-null", "supplied-token"])
+def test_creation_route_fingerprints_explicit_tax_token_without_rekeying_legacy_drafts(monkeypatch, supplied):
+    from core.invoice_create_receipts import _hash
+
+    async def run(c, db, actors, holder):
+        await setup(db, actors, holder, monkeypatch)
+        token = "b" * 64
+        request = {**LEGACY_BODY, **({"tax_review_version": token} if supplied else {})}
+        created = await c.post("/api/invoices", json=request)
+        assert created.status_code == 200, created.text
+        if supplied:
+            canonical = InvoiceIn(**request).model_dump(
+                mode="json", exclude={"request_id", "attachment_refs", "aging_basis_version", "service_from", "service_through"},
+            )
+            for line in canonical["items"]:
+                del line["service_from"], line["service_through"]
+            expected_hash = _hash(canonical)
+            assert expected_hash != LEGACY_HASH
+            replay = request
+            changed = {**request, "tax_review_version": "c" * 64}
+        else:
+            expected_hash = LEGACY_HASH
+            replay = {**request, "tax_review_version": None, "service_from": None}
+            changed = {**request, "items": [{**request["items"][0], "service_from": None}]}
+        receipt = await db.invoice_create_receipts.find_one({"request_id": request["request_id"]})
+        invoice = await db.invoices.find_one({"id": created.json()["id"]})
+        assert (receipt["payload_hash"], invoice["create_request_hash"]) == (expected_hash, expected_hash)
+        retried = await c.post("/api/invoices", json=replay)
+        assert retried.status_code == 200 and retried.json() == created.json(), retried.text
+        conflict = await c.post("/api/invoices", json=changed)
+        assert conflict.status_code == 409, conflict.text
+        assert await db.invoices.count_documents({}) == await db.invoice_create_receipts.count_documents({}) == 1
+        assert await db.invoice_create_receipts.find_one({"_id": receipt["_id"]}) == receipt
+        assert await db.invoices.find_one({"_id": invoice["_id"]}) == invoice
+
+    asyncio.run(scenario(run, monkeypatch, review_aging=False))
+
+
 def test_raw_incomplete_service_dates_can_be_recovered_without_becoming_valid_invoice_data():
     from core.input_recovery import validate_payload
     raw={'form':{'service_from':'2026-10-','service_through':'2026-01-01'},'lines':[

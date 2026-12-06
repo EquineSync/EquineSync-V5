@@ -39,6 +39,7 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const generation = useRef(0);
+  const pendingMfa = useRef(null);
   const mounted = useRef(false);
   // The last identity the server confirmed in this tab. Restored only when an
   // identity check gets no answer and this tab's own credentials are unchanged.
@@ -156,6 +157,7 @@ export const AuthProvider = ({ children }) => {
   }, [restoreVisibility]);
 
   const finishSession = useCallback((data) => {
+    pendingMfa.current = null;
     generation.current += 1;
     sessionIdentity.set(data.user);
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
@@ -166,28 +168,52 @@ export const AuthProvider = ({ children }) => {
     return data.user;
   }, [restoreVisibility]);
 
-  const login = useCallback(async (email, password) => {
+  const beginSignIn = useCallback(() => {
     const attempt = ++generation.current;
+    const access = tokens.getAccess();
+    const refresh = tokens.getRefresh();
+    return () => mounted.current && attempt === generation.current &&
+      access === tokens.getAccess() && refresh === tokens.getRefresh();
+  }, []);
+
+  const firstFactor = useCallback(async (path, credentials, signal) => {
+    pendingMfa.current = null;
+    const current = beginSignIn();
     // A remembered device (see verifyMfa) skips the second factor for 30 days.
     track(EVENTS.LOGIN_STARTED);
     let device_token = null;
     try { device_token = localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
     let data;
     try {
-      ({ data } = await api.post("/auth/login", device_token ? { email, password, device_token } : { email, password }));
+      const body = device_token ? { ...credentials, device_token } : credentials;
+      ({ data } = signal ? await api.post(path, body, { signal }) : await api.post(path, body));
     } catch (err) {
       track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
       throw err;
     }
-    if (!mounted.current || attempt !== generation.current) throw new Error("The sign-in session changed. Continue with the current account.");
+    if (signal?.aborted || !current()) {
+      throw new Error("The sign-in session changed. Continue with the current account.");
+    }
     // G1 WS-E (ES-FEAT-IDENTITY-004): the account has a second factor; no session yet.
-    if (data?.mfa_required) return { mfa_required: true, challenge: data.challenge };
+    if (data?.mfa_required) {
+      pendingMfa.current = { challenge: data.challenge, current };
+      return { mfa_required: true, challenge: data.challenge };
+    }
     track(EVENTS.LOGIN_SUCCEEDED);
     return finishSession(data);
-  }, [finishSession]);
+  }, [beginSignIn, finishSession]);
+
+  const login = useCallback((email, password) => firstFactor("/auth/login", { email, password }), [firstFactor]);
+  const loginWithGoogle = useCallback((credential, nonce, signal) => firstFactor("/auth/google/login", { credential, nonce }, signal), [firstFactor]);
 
   const verifyMfa = useCallback(async (challenge, code, rememberDevice = false) => {
-    const attempt = ++generation.current;
+    // The challenge belongs to the first factor and to the credentials present
+    // when the server issued it, including before a cross-tab storage event.
+    if (pendingMfa.current?.challenge !== challenge || !pendingMfa.current?.current()) {
+      throw new Error("The sign-in session changed. Continue with the current account.");
+    }
+    const current = beginSignIn();
+    pendingMfa.current = { challenge, current };
     let data;
     try {
       ({ data } = await api.post("/auth/mfa/verify", { challenge, code, remember_device: !!rememberDevice }));
@@ -195,13 +221,13 @@ export const AuthProvider = ({ children }) => {
       track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
       throw err;
     }
-    if (!mounted.current || attempt !== generation.current) throw new Error("The sign-in session changed. Continue with the current account.");
+    if (!current()) throw new Error("The sign-in session changed. Continue with the current account.");
     track(EVENTS.LOGIN_SUCCEEDED);
     try {
       if (data?.device_token) localStorage.setItem(DEVICE_KEY, data.device_token);
     } catch { /* storage unavailable: the code is asked again next time */ }
     return finishSession(data);
-  }, [finishSession]);
+  }, [beginSignIn, finishSession]);
 
   const logout = useCallback(() => requestRecoveryLeave(async () => {
     signingOut.current = true;
@@ -284,8 +310,8 @@ export const AuthProvider = ({ children }) => {
   }, [restoreVisibility]);
 
   const value = useMemo(
-    () => ({ user, login, verifyMfa, logout, loading, setSession, refreshMe }),
-    [user, login, verifyMfa, logout, loading, setSession, refreshMe],
+    () => ({ user, login, loginWithGoogle, verifyMfa, logout, loading, setSession, refreshMe }),
+    [user, login, loginWithGoogle, verifyMfa, logout, loading, setSession, refreshMe],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

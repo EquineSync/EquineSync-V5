@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import GoogleAccountAction from "../components/GoogleAccountAction";
 import { Logo } from "../components/Logo";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
@@ -10,7 +11,7 @@ import { BRAND_FOOTLINE, SIGN_IN_PANEL } from "../lib/landingContent";
 import { recentLinkSentence, tooManyMessage } from "../lib/tooManyRequests";
 
 export default function Login() {
-  const { login, verifyMfa, user } = useAuth();
+  const { login, loginWithGoogle, verifyMfa, user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const requestedPath = location.state?.returnTo;
@@ -19,7 +20,10 @@ export default function Login() {
   // A session that ended because a guardian now manages this child's login says so here (lib/guardianManaged.js).
   const [err, setErr] = useState(location.state?.notice === GUARDIAN_MANAGED_MESSAGE ? GUARDIAN_MANAGED_MESSAGE : "");
   const [loading, setLoading] = useState(false);
+  const [chooserGeneration, setChooserGeneration] = useState(0);
   const signingIn = useRef(false);
+  const googleExchange = useRef(null);
+  useLayoutEffect(() => () => googleExchange.current?.abort(), []);
   // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step
   const [mfa, setMfa] = useState(null);
   const [rememberDevice, setRememberDevice] = useState(true);
@@ -57,10 +61,13 @@ export default function Login() {
     if (user && !signingIn.current) navigate(resolveLoginReturnPath(user, null), { replace: true });
   }, [user, navigate]);
 
-  const submit = async (e) => {
+  const submit = async (e, googleProof) => {
     if (e?.preventDefault) e.preventDefault();
     if (signingIn.current) return;
     signingIn.current = true;
+    const exchange = googleProof ? new AbortController() : null;
+    googleExchange.current = exchange;
+    if (!googleProof) setChooserGeneration(generation => generation + 1);
     setErr(""); setLoading(true);
     try {
       if (mfa) {
@@ -68,10 +75,19 @@ export default function Login() {
         navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
         return;
       }
-      const u = await login(email, password);
-      if (u?.mfa_required) { signingIn.current = false; setMfa({ challenge: u.challenge }); setCode(""); return; }
+      const u = googleProof
+        ? await loginWithGoogle(googleProof.credential, googleProof.nonce, exchange.signal)
+        : await login(email, password);
+      if (exchange?.signal.aborted) return;
+      if (u?.mfa_required) {
+        signingIn.current = false;
+        setMfa({ challenge: u.challenge, fromGoogle: Boolean(googleProof) });
+        setCode("");
+        return;
+      }
       navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
     } catch (err2) {
+      if (exchange?.signal.aborted) return;
       signingIn.current = false;
       const d = err2?.response?.data?.detail;
       const msg =
@@ -82,7 +98,8 @@ export default function Login() {
           : "Sign in failed";
       setErr(msg);
     } finally {
-      setLoading(false);
+      if (googleExchange.current === exchange) googleExchange.current = null;
+      if (!exchange?.signal.aborted) setLoading(false);
     }
   };
 
@@ -119,33 +136,35 @@ export default function Login() {
           <p className="es-body mt-3 text-equine-silver">Access your stable operations dashboard.</p>
 
           <form onSubmit={submit} className="mt-8 space-y-5" data-testid="login-form">
-            <div>
-              <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
-              <input
-                type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
-                id="login-email" data-testid="login-email"
-                className="input-field min-w-0"
-              />
-            </div>
-            <div>
-              <label htmlFor="login-password" className="label-eyebrow block mb-2">Password</label>
-              <input
-                type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
-                id="login-password" data-testid="login-password"
-                className="input-field min-w-0"
-              />
-              <div className="flex justify-end mt-2">
-                <button
-                  type="button"
-                  onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); setForgotError(""); }}
-                  disabled={forgotLoading}
-                  data-testid="forgot-password-link"
-                  className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
-                >
-                  Forgot your password?
-                </button>
+            {!mfa?.fromGoogle && <>
+              <div>
+                <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
+                <input
+                  type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
+                  id="login-email" data-testid="login-email"
+                  className="input-field min-w-0"
+                />
               </div>
-            </div>
+              <div>
+                <label htmlFor="login-password" className="label-eyebrow block mb-2">Password</label>
+                <input
+                  type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
+                  id="login-password" data-testid="login-password"
+                  className="input-field min-w-0"
+                />
+                <div className="flex justify-end mt-2">
+                  <button
+                    type="button"
+                    onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); setForgotError(""); }}
+                    disabled={forgotLoading}
+                    data-testid="forgot-password-link"
+                    className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
+                  >
+                    Forgot your password?
+                  </button>
+                </div>
+              </div>
+            </>}
             {mfa && (
               <div data-testid="login-mfa">
                 <label htmlFor="login-mfa-code" className="label-eyebrow block mb-2">Code from your authenticator app</label>
@@ -166,7 +185,10 @@ export default function Login() {
             </button>
           </form>
 
-          {showForgot && (
+          {!mfa && !loading && !user && <GoogleAccountAction key={chooserGeneration}
+            onCredential={(credential, nonce) => submit(null, { credential, nonce })} />}
+
+          {!mfa?.fromGoogle && showForgot && (
             <div className="mt-5 p-4 rounded-xl border border-equine-graphite/40 bg-equine-soft/40" data-testid="forgot-panel">
               {forgotSent ? (
                 <p className="es-body text-equine-silver" data-testid="forgot-sent">

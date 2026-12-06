@@ -44,7 +44,8 @@ from core.config import (
 )
 from core.client_ip import client_ip
 from core.rate_limit import auth_rate_limiter
-from core import auth_abuse
+from core import auth_abuse, google_account_signin as google_identity
+from core.guardian_managed_login import ended_login_status
 from mailer import send as send_email
 from core.auth_tokens import (
     issue_token,
@@ -208,7 +209,7 @@ def make_current_user_dependency(db):
         # access on the NEXT request — existing tokens stop working as
         # soon as the suspend mutation lands. The response stays generic
         # to avoid disclosing the reason to a probing client.
-        if (user.get("account_status") or "").strip().lower() == "suspended":
+        if ended_login_status(user):
             raise HTTPException(status_code=401, detail="Session unavailable")
         # G1 A12 (V5F-014): sign-out-everywhere ends older tokens now (auth_security).
         if session_revoked(user, payload):
@@ -236,6 +237,8 @@ def make_current_user_dependency(db):
             user[privileged_session.VERDICT_KEY] = await privileged_session.evaluate(
                 db, user, payload, request.url.path if request is not None else None,
                 method=request.method if request is not None else None)
+        if request is not None:
+            request.state.auth_claims = payload
         return user
     return _get
 
@@ -900,7 +903,7 @@ def build_router(db) -> APIRouter:
         # FF-03-R007: with the switch on, one normal form for the lookup, the lockout key and the tag, so " a@b" can't
         # be counted apart from "a@b" (which would tell an account from none by when the lockout lands).
         email = body.email.strip().lower() if auth_abuse.enabled() else body.email.lower()
-        ua, ip = await client_meta(request)
+        ip = client_ip(request)
         # FF-03-R007: with uniform_auth_limits on, the account is read first so failures for an address with no account
         # are counted under its keyed tag rather than what was typed.
         uniform = auth_abuse.enabled()
@@ -947,15 +950,20 @@ def build_router(db) -> APIRouter:
         # Successful auth — clear any failed-attempt history.
         if login_lockout_enabled():
             await clear_attempts(db, attempts)
+        return await _finish_signin(user, request, body.device_token, "pwd")
+
+    async def _finish_signin(user, request, device_token, first_factor):
+        ua, ip = await client_meta(request)
         # Admin-3 (round-2 Codex blocker): block login for suspended
         # accounts. Generic 401 so a probing client cannot distinguish
         # bad password vs suspended account; the audit row carries the
         # real reason for the operations team.
-        if (user.get("account_status") or "").strip().lower() == "suspended":
+        status = ended_login_status(user)
+        if status:
             await audit.record(
                 action="auth.login.failure", user=user, request=request,
                 resource_type="session", outcome="denied", status_code=401,
-                metadata={"reason": "account_suspended"},
+                metadata={"reason": f"account_{status}"},
             )
             raise HTTPException(401, "Invalid credentials")
         # Email-verification gate is OFF by default (ENFORCE_EMAIL_VERIFICATION).
@@ -970,17 +978,20 @@ def build_router(db) -> APIRouter:
             # P01-D (D-03 (2)): a remembered device never substitutes for the
             # second factor on a platform-role account, whichever sign-in page
             # sent it; the device token is ignored and the challenge issued.
-            if body.device_token and not privileged_session.holds_platform_role(user) \
-                    and await _trusted_device_ok(user, body.device_token):
+            if device_token and not privileged_session.holds_platform_role(user) \
+                    and await _trusted_device_ok(user, device_token):
                 await audit.record(action="auth.login.mfa_trusted_device", user=user, request=request, resource_type="session", resource_id=user["id"])
-                return await _issue_session(user, request, ua, ip, amr=["pwd", "device"])
-            if body.device_token and privileged_session.holds_platform_role(user):
+                return await _issue_session(user, request, ua, ip, amr=[first_factor, "device"])
+            if device_token and privileged_session.holds_platform_role(user):
                 await audit.record(action="auth.login.mfa_device_ignored", user=user, request=request, resource_type="session",
                                    resource_id=user["id"], metadata={"reason": "platform_role_requires_second_factor"})
-            challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
+            factor_claims = {"first_factor": first_factor}
+            if first_factor == "google":
+                factor_claims["link_generation"] = user.get(google_identity.GENERATION)
+            challenge = pyjwt.encode({**factor_claims, "sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
             return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
-        return await _issue_session(user, request, ua, ip, amr=["pwd"])
+        return await _issue_session(user, request, ua, ip, amr=[first_factor])
 
     async def _trusted_device_ok(user, device_token: str) -> bool:
         """A device token skips the second factor when it verifies, names this
@@ -1038,10 +1049,6 @@ def build_router(db) -> APIRouter:
                              session_version=source_epoch, session_claims=claims)
         refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
                                             session_claims=claims)
-        await audit.record(
-            action="auth.login.success", user=user, request=request,
-            resource_type="session", resource_id=user["id"], metadata={"amr": list(amr), "sid": claims["sid"][:8]},
-        )
         user = dict(user)
         if privileged_session.holds_platform_role(user):
             # R-465-06: the sign-in response reports the new session's state the
@@ -1049,11 +1056,26 @@ def build_router(db) -> APIRouter:
             # that enrolment is required or that the session is proven. Derived
             # from what was just written; no re-read of the row.
             user["privileged_session"] = privileged_session.state_at_sign_in(user, claims)
+        safe_user = await user_safe_with_context(db, user)
+        if amr[0] == "google" and not await db.users.find_one({
+            **google_identity.account_snapshot(user), google_identity.SUBJECT: user[google_identity.SUBJECT],
+        }, {"_id": 1}):
+            # The session's issuance linearizes at this final read. A change
+            # that won the race leaves neither bearer in the response. Revoke
+            # only the two resources belonging to this unpublished sign-in.
+            await revoke_refresh_token(db, refresh)
+            if privileged_session.holds_platform_role(user):
+                await privileged_session.revoke(db, claims["sid"], "google_link_changed")
+            raise HTTPException(401, google_identity.INVALID)
+        await audit.record(
+            action="auth.login.success", user=user, request=request,
+            resource_type="session", resource_id=user["id"], metadata={"amr": list(amr), "sid": claims["sid"][:8]},
+        )
         return {
             "token": token,
             "refresh_token": refresh,
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
-            "user": await user_safe_with_context(db, user),
+            "user": safe_user,
         }
 
     MFA_MAX_ATTEMPTS = 5
@@ -1069,7 +1091,15 @@ def build_router(db) -> APIRouter:
         if claims.get("purpose") != "mfa":
             raise HTTPException(401, "Sign in again")
         user = await db.users.find_one({"id": claims.get("sub")})
-        if not user or not user.get("mfa_enabled") or (user.get("account_status") or "").lower() == "suspended":
+        first_factor = claims.get("first_factor", "pwd")  # legacy password challenges
+        if first_factor not in ("pwd", "google"):
+            raise HTTPException(401, "Sign in again")
+        if not user or not user.get("mfa_enabled") or ended_login_status(user):
+            raise HTTPException(401, "Sign in again")
+        if first_factor == "google":
+            if not user.get(google_identity.SUBJECT) or user.get(google_identity.GENERATION) != claims.get("link_generation"):
+                raise HTTPException(401, "Sign in again")
+        if not user_verification_ok(user):
             raise HTTPException(401, "Sign in again")
         try:
             proof_epoch(user, claims, SESSION_VERSION_CLAIM)
@@ -1104,7 +1134,7 @@ def build_router(db) -> APIRouter:
         await audit.record(action="auth.mfa.success", user=user, request=request, resource_type="session", resource_id=user["id"],
                            metadata={"recovery_code_used": used_recovery, "recovery_codes_left": len(user.get("mfa_recovery_hashes") or []) - (1 if used_recovery else 0)})
         try:
-            out = await _issue_session(user, request, ua, ip, amr=["pwd", "recovery" if used_recovery else "otp"])
+            out = await _issue_session(user, request, ua, ip, amr=[first_factor, "recovery" if used_recovery else "otp"])
         except Exception:
             if used_recovery:  # the session could not be issued: the single-use code goes back
                 restored = await mfa_core.restore_recovery(db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"),
@@ -1282,8 +1312,8 @@ def build_router(db) -> APIRouter:
         # rotation here, then 401 with the same generic message.
         # A deleted or disabled account is refused the same way (get_current_user already refuses all three), so a
         # refresh token its deletion could not revoke never mints a session (money review, 12 Nov 2026).
-        ended_status = (user.get("account_status") or "").strip().lower()
-        if ended_status in ("suspended", "deleted", "disabled"):
+        ended_status = ended_login_status(user)
+        if ended_status:
             await revoke_refresh_token(db, body.refresh_token)
             await audit.record(
                 action="auth.token.refresh_denied", user=user, request=request,
@@ -1504,4 +1534,6 @@ def build_router(db) -> APIRouter:
                     resp["dev_token"] = raw
         return resp
 
+    from routes import google_account_signin
+    router.include_router(google_account_signin.build_router(db, get_current_user, _finish_signin, verify_pwd))
     return router

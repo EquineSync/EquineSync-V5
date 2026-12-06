@@ -32,7 +32,7 @@ GROUPS = {
 
 def safe_result(row):
     out = {'ok': True}
-    for key in ('id','status','horse_id','student_profile_id','lesson_ready_decision','guardian_withheld'):
+    for key in ('id','status','horse_id','student_profile_id','lesson_ready_decision','guardian_withheld','guardian_notice_scope'):
         if isinstance(row.get(key), (str,int,bool)): out[key]=row[key]
     for key in ('grant','removal','link'):
         if isinstance(row.get(key),dict):
