@@ -11,6 +11,11 @@ not), written before the horse's ownership_transfer_last_at. Everything else the
 - Staff reads are unchanged.
 - Fail closed: a stamp whose transfer row cannot be found fences the current owner.
 
+FF-11-R005 (the lead, 6 Dec 2026): FF11-1 now also withholds every earlier owner update from a later owner ("a later
+owner doesn't read earlier ones"), whatever its kind. Each update here records the readers it was published to, as the
+routes now do: the seller, and a co-owner where the test has one. The fence above still decides for a reader who was
+among them.
+
 One test per owner-change path HLC named: staged acceptance (on in production), and the two older paths horses
 changed owner through before today (single-step acceptance, the management "completed" note). Runs against an
 isolated loopback replica set (HLC_TEST_MONGO_URL), as test_horse_transfer_continuity: staged acceptance is one
@@ -44,10 +49,17 @@ def _u(uid, role):
 USERS = {u["id"]: u for u in (_u("olive", "horse_owner"), _u("sam", "horse_owner"), _u("mgr-a", "barn_manager"))}
 
 
-def _update(uid, kind, *, horse="h-1", at=PRE, **extra):
+def _update(uid, kind, *, horse="h-1", at=PRE, audience=("olive",), **extra):
     return {"id": uid, "barn_id": BARN, "horse_id": horse, "kind": kind, "body": f"{kind} note {uid}",
             "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "mgr-a",
-            "created_at": at, "updated_at": at, "published_at": at, "archived_at": None, **extra}
+            "created_at": at, "updated_at": at, "published_at": at, "archived_at": None,
+            "audience_user_ids": list(audience), **extra}
+
+
+async def _published_to_the_co_owner_too(db):
+    """The co-owner owned the horse with the seller when the earlier updates were published, so they were sent them."""
+    await db.owner_updates.update_many({"id": {"$in": [u["id"] for u in PRE_UPDATES]}},
+                                       {"$set": {"audience_user_ids": ["olive", "sam"]}})
 
 
 def _media(mid, *, horse="h-1", at=PRE):
@@ -150,7 +162,7 @@ async def _ids(as_user, uid, path="/api/owner-updates"):
 
 async def _after_sale_rows(db):
     now = datetime.now(timezone.utc).isoformat()
-    await db.owner_updates.insert_one(_update("u-post-billing", "billing", at=now))
+    await db.owner_updates.insert_one(_update("u-post-billing", "billing", at=now, audience=("sam",)))
     await db.owner_media_updates.insert_one(_media("m-post", at=now))
 
 
@@ -163,11 +175,11 @@ def test_a_new_owner_reads_none_of_the_sellers_billing_incident_or_media_notes(m
         horse = await db.horses.find_one({"id": "h-1"})
         assert horse["owner_id"] == "sam" and horse["ownership_transfer_last_at"]   # the change of hands is stamped
         await _after_sale_rows(db)
-        assert await _ids(as_user, "sam") == {"u-pre-routine", "u-post-billing"}
-        for uid in FENCED:
+        # FF-11-R005, FF11-1: the seller's routine update is no longer the buyer's either; it was published to the seller.
+        assert await _ids(as_user, "sam") == {"u-post-billing"}
+        for uid in FENCED | {"u-pre-routine"}:
             r = await as_user("sam").get(f"/api/owner-updates/{uid}")
             assert r.status_code == 404, (uid, r.text)
-        assert (await as_user("sam").get("/api/owner-updates/u-pre-routine")).status_code == 200
         assert await _ids(as_user, "sam", "/api/owner-portal/media-updates") == {"m-post"}
         # Staff read the horse's whole record as before.
         assert {"u-pre-billing", "u-pre-incident", "u-pre-media", "u-post-billing"} <= await _ids(as_user, "mgr-a")
@@ -188,6 +200,7 @@ def test_an_owner_who_was_already_on_the_owner_side_keeps_their_reads(monkeypatc
     """A co-owner buys the other out: the transfer row names them among the earlier owners, so their ownership did
     not begin with it."""
     async def check(as_user, db):
+        await _published_to_the_co_owner_too(db)
         stamp = datetime.now(timezone.utc).isoformat()
         await db.horse_transfer_requests.insert_one({"id": "tr-buyout", "horse_id": "h-1", "status": "accepted",
                                                      "to_owner_user_id": "sam", "accepted_at": stamp,
@@ -203,6 +216,7 @@ def test_an_owner_who_was_already_on_the_owner_side_keeps_their_reads(monkeypatc
 def test_a_stamp_whose_transfer_row_is_missing_fences_the_current_owner(monkeypatch):
     """Fail closed: the earlier owners cannot be read, so the current owner is not taken to be one of them."""
     async def check(as_user, db):
+        await _published_to_the_co_owner_too(db)
         stamp = datetime.now(timezone.utc).isoformat()
         await db.horses.update_one({"id": "h-1"}, {"$set": {
             "owner_id": "sam", "primary_owner_id": "sam", "owner_user_id": "sam", "owner_user_ids": ["sam"],
@@ -216,6 +230,7 @@ def test_a_co_owner_made_sole_owner_by_a_management_note_keeps_their_reads(monke
     """Since HLC's #1548 a management "completed" row records who owned the horse before it (from_owner_people), as
     the acceptances do. A co-owner made sole owner through one is on that list, so keeps their reads (rule b)."""
     async def check(as_user, db):
+        await _published_to_the_co_owner_too(db)
         await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["sam"], "owner_user_ids": ["olive", "sam"]}})
         assert await _ids(as_user, "sam") == {u["id"] for u in PRE_UPDATES}   # before: a co-owner reads it all
         await _management_note(as_user, db, False)
@@ -230,6 +245,7 @@ def test_an_older_management_row_with_no_list_fences_even_a_co_owner(monkeypatch
     nobody continued, and even a co-owner made sole owner through it is fenced (fail closed). Such rows are in the
     data already; the list is taken off the new row to stand for one."""
     async def check(as_user, db):
+        await _published_to_the_co_owner_too(db)
         await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["sam"], "owner_user_ids": ["olive", "sam"]}})
         await _management_note(as_user, db, False)
         await db.horse_transfers.update_many({}, {"$unset": {"from_owner_people": ""}})
@@ -238,7 +254,9 @@ def test_an_older_management_row_with_no_list_fences_even_a_co_owner(monkeypatch
 
 
 def test_the_buyers_weekly_summary_leaves_out_the_sellers_notes(monkeypatch):
-    """core/ai_horse_week.sources reads the last seven days of owner-facing updates for the owner's summary."""
+    """core/ai_horse_week.sources reads the last seven days of owner-facing updates for the owner's summary. FF-11-R005,
+    FF11-1: the seller's updates were published to the seller, so the buyer's summary has none of them now, routine
+    included."""
     async def check(as_user, db):
         from datetime import timedelta
         from core import ai_horse_week
@@ -249,7 +267,7 @@ def test_the_buyers_weekly_summary_leaves_out_the_sellers_notes(monkeypatch):
         await _staged_or_single_step(as_user, db, True)
         out = await ai_horse_week.sources(db, dict(USERS["sam"]), "h-1")
         ids = {row["id"] for row in out["sources"] if row["kind"] == "owner_update"}
-        assert ids == {"update:u-week-routine"}
+        assert ids == set()
     _run(check, monkeypatch, staged=True)
 
 

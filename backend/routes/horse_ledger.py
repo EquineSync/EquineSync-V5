@@ -1238,6 +1238,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             from core import owner_update_readers  # C47 row 13: may the author reach a minor reader
             update_doc.update(await owner_update_readers.stamp(db, horse["barn_id"], user.get("id")))
+            from core import owner_update_publication as publication   # FF-11-R005, FF11-1: its readers, fixed now
+            update_doc[publication.AUDIENCE] = await publication.audience_at_publish(db, horse)
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
@@ -1272,6 +1274,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The values (and what they replaced) wait for the reviewed notes release.
         # The reason is staff's typed text: it reaches the owner only where it did before (a change touching a
         # field owners already saw, or one the owner was told about, as that update carried it).
+        # FF-11-R005, FF11-1: a reason released because the owner was told goes only to the readers that update was
+        # published to (the reader, or the minors a guardian reads for); one told before audiences were recorded, only
+        # with evidence that they were among them (core/owner_update_publication), and withheld without it.
+        from core import owner_update_publication as publication
+        from core import owner_update_readers
+        told_ids = [r["owner_update_id"] for r in rows if r.get("notify_owner") and r.get("owner_update_id")]
+        told = {u["id"]: u for u in await db.owner_updates.find(
+            {"id": {"$in": told_ids}},
+            {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1, "published_at": 1, publication.AUDIENCE: 1}).to_list(len(told_ids) or 1)} \
+            if told_ids else {}
+        # An owner or lessee of the horse reads as themselves. A guardian reads for a ward ("on behalf of a qualifying
+        # minor", the lead, 6 Dec 2026), judged as the ward, as routes/owner_updates judges them: by the C47 link
+        # (owner_update_readers) or, as this view admits them, as the verified guardian of the horse's minor owner
+        # (care_item_instructions).
+        if not told or owns or await is_active_lessee(db, user, horse):
+            reader_ids = [user.get("id")]
+        else:
+            reader_ids = [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
+                + await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True)
+        proof: dict = {}
         projected = []
         for r in rows:
             fields = {}
@@ -1283,7 +1305,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 shown_before = shown_before or any(k in (_OWNER_SAFE_KEYS.get(section) or ()) for k in keys)
             if not fields:
                 continue
-            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if r.get("notify_owner") else None
+            was_told = r.get("notify_owner") and await publication.reaches(db, told.get(r.get("owner_update_id")) or {}, reader_ids, proof)
+            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if was_told else None
             projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": reason,
                               "created_at": r.get("created_at"), "created_by_name": r.get("created_by_name"), "fields": fields})
         return {"owner_view": True, "changes": projected}

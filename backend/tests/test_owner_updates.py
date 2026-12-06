@@ -42,8 +42,11 @@ def setup_module(module):
 
     # A horse genuinely owned by the OWNER user (owner_id == user id), barn primary.
     hid = "ou7a_owned_" + uuid.uuid4().hex
+    trainer = DB.users.find_one({"email": TRAINER["email"]}, {"_id": 0, "id": 1})
+    assert trainer, "trainer demo account missing"
     DB.horses.insert_one({
-        "id": hid, "barn_id": "primary", "owner_id": owner_id,
+        # FF-11-R005, FF11-2: the demo trainer is this horse's own trainer, so they may approve its updates.
+        "id": hid, "barn_id": "primary", "owner_id": owner_id, "trainer_id": trainer["id"],
         "name": "OwnedHorse7A", "breed": "T", "age": 8, "created_at": _iso(),
     })
     STATE["horse_owned"] = hid

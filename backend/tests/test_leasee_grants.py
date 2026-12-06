@@ -282,10 +282,13 @@ def test_expiry_is_read_lazily_and_made_durable_by_the_pass(monkeypatch, _quiet_
 def test_active_grant_reaches_owner_updates_and_revocation_removes_it():
     db = _db()
     db.owner_updates.rows += [
+        # FF-11-R005, FF11-1: each recorded with the readers it was published to; the lease decides who reads it now.
         {"id": "ou-1", "barn_id": "barn-1", "horse_id": "h-bella", "body": "Bella update", "status": "published",
-         "visibility": "owner_facing", "kind": "routine", "created_at": "2026-09-01T00:00:00+00:00"},
+         "visibility": "owner_facing", "kind": "routine", "created_at": "2026-09-01T00:00:00+00:00",
+         "audience_user_ids": ["lessee-1", "owner-1"]},
         {"id": "ou-2", "barn_id": "barn-1", "horse_id": "h-duke", "body": "Duke update", "status": "published",
-         "visibility": "owner_facing", "kind": "routine", "created_at": "2026-09-01T00:00:00+00:00"},
+         "visibility": "owner_facing", "kind": "routine", "created_at": "2026-09-01T00:00:00+00:00",
+         "audience_user_ids": ["lessee-1", "owner-1"]},
     ]
     lessee_reads = _owner_updates_client(db, LESSEE)
     assert lessee_reads.get("/api/owner-updates").json() == []

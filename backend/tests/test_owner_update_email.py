@@ -317,7 +317,8 @@ def test_an_owner_of_this_barn_by_membership_or_a_legacy_primary_owner_is_a_read
         update = await _publish(as_)
         readers = (await db.task_events.find_one({"id": oue.event_id(update)}))["recipient_user_ids"]
         assert "multi1" in readers and "mirror1" not in readers
-        legacy = {"id": "u-1", "horse_id": "hp", "barn_id": "primary", "status": "published", "visibility": "owner_facing", "kind": "routine"}
+        legacy = {"id": "u-1", "horse_id": "hp", "barn_id": "primary", "status": "published", "visibility": "owner_facing", "kind": "routine",
+                  "audience_user_ids": ["old1"]}   # FF-11-R005, FF11-1: published to them
         await db.users.insert_one({"id": "old1", "role": "horse_owner", "email": "old1@example.com"})   # no barn_id
         await db.horses.insert_one({"id": "hp", "barn_id": "primary", "name": "Old", "owner_id": "old1"})
         assert await oue.care_update_audience(db, legacy) == ["old1"]
