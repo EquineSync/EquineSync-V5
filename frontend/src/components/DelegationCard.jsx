@@ -42,10 +42,15 @@ import CareEditorStatus from "./CareEditorStatus";
 // and the record when the answer may have been saved) only once it is done: the client refuses the response to any
 // request sent before the session's identity version moves, and a read of the signed-in user moves it. Until it is
 // done no other answer can be sent, so no two of these reads overlap, and a second accept is not lost to the first.
+// The client has no timeout, so the card waits for that read ME_WAIT_MS at most, then reads the list anyway. A read of
+// the signed-in user that answers later than that can still have the list read refused (the card then offers Check
+// again), or, with a second accept sent meanwhile, have that accept's read dropped (it shows on the next read).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
+
+const ME_WAIT_MS = 5000;  // the longest an accept waits for the signed-in user's read before the card reads the list
 import { api, fmtDate } from "../lib/api";
 import { normalizeStaffDirectory, staffLabel } from "../lib/staffDirectory";
 import { Card, StatusPill } from "./Primitives";
@@ -123,8 +128,12 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     a.sending = true; a.sent.set(d.id, Infinity); setSent([...a.sent.keys()]); setAnswering(d.id);
     const back = () => { a.sent.set(d.id, listRead.current); load(); };  // a read asked for from here on shows the answer
     // An accept saved, perhaps saved, or already answered: read the signed-in user again (limit 13), before the card's
-    // own reads; it never fails, and a failure there changes nothing here. A decline reads nothing and waits for nothing.
-    const readMe = () => Promise.resolve(auth?.refreshMe?.()).catch(() => {});
+    // own reads, for ME_WAIT_MS at most; it never fails, and a failure there changes nothing here. A decline reads
+    // nothing and waits for nothing.
+    const readMe = () => new Promise((done) => {
+      const waited = setTimeout(done, ME_WAIT_MS);
+      Promise.resolve(auth?.refreshMe?.()).catch(() => {}).then(() => { clearTimeout(waited); done(); });
+    });
     const accept = decision === "accept";
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
