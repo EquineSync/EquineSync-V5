@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { api } from "../lib/api";
 import ReceiptIntakeReview from "./ReceiptIntakeReview";
@@ -32,7 +32,12 @@ test("a chosen lookalike is compared again after cancellation without another up
   const hash = jest.spyOn(require("../lib/uploads"), "sha256Hex").mockResolvedValue("f".repeat(64));
   const priorFetch = global.fetch; global.fetch = jest.fn().mockResolvedValue({ ok: true });
   try {
-    render(<ReceiptIntakeReview sourceId="mail" sourceType="invoice" onConfirmed={jest.fn()} />);
+    function ReviewWithParentSelection() {
+      const [selected, setSelected] = React.useState(null);
+      return <ReceiptIntakeReview sourceId="mail" sourceType="invoice" manualSourceId={selected}
+        onManualSelected={setSelected} onConfirmed={jest.fn()} />;
+    }
+    render(<ReviewWithParentSelection />);
     fireEvent.click(screen.getByText("Review receipt destination"));
     const file = new File(["synthetic PDF fixture"], "similar.pdf", { type: "application/pdf" });
     fireEvent.change(await screen.findByLabelText("Compare a manual PDF"), { target: { files: [file] } });
@@ -44,3 +49,28 @@ test("a chosen lookalike is compared again after cancellation without another up
     expect(api.post).toHaveBeenCalledTimes(2);
   } finally { hash.mockRestore(); global.fetch = priorFetch; }
 });
+
+test.each([["mail", "manual-b"], ["another-mail", "manual-a"]])(
+  "a changed input invalidates its pending comparison without refetching: %s, %s", async (sourceId, manualSourceId) => {
+    let finishOldRead;
+    const proposal = (barn, mail, manual) => ({ data: {
+      barn_name: barn, choice: { barn_id: barn, candidate_type: "invoice" }, comparison: "different_bytes",
+      sources: [{ origin: "gmail", id: mail }, { origin: "manual", id: manual }],
+    } });
+    api.get.mockReset().mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }))
+      .mockResolvedValueOnce(proposal("Current barn", sourceId, manualSourceId));
+    const page = render(<ReceiptIntakeReview sourceId="mail" sourceType="invoice" manualSourceId="manual-a" />);
+    fireEvent.click(screen.getByText("Review receipt destination"));
+    page.rerender(<ReceiptIntakeReview sourceId={sourceId} sourceType="invoice" manualSourceId={manualSourceId} />);
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Review receipt destination")).toBeEnabled();
+    fireEvent.click(screen.getByText("Review receipt destination"));
+    expect(await screen.findByText(/Current barn/)).toBeVisible();
+    await act(async () => { finishOldRead(proposal("Old barn", "mail", "manual-a")); });
+    expect(screen.queryByText(/Old barn/)).toBeNull();
+    expect(screen.getByText(/Current barn/)).toBeVisible();
+    expect(api.get.mock.calls).toEqual([
+      ["/ai/receipt-intake/mail", { params: { manual_source_id: "manual-a" } }],
+      [`/ai/receipt-intake/${sourceId}`, { params: { manual_source_id: manualSourceId } }],
+    ]);
+  });

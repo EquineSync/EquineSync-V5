@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, subscribeAuthorityChanges } from "../lib/api";
 import { sha256Hex } from "../lib/uploads";
 import { typeLabel } from "../lib/inboxGmail";
@@ -9,18 +9,25 @@ export default function ReceiptIntakeReview({ sourceId, sourceType, manualSource
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const running = useRef(false);
-  const manual = useRef(manualSourceId);
-  useEffect(() => {
-    function clear() {
-      generation.current += 1;
-      running.current = false;
-      setReview(null); setError(""); setBusy(false);
-    }
+  const source = useRef(sourceId);
+  const manual = useRef(manualSourceId ?? null);
+  const clear = useCallback(() => {
+    generation.current += 1;
+    running.current = false;
+    setReview(null); setError(""); setBusy(false);
+  }, []);
+  useLayoutEffect(() => {
+    const selected = manualSourceId ?? null;
+    // The parent also retains selections made here. Its echo belongs to the same comparison.
+    if (source.current === sourceId && manual.current === selected) return;
+    source.current = sourceId;
+    manual.current = selected;
     clear();
-    manual.current = manualSourceId;
+  }, [sourceId, manualSourceId, clear]);
+  useEffect(() => {
     const unsubscribe = subscribeAuthorityChanges?.(() => { manual.current = null; clear(); });
     return () => { generation.current += 1; unsubscribe?.(); };
-  }, [sourceId]);
+  }, [clear]);
   const path = "/ai/receipt-intake/" + encodeURIComponent(sourceId);
   async function perform(action) {
     if (running.current) return;
