@@ -37,12 +37,26 @@ class _Seen(monitoring.CommandListener):
         pass
 
 
-def _run(db, call, seen=None):
-    """``call(client, mdb)`` on a Motor client of its own."""
+@pytest.fixture(autouse=True)
+def first_use(isolated_app_database):
+    """Review 1: conftest clears rows but keeps collections and indexes, so each test here starts from the store's
+    first use: no gate or block collection, and nothing remembered by the process."""
+    isolated_app_database.drop_collection(contact_gates.COLLECTION)
+    isolated_app_database.drop_collection(contact_blocks.BLOCKS)
+    contact_gates._indexed.clear()
+    contact_blocks._indexed.clear()
+    yield
+
+
+def _run(db, call, seen=None, prepared=True):
+    """``call(client, mdb)`` on a Motor client of its own. Like every caller that writes gates, it first prepares the
+    store (the indexes, made outside any transaction) unless told not to."""
     async def run():
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"],
                                                         event_listeners=[seen] if seen else [])
         try:
+            if prepared:
+                await contact_blocks.ensure_indexes(client[db.name])
             return await call(client, client[db.name])
         finally:
             client.close()
@@ -114,6 +128,53 @@ def test_touch_refuses_an_id_it_cannot_read(isolated_app_database, barn, people)
     with pytest.raises(ValueError):
         _run(db, lambda c, m: _in_txn(c, lambda s: contact_gates.touch(m, barn, people, session=s)))
     assert db.contact_gates.count_documents({}) == 0
+
+
+def test_touch_refuses_until_the_store_is_prepared_and_makes_nothing_inside_a_transaction(isolated_app_database):
+    """Review 1: a collection made inside an open transaction fails that transaction at commit, so touch never makes
+    its index there. A caller prepares the store first (contact_blocks.ensure_indexes) or gets no gate."""
+    db = _seed(isolated_app_database)
+    with pytest.raises(contact_gates.GateUnavailable):
+        _run(db, lambda c, m: _in_txn(c, lambda s: contact_gates.touch(m, BARN, ["groom_g"], session=s)),
+             prepared=False)
+    assert contact_gates.COLLECTION not in db.list_collection_names()
+
+
+def test_the_first_block_on_a_fresh_store_commits_first_time(isolated_app_database):
+    """Review 1: the writers' own transaction prepares the store before it starts."""
+    db = _seed(isolated_app_database)
+    attempts = []
+
+    async def work(s, m):
+        attempts.append(1)
+        return await contact_blocks.block(m, barn_id=BARN, blocker_user_id="owner_o", blocked_user_id="groom_g",
+                                          session=s)
+    row = _run(db, lambda c, m: contact_blocks.in_transaction(m, lambda s: work(s, m)), prepared=False)
+    assert attempts == [1] and db.contact_blocks.find_one({}, {"_id": 0})["id"] == row["id"]
+    assert _gates(db) == {(BARN, "groom_g"): 1, (BARN, "owner_o"): 1}
+
+
+def test_a_transient_error_at_commit_retries_the_whole_transaction(isolated_app_database, monkeypatch):
+    """Review 1: Motor 3.3.1's with_transaction commits inside its context manager, so a transient error at commit
+    escapes it. The writers' transaction retries it whole."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    db = _seed(isolated_app_database)
+    real, commits, attempts = AsyncIOMotorClientSession.commit_transaction, [], []
+
+    async def flaky(self):
+        commits.append(1)
+        if len(commits) == 1:
+            raise OperationFailure("synthetic commit conflict", 112, {"errorLabels": ["TransientTransactionError"]})
+        return await real(self)
+    monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", flaky)
+
+    async def work(s, m):
+        attempts.append(1)
+        return await contact_blocks.block(m, barn_id=BARN, blocker_user_id="owner_o", blocked_user_id="groom_g",
+                                          session=s)
+    _run(db, lambda c, m: contact_blocks.in_transaction(m, lambda s: work(s, m)))
+    assert len(attempts) == 2 and len(commits) == 2
+    assert db.contact_blocks.count_documents({}) == 1
 
 
 def test_there_is_one_gate_per_barn_and_person(isolated_app_database):
@@ -401,8 +462,11 @@ def test_a_send_committed_first_is_kept_and_the_block_waits_on_the_gate(isolated
         async def hold_until_the_block_has_waited():
             nonlocal blocker
             blocker = asyncio.ensure_future(_blocking(m, "owner_o", "groom_g", blocks))
-            while len(blocks) < 2:                                            # its first attempt met the held gate
-                await asyncio.sleep(0)
+
+            async def met_the_held_gate():                                  # its first attempt conflicted
+                while len(blocks) < 2:
+                    await asyncio.sleep(0)
+            await asyncio.wait_for(met_the_held_gate(), timeout=60)         # a bound, never a hang (review 1)
             go.set()
             await go.wait()
         sent = await _send(m, client, "groom_g", "owner_o", attempts=sends,
@@ -483,6 +547,39 @@ def test_a_reply_touches_both_gates_with_the_switch_on_and_none_with_it_off(clie
     assert db.contact_gates.count_documents({}) == 0
 
 
+def test_a_send_path_gates_everyone_it_reaches_by_their_stored_ids(isolated_app_database, switched_on, monkeypatch):
+    """gate_send matches people the way the check does (trimmed), skips what is no id, and writes nothing while the
+    switch is off or for a barn id that can't be a block's barn (review 1: never a 500 there)."""
+    db = _seed(isolated_app_database)
+
+    def gate(barn, people):
+        _run(db, lambda c, m: _in_txn(c, lambda s: contact_blocks.gate_send(
+            m, barn_id=barn, user_ids=people, session=s)))
+    gate(BARN, ["owner_o", " groom_g ", None, ["x"], "y" * 101, ""])
+    assert _gates(db) == {(BARN, "groom_g"): 1, (BARN, "owner_o"): 1}
+    gate(BARN + " ", ["owner_o"])
+    gate("b" * 101, ["owner_o"])
+    gate(BARN, [None, ""])
+    assert _gates(db) == {(BARN, "groom_g"): 1, (BARN, "owner_o"): 1}
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    gate(BARN, ["owner_o"])
+    assert _gates(db) == {(BARN, "groom_g"): 1, (BARN, "owner_o"): 1}
+
+
+def test_a_reply_answers_unavailable_when_the_store_cannot_be_prepared(client, isolated_app_database, switched_on,
+                                                                       monkeypatch):
+    db, body, owner = _reply_world(client, isolated_app_database)
+
+    async def unavailable(m):
+        raise contact_gates.GateUnavailable("synthetic: no index")
+    monkeypatch.setattr(contact_gates, "ensure_indexes", unavailable)
+    sent = client.post(REPLIES, headers=owner, json=body)
+    assert sent.status_code == 503, sent.text
+    assert sent.json()["detail"]["code"] == "CONTACT_UNAVAILABLE"
+    assert db.messages.count_documents({"from_user_id": "owner"}) == 0
+    assert db.message_send_commands.count_documents({}) == 0
+
+
 def test_a_block_committed_after_a_reply_began_refuses_the_reply(client, isolated_app_database, switched_on,
                                                                  monkeypatch):
     db, body, owner = _reply_world(client, isolated_app_database)
@@ -560,6 +657,22 @@ def test_with_the_switch_off_the_block_routes_are_not_found(client, isolated_app
     assert db.contact_blocks.count_documents({}) == 0 and db.contact_gates.count_documents({}) == 0
 
 
+def test_with_the_switch_off_even_an_anonymous_or_malformed_request_finds_no_route(client, isolated_app_database,
+                                                                                   switched_off):
+    """Review 1: the switch is read before sign-in and before the body, so nothing tells the routes exist."""
+    db, headers = _inbox(isolated_app_database)
+    owner = headers("owner", "horse_owner")
+    assert client.get("/api/contact-blocks").status_code == 404
+    assert client.delete("/api/contact-blocks/cb_x").status_code == 404
+    assert client.post("/api/contact-blocks", json={"conversation_id": "x", "message_id": "x"}).status_code == 404
+    assert client.post("/api/contact-blocks", headers=owner, json={}).status_code == 404
+    assert client.post("/api/contact-blocks", headers=owner,
+                       json={"conversation_id": "c" * 300, "message_id": "m"}).status_code == 404
+    assert client.post("/api/contact-blocks", headers={**owner, "Content-Type": "application/json"},
+                       content=b"{not json").status_code == 404
+    assert contact_gates.COLLECTION not in db.list_collection_names()
+
+
 def test_an_adult_blocks_the_author_of_a_message_they_received(client, isolated_app_database, switched_on):
     db, headers = _inbox(isolated_app_database)
     made = client.post("/api/contact-blocks", headers=headers("owner", "horse_owner"),
@@ -591,6 +704,8 @@ def test_a_block_names_only_someone_who_wrote_to_you(client, isolated_app_databa
     made = client.post("/api/contact-blocks", headers=headers("owner", "horse_owner"),
                        json={"conversation_id": conversation, "message_id": message})
     assert made.status_code == status, made.text
+    if status == 422:
+        assert made.json()["detail"] == "You can't block yourself."
     assert "trainer" not in made.text.lower() and "rider" not in made.text.lower()
     assert db.contact_blocks.count_documents({}) == 0 and db.contact_gates.count_documents({}) == 0
 
@@ -608,6 +723,8 @@ def test_barn_management_cannot_be_blocked_and_the_answer_says_why(client, isola
 
 @pytest.mark.parametrize("who", ["teen", "ageless-rider"])
 def test_only_an_adult_can_block(client, isolated_app_database, switched_on, who):
+    """The inbox's own context (participant_inbox.current_context) turns away a minor or a rider with no age on file,
+    as it does for reading; review 1 probed other age data and found no account it lets through as an adult."""
     db, headers = _inbox(isolated_app_database)
     from test_participant_inbox_reads import row
     if who == "teen":
@@ -619,6 +736,7 @@ def test_only_an_adult_can_block(client, isolated_app_database, switched_on, who
     target = "incoming-teen" if who == "teen" else "incoming-rider"
     made = client.post("/api/contact-blocks", headers=actor, json={"conversation_id": target, "message_id": target})
     assert made.status_code == 403, made.text
+    assert made.json()["detail"] == "This conversation is unavailable."      # the inbox's own minor gate
     assert db.contact_blocks.count_documents({}) == 0 and db.contact_gates.count_documents({}) == 0
 
 

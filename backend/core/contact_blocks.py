@@ -110,6 +110,12 @@ async def _ensure_index(db) -> None:
     _indexed.add(key)
 
 
+async def ensure_indexes(db) -> None:
+    """Review 1 interface (red run): the gate's and the block record's indexes."""
+    await contact_gates.ensure_indexes(db)
+    await _ensure_index(db)
+
+
 async def block(db, *, barn_id: Any, blocker_user_id: Any, blocked_user_id: Any, session,
                 at: Optional[str] = None) -> Dict[str, Any]:
     """PR 2: store that ``blocker_user_id`` blocks ``blocked_user_id`` in ``barn_id``, inside the caller's transaction.
