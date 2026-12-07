@@ -615,6 +615,9 @@ class Coordinator:
                                 "Provide exactly one source.",
                                 422,
                             )
+                        if draft_body.source_id:
+                            c["before_generation"] = {k: s.get(k) for k in
+                                ("state", "generation_request_id", "job_id", "attempt_count")}
                         s.update(
                             state="running",
                             generation_in_flight=True,
@@ -1070,7 +1073,8 @@ class Coordinator:
             # have no extraction effect. Missing job after arbitrary failure is held.
             # FF-38-R013: an unconfigured provider refuses before any job claim.
             known_refusal = isinstance(exc.detail, dict) and exc.detail.get("code") == "ai_provider_not_configured"
-            if exc.status_code in {400, 404, 409, 422, 429} or known_refusal:
+            receipt_refused = isinstance(exc.detail, dict) and exc.detail.get("code") == "receipt_review_required"
+            if exc.status_code in {400, 404, 409, 422, 429} or known_refusal or receipt_refused:
 
                 async def reject(session):
                     w = await self.load(wid, user, session=session)
@@ -1082,11 +1086,14 @@ class Coordinator:
                         return
                     s["generation_in_flight"] = False
                     if s["state"] != "cancelled":
-                        s["state"] = "failed"
+                        if receipt_refused and current.get("before_generation") and s.get("generation_request_id") == c["request_id"]:
+                            s.update(current["before_generation"])
+                        else:
+                            s["state"] = "failed"
                     bump(s)
                     current.update(
                         state="rejected",
-                        error_code="generation_admission_refused",
+                        error_code="receipt_review_required" if receipt_refused else "generation_admission_refused",
                         updated_at=now(),
                     )
                     await self.persist(w, session)

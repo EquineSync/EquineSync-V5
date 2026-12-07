@@ -16,7 +16,7 @@ def receipt_source(row):
 
 
 def unavailable(status=409):
-    raise HTTPException(status, "This receipt review is unavailable. Open it again.", headers=PRIVATE_HEADERS)
+    raise HTTPException(status, {"code": "receipt_review_required", "message": "This receipt review is unavailable. Open it again."}, headers=PRIVATE_HEADERS)
 
 
 class Choice(BaseModel):
@@ -47,17 +47,27 @@ def build_router(*, db, get_current_user, storage, configured, load_usage):
         if manual_id and not manual:
             unavailable(404)
         refs = []
+        gmail_bytes = None
         for kind, row in [("gmail", mail), ("manual", manual)]:
             if row is None:
                 continue
             size = row.get("byte_size")
             if not isinstance(size, int) or not 0 < size <= inbox.MAX_PART_BYTES or not row.get("sha256"):
                 unavailable()
-            if await inbox._stored_copy(storage, row) is None:
+            data = await inbox._stored_copy(storage, row)
+            if data is None:
                 unavailable()
+            if kind == "gmail":
+                gmail_bytes = data
             refs.append({"origin": kind, "id": row["id"], "sha256": row["sha256"]})
+        from routes.ai_assistant import _check_ai_budget_capacity, _estimate_ai_usage
+        usage = await load_usage(user)
+        try:
+            _check_ai_budget_capacity(usage=usage, estimate=_estimate_ai_usage(source_text=None, source_doc=mail), config=usage)
+        except HTTPException:
+            unavailable()
         lanes = await ai_lanes.availability(db, user, provider_configured=configured(), model=None,
-                                            usage=await load_usage(user))
+                                            usage=usage)
         dest = next((lane for lane in lanes["lanes"] if lane["id"] == "draft_extraction"
                      and mail["source_type"] in lane["source_types"] and lane["state"] == "available"), None)
         if not dest:
@@ -74,18 +84,18 @@ def build_router(*, db, get_current_user, storage, configured, load_usage):
         choice = {"barn_id": current["barn_id"], "candidate_type": mail["source_type"], "destination_id": dest["id"],
                   "manual_source_id": manual["id"] if manual else None, "version": version}
         comparison = "no_match" if not manual else ("exact_bytes" if manual["sha256"] == mail["sha256"] else "different_bytes")
-        return mail, current, {"sources": refs, "comparison": comparison, "barn_name": barn_name, "choice": choice}
+        return mail, current, gmail_bytes, {"sources": refs, "comparison": comparison, "barn_name": barn_name, "choice": choice}
 
     @router.get("/{source_id}")
     async def propose(source_id: str, response: Response, manual_source_id: str | None = None, user=Depends(get_current_user)):
         response.headers.update(PRIVATE_HEADERS)
-        _, _, proposal = await review(user, source_id, manual_source_id)
+        _, _, _, proposal = await review(user, source_id, manual_source_id)
         return proposal
 
     @router.post("/{source_id}/confirm")
     async def confirm(source_id: str, body: Choice, response: Response, user=Depends(get_current_user)):
         response.headers.update(PRIVATE_HEADERS)
-        source, proposed_actor, proposal = await review(user, source_id, body.manual_source_id)
+        source, proposed_actor, _, proposal = await review(user, source_id, body.manual_source_id)
         if body.model_dump() != proposal["choice"]:
             unavailable()
         actor = await current_actor(db, user)
@@ -104,9 +114,14 @@ def build_router(*, db, get_current_user, storage, configured, load_usage):
         prior = source.get("receipt_review") or {}
         if not prior:
             unavailable()
-        retained, current, proposal = await review(actor, source["id"], prior.get("manual_source_id"))
+        try:
+            retained, current, data, proposal = await review(actor, source["id"], prior.get("manual_source_id"))
+        except HTTPException as exc:
+            unavailable(exc.status_code)
         expected = {**proposal["choice"], "source_id": retained["id"], "sha256": retained["sha256"], "role": current["role"]}
         if prior != expected or retained.get("receipt_review") != expected:
             unavailable()
+
+        return data
 
     return router, require_confirmed

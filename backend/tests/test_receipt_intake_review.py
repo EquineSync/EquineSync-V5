@@ -84,7 +84,7 @@ def test_cross_source_identity_lookalike_and_repeat(monkeypatch):
     run_review(monkeypatch, case)
 
 
-@pytest.mark.parametrize("change", ["role", "barn", "source", "destination", "choice"])
+@pytest.mark.parametrize("change", ["role", "barn", "source", "destination", "insufficient_bytes", "choice"])
 def test_changed_receipt_destination_or_authority_refuses_confirmation(monkeypatch, change):
     async def case(as_user, db, mail, manual, lookalike):
         client = as_user("mgr")
@@ -99,15 +99,92 @@ def test_changed_receipt_destination_or_authority_refuses_confirmation(monkeypat
             client = as_user("mgr")
         elif change == "source":
             choice = {**choice, "manual_source_id": lookalike}
-        elif change == "destination":
+        elif change in ("destination", "insufficient_bytes"):
             monkeypatch.setenv("AI_DAILY_JOB_LIMIT", "1")
             from routes import ai_assistant as ai
-            await db.ai_usage_daily.insert_one({"barn_id": "barn-a", "date": ai._today_key(), "draft_jobs_created": 1})
+            monkeypatch.setenv("AI_DAILY_SOURCE_BYTE_LIMIT", "650")
+            await db.ai_usage_daily.insert_one({"barn_id": "barn-a", "date": ai._today_key(),
+                "draft_jobs_created": int(change == "destination"), "source_bytes_processed": 649})
         else:
             choice = {**choice, "destination_id": "inventory_supply"}
         refused = await client.post(path + "/confirm", json=choice)
         assert refused.status_code in (403, 404, 409, 422), refused.text
         assert (await db.ai_draft_sources.find_one({"id": mail})).get("receipt_review") is None
-        if change == "destination":
+        if change in ("destination", "insufficient_bytes"):
             await db.ai_usage_daily.drop()
     run_review(monkeypatch, case)
+
+
+def test_extraction_consumes_the_verified_buffer(monkeypatch):
+    from test_ai_draft_pipeline import FakeExtractor
+    data = (FIXTURES / "synthetic-hay-receipt.pdf").read_bytes()
+    other = (FIXTURES / "synthetic-hay-receipt-lookalike.pdf").read_bytes()
+    monkeypatch.setattr(gmail, "PDF", data)
+    sent = []
+    original_extract = FakeExtractor.extract
+
+    async def extract(self, **kwargs):
+        sent.append(kwargs["file_bytes"])
+        return await original_extract(self, **kwargs)
+    monkeypatch.setattr(FakeExtractor, "extract", extract)
+
+    async def case(as_user, db, google, storage):
+        client = as_user("mgr")
+        await gmail._connect(as_user)
+        mail, manual, _ = await import_receipts(client, storage, data, other)
+        path = f"/api/ai/receipt-intake/{mail}"
+        choice = (await client.get(path)).json()["choice"]
+        assert (await client.post(path + "/confirm", json=choice)).status_code == 200
+        assert not sent
+        key = (await db.ai_draft_sources.find_one({"id": mail}))["storage_key"]
+        reads = []
+        original_read = storage.read_bytes
+
+        def read(**kw):
+            result = original_read(**kw)
+            if kw["key"] == key:
+                reads.append(key)
+                storage.put_bytes(key=key, data=other, mime_type="application/pdf")
+            return result
+
+        monkeypatch.setattr(storage, "read_bytes", read)
+        r = await client.post("/api/ai/draft-jobs", json={"source_type": "invoice", "source_id": mail,
+                                                          "idempotency_key": "receipt-byte-check"})
+        assert r.status_code == 201, r.text
+        assert reads == [key] and sent == [data]
+    gmail._run(case, monkeypatch, include_ai=True)
+
+
+def test_guided_receipt_recovery_keeps_references_without_approval():
+    from core.recovery_ai_workflow import validate
+    from fastapi import HTTPException
+    attachment = {"source_id": "ai_src_gmail", "type": "application/pdf", "status": "confirmed",
+                  "name": "receipt.pdf", "origin": "gmail", "manualSourceId": "ai_src_manual"}
+    payload = {"sources": [{"client_id": "receipt-slot", "source_type": "invoice", "attachment": attachment}]}
+    validate(payload)
+    attachment["confirmedDestination"] = True
+    with pytest.raises(HTTPException):
+        validate(payload)
+
+
+def test_stale_guided_receipt_refusal_restores_the_attempt():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from core.ai_workflows import Coordinator, COMMANDS
+    previous = {"attempt_count": 2, "state": "failed", "generation_request_id": "previous", "job_id": None}
+    source = {**previous, "id": "slot", "attempt_count": 3, "state": "running",
+              "generation_request_id": "current", "generation_in_flight": True}
+    claim = {"_id": "claim", "request_id": "current", "state": "running", "source_slot_id": "slot",
+             "before_generation": previous, "draft_body": {"source_type": "invoice", "source_id": "ai_src_mail"}}
+    collection = AsyncMock()
+    collection.find_one.return_value = claim
+    coordinator = Coordinator({COMMANDS: collection}, AsyncMock(side_effect=HTTPException(
+        409, {"code": "receipt_review_required"})))
+    coordinator.load = AsyncMock(return_value={"sources": [source]})
+    coordinator.persist = AsyncMock()
+    coordinator.transaction = lambda fn: fn(None)
+    asyncio.run(coordinator.generate("workflow", claim, None, {"id": "reviewer"}))
+    assert not source["generation_in_flight"] and source["attempt_count"] == 2
+    assert source["state"] == previous["state"] and source["generation_request_id"] == "previous"
+    assert claim["state"] == "rejected" and claim["error_code"] == "receipt_review_required"

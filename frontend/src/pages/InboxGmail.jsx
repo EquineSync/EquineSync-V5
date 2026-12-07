@@ -50,6 +50,9 @@ function PartRow({ messageId, subject, part, onImported }) {
       }
       setState({ ...source, drafted: true, replayed: Boolean(data?.create_replayed) });
     } catch (e) {
+      if (e?.response?.data?.detail?.code === "receipt_review_required") {
+        setState(prev => ({ ...prev, confirmed: null }));
+      }
       setError(errorText(e, "The draft could not be started. The imported file is kept; try again from here."));
     }
   });
@@ -79,9 +82,11 @@ function PartRow({ messageId, subject, part, onImported }) {
           <div className="mt-2 text-sm space-y-2">
             <p>{state.already ? `Already imported${state.sourceType ? ` as ${typeLabel(state.sourceType)}` : ""}.` : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
             {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the imported PDF</button>}
-            {state.reviewRequired && !state.confirmed && <ReceiptIntakeReview sourceId={state.sourceId} sourceType={state.sourceType}
+            {state.reviewRequired && !state.confirmed && <ReceiptIntakeReview sourceId={state.sourceId} sourceType={state.sourceType} manualSourceId={state.manualSourceId}
+              onManualSelected={id => setState(prev => ({ ...prev, manualSourceId: id }))}
               onConfirmed={result => setState({ ...state, confirmed: result })} />}
-            {state.confirmed && <p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>}
+            {state.confirmed && <><p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>
+              <button type="button" disabled={busy} onClick={() => setState({ ...state, confirmed: null })}>Review destination again</button></>}
             {!state.drafted && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
             {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
           </div>

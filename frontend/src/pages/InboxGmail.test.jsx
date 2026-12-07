@@ -418,4 +418,8 @@ test("a newly imported receipt waits for private destination confirmation before
   fireEvent.click(screen.getByRole("button", { name: "Confirm receipt destination" }));
   expect(await screen.findByRole("button", { name: /Create AI draft/ })).toBeEnabled();
   expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/inbox/gmail/search", "/inbox/gmail/import", path + "/confirm"]);
+  api.post.mockRejectedValueOnce({ response: { data: { detail: { code: "receipt_review_required" } } } });
+  fireEvent.click(screen.getByRole("button", { name: /Create AI draft/ }));
+  expect(await screen.findByText("Review receipt destination")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
 });

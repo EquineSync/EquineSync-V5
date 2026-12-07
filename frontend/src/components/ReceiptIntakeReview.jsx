@@ -3,12 +3,13 @@ import { api, subscribeAuthorityChanges } from "../lib/api";
 import { sha256Hex } from "../lib/uploads";
 import { typeLabel } from "../lib/inboxGmail";
 
-export default function ReceiptIntakeReview({ sourceId, sourceType, manualSourceId, onConfirmed }) {
+export default function ReceiptIntakeReview({ sourceId, sourceType, manualSourceId, onManualSelected, onConfirmed }) {
   const [review, setReview] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const running = useRef(false);
+  const manual = useRef(manualSourceId);
   useEffect(() => {
     function clear() {
       generation.current += 1;
@@ -16,9 +17,10 @@ export default function ReceiptIntakeReview({ sourceId, sourceType, manualSource
       setReview(null); setError(""); setBusy(false);
     }
     clear();
-    const unsubscribe = subscribeAuthorityChanges?.(clear);
+    manual.current = manualSourceId;
+    const unsubscribe = subscribeAuthorityChanges?.(() => { manual.current = null; clear(); });
     return () => { generation.current += 1; unsubscribe?.(); };
-  }, [sourceId, manualSourceId]);
+  }, [sourceId]);
   const path = "/ai/receipt-intake/" + encodeURIComponent(sourceId);
   async function perform(action) {
     if (running.current) return;
@@ -49,12 +51,15 @@ export default function ReceiptIntakeReview({ sourceId, sourceType, manualSource
       await api.post("/ai/draft-jobs/upload-intents/" + encodeURIComponent(data.source.id) + "/confirm", {
         source_id: data.source.id, byte_size: file.size, sha256: digest,
       });
-      if (current()) await propose(current, data.source.id);
+      if (current()) { manual.current = data.source.id; onManualSelected?.(data.source.id); await propose(current, data.source.id); }
     });
   }
   return <section aria-label="Receipt destination review">
     {error && <p role="alert">{error}</p>}
-    {!review ? <button type="button" disabled={busy} onClick={() => perform(current => propose(current, manualSourceId))}>Review receipt destination</button> : <>
+    {error && manual.current && <button type="button" disabled={busy} onClick={() => perform(async current => {
+      manual.current = null; onManualSelected?.(null); await propose(current, null);
+    })}>Review without the previous manual selection</button>}
+    {!review ? <button type="button" disabled={busy} onClick={() => perform(current => propose(current, manual.current))}>Review receipt destination</button> : <>
       <p>Proposed barn: {review.barn_name} ({review.choice.barn_id})</p>
       <p>Destination: Private AI drafts</p><p>Candidate type: {typeLabel(review.choice.candidate_type)}</p>
       <ul>{review.sources.map(s => <li key={s.id}>{s.origin === "gmail" ? "Gmail attachment" : "Manual upload"} · {s.id}</li>)}</ul>

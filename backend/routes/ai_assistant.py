@@ -1045,6 +1045,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 return await _create_replay(previous, fingerprint)
         configured = getattr(extractor, "configured", None)
         if callable(configured) and not configured():
+            if body.source_id and body.source_type in {"invoice", "service_invoice"}:
+                from routes.receipt_intake import receipt_source, unavailable
+                retained = await db[AI_SOURCE_COLLECTION].find_one(
+                    {"id": body.source_id, "barn_id": barn_id, "user_id": user["id"]},
+                    {"origin.kind": 1, "mime_type": 1, "source_type": 1})
+                if retained and receipt_source(retained):
+                    unavailable()
             # FF-38-R013: say so before a job, usage or source is recorded.
             raise HTTPException(503, {
                 "code": "ai_provider_not_configured",
@@ -1072,7 +1079,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(400, "source_type mismatch")
             from routes.receipt_intake import receipt_source
             if receipt_source(source_doc):
-                await require_receipt_confirmation(user, source_doc)
+                file_bytes = await require_receipt_confirmation(user, source_doc)
             mime_type = source_doc["mime_type"]
             filename = source_doc.get("filename") or _generic_source_filename(None, mime_type=mime_type)
         else:
