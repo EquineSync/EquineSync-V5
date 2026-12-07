@@ -30,6 +30,10 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
   };
 } }));
 beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+// The signed-in user, as AuthContext gives it: refreshMe reads /auth/me again (limit 13 of #1778). null: no provider.
+const mockAuth = { current: null };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => mockAuth.current }));
+beforeEach(() => { mockAuth.current = { user: { id: "me" }, refreshMe: jest.fn().mockResolvedValue(null) }; });
 
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -1056,4 +1060,137 @@ test("once Check again confirms the list, an offer whose reload fails hides the 
   await waitFor(() => expect(reads.length).toBeGreaterThan(3));
   await failAll(reads, 3);
   expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
+});
+
+// Limit 13 of #1778: the server applies an accepted capability at once, but screens gated on the signed-in user's
+// delegated_capabilities (lib/permissions.js can()) read it from /auth/me. Once an accept is saved, or may have been,
+// the card has the signed-in user read again; nothing else it does changes what that user holds.
+const refreshMe = () => mockAuth.current.refreshMe;
+
+test("once an accept is saved, the signed-in user is read again, once, so what it hands over shows at once", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  const post = deferred(); api.post.mockReturnValue(post.promise);
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();  // not before the answer is saved
+  await act(async () => { post.resolve({ data: { id: "d2", status: "active" } }); });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(refreshMe()).toHaveBeenCalledWith();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("in its offers-only form, an accept that is saved reads the signed-in user again", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard offersOnly />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+});
+
+test.each([["its response is lost", () => new Error("Network Error")], ["the server fails (503)", () => ({ response: { status: 503 } })]])(
+  "an accept that may have been saved, as when %s, reads the signed-in user again, once", async (_name, failure) => {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+    api.post.mockRejectedValue(failure());
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not accept"));
+    expect(refreshMe()).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+test.each([[403], [404], [409], [422], [408], [429]])("an accept the server answers %s, which saved nothing, leaves the signed-in user unread", async (status) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue({ response: { status, data: { detail: "This offer can no longer be accepted" } } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This offer can no longer be accepted"));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+test.each([["saved", () => Promise.resolve({ data: { id: "d2", status: "declined" } })], ["lost", () => Promise.reject(new Error("Network Error"))]])(
+  "a decline, %s, leaves the signed-in user unread: it hands nothing over", async (_name, answer) => {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+    api.post.mockImplementation(answer);
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+    fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "decline" }, mockScope));
+    await waitFor(() => expect(toast.success.mock.calls.length + toast.error.mock.calls.length).toBe(1));
+    await act(async () => {});
+    expect(refreshMe()).not.toHaveBeenCalled();
+  });
+
+test("with offers on, an offer made or withdrawn by the delegator leaves the signed-in user unread", async () => {
+  listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [offer({ can_withdraw: true })] });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-withdraw-d2"));
+  fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+  fireEvent.click(screen.getByText("Confirm withdraw"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Withdrawn"));
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-12-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Offered; it applies once they accept it"));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+test("with offers off, the card is as it was: a grant, a revoke and a leftover offer's withdrawal leave the signed-in user unread", async () => {
+  listing({ can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [
+    { id: "d1", from_name: "Ada", to_name: "Gus", capabilities: ["training:write"], starts_at: "2026-09-20", ends_at: "2026-09-27", reason: "Cover", status: "active", live: true },
+    offer({ can_withdraw: true, lapsed: undefined })] });
+  render(<DelegationCard />);
+  expect(await screen.findByText(INTRO_OFF)).toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-accept-d2")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Delegated; it applies on their next request"));
+  fireEvent.click(screen.getByTestId("delegation-revoke-d1"));
+  fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Back early" } });
+  fireEvent.click(screen.getByText("Confirm revoke"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Revoked"));
+  fireEvent.click(screen.getByTestId("delegation-withdraw-d2"));
+  fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+  fireEvent.click(screen.getByText("Confirm withdraw"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Withdrawn"));
+  await act(async () => {});
+  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["grant", "revoke", "revoke"]);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+test("a read of the signed-in user that fails changes nothing on the card, and the answer is not sent again", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  mockAuth.current.refreshMe.mockRejectedValue(new Error("Network Error"));
+  const before = listed();
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  await waitFor(() => expect(listed()).toBeGreaterThan(before + 1));
+  await act(async () => {});
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(screen.getByTestId("delegation-card")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("where no signed-in user is provided, an accept is still sent and saved, and nothing is read", async () => {
+  mockAuth.current = null;
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  expect(api.post).toHaveBeenCalledTimes(1);
 });

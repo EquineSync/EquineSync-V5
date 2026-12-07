@@ -519,3 +519,52 @@ def test_with_the_switch_off_a_leftover_offer_grants_nothing_and_can_still_be_wi
     r = _revoke(client, declined["id"])
     assert r.status_code == 409 and r.json()["detail"] == "Delegation is not active", r.text
     assert _row(db, declined["id"])["status"] == "declined"
+
+
+# ----------------------------------------------------------------------------- the signed-in user (limit 13 of #1778)
+
+
+def test_the_delegate_holds_an_accepted_capability_on_their_next_read_of_auth_me_with_the_same_token(
+        client, isolated_app_database, monkeypatch):
+    """The card has the signed-in user read again once an accept is saved (limit 13 of #1778), so screens gated on
+    ``delegated_capabilities`` show it without a new sign-in. This pins what that read answers: the capability, on the
+    delegate's next ``/auth/me`` with the token they already hold. An offer not yet answered, or declined, hands
+    nothing over; one accepted for a window not yet started hands it over only from its start."""
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, True)
+    session = _headers(GROOM)
+
+    def held():
+        r = client.get("/api/auth/me", headers=session)
+        assert r.status_code == 200, r.text
+        assert r.json()["id"] == GROOM[0]
+        return r.json()["delegated_capabilities"]
+
+    later = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    accepted = _offer(client).json()
+    declined = _offer(client, cap="training:write").json()
+    scheduled = _offer(client, cap="staff:read", starts_at=later).json()
+    assert held() == []
+    assert _respond(client, declined["id"], "decline").status_code == 200
+    assert held() == []
+    assert _respond(client, scheduled["id"], "accept").status_code == 200
+    assert held() == []
+    assert _respond(client, accepted["id"], "accept").status_code == 200
+    assert held() == [CAP]
+    assert _listing(client, GROOM)["active_for_me"] == [CAP]
+
+
+def test_with_the_switch_off_a_grant_shows_on_the_delegates_next_read_of_auth_me(client, isolated_app_database,
+                                                                               monkeypatch):
+    """With the switch off nothing is accepted, so the card reads nothing again: a delegation applies at once and the
+    delegate's next ``/auth/me`` reports it, as the card's copy says ("it applies on their next request")."""
+    db = isolated_app_database
+    _seed(db)
+    _switch(monkeypatch, False)
+    session = _headers(GROOM)
+    assert client.get("/api/auth/me", headers=session).json()["delegated_capabilities"] == []
+    r = _offer(client)
+    assert r.status_code == 201, r.text
+    assert r.json()["status"] == "active"
+    assert client.get("/api/auth/me", headers=session).json()["delegated_capabilities"] == [CAP]
