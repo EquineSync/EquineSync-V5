@@ -182,12 +182,13 @@ async def _guardian_payer_now(db, barn_id: str, payer: str, kind: str, named: Di
     """For a minor beneficiary, the payer's guardian link as ``billing.subject`` reads it with ``current_guardian``:
     as of now, not expired, suspended or disputed, and not restricted from payment. Only that: not current_guardian's
     other checks (a rider record's own age), which billing's own readers of an agreement in force don't make. A link
-    this can't read, or a profile it can't find, gives no ground."""
+    this can't read, a rider whose profile pointer is set but isn't an id, or a profile it can't find, gives no
+    ground."""
     from core import trainer_billing_authority as billing
     from core.minor_safety import WORKFLOW_PAYMENT, load_verified_guardian_linked_students, minor_status_for_student
     student = named if kind == "student" else None
-    if kind == "rider" and named.get("student_profile_id") is not None:
-        if not _id(named.get("student_profile_id")):
+    if kind == "rider" and named.get("student_profile_id"):          # empty or missing: no profile, as billing reads it
+        if not _id(named["student_profile_id"]):
             return False                                             # a pointer that isn't an id says nobody
         student = await billing._subject_record(db, {"barn_id": barn_id}, "student_profiles",
                                                 named["student_profile_id"], {"_id": 0}, current_guardian=False)
