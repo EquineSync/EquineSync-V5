@@ -77,6 +77,7 @@ function QuickAddEditor({
   const adapter=quickAddRecoveryAdapter(endpoint);
   const formRef = useRef(null);
   const closeRef = useRef(null);
+  const panelRef = useRef(null);
   const opener = useRef(null);
   const errorId = useId();
   // Track the last "applied" initialValues by VALUE not by reference so
@@ -95,6 +96,11 @@ function QuickAddEditor({
   });
   const close = () => { if (!saving) recovery.guardLocalLeave(() => onClose?.()); };
   const persistDraft = recovery.update;
+  const { registerLeaveDialogContainer } = recovery;
+  const attachLeaveDialogContainer = useCallback((container) => {
+    if (container) return registerLeaveDialogContainer?.(container);
+    return undefined;
+  }, [registerLeaveDialogContainer]);
 
   // Reset + smart-default + draft-restore on open (or when initial values change in *value*).
   useEffect(() => {
@@ -164,7 +170,7 @@ function QuickAddEditor({
     if (attemptGate.current || scope.locked || !recovery.ready || saving || submission?.state === "unknown") { setError("This submission needs reconciliation before another attempt. Your input is retained."); return false; }
     for (const f of fields) {
       if (f.required && (form[f.key] === undefined || form[f.key] === "")) {
-        toast.error(`${f.label} is required`);
+        setError(`${f.label} is required`);
         return false;
       }
     }
@@ -245,17 +251,21 @@ function QuickAddEditor({
 
   if (!open) return null;
 
-  // Keep the shared recovery prompt free to take focus when it defers a close.
-  // The dialog primitive still loops Tab within the sheet during editing.
   return (
-    <Dialog.Root open={open} modal={false}>
+    <Dialog.Root open={open}>
       <Dialog.Portal>
         <div className="fixed inset-0 z-[60] flex justify-end">
-          <div
+          <Dialog.Overlay
             className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm animate-in fade-in-0 duration-200"
-            onClick={close}
+            data-testid={`${prefix}-backdrop`}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (!panelRef.current?.contains(document.activeElement)) closeRef.current?.focus();
+              close();
+            }}
           />
           <Dialog.Content
+            ref={panelRef}
             className="relative h-full w-full max-w-md bg-equine-card border-l border-equine-hairline shadow-2xl overflow-y-auto scrollbar-luxe animate-in slide-in-from-right-4 duration-300"
             data-testid={`${prefix}-sheet`}
             aria-modal={recovery.leaveDialogOpen ? undefined : true}
@@ -319,6 +329,7 @@ function QuickAddEditor({
                           onChange={(v) => update(f.key, v)}
                           options={opts}
                           testid={`${prefix}-${f.key}`}
+                        contentClassName="z-[70]"
                         />
                       </div>
                     );
@@ -401,6 +412,8 @@ function QuickAddEditor({
                 </button>
               </div>
             </form>
+            {/* Keep deferred draft confirmation inside the modal focus boundary. */}
+            <div ref={attachLeaveDialogContainer} />
           </Dialog.Content>
         </div>
       </Dialog.Portal>

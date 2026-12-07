@@ -11,7 +11,7 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
-  const { register, requestLeave, leaveDialogOpen } = useInputRecovery() || {};
+  const { register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer } = useInputRecovery() || {};
   const registrationId = useRef(null);
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
@@ -187,5 +187,5 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
   }, []);
-  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, leaveDialogOpen, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
+  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, leaveDialogOpen, registerLeaveDialogContainer, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
 }

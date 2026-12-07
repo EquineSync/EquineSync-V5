@@ -143,3 +143,27 @@ test("deferred close focuses the recovery prompt, then Stay returns to the sheet
   expect(screen.queryByRole("dialog", { name: "Quick owner" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test("the editing modal rejects background focus and backdrop Stay returns to the sheet", async () => {
+  render(<InputRecoveryProvider><Workspace initiallyOpen={false} /></InputRecoveryProvider>);
+  const opener = screen.getByRole("button", { name: "Open Quick Add" });
+  opener.focus();
+  fireEvent.click(opener);
+  const input = await screen.findByLabelText("Name");
+  await waitFor(() => expect(input).toBeEnabled());
+  input.focus();
+  screen.getByLabelText("Invoice draft").focus();
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: "Keep this private draft" } });
+
+  input.blur();
+  fireEvent.click(screen.getByTestId("owners-add-backdrop"));
+  const prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
+  const save = within(prompt).getByRole("button", { name: "Save draft" });
+  expect(save).toHaveFocus();
+  expect(screen.getByTestId("owners-add-sheet")).toContainElement(prompt);
+  fireEvent.click(within(prompt).getByRole("button", { name: "Stay" }));
+  expect(screen.getByTestId("owners-add-sheet")).toContainElement(document.activeElement);
+  expect(input).toHaveValue("Keep this private draft");
+  expect(api.post).not.toHaveBeenCalled();
+});

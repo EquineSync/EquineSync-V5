@@ -85,6 +85,15 @@ test("the sheet is exposed as a dialog named by its visible heading", () => {
   expect(screen.getByRole("dialog", { name: "Add owner" })).toBe(screen.getByTestId("owners-add-sheet"));
 });
 
+test("missing required input is announced inside the modal", async () => {
+  render(<QuickAddSheet {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  const dialog = screen.getByRole("dialog", { name: "Add owner" });
+  expect(await screen.findByText("Name is required")).toBeInTheDocument();
+  expect(dialog.querySelector('[role="alert"]')).toHaveTextContent("Name is required");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test("Tab and Shift+Tab wrap within the open sheet", () => {
   render(<QuickAddSheet {...props} />);
   const close = screen.getByRole("button", { name: "Close" });
