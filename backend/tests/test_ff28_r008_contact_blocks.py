@@ -1199,6 +1199,72 @@ def test_a_care_grant_from_an_account_that_ended_gives_no_ground(isolated_app_da
     assert _allowed(db, "trainer_x", "owner_o") is True
 
 
+@pytest.mark.parametrize("change", [{"expires_at": "2026-01-01T00:00:00+00:00"}, {"suspended_at": "2026-11-01T00:00:00+00:00"},
+                                    {"restricted_workflows": ["payment"]}], ids=["expired", "suspended", "payment-restricted"])
+def test_an_agreement_a_guardian_pays_counts_only_while_their_link_is_current(isolated_app_database, switched_on,
+                                                                            change):
+    """guardian_q pays for sp-kid. Once their guardian link no longer stands for payment now (expired, suspended, or
+    restricted from payment, though its stored status still reads active), the agreement protects nobody."""
+    db = _seed(isolated_app_database)
+    db.users.insert_one({"id": "guardian_q", "email": "guardian_q@example.test", "full_name": "guardian_q",
+                         "role": "parent", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    db.guardian_links.insert_one({"id": "gl-q", "barn_id": BARN, "guardian_user_id": "guardian_q",
+                                  "student_profile_id": "sp-kid", "status": "active", "consent_status": "granted",
+                                  "authority_scopes": ["LESSON_PARTICIPATION", "PAYMENT"]})
+    _agreement(db, payer="guardian_q", beneficiary={"kind": "student", "id": "sp-kid"})
+    _block(db, "guardian_q", "trainer_x")
+    assert _allowed(db, "trainer_x", "guardian_q") is True
+    db.guardian_links.update_one({"id": "gl-q"}, {"$set": change})
+    assert _allowed(db, "trainer_x", "guardian_q") is False
+
+
+def test_an_agreement_for_any_rider_record_of_the_blockers_profile_counts(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.student_profiles.insert_one({"id": "sp-o", "barn_id": BARN, "linked_user_id": "owner_o", "minor_status": "adult",
+                                    "status": "active"})
+    db.riders.insert_many([{"id": f"r-d{i:02d}", "barn_id": BARN, "student_profile_id": "sp-o", "minor_status": "adult"}
+                           for i in range(50)])
+    db.riders.insert_one({"id": "r-last", "barn_id": BARN, "student_profile_id": "sp-o", "minor_status": "adult"})
+    db.users.update_one({"id": "groom_g"}, {"$set": {"minor_status": "adult"}})
+    _agreement(db, payer="groom_g", beneficiary={"kind": "rider", "id": "r-last"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+def test_a_trainer_assigned_to_any_of_the_blockers_horses_cannot_be_blocked(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.horses.insert_many([{"id": f"h-d{i:03d}", "barn_id": BARN, "name": f"D{i}", "owner_id": "owner_o"}
+                           for i in range(500)])
+    db.horses.insert_one({"id": "h-last", "barn_id": BARN, "name": "Last", "owner_id": "owner_o", "trainer_id": "trainer_x"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+@pytest.mark.parametrize("change", [{"archived_at": "2026-12-01T00:00:00+00:00"}, {"owner_id": "groom_g"}],
+                         ids=["archived", "sold"])
+@pytest.mark.parametrize("ground", ["care", "secondary"])
+def test_a_grant_is_judged_against_the_horse_as_it_is_after_the_grant_is_read(isolated_app_database, switched_on,
+                                                                             ground, change):
+    """The blocker's horses are read first; a grant is then judged against the horse as it is when the grant is
+    read, so a horse archived or sold in between gives no ground."""
+    db = _seed(isolated_app_database)
+    if ground == "care":
+        db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
+                                            "kind": "care_changes", "active": True, "granted_by_user_id": "owner_o"})
+    else:
+        db.training_secondary_grants.insert_one({
+            "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
+            "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
+            "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
+            "state": "active"})
+    read_first = db.horses.find_one({"id": "h1"}, {"_id": 0})
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", [read_first])) is True
+    db.horses.update_one({"id": "h1"}, {"$set": change})
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", [read_first])) is False
+
+
 def test_a_check_never_allows_contact_with_an_id_it_cannot_read(isolated_app_database, switched_on):
     """An id with surrounding spaces is no id: Cedar's check answers no, so a caller that trims the id afterwards
     can never reach a blocker through it."""
@@ -1318,21 +1384,26 @@ def test_an_interrupted_broadcast_keeps_what_it_delivered_and_skips_a_new_blocke
         async def dies_on_the_second(*args, **kwargs):
             calls["n"] += 1
             if calls["n"] == 2:
+                calls["died"] = args[1]
                 raise RuntimeError("delivery died")
             return await real(*args, **kwargs)
         monkeypatch.setattr(broadcasts, "_notify", dies_on_the_second)
-        try:
+        with pytest.raises(RuntimeError):
             await send(as_("trainer-1"), first["criteria"], first["review_token"])
-        except RuntimeError:
-            pass
         monkeypatch.setattr(broadcasts, "_notify", real)
         delivered = sorted(r["user_id"] for r in await db.broadcast_receipts.find({}).to_list(20))
         assert delivered[:1] == ["aunt-1"] and "rider-2" not in delivered
-        assert "rider-2" in (await db.broadcasts.find_one({}, {"_id": 0, "recipient_ids": 1}))["recipient_ids"]
+        row = await db.broadcasts.find_one({}, {"_id": 0, "id": 1, "recipient_ids": 1})
+        assert "rider-2" in row["recipient_ids"] and calls["died"] != "rider-2"
+        notice = lambda uid: db.notifications.find_one({"_id": broadcasts._key("ntf", row["id"], uid)})  # noqa: E731
+        assert await notice(calls["died"]) is None                           # its receipt landed, its notice didn't
         await expire_lease(db)
         await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="rider-2", blocked_user_id="trainer-1")
-        await send(as_("trainer-1"), first["criteria"], first["review_token"])
+        retried = await send(as_("trainer-1"), first["criteria"], first["review_token"])
+        assert retried.status_code == 200, retried.text
+        assert (await db.broadcasts.find_one({}, {"_id": 0, "delivery_state": 1}))["delivery_state"] == "delivered"
         got = sorted(r["user_id"] for r in await db.broadcast_receipts.find({}).to_list(20))
         assert set(delivered) <= set(got)                                      # what was delivered stays
         assert "rider-2" not in got and "teen-1" in got
+        assert await notice(calls["died"]) is not None and await notice("rider-2") is None
     on_mongo(scenario, extra=LESSON_RIDER)

@@ -56,7 +56,6 @@ from core import comms_features
 GATE = "contact_blocks"
 BLOCKS = "contact_blocks"
 _ID_LIMIT = 100
-_HORSE_LIMIT = 500
 
 
 def enabled() -> bool:
@@ -106,12 +105,12 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str, 
     if _id(own.get("student_profile_id")):        # theirs only when linked to nobody else (own_lessons.visible_riders)
         linked.append({"id": own["student_profile_id"], "linked_user_id": {"$in": [None, person_id]}})
     profiles = sorted({p["id"] for p in await db.student_profiles.find(
-        {"barn_id": barn_id, "$or": linked}, {"_id": 0, "id": 1}).to_list(50) if _id(p.get("id"))})
+        {"barn_id": barn_id, "$or": linked}, {"_id": 0, "id": 1}).to_list(None) if _id(p.get("id"))})
     by_rider: List[Dict[str, Any]] = [{"user_id": person_id}]
     if profiles:
         by_rider.append({"student_profile_id": {"$in": profiles}})
     riders = sorted({r["id"] for r in await db.riders.find(
-        {"barn_id": barn_id, "$or": by_rider}, {"_id": 0, "id": 1}).to_list(50) if _id(r.get("id"))})
+        {"barn_id": barn_id, "$or": by_rider}, {"_id": 0, "id": 1}).to_list(None) if _id(r.get("id"))})
     named: List[Dict[str, Any]] = [{"payer_user_id": person_id}]
     if profiles:
         named.append({"beneficiary.kind": "student", "beneficiary.id": {"$in": profiles}})
@@ -119,13 +118,22 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str, 
         named.append({"beneficiary.kind": "rider", "beneficiary.id": {"$in": riders}})
     if horse_ids:
         named.append({"beneficiary.kind": "horse", "beneficiary.id": {"$in": horse_ids}})
-    rows = await db[billing.AGREEMENTS].find(
+    # Streamed with no cap, so superseded agreements never hide the one in force, and reading stops at the first.
+    cursor = db[billing.AGREEMENTS].find(
         {"barn_id": barn_id, "status": "active", "trainer_user_id": trainer_id, "versions": {"$elemMatch": {"$or": named}}},
-        {"_id": 0}).to_list(None)   # no cap: superseded agreements must never hide the one in force
-    if not rows:
-        return False
-    today = await _barn_today(db, barn_id)
-    for row in rows:
+        {"_id": 0})
+    try:
+        return await _any_in_force(db, cursor, barn_id, trainer_id, person_id, profiles, riders, horse_ids)
+    finally:
+        await cursor.close()
+
+
+async def _any_in_force(db, cursor, barn_id: str, trainer_id: str, person_id: str, profiles: List[str],
+                        riders: List[str], horse_ids: List[str]) -> bool:
+    from core import trainer_billing_authority as billing
+    today = None
+    async for row in cursor:
+        today = today or await _barn_today(db, barn_id)
         try:
             version = billing.version_at(row, today)
         except (AttributeError, KeyError, TypeError, ValueError):
@@ -149,8 +157,8 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str, 
             {"_id": 0, "id": 1})
         if not program:
             continue
-        try:
-            await billing.subject(db, {"barn_id": barn_id}, payer, kind, subject_id)
+        try:   # current_guardian: a guardian payer's link must stand for payment now (it reads, never fences)
+            await billing.subject(db, {"barn_id": barn_id}, payer, kind, subject_id, current_guardian=True)
         except (HTTPException, KeyError):
             continue                                                 # the beneficiary or its payer no longer stands
         return True
@@ -175,13 +183,13 @@ async def _horses_of(db, barn_id: str, person_id: str) -> List[Dict[str, Any]]:
     from core.facility_maintenance import barn_principal
     clauses = [*owners.owner_clause(person_id)["$or"], *await owners.owner_record_clauses(db, person_id)]
     live = {"barn_id": barn_id, **_LIVE_HORSE}
-    found = {h["id"]: h for h in await db.horses.find({**live, "$or": clauses}, {"_id": 0}).to_list(_HORSE_LIMIT)
+    found = {h["id"]: h for h in await db.horses.find({**live, "$or": clauses}, {"_id": 0}).to_list(None)
              if _id(h.get("id"))}
     here = await barn_principal(db, barn_id, person_id)
     person = {"id": person_id, "role": here.get("role")} if here else None
     leased = [h for h in (await owners.leased_horse_ids(db, person) if person else []) if h not in found]
     if leased:
-        for horse in await db.horses.find({**live, "id": {"$in": leased}}, {"_id": 0}).to_list(_HORSE_LIMIT):
+        for horse in await db.horses.find({**live, "id": {"$in": leased}}, {"_id": 0}).to_list(None):
             found[horse["id"]] = horse
     return [found[k] for k in sorted(found)]
 
@@ -206,11 +214,22 @@ async def _assigned(db, barn_id: str, trainer_id: str, horses: List[Dict[str, An
         {"_id": 0}).to_list(None)
     if rows:
         today = await _barn_today(db, barn_id)
+        now = await _horses_now(db, barn_id, {r["horse_id"] for r in rows}, _LIVE_HORSE)
         for row in rows:
-            horse = by_id.get(row.get("horse_id"))
+            horse = now.get(row.get("horse_id"))
             if horse and await _secondary_in_force(db, row, horse, today):
                 return True
     return False
+
+
+async def _horses_now(db, barn_id: str, ids: Iterable[Any], rule: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """These horses as they are now, read after the grants that name them (so a horse archived or sold since the
+    blocker's horses were read gives no ground), under the reading module's own rule for a live horse."""
+    wanted = sorted({i for i in ids if _id(i)})
+    if not wanted:
+        return {}
+    return {h["id"]: h for h in await db.horses.find({"barn_id": barn_id, **rule, "id": {"$in": wanted}},
+                                                     {"_id": 0}).to_list(None)}
 
 
 async def _care_granted(db, barn_id: str, trainer_id: str, horses: Dict[str, Dict[str, Any]]) -> bool:
@@ -228,12 +247,12 @@ async def _care_granted(db, barn_id: str, trainer_id: str, horses: Dict[str, Dic
     granter_ids = sorted({r["granted_by_user_id"] for r in rows if r.get("granted_by_user_id")})
     granters = {u["id"]: u for u in await db.users.find({"id": {"$in": granter_ids}},
                                                          PRINCIPAL_STATUS_PROJECTION).to_list(None)} if granter_ids else {}
+    now = await _horses_now(db, barn_id, {r.get("horse_id") for r in rows}, {"archived_at": {"$exists": False}})
     for row in rows:
-        granter, horse = granters.get(row.get("granted_by_user_id")), horses.get(row.get("horse_id"))
+        granter, horse = granters.get(row.get("granted_by_user_id")), now.get(row.get("horse_id"))
         if not granter or membership_status_for_user(granter) == MEMBERSHIP_STATUS_ENDED:
             continue
-        if horse and "archived_at" not in horse and await ci.speaks_for_horse(db, {"id": granter["id"]}, horse,
-                                                                               barn_id):
+        if horse and await ci.speaks_for_horse(db, {"id": granter["id"]}, horse, barn_id):
             return True
     return False
 
