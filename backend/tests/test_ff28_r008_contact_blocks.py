@@ -10,6 +10,7 @@ import asyncio
 import os
 
 import motor.motor_asyncio
+from training_fixtures import with_request_id
 import pytest
 
 from core import contact_blocks
@@ -359,9 +360,9 @@ def _today():
 def test_a_trainer_with_an_accepted_enrollment_covering_today_cannot_be_blocked(isolated_app_database, switched_on):
     """Proposed fact 3(b): trainer_authority.is_enrolled."""
     db = _seed(isolated_app_database)
-    db.training_enrollments.insert_one({"id": "ten-r8", "barn_id": BARN, "horse_id": "h1", "program_id": "prog-t",
+    db.training_enrollments.insert_one(with_request_id({"id": "ten-r8", "barn_id": BARN, "horse_id": "h1", "program_id": "prog-t",
                                         "trainer_user_id": "trainer_x", "state": "accepted", "live_key": "live",
-                                        "effective_from": "2026-01-01", "effective_to": None, "version": 1})
+                                        "effective_from": "2026-01-01", "effective_to": None, "version": 1}))
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is True
     db.training_enrollments.update_one({"id": "ten-r8"}, {"$set": {"effective_to": "2026-01-31"}})
@@ -1557,9 +1558,9 @@ def test_a_secondary_grant_misshapen_elsewhere_gives_no_ground(isolated_app_data
 
 def test_a_misshapen_enrollment_of_the_trainers_gives_no_ground_and_no_error(isolated_app_database, switched_on):
     db = _seed(isolated_app_database)
-    db.training_enrollments.insert_one({"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x",
+    db.training_enrollments.insert_one(with_request_id({"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x",
                                         "horse_id": ["h9"], "state": "accepted", "effective_from": "2026-01-01",
-                                        "effective_to": None})
+                                        "effective_to": None}))
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is False
 
@@ -1569,9 +1570,9 @@ def test_what_the_check_could_not_read_leaves_no_log_line(isolated_app_database,
     exists (the request's sender and path ride on every record). It writes none."""
     db = _seed(isolated_app_database)
     _agreement(db, beneficiary={"kind": ["horse"], "id": "h1"})
-    db.training_enrollments.insert_one({"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x",
+    db.training_enrollments.insert_one(with_request_id({"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x",
                                         "horse_id": ["h1"], "state": "accepted", "effective_from": "2026-01-01",
-                                        "effective_to": None})
+                                        "effective_to": None}))
     _block(db, "owner_o", "trainer_x")
     with caplog.at_level("DEBUG"):
         assert _allowed(db, "trainer_x", "owner_o") is False
@@ -1580,11 +1581,11 @@ def test_what_the_check_could_not_read_leaves_no_log_line(isolated_app_database,
 
 def test_a_misshapen_enrollment_never_hides_a_well_formed_one(isolated_app_database, switched_on):
     db = _seed(isolated_app_database)
-    db.training_enrollments.insert_many([
+    db.training_enrollments.insert_many([with_request_id(r) for r in [
         {"id": "te-ok", "barn_id": BARN, "trainer_user_id": "trainer_x", "horse_id": "h1", "state": "accepted",
          "effective_from": "2026-01-01", "effective_to": None},
         {"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x", "horse_id": ["h-someone-else"],
-         "state": "accepted", "effective_from": "2026-01-01", "effective_to": None}])
+         "state": "accepted", "effective_from": "2026-01-01", "effective_to": None}]])
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is True
 
@@ -1647,8 +1648,8 @@ def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isola
                          "trainer_user_id": "trainer_t"},                # another trainer's
              "h-later": {"state": "accepted", "effective_from": "2099-01-01", "effective_to": None},
              "h-today": {"state": "accepted", "effective_from": today, "effective_to": today}}
-    db.training_enrollments.insert_many([{"id": f"te-{h}", "barn_id": BARN, "trainer_user_id": "trainer_x",
-                                          "horse_id": h, **row} for h, row in cases.items()])
+    db.training_enrollments.insert_many([with_request_id(r) for r in [{"id": f"te-{h}", "barn_id": BARN, "trainer_user_id": "trainer_x",
+                                          "horse_id": h, **row} for h, row in cases.items()]])
     enrolled = _motor(db, lambda m: trainer_authority._enrolled(m, BARN, "trainer_x"))
     assert enrolled == {"h-acc", "h-end", "h-today"}                  # each kind lands where trainer_authority says
     for horse in cases:
@@ -1658,4 +1659,35 @@ def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isola
     assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", rest)) is False
     for horse in sorted(enrolled):                                  # first, middle and last among the others
         assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", sorted([*rest, horse]))), horse
+
+
+def test_an_enrollment_with_a_listed_state_gives_no_ground(isolated_app_database, switched_on):
+    """A state stored as a list would match the query's equality; it is not an accepted enrollment."""
+    db = _seed(isolated_app_database)
+    db.training_enrollments.insert_one(with_request_id({
+        "id": "te-list", "barn_id": BARN, "trainer_user_id": "trainer_x", "horse_id": "h1", "state": ["accepted"],
+        "effective_from": "2026-01-01", "effective_to": None}))
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+def test_an_enrollment_on_a_horse_sold_since_it_was_read_gives_no_ground(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.training_enrollments.insert_one(with_request_id({
+        "id": "te-h1", "barn_id": BARN, "trainer_user_id": "trainer_x", "horse_id": "h1", "state": "accepted",
+        "effective_from": "2026-01-01", "effective_to": None}))
+    read_first = db.horses.find_one({"id": "h1"}, {"_id": 0})
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is True
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "groom_g"}})
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is False
+
+
+def test_a_horse_row_with_a_listed_id_never_stops_a_grant_being_judged(isolated_app_database, switched_on):
+    """A horse row whose id is a list matches the re-read's $in; it is skipped, and the real h1 is judged."""
+    db = _seed(isolated_app_database)
+    db.horses.insert_one({"id": ["h1"], "barn_id": BARN, "name": "Shadow", "owner_id": "owner_o"})
+    db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
+                                        "kind": "care_changes", "active": True, "granted_by_user_id": "owner_o"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True
 

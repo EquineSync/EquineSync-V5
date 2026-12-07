@@ -249,8 +249,9 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
                 await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id):
             return True
     ids = sorted(h["id"] for h in horses)
-    if await _enrolled_among(db, barn_id, trainer_id, ids) and await trainer_authority.current_here(db, barn_id,
-                                                                                                    trainer_id):
+    enrolled = await _enrolled_horses(db, barn_id, trainer_id, ids)
+    if enrolled and await trainer_authority.current_here(db, barn_id, trainer_id) and (
+            await _horses_now(db, barn_id, person_id, enrolled, _LIVE_HORSE)):   # still the blocker's, read after
         return True
     if await _care_granted(db, barn_id, trainer_id, person_id, ids):
         return True
@@ -271,18 +272,30 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
 
 
 async def _enrolled_among(db, barn_id: str, trainer_id: str, ids: List[str]) -> bool:
-    """trainer_authority._enrolled's rule (an accepted enrollment with this trainer covering today, UTC), read once
-    for these horses only, so a misshapen enrollment of someone else's horse hides nothing; one whose horse id isn't
-    an id gives no ground."""
+    return bool(await _enrolled_horses(db, barn_id, trainer_id, ids))
+
+
+async def _enrolled_horses(db, barn_id: str, trainer_id: str, ids: List[str]) -> List[str]:
+    """Of these horses, those with an enrollment by trainer_authority._enrolled's rule (an accepted enrollment with
+    this trainer covering today, UTC), read once for these horses only, so a misshapen enrollment of someone else's
+    horse hides nothing. A row is checked again here as stored: one whose horse id isn't an id, or whose state or dates
+    aren't single values (a list would match the query's equality), gives no ground."""
     from core import training_programs as tp
     today = datetime.now(timezone.utc).date().isoformat()
     rows = await db[tp.ENROLLMENTS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "effective_from": {"$lte": today}, "horse_id": {"$in": ids},
          "$and": [{"$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
                   {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today}}]}]},
-        {"_id": 0, "horse_id": 1}).to_list(None)
+        {"_id": 0, "horse_id": 1, "state": 1, "ended_from_state": 1, "effective_from": 1, "effective_to": 1}
+    ).to_list(None)
     wanted = set(ids)
-    return any(_id(r.get("horse_id")) in wanted for r in rows)
+
+    def holds(r: Dict[str, Any]) -> bool:
+        state, start, end = r.get("state"), r.get("effective_from"), r.get("effective_to")
+        return (_id(r.get("horse_id")) in wanted
+                and (state == tp.ACCEPTED or (state == tp.ENDED and r.get("ended_from_state") == tp.ACCEPTED))
+                and isinstance(start, str) and start <= today and (end is None or (isinstance(end, str) and end >= today)))
+    return sorted({r["horse_id"] for r in rows if holds(r)})
 
 
 async def _horses_now(db, barn_id: str, person_id: str, ids: Iterable[Any],
@@ -294,7 +307,7 @@ async def _horses_now(db, barn_id: str, person_id: str, ids: Iterable[Any],
     if not wanted:
         return {}
     query = {"barn_id": barn_id, **rule, "id": {"$in": wanted}, **await _owned(db, barn_id, person_id)}
-    return {h["id"]: h for h in await db.horses.find(query, {"_id": 0}).to_list(None)}
+    return {h["id"]: h for h in await db.horses.find(query, {"_id": 0}).to_list(None) if _id(h.get("id"))}
 
 
 async def _care_granted(db, barn_id: str, trainer_id: str, person_id: str, horse_ids: List[str]) -> bool:
