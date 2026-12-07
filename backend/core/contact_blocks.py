@@ -378,7 +378,7 @@ async def unblockable(db, *, barn_id: str, sender_id: str, recipient_id: str) ->
 
 # ---------------------------------------------------------------- the check at send
 
-async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any]) -> List[str]:
+async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any], session=None) -> List[str]:
     """Of these recipients, those who have blocked this sender in this barn, where the block applies now. Empty, with
     nothing read, while the switch is off."""
     if not enabled():
@@ -397,7 +397,7 @@ async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iter
     return [v for v in given if v.strip() in applies]
 
 
-async def contact_allowed(db, *, barn_id: str, sender_id: str, recipient_id: str) -> bool:
+async def contact_allowed(db, *, barn_id: str, sender_id: str, recipient_id: str, session=None) -> bool:
     """Cedar interface A: may this sender start new conversational contact with this recipient in this barn now?
     While the switch is on, an id this can't read (see ``_id``) is never allowed, so a caller that trims an id after
     asking can't reach a blocker through it."""
@@ -412,7 +412,27 @@ def refusal() -> HTTPException:
     return HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
 
 
-async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any]) -> None:
+async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any], session=None) -> None:
     """Refuse a send that would reach anyone who has blocked the sender. The check only reads."""
     if await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=recipient_ids):
         raise refusal()
+
+
+# ---------------------------------------------------------------- PR 2 interface stubs (red run)
+INDEX_NAME = "contact_blocks_once"
+
+
+async def block(db, *, barn_id, blocker_user_id, blocked_user_id, session, at=None):
+    raise NotImplementedError
+
+
+async def unblock(db, *, barn_id, blocker_user_id, block_id, session):
+    raise NotImplementedError
+
+
+async def in_transaction(db, work):
+    raise NotImplementedError
+
+
+def reads_in(db, session):
+    raise NotImplementedError
