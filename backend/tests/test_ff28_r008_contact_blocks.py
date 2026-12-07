@@ -1204,8 +1204,8 @@ def test_a_care_grant_from_an_account_that_ended_gives_no_ground(isolated_app_da
                          ids=["expired", "suspended", "disputed", "payment-restricted"])
 def test_an_agreement_a_guardian_pays_counts_only_while_their_link_is_current(isolated_app_database, switched_on,
                                                                             change):
-    """guardian_q pays for sp-kid. Once their guardian link has expired, been suspended or been restricted from payment
-    (though its stored status still reads active), the agreement protects nobody."""
+    """guardian_q pays for sp-kid. Once their guardian link has expired, been suspended or disputed, or been restricted
+    from payment (though its stored status still reads active), the agreement protects nobody."""
     db = _seed(isolated_app_database)
     db.users.insert_one({"id": "guardian_q", "email": "guardian_q@example.test", "full_name": "guardian_q",
                          "role": "parent", "barn_id": BARN, "email_verified": True, "account_status": "active",
@@ -1529,3 +1529,48 @@ def test_an_interrupted_broadcast_keeps_what_it_delivered_and_skips_a_new_blocke
         assert "rider-2" not in got and "teen-1" in got
         assert await notice(calls["died"]) is not None and await notice("rider-2") is None
     on_mongo(scenario, extra=LESSON_RIDER)
+
+
+def test_an_agreement_whose_program_id_is_not_an_id_gives_no_ground(isolated_app_database, switched_on):
+    """A program id stored as a query (here one that would match any active program of the trainer's) is no id."""
+    db = _seed(isolated_app_database)
+    db.horses.insert_one({"id": "h9", "barn_id": BARN, "name": "Nova", "owner_id": "groom_g"})
+    _agreement(db, beneficiary={"kind": "horse", "id": "h9"})
+    db.trainer_billing_agreements.update_one({"id": "tba-r8"}, {"$set": {"program_id": {"$ne": ""}}})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+@pytest.mark.parametrize("change", [{"session_limit": "2"}, {"date_to": 20991231},
+                                    {"granted_as": "lead_trainer", "granted_by_user_id": ["owner_o"]}],
+                         ids=["session-limit-text", "date-to-number", "granter-list"])
+def test_a_secondary_grant_misshapen_elsewhere_gives_no_ground(isolated_app_database, switched_on, change, caplog):
+    db = _seed(isolated_app_database)
+    db.training_secondary_grants.insert_one({
+        "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
+        "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
+        "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
+        "state": "active", **change})
+    _block(db, "owner_o", "trainer_x")
+    with caplog.at_level("WARNING", logger="core.contact_blocks"):
+        assert _allowed(db, "trainer_x", "owner_o") is False
+    assert "tsg-r8" in caplog.text
+
+
+def test_a_misshapen_enrollment_of_the_trainers_gives_no_ground_and_no_error(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.training_enrollments.insert_one({"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x",
+                                        "horse_id": ["h9"], "state": "accepted", "effective_from": "2026-01-01",
+                                        "effective_to": None})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+def test_what_the_check_could_not_read_is_logged(isolated_app_database, switched_on, caplog):
+    db = _seed(isolated_app_database)
+    _agreement(db, beneficiary={"kind": ["horse"], "id": "h1"})
+    _block(db, "owner_o", "trainer_x")
+    with caplog.at_level("WARNING", logger="core.contact_blocks"):
+        assert _allowed(db, "trainer_x", "owner_o") is False
+    assert "tba-r8" in caplog.text
+

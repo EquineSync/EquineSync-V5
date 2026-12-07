@@ -38,7 +38,7 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
   - an accepted training enrollment covering today (``trainer_authority.is_enrolled``'s rule, for all the horses at
     once);
   - a live care grant from the horse's owner side (``trainer_authority._granted``'s rule, care changes or recommend,
-    on a horse whose ``archived_at`` is absent), read only;
+    on a horse whose ``archived_at`` is absent and that isn't deleted), read only;
   - an in-force secondary training grant (``training_secondary_grants._in_force``'s rule), read only;
   - an agreement as above whose beneficiary is that horse, whoever pays.
   A grant is judged against its horse as read after the grant, and only while the horse is still the blocker's.
@@ -48,6 +48,7 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -59,6 +60,14 @@ from core import comms_features
 GATE = "contact_blocks"
 BLOCKS = "contact_blocks"
 _ID_LIMIT = 100
+_MISSHAPEN = (KeyError, TypeError, ValueError, AttributeError)
+
+logger = logging.getLogger(__name__)
+
+
+def _unreadable(what: str, row_id: Any) -> None:
+    """A row the check couldn't read gives no ground, so the block applies; it is logged, never raised."""
+    logger.warning("contact_blocks: %s %r could not be read; it gives no ground", what, row_id, exc_info=True)
 
 
 def enabled() -> bool:
@@ -155,15 +164,20 @@ async def _any_in_force(db, cursor, barn_id: str, trainer_id: str, person_id: st
         if not (payer == person_id or (kind == "student" and subject_id in profiles)
                 or (kind == "rider" and subject_id in riders) or (kind == "horse" and subject_id in horse_ids)):
             continue                                                 # the version in force names someone else
+        if not _id(row.get("program_id")):
+            continue                                                 # no program id, or one that isn't an id
         program = await db[billing.PROGRAMS].find_one(
-            {"id": row.get("program_id"), "barn_id": barn_id, "status": "active", "trainer_user_id": trainer_id},
+            {"id": row["program_id"], "barn_id": barn_id, "status": "active", "trainer_user_id": trainer_id},
             {"_id": 0, "id": 1})
         if not program:
             continue
         try:
             named = await billing.subject(db, {"barn_id": barn_id}, payer, kind, subject_id)
-        except (HTTPException, KeyError, TypeError, ValueError, AttributeError):
-            continue                                 # the beneficiary or its payer no longer stands, or is misshapen
+        except HTTPException:
+            continue                                                 # the beneficiary or its payer no longer stands
+        except _MISSHAPEN:
+            _unreadable("agreement", row.get("id"))
+            continue
         if not await _guardian_payer_now(db, barn_id, payer, kind, named):
             continue                                                 # a guardian payer's link no longer stands now
         return True
@@ -239,8 +253,12 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
             return True
     ids = sorted(h["id"] for h in horses)
     # trainer_authority.is_enrolled for every horse at once: the trainer's enrollments, read once.
-    if set(ids) & await trainer_authority._enrolled(db, barn_id, trainer_id) and (
-            await trainer_authority.current_here(db, barn_id, trainer_id)):
+    try:
+        enrolled = await trainer_authority._enrolled(db, barn_id, trainer_id)
+    except _MISSHAPEN:
+        _unreadable("enrollments of trainer", trainer_id)
+        enrolled = set()
+    if set(ids) & enrolled and await trainer_authority.current_here(db, barn_id, trainer_id):
         return True
     if await _care_granted(db, barn_id, trainer_id, person_id, ids):
         return True
@@ -252,8 +270,11 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
         now = await _horses_now(db, barn_id, person_id, {r["horse_id"] for r in rows}, _LIVE_HORSE)
         for row in rows:
             horse = now.get(row.get("horse_id"))
-            if horse and await _secondary_in_force(db, row, horse, today):
-                return True
+            try:
+                if horse and await _secondary_in_force(db, row, horse, today):
+                    return True
+            except _MISSHAPEN:
+                _unreadable("secondary grant", row.get("id"))
     return False
 
 
@@ -271,7 +292,7 @@ async def _horses_now(db, barn_id: str, person_id: str, ids: Iterable[Any],
 
 async def _care_granted(db, barn_id: str, trainer_id: str, person_id: str, horse_ids: List[str]) -> bool:
     """trainer_authority._granted's rule (a live care-changes or recommend grant whose granter's account hasn't ended
-    and who still speaks for the horse, on a horse not archived), read only: a grant whose granter's account ended
+    and who still speaks for the horse, on a horse not archived or deleted), read only: a grant whose granter's account ended
     gives no ground here, and is left for trainer_authority's own reads to end."""
     from core import care_item_instructions as ci
     from core import trainer_authority as ta
