@@ -164,9 +164,11 @@ def test_the_first_block_on_a_fresh_store_commits_first_time(isolated_app_databa
     assert _gates(db) == {(BARN, "groom_g"): 1, (BARN, "owner_o"): 1}
 
 
-def _commit_fails(monkeypatch, error, times=1):
+def _commit_fails(monkeypatch, error, times=1, after_the_server=False):
     """Make the server's commitTransaction fail ``times`` times with ``error``, under pymongo's own session state
-    handling (review 2: a failed commit leaves the session COMMITTED, not in a transaction)."""
+    handling (review 2: a failed commit leaves the session COMMITTED, not in a transaction). With
+    ``after_the_server`` the commit reaches the server first and the error comes back after it, as a timeout does, so
+    no transaction is left open to hold its locks."""
     from pymongo.client_session import ClientSession
     real, commits = ClientSession._finish_transaction_with_retry, []
 
@@ -174,6 +176,8 @@ def _commit_fails(monkeypatch, error, times=1):
         if command_name == "commitTransaction":
             commits.append(1)
             if len(commits) <= times:
+                if after_the_server:
+                    real(self, command_name)
                 raise error
         return real(self, command_name)
     monkeypatch.setattr(ClientSession, "_finish_transaction_with_retry", finish)
@@ -216,7 +220,8 @@ def test_a_commit_that_ran_out_of_time_is_not_retried(isolated_app_database, mon
     label. The time limit is cut here so a missing rule fails rather than spins."""
     db = _seed(isolated_app_database)
     monkeypatch.setattr(contact_blocks, "_RETRY_SECONDS", 1)
-    commits = _commit_fails(monkeypatch, OperationFailure("synthetic max time at commit", 50, {}), times=10 ** 9)
+    commits = _commit_fails(monkeypatch, OperationFailure("synthetic max time at commit", 50, {}), times=10 ** 9,
+                            after_the_server=True)
     attempts, call = _counted_block(db)
     with pytest.raises(OperationFailure) as raised:
         _run(db, call)

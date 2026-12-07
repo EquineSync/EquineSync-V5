@@ -13,10 +13,13 @@ Behind ``COMMS_FEATURES=contact_blocks``: with the switch off every route answer
 * ``DELETE /contact-blocks/{id}`` removes your own block.
 
 Founder CM-02: "adults may block other barn members, and staff". The inbox's own context (``current_context``) turns
-away a minor or a rider with no age on file, as it does for reading. Each change is one transaction that also writes
-both people's contact gates (core/contact_gates.py). Nothing here audits or notifies anyone: a block stays between the
-blocker and the record. With the switch off the switch is read first, before sign-in and before the body, so nothing
-answers but 404.
+away a minor or a rider with no age on file, as it does for reading, and the account is then held to billing's adult
+rule too (``is_minor_account``), which refuses an unknown or non-canonical age the inbox lets through (review 2). Each
+change is one transaction that also writes both people's contact gates (core/contact_gates.py). Nothing here audits
+or notifies anyone: a block stays between the blocker and the record.
+
+With the switch off the switch is read first, before sign-in and before the body, and a catch-all answers any other
+method or path here, so nothing answers but 404. The routes are in the API schema only when the switch is on at boot.
 """
 from __future__ import annotations
 
@@ -50,10 +53,15 @@ def switched_on() -> None:
 
 
 async def _context(db, user) -> Dict[str, Any]:
-    """The inbox's own current context: a participant role, current here, not a minor."""
+    """The inbox's own current context (a participant role, current here, not a minor), held to an adult account."""
     context = await inbox.current_context(db, user)
     if context is None:
         inbox.deny()
+    from core.billing_access import is_minor_account
+    from routes.adulthood import rider_age_missing
+    fresh = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    if not fresh or is_minor_account(fresh) or rider_age_missing(fresh):
+        raise HTTPException(403, "Blocking is available to adult accounts.", headers=PRIVATE)
     return context
 
 
@@ -80,7 +88,8 @@ async def _view(db, barn_id: str, user_id: str, row: Dict[str, Any]) -> Dict[str
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
-    router = APIRouter(tags=["contact-blocks"], dependencies=[Depends(switched_on)])
+    router = APIRouter(tags=["contact-blocks"], dependencies=[Depends(switched_on)],
+                       include_in_schema=contact_blocks.enabled())
 
     @router.get("/contact-blocks")
     async def my_contact_blocks(user=Depends(get_current_user)):
@@ -128,5 +137,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not done:
             raise HTTPException(404, "This block isn't on your list.", headers=PRIVATE)
         return JSONResponse({"unblocked": True}, headers=PRIVATE)
+
+    # Last: any other method or path here is not found, while the switch is off and while it's on (review 2: no 405
+    # naming the methods, no redirect for a trailing slash).
+    @router.api_route("/contact-blocks{rest:path}", include_in_schema=False,
+                      methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+    async def no_such_contact_block_route(rest: str):
+        raise HTTPException(404, "Not Found")
 
     return router

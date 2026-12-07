@@ -19,7 +19,6 @@ from typing import Any, Iterable, List
 COLLECTION = "contact_gates"
 INDEX_NAME = "contact_gates_barn_user_once"
 _ID_LIMIT = 100
-_indexed: set = set()
 
 
 class GateUnavailable(RuntimeError):
@@ -38,32 +37,38 @@ def require_transaction(session: Any) -> None:
 
 
 async def ensure_indexes(db) -> None:
-    """Make the unique (barn, person) index, once per process and database. Call it before starting the transaction
-    that touches gates: a collection made inside an open transaction fails that transaction at commit. Without the
-    index, two transactions could each insert a first gate for the same person, and neither would conflict with the
-    other."""
-    key = getattr(db, "name", None)
-    if key in _indexed:
-        return
+    """Make the unique (barn, person) index. Call it before starting the transaction that touches gates: a collection
+    made concurrently outside an open transaction fails that transaction at commit. Without the index, two
+    transactions could each insert a first gate for the same person, and neither would conflict with the other.
+    Nothing is remembered (review 2), so a collection dropped since is made again here, with its index."""
     try:
         await db[COLLECTION].create_index([("barn_id", 1), ("user_id", 1)], unique=True, name=INDEX_NAME)
     except Exception as error:  # noqa: BLE001 - no gate means no new contact; the caller answers unavailable
         raise GateUnavailable("The contact gate's index isn't available.") from error
-    _indexed.add(key)
+
+
+async def has_unique_index(collection, name: str) -> bool:
+    """Whether ``collection`` has the unique index ``name`` now. Read outside any transaction (indexes can't be
+    listed inside one); a collection that doesn't exist, or a store that can't answer, has none."""
+    try:
+        spec = (await collection.index_information()).get(name)
+    except Exception:  # noqa: BLE001 - no answer means no index, and the caller refuses
+        return False
+    return bool(spec and spec.get("unique"))
 
 
 async def touch(db, barn_id: Any, user_ids: Iterable[Any], *, session) -> List[str]:
     """Write each named person's gate in this barn, in sorted order, inside ``session``'s transaction. Returns the
     people touched. It refuses:
     * without a transaction;
-    * before ``ensure_indexes`` has run in this process (it never makes the index inside a transaction);
+    * when the gate's unique index isn't there (it never makes it inside a transaction: ``ensure_indexes`` first);
     * ids it can't read (it never trims one)."""
     require_transaction(session)
-    if getattr(db, "name", None) not in _indexed:
-        raise GateUnavailable("Prepare the contact gate (ensure_indexes) before starting the transaction.")
     people = list(user_ids) if isinstance(user_ids, (list, tuple, set, frozenset)) else []
     if not _id(barn_id) or not people or not all(_id(uid) for uid in people):
         raise ValueError("A contact gate names a barn and at least one person, by their stored ids.")
+    if not await has_unique_index(db[COLLECTION], INDEX_NAME):
+        raise GateUnavailable("Prepare the contact gate (ensure_indexes) before starting the transaction.")
     ordered = sorted(set(people))
     for uid in ordered:
         await db[COLLECTION].update_one({"barn_id": barn_id, "user_id": uid}, {"$inc": {"revision": 1}},
