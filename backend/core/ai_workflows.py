@@ -1095,7 +1095,7 @@ class Coordinator:
                             return
                         s = self.source(w, c["source_slot_id"])
                         if (s.get("generation_request_id") != c["request_id"] or not s.get("generation_in_flight")
-                                or s["state"] != "running" or s.get("job_id")
+                                or s["state"] not in {"running", "cancelled"} or s.get("job_id")
                                 or s["attempt_count"] != current["before_generation"]["attempt_count"] + 1
                                 or await self.db.ai_draft_jobs.find_one({
                                     "workflow_id": wid, "workflow_source_slot_id": s["id"],
@@ -1108,11 +1108,13 @@ class Coordinator:
                         if current["state"] != "running" or s.get("job_id"):
                             return
                     s["generation_in_flight"] = False
-                    if s["state"] != "cancelled":
-                        if receipt_refused:
-                            s.update(current["before_generation"])
-                        else:
-                            s["state"] = "failed"
+                    if receipt_refused and s["state"] == "cancelled":
+                        # The cancellation owns the visible state and its generation identity.
+                        s["attempt_count"] = current["before_generation"]["attempt_count"]
+                    elif receipt_refused:
+                        s.update(current["before_generation"])
+                    elif s["state"] != "cancelled":
+                        s["state"] = "failed"
                     bump(s)
                     current.update(
                         state="rejected",

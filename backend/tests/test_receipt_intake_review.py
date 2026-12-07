@@ -187,7 +187,7 @@ def test_guided_receipt_recovery_keeps_references_without_approval():
         validate(payload)
 
 
-@pytest.mark.parametrize("withdrawal", ["actor", "late_budget"])
+@pytest.mark.parametrize("withdrawal", ["actor", "late_budget", "cancel_then_budget"])
 def test_stale_guided_receipt_refusal_restores_the_attempt(monkeypatch, withdrawal):
     from core.ai_workflows import COMMANDS, WORKFLOWS, Coordinator
     data = (FIXTURES / "synthetic-hay-receipt.pdf").read_bytes()
@@ -214,6 +214,13 @@ def test_stale_guided_receipt_refusal_restores_the_attempt(monkeypatch, withdraw
 
         async def revoke_after_claim(self, wid, command, request, user):
             entered.append(command["request_id"])
+            if withdrawal == "cancel_then_budget":
+                live = await client.get(f"/api/ai/workflows/{wid}")
+                running = live.json()["workflow"]["sources"][0]
+                cancel = await client.post(target, json={"request_id": "cancel_running_receipt", "action": "cancel",
+                    "payload": {"sources": [{"source_slot_id": running["id"], "expected_source_version": running["version"],
+                                             "generation_request_id": command["request_id"]}]}})
+                assert cancel.status_code == 200 and cancel.json()["command"]["state"] == "completed", cancel.text
             if withdrawal == "actor":
                 await db.users.update_one({"id": "mgr"}, {"$set": {"disabled": True}})
             else:
@@ -238,7 +245,19 @@ def test_stale_guided_receipt_refusal_restores_the_attempt(monkeypatch, withdraw
         assert held["state"] == "rejected"
         assert held["error_code"] == ("receipt_review_required" if withdrawal == "actor" else "receipt_budget_exhausted")
         stored = (await db[WORKFLOWS].find_one({"_id": workflow["id"]}))["sources"][0]
-        assert not stored["generation_in_flight"] and stored["attempt_count"] == 0 and stored["state"] == "empty"
+        assert not stored["generation_in_flight"] and stored["attempt_count"] == 0
+        if withdrawal == "cancel_then_budget":
+            assert stored["state"] == "cancelled" and stored["cancel_request_id"] == "cancel_running_receipt"
+            assert stored["generation_request_id"] == body["request_id"]
+            from types import SimpleNamespace
+            from core.ai_workflow_cleanup import run_pass
+            from core.ai_workflows import CLEANUP
+            cleaned = await run_pass(db, SimpleNamespace(configured=lambda: True))
+            assert cleaned["checked"] == 1 and cleaned["attempted"] == 0
+            cleanup = await db[CLEANUP].find_one({"generation_request_id": body["request_id"]})
+            assert (cleanup["state"], cleanup["reason"]) == ("not_applicable", "generation_not_dispatched")
+        else:
+            assert stored["state"] == "empty"
         await db.users.update_one({"id": "mgr"}, {"$unset": {"disabled": ""}})
         replay = await client.post(target, json=body)
         assert replay.status_code == 200 and replay.json()["command"]["state"] == "rejected"
