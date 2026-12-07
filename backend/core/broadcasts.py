@@ -260,15 +260,20 @@ async def _handled(db, user: Dict[str, Any], barn_id: str, broadcast_id: str) ->
     return row
 
 
+async def _staff_row_here(db, user_id: Any, barn_id: str) -> bool:
+    """An active staff membership row in this barn: the fact a handler's reads rest on (_require_current_staff)."""
+    rows = await db.account_memberships.find({
+        "user_id": user_id, "account_type": "facility", **audiences.placed_at(barn_id),
+        "membership_status": "active", "role": {"$in": sorted(barn_scope.BARN_STAFF_ROLES)}},
+        {"_id": 0, "role_status": 1}).to_list(10)
+    return any(str(r.get("role_status") or "active").lower() == "active" for r in rows)
+
+
 async def _require_current_staff(db, user: Dict[str, Any], barn_id: str) -> None:
     """A handler acts only while they are current staff of the barn."""
     require_active(user)
     barn_scope.require_barn_staff(user, UNAVAILABLE)
-    rows = await db.account_memberships.find({
-        "user_id": user.get("id"), "account_type": "facility", **audiences.placed_at(barn_id),
-        "membership_status": "active", "role": {"$in": sorted(barn_scope.BARN_STAFF_ROLES)}},
-        {"_id": 0, "role_status": 1}).to_list(10)
-    if not any(str(r.get("role_status") or "active").lower() == "active" for r in rows):
+    if not await _staff_row_here(db, user.get("id"), barn_id):
         raise HTTPException(404, UNAVAILABLE)
 
 
@@ -393,11 +398,14 @@ async def _refuse_if_blocked(db, broadcast: Dict[str, Any], thread_id: str, auth
         return
     if readers is None:
         readers = await _audience_of(db, thread, broadcast)
-    # A handler who is no longer current staff here reads nothing (thread_detail), so their block reaches nothing.
-    handlers = [h for h in (broadcast.get("handler_user_ids") or []) if h != author]
-    current = set(await audiences.current_staff(db, broadcast["barn_id"], only=handlers)) if handlers else set()
-    readers = [r for r in readers if r not in handlers or r in current]
-    await contact_blocks.refuse_if_blocked(db, barn_id=broadcast["barn_id"], sender_id=author, recipient_ids=readers)
+    blocked = await contact_blocks.blocked_among(db, barn_id=broadcast["barn_id"], sender_id=author,
+                                                 recipient_ids=readers)
+    handlers = set(broadcast.get("handler_user_ids") or [])
+    for uid in blocked:
+        # A handler reads the thread only while thread_detail's own staff check holds (the same rows); one who no
+        # longer does reads nothing, so their block reaches nothing.
+        if uid not in handlers or await _staff_row_here(db, uid, broadcast["barn_id"]):
+            raise contact_blocks.refusal()
 
 
 async def _audience_of(db, thread: Dict[str, Any], broadcast: Dict[str, Any]) -> List[str]:

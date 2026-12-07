@@ -939,3 +939,74 @@ def test_a_message_pinned_to_another_barn_checks_that_barns_blocks(isolated_app_
         _motor(db, lambda m: pm.compose_message(m, sender, dict(doc), None, new_id=lambda: "m-pinned", barn_id=BARN))
     assert getattr(raised.value, "status_code", None) == 422
     assert db.messages.count_documents({}) == 0
+
+
+# ---------------- Review 5 ----------------
+
+def test_a_handler_who_still_reads_the_thread_keeps_their_block_whatever_row_is_oldest(on_mongo, monkeypatch):
+    """A member from another barn, re-hired here as a groom while an older owner row remains: they read the thread
+    (thread_detail's own check), so their block still applies to the client's replies."""
+    from test_broadcast_audiences import membership, user
+    from test_broadcasts import reply, sent_everyone
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+    g2 = {"users": [user("g2", "groom", barn="barn-b")],
+          "account_memberships": [membership("g2", "groom", id="m-g2-groom-old"),        # oldest: groom
+                                  membership("g2", "horse_owner", id="m-g2-owner")]}
+
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        added = await as_("mgr").post(f"/api/broadcasts/{sent['id']}/handlers",
+                                      json={"user_id": "g2", "action": "add", "reason": "Covering"})
+        assert added.status_code == 200, added.text
+        first = (await reply(as_("owner-1"), sent["id"])).json()
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="g2", blocked_user_id="owner-1")
+        await db.account_memberships.update_one({"id": "m-g2-groom-old"}, {"$set": {"membership_status": "ended"}})
+        await db.account_memberships.insert_one(membership("g2", "groom", id="m-g2-groom-new"))   # re-hired
+        reads = await as_("g2").get(f"/api/broadcast-threads/{first['id']}")
+        later = await reply(as_("owner-1"), sent["id"], body="Re-hired?", request_id="rep-000004")
+        assert reads.status_code == 200, reads.text                      # g2 still reads the thread
+        assert later.status_code == 422, later.text                        # so their block still applies
+    on_mongo(scenario, extra=g2)
+
+
+def test_new_words_on_an_active_practice_item_check_the_block(client, isolated_app_database, switched_on,
+                                                              monkeypatch):
+    db = _seed(isolated_app_database)
+    _practice(db, monkeypatch)
+    item = _add_item(client, "r-own", "pa-r8-act2").json()
+    _block(db, "owner_o", "trainer_x")
+    edited = client.patch(f"/api/practice-items/{item['id']}", headers=_headers("trainer_x", "trainer"),
+                          json={"request_id": "pa-r8-act3", "version": item["version"], "text": "New words"})
+    assert edited.status_code == 422, edited.text
+
+
+def test_a_user_row_naming_a_profile_with_an_empty_link_is_not_a_practice_reader(client, isolated_app_database,
+                                                                                switched_on, monkeypatch):
+    db = _seed(isolated_app_database)
+    _practice(db, monkeypatch)
+    db.student_profiles.update_one({"id": "sp-own"}, {"$set": {"linked_user_id": ""}})
+    _block(db, "owner_o", "trainer_x")
+    assert _add_item(client, "r-own", "pa-r8-empty").status_code == 200
+
+
+def test_a_user_row_naming_a_profile_that_isnt_in_the_barn_is_not_a_practice_reader(client, isolated_app_database,
+                                                                                   switched_on, monkeypatch):
+    db = _seed(isolated_app_database)
+    _practice(db, monkeypatch)
+    db.student_profiles.update_one({"id": "sp-own"}, {"$set": {"barn_id": OTHER_BARN}})
+    _block(db, "owner_o", "trainer_x")
+    assert _add_item(client, "r-own", "pa-r8-away").status_code == 200
+
+
+def test_a_participant_reply_checks_every_participant(client, isolated_app_database, switched_on):
+    from test_participant_inbox_reads import seed, headers
+    db = seed(isolated_app_database)
+    db.messages.update_one({"id": "incoming-owner"}, {"$set": {"participant_user_ids": ["trainer", "owner", "peer"]}})
+    _block(db, "trainer", "owner", barn="participant_inbox_audit")          # trainer is copied; peer is addressed
+    view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
+    assert view.status_code == 200, view.text
+    sent = client.post("/api/messages/conversations/incoming-owner/replies", headers=headers("owner", "horse_owner"),
+                       json={"request_id": "reply-r8-000009", "parent_message_id": "incoming-owner",
+                             "expected_context_version": view.json()["context_version"], "body": "To all",
+                             "attachment_ids": []})
+    assert sent.status_code == 422, sent.text

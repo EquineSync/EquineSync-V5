@@ -155,8 +155,9 @@ async def verified_guardian(db, user, rider: Dict[str, Any]) -> bool:
 async def _guard_contact_block(db, user, rider: Dict[str, Any]) -> None:
     """FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): trainer text that would reach someone who has blocked its
     author gets the neutral refusal, and nothing is written. The readers are found as the family's own read finds
-    them (own_lessons.visible_riders), widely: the account that holds the rider record, the rider's own login, anyone
-    whose user row or link names the rider's student profile, and every guardian with an active link to it."""
+    them (own_lessons.visible_riders), widely: the account that holds the rider record, the rider's own login, the
+    user the rider's student profile (in this barn) is linked to, or, when it is linked to nobody, anyone whose user
+    row names it, and every guardian with an active link to it."""
     from core import contact_blocks
     if not contact_blocks.enabled():
         return
@@ -164,9 +165,9 @@ async def _guard_contact_block(db, user, rider: Dict[str, Any]) -> None:
     sid = rider.get("student_profile_id")
     if sid:
         student = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]},
-                                                     {"_id": 0, "linked_user_id": 1}) or {}
-        people.add(student.get("linked_user_id"))
-        if student.get("linked_user_id") is None:     # a user row naming it reads it only then (visible_riders)
+                                                     {"_id": 0, "linked_user_id": 1})
+        people.add((student or {}).get("linked_user_id"))
+        if student is not None and student.get("linked_user_id") is None:   # a user row naming it reads it only then
             people.update(u.get("id") for u in await db.users.find({"student_profile_id": sid},
                                                                    {"_id": 0, "id": 1}).to_list(50))
         people.update(link.get("guardian_user_id") for link in await db.guardian_links.find(
