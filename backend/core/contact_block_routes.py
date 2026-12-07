@@ -19,7 +19,8 @@ change is one transaction that also writes both people's contact gates (core/con
 or notifies anyone: a block stays between the blocker and the record.
 
 With the switch off the switch is read first, before sign-in and before the body, and a catch-all answers any other
-method or path here, so nothing answers but 404. The routes are in the API schema only when the switch is on at boot.
+method or path at or under /contact-blocks, so nothing answers but 404. The routes are in the API schema only when the
+switch is on at boot.
 """
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from starlette.routing import Match
 from pydantic import BaseModel, Field, ValidationError
 from pymongo.errors import PyMongoError
 
@@ -39,6 +42,18 @@ NOT_ALLOWED = {"code": "CONTACT_BLOCK_NOT_ALLOWED",
                           "your horse, can't be blocked."}
 UNCONFIRMED = {"code": "CONTACT_BLOCK_UNCONFIRMED",
                "message": "We couldn't confirm that change. Check your blocked list before trying again."}
+
+
+class _AnyMethod(APIRoute):
+    """Takes every method, so a method no route here takes is answered 404 by the catch-all, after the switch and the
+    facility gate, never 405 with the methods named (review 3). FastAPI keeps the class through include_router."""
+
+    def matches(self, scope):
+        match, child = super().matches(scope)
+        return (Match.FULL if match == Match.PARTIAL else match), child
+
+    async def handle(self, scope, receive, send):
+        await self.app(scope, receive, send)
 
 
 class BlockIn(BaseModel):
@@ -138,11 +153,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "This block isn't on your list.", headers=PRIVATE)
         return JSONResponse({"unblocked": True}, headers=PRIVATE)
 
-    # Last: any other method or path here is not found, while the switch is off and while it's on (review 2: no 405
-    # naming the methods, no redirect for a trailing slash).
-    @router.api_route("/contact-blocks{rest:path}", include_in_schema=False,
-                      methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
-    async def no_such_contact_block_route(rest: str):
+    # Last: any other method or path at or under /contact-blocks is not found (reviews 2 and 3: no 405 naming the
+    # methods, no redirect for a trailing slash, nothing claimed beyond the prefix).
+    async def no_such_contact_block_route():
         raise HTTPException(404, "Not Found")
+    for path in ("/contact-blocks", "/contact-blocks/{rest:path}"):
+        router.add_api_route(path, no_such_contact_block_route, methods=["GET"], include_in_schema=False,
+                             route_class_override=_AnyMethod)
 
     return router

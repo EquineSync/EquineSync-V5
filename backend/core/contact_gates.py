@@ -67,9 +67,13 @@ async def touch(db, barn_id: Any, user_ids: Iterable[Any], *, session) -> List[s
     people = list(user_ids) if isinstance(user_ids, (list, tuple, set, frozenset)) else []
     if not _id(barn_id) or not people or not all(_id(uid) for uid in people):
         raise ValueError("A contact gate names a barn and at least one person, by their stored ids.")
+    ordered = sorted(set(people))
+    # Read through the session first, so the transaction's snapshot is set before the index is checked. A collection
+    # dropped between the check and the write then fails the write as a transient conflict, and the retry refuses,
+    # instead of the transaction making it again without its unique index (review 3).
+    await db[COLLECTION].find_one({"barn_id": barn_id, "user_id": ordered[0]}, {"_id": 1}, session=session)
     if not await has_unique_index(db[COLLECTION], INDEX_NAME):
         raise GateUnavailable("Prepare the contact gate (ensure_indexes) before starting the transaction.")
-    ordered = sorted(set(people))
     for uid in ordered:
         await db[COLLECTION].update_one({"barn_id": barn_id, "user_id": uid}, {"$inc": {"revision": 1}},
                                         upsert=True, session=session)

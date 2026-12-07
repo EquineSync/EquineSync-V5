@@ -161,29 +161,47 @@ def test_a_block_refuses_a_block_collection_dropped_since_it_was_prepared(isolat
     assert contact_blocks.BLOCKS not in db.list_collection_names()
 
 
+async def _until_waiting_or_done(db, name, drop):
+    """Until the drop has finished, or the server shows it waiting for a lock."""
+    async def poll():
+        while not drop.done():
+            ops = (await asyncio.to_thread(db.client.admin.command, {"currentOp": 1, "command.drop": name}))["inprog"]
+            if any(op.get("waitingForLock") for op in ops):
+                return
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(poll(), timeout=60)
+
+
 @pytest.mark.parametrize("writer", ["touch", "block"])
-def test_a_drop_between_the_index_check_and_the_write_is_a_conflict(isolated_app_database, monkeypatch, writer):
-    """Review 3: the writer reads through the session before it checks the index, so the transaction's snapshot is
-    set first. A collection dropped after the check then fails the write as a transient conflict (the retry refuses),
-    instead of being made again inside the transaction without its unique index."""
+def test_a_drop_after_the_index_check_waits_for_the_writers_transaction(isolated_app_database, monkeypatch, writer):
+    """Review 3: the writer reads through the session before it checks the index, so its transaction already holds
+    the collection. A drop that comes after the check waits for the transaction, which writes while the unique index
+    is still there. Without that read the drop finished first and the transaction made the collection again without
+    its unique index."""
     db = _seed(isolated_app_database)
     real = contact_gates.has_unique_index
-    dropped = []
+    drops = []
 
     async def check_then_drop(collection, name):
         answer = await real(collection, name)
-        if not dropped:
-            dropped.append(collection.name)
-            await asyncio.to_thread(db.drop_collection, collection.name)
+        if not drops:
+            drops.append((collection.name, asyncio.ensure_future(asyncio.to_thread(db.drop_collection,
+                                                                                   collection.name))))
+            await _until_waiting_or_done(db, collection.name, drops[0][1])
         return answer
     monkeypatch.setattr(contact_gates, "has_unique_index", check_then_drop)
     write = {"touch": lambda m, s: contact_gates.touch(m, BARN, ["groom_g"], session=s),
              "block": lambda m, s: contact_blocks.block(m, barn_id=BARN, blocker_user_id="owner_o",
                                                         blocked_user_id="groom_g", session=s)}[writer]
-    with pytest.raises(OperationFailure) as conflict:
-        _run(db, lambda c, m: _in_txn(c, lambda s: write(m, s)))
-    assert conflict.value.has_error_label("TransientTransactionError")
-    assert dropped and dropped[0] not in db.list_collection_names()
+
+    async def run(c, m):
+        await _in_txn(c, lambda s: write(m, s))
+        await drops[0][1]
+    _run(db, run)
+    name = drops[0][0]
+    assert name not in db.list_collection_names() or db[name].index_information().get(
+        {contact_gates.COLLECTION: contact_gates.INDEX_NAME, contact_blocks.BLOCKS: contact_blocks.INDEX_NAME}[name],
+        {}).get("unique") is True
 
 
 def test_the_first_block_on_a_fresh_store_commits_first_time(isolated_app_database):
