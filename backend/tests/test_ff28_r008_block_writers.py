@@ -40,11 +40,9 @@ class _Seen(monitoring.CommandListener):
 @pytest.fixture(autouse=True)
 def first_use(isolated_app_database):
     """Review 1: conftest clears rows but keeps collections and indexes, so each test here starts from the store's
-    first use: no gate or block collection, and nothing remembered by the process."""
+    first use: no gate or block collection."""
     isolated_app_database.drop_collection(contact_gates.COLLECTION)
     isolated_app_database.drop_collection(contact_blocks.BLOCKS)
-    contact_gates._indexed.clear()
-    contact_blocks._indexed.clear()
     yield
 
 
@@ -140,6 +138,18 @@ def test_touch_refuses_until_the_store_is_prepared_and_makes_nothing_inside_a_tr
     assert contact_gates.COLLECTION not in db.list_collection_names()
 
 
+def test_touch_refuses_a_gate_collection_dropped_since_it_was_prepared(isolated_app_database):
+    """Review 2: nothing is remembered about the index, so a collection dropped after preparing is noticed. Otherwise
+    the transaction would make it again without its unique index, and two first gates would no longer conflict."""
+    db = _seed(isolated_app_database)
+    _run(db, lambda c, m: _in_txn(c, lambda s: contact_gates.touch(m, BARN, ["groom_g"], session=s)))
+    db.drop_collection(contact_gates.COLLECTION)
+    with pytest.raises(contact_gates.GateUnavailable):
+        _run(db, lambda c, m: _in_txn(c, lambda s: contact_gates.touch(m, BARN, ["groom_g"], session=s)),
+             prepared=False)
+    assert contact_gates.COLLECTION not in db.list_collection_names()
+
+
 def test_the_first_block_on_a_fresh_store_commits_first_time(isolated_app_database):
     """Review 1: the writers' own transaction prepares the store before it starts."""
     db = _seed(isolated_app_database)
@@ -154,27 +164,64 @@ def test_the_first_block_on_a_fresh_store_commits_first_time(isolated_app_databa
     assert _gates(db) == {(BARN, "groom_g"): 1, (BARN, "owner_o"): 1}
 
 
-def test_a_transient_error_at_commit_retries_the_whole_transaction(isolated_app_database, monkeypatch):
-    """Review 1: Motor 3.3.1's with_transaction commits inside its context manager, so a transient error at commit
-    escapes it. The writers' transaction retries it whole."""
-    from motor.motor_asyncio import AsyncIOMotorClientSession
-    db = _seed(isolated_app_database)
-    real, commits, attempts = AsyncIOMotorClientSession.commit_transaction, [], []
+def _commit_fails(monkeypatch, error, times=1):
+    """Make the server's commitTransaction fail ``times`` times with ``error``, under pymongo's own session state
+    handling (review 2: a failed commit leaves the session COMMITTED, not in a transaction)."""
+    from pymongo.client_session import ClientSession
+    real, commits = ClientSession._finish_transaction_with_retry, []
 
-    async def flaky(self):
-        commits.append(1)
-        if len(commits) == 1:
-            raise OperationFailure("synthetic commit conflict", 112, {"errorLabels": ["TransientTransactionError"]})
-        return await real(self)
-    monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", flaky)
+    def finish(self, command_name):
+        if command_name == "commitTransaction":
+            commits.append(1)
+            if len(commits) <= times:
+                raise error
+        return real(self, command_name)
+    monkeypatch.setattr(ClientSession, "_finish_transaction_with_retry", finish)
+    return commits
+
+
+def _counted_block(db):
+    attempts = []
 
     async def work(s, m):
         attempts.append(1)
         return await contact_blocks.block(m, barn_id=BARN, blocker_user_id="owner_o", blocked_user_id="groom_g",
                                           session=s)
-    _run(db, lambda c, m: contact_blocks.in_transaction(m, lambda s: work(s, m)))
+    return attempts, lambda c, m: contact_blocks.in_transaction(m, lambda s: work(s, m))
+
+
+def test_a_transient_error_at_commit_retries_the_whole_transaction(isolated_app_database, monkeypatch):
+    """Review 1: Motor 3.3.1's with_transaction commits inside its context manager, so a transient error at commit
+    escapes it. The writers' transaction retries it whole."""
+    db = _seed(isolated_app_database)
+    commits = _commit_fails(monkeypatch, OperationFailure("synthetic write conflict at commit", 112,
+                                                          {"errorLabels": ["TransientTransactionError"]}))
+    attempts, call = _counted_block(db)
+    _run(db, call)
     assert len(attempts) == 2 and len(commits) == 2
     assert db.contact_blocks.count_documents({}) == 1
+
+
+def test_an_unknown_commit_result_retries_only_the_commit(isolated_app_database, monkeypatch):
+    db = _seed(isolated_app_database)
+    commits = _commit_fails(monkeypatch, OperationFailure("synthetic shutdown at commit", 91, {}))
+    attempts, call = _counted_block(db)
+    _run(db, call)
+    assert len(attempts) == 1 and len(commits) == 2
+    assert db.contact_blocks.count_documents({}) == 1
+
+
+def test_a_commit_that_ran_out_of_time_is_not_retried(isolated_app_database, monkeypatch):
+    """Review 2: pymongo stops retrying a commit that hit MaxTimeMSExpired, though it carries the unknown-result
+    label. The time limit is cut here so a missing rule fails rather than spins."""
+    db = _seed(isolated_app_database)
+    monkeypatch.setattr(contact_blocks, "_RETRY_SECONDS", 1)
+    commits = _commit_fails(monkeypatch, OperationFailure("synthetic max time at commit", 50, {}), times=10 ** 9)
+    attempts, call = _counted_block(db)
+    with pytest.raises(OperationFailure) as raised:
+        _run(db, call)
+    assert raised.value.code == 50
+    assert len(attempts) == 1 and len(commits) == 1
 
 
 def test_there_is_one_gate_per_barn_and_person(isolated_app_database):
@@ -580,6 +627,35 @@ def test_a_reply_answers_unavailable_when_the_store_cannot_be_prepared(client, i
     assert db.message_send_commands.count_documents({}) == 0
 
 
+def test_a_completed_reply_still_replays_when_the_store_cannot_be_prepared(client, isolated_app_database,
+                                                                           switched_on, monkeypatch):
+    """Review 2: a lost acknowledgement must not be answered "nothing was sent"."""
+    db, body, owner = _reply_world(client, isolated_app_database)
+    assert client.post(REPLIES, headers=owner, json=body).status_code == 201
+    db.drop_collection(contact_gates.COLLECTION)
+
+    async def unavailable(m):
+        raise contact_gates.GateUnavailable("synthetic: no index")
+    monkeypatch.setattr(contact_gates, "ensure_indexes", unavailable)
+    replay = client.post(REPLIES, headers=owner, json=body)
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["replayed"] is True
+    fresh = client.post(REPLIES, headers=owner, json={**body, "request_id": "reply-r8-pr2-0009",
+                                                      "expected_context_version": _version(client, owner)})
+    assert fresh.status_code == 503 and fresh.json()["detail"]["code"] == "CONTACT_UNAVAILABLE"
+    assert db.messages.count_documents({"from_user_id": "owner"}) == 1
+
+
+def test_a_reply_after_the_gate_collection_was_dropped_makes_it_again(client, isolated_app_database, switched_on):
+    db, body, owner = _reply_world(client, isolated_app_database)
+    assert client.post(REPLIES, headers=owner, json=body).status_code == 201
+    db.drop_collection(contact_gates.COLLECTION)
+    again = client.post(REPLIES, headers=owner, json={**body, "request_id": "reply-r8-pr2-0010",
+                                                      "expected_context_version": _version(client, owner)})
+    assert again.status_code == 201, again.text
+    assert db.contact_gates.index_information()[contact_gates.INDEX_NAME]["unique"] is True
+
+
 def test_a_block_committed_after_a_reply_began_refuses_the_reply(client, isolated_app_database, switched_on,
                                                                  monkeypatch):
     db, body, owner = _reply_world(client, isolated_app_database)
@@ -671,6 +747,13 @@ def test_with_the_switch_off_even_an_anonymous_or_malformed_request_finds_no_rou
     assert client.post("/api/contact-blocks", headers={**owner, "Content-Type": "application/json"},
                        content=b"{not json").status_code == 404
     assert contact_gates.COLLECTION not in db.list_collection_names()
+    for method, path in [("PUT", "/api/contact-blocks"), ("PATCH", "/api/contact-blocks"),
+                         ("DELETE", "/api/contact-blocks"), ("GET", "/api/contact-blocks/cb_x"),
+                         ("PATCH", "/api/contact-blocks/cb_x"), ("GET", "/api/contact-blocks/"),
+                         ("POST", "/api/contact-blocks/")]:
+        for who in ({}, owner):
+            answer = client.request(method, path, headers=who, follow_redirects=False)
+            assert answer.status_code == 404, (method, path, answer.status_code, answer.headers.get("allow"))
 
 
 def test_an_adult_blocks_the_author_of_a_message_they_received(client, isolated_app_database, switched_on):
@@ -721,10 +804,23 @@ def test_barn_management_cannot_be_blocked_and_the_answer_says_why(client, isola
     assert db.contact_blocks.count_documents({}) == 0 and db.contact_gates.count_documents({}) == 0
 
 
+@pytest.mark.parametrize("age", [{"minor_status": "unknown", "birthdate": "1990-01-01"}, {"minor_status": False},
+                                 {"minor_status": 0}, {"minor_status": "adult", "birthdate": "2015-01-01"}],
+                         ids=["unknown-status", "false-status", "zero-status", "adult-but-minor-birthdate"])
+def test_an_account_the_inbox_reads_but_not_as_an_adult_cannot_block(client, isolated_app_database, switched_on, age):
+    """Review 2: the inbox's context lets these through, so the route holds the account to billing's adult rule."""
+    db, headers = _inbox(isolated_app_database)
+    db.users.update_one({"id": "owner"}, {"$set": age})
+    made = client.post("/api/contact-blocks", headers=headers("owner", "horse_owner"),
+                       json={"conversation_id": "incoming-owner", "message_id": "incoming-owner"})
+    assert made.status_code == 403, made.text
+    assert db.contact_blocks.count_documents({}) == 0
+
+
 @pytest.mark.parametrize("who", ["teen", "ageless-rider"])
 def test_only_an_adult_can_block(client, isolated_app_database, switched_on, who):
     """The inbox's own context (participant_inbox.current_context) turns away a minor or a rider with no age on file,
-    as it does for reading; review 1 probed other age data and found no account it lets through as an adult."""
+    as it does for reading."""
     db, headers = _inbox(isolated_app_database)
     from test_participant_inbox_reads import row
     if who == "teen":
