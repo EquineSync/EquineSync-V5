@@ -185,7 +185,8 @@ export function InputRecoveryProvider({ children }) {
       if (isCurrent()) setError(failure?.message || "Your draft needs attention. Stay here to keep your input.");
     } finally { if (generation.current === currentGeneration) setBusy(false); }
   };
-  const value = useMemo(() => ({ register, requestLeave }), [register, requestLeave]);
+  const leaveDialogOpen = Boolean(dialog);
+  const value = useMemo(() => ({ register, requestLeave, leaveDialogOpen }), [register, requestLeave, leaveDialogOpen]);
   return <InputRecoveryContext.Provider value={value}>
     {children}
     {dialog && <div className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4">

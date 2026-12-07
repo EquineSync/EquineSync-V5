@@ -33,13 +33,14 @@ jest.mock("../lib/protectedDraftJournal", () => ({
   },
 }));
 const fields = [{ key: "name", label: "Name", required: true }];
-function Workspace() {
+function Workspace({ initiallyOpen = true }) {
   const [value, setValue] = useState({ text: "" });
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(initiallyOpen);
   const invoice = useProtectedDraft({ adapter: "finance_invoice", label: "Invoice", value, onRestore: setValue, onSubmit: mockParentSubmit, onDiscard: mockParentDiscard });
   return <>
     <input aria-label="Invoice draft" value={value.text} readOnly />
     <button onClick={() => invoice.guardLeave(mockLeave)}>Navigate away</button>
+    <button onClick={() => setOpen(true)}>Open Quick Add</button>
     <QuickAddSheet open={open} onClose={() => setOpen(false)} title="Quick owner" endpoint="/owners" fields={fields} />
   </>;
 }
@@ -112,4 +113,33 @@ test("unscoped navigation still handles both dirty entries", async () => {
   await waitFor(() => expect(mockLeave).toHaveBeenCalledTimes(1));
   expect(session("finance_invoice").flush).toHaveBeenCalledTimes(1);
   expect(session("quick_add_owner").flush).toHaveBeenCalledTimes(1);
+});
+
+test("deferred close focuses the recovery prompt, then Stay returns to the sheet and Save returns to the opener", async () => {
+  render(<InputRecoveryProvider><Workspace initiallyOpen={false} /></InputRecoveryProvider>);
+  const opener = screen.getByRole("button", { name: "Open Quick Add" });
+  opener.focus();
+  fireEvent.click(opener);
+  const input = await screen.findByLabelText("Name");
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: "Keep this private draft" } });
+  const close = screen.getByTestId("owners-add-close");
+  close.focus();
+  fireEvent.keyDown(close, { key: "Escape" });
+  let prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
+  expect(within(prompt).getByRole("button", { name: "Save draft" })).toHaveFocus();
+  expect(screen.getByTestId("owners-add-sheet")).not.toHaveAttribute("aria-modal");
+
+  fireEvent.keyDown(within(prompt).getByRole("button", { name: "Save draft" }), { key: "Escape" });
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(close).toHaveFocus();
+  expect(screen.getByTestId("owners-add-sheet")).toHaveAttribute("aria-modal", "true");
+  expect(input).toHaveValue("Keep this private draft");
+
+  fireEvent.click(close);
+  prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
+  fireEvent.click(within(prompt).getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(opener).toHaveFocus());
+  expect(screen.queryByRole("dialog", { name: "Quick owner" })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
 });

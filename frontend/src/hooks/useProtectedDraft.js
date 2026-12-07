@@ -11,7 +11,7 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
-  const context = useInputRecovery();
+  const { register, requestLeave, leaveDialogOpen } = useInputRecovery() || {};
   const registrationId = useRef(null);
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
@@ -161,13 +161,13 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     finally { participantHandoff.current = null; if (session.current) session.current.completed = true; dirty.current = false; }
   }, [adapter]);
   useEffect(() => {
-    if (!context || !enabled) return undefined;
-    return context.register(registrationId.current, { label, dirty: () => dirty.current,
+    if (!register || !enabled) return undefined;
+    return register(registrationId.current, { label, dirty: () => dirty.current,
       flush, discard, submit: () => callbacks.current.onSubmit?.(),
       canSubmit: () => typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false : callbacks.current.canSubmit !== false });
-  }, [context, enabled, label, flush, discard, canSubmit]);
-  const guardLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action) : action(), [context]);
-  const guardLocalLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action, registrationId.current) : action(), [context]);
+  }, [register, enabled, label, flush, discard, canSubmit]);
+  const guardLeave = useCallback((action) => requestLeave ? requestLeave(action) : action(), [requestLeave]);
+  const guardLocalLeave = useCallback((action) => requestLeave ? requestLeave(action, registrationId.current) : action(), [requestLeave]);
   const loadConflicts = useCallback(async () => {
     const current = session.current;
     const available = () => current && current === session.current && !current.locked && !current.sealing;
@@ -187,5 +187,5 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
   }, []);
-  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
+  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, leaveDialogOpen, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
 }
