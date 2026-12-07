@@ -54,6 +54,9 @@ NOT_HORSE_RECORDS = {
     # core/facility_maintenance: its teams, routes, visits, contacts and memberships hold no horse; the module names a
     # horse id only to fence the incident a ticket links to (FD-27, #1705).
     "maintenance_teams", "maintenance_routes", "maintenance_visits", "facility_contacts", "account_memberships",
+    # core/contact_blocks (FF-28-R008): who blocked whom in a barn. It reads a horse only to find who is assigned to the
+    # blocker's horse; a block row holds no horse.
+    "contact_blocks",
 }
 
 
