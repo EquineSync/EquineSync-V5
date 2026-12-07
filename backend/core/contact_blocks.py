@@ -35,8 +35,8 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
   active lease, read with the role they hold in this barn):
   - the horse record's trainer (``community_help.assigned_trainer_id``: ``trainer_id``, or a legacy
     ``trainer_user_id`` when none is recorded, while that person is a current trainer here);
-  - an accepted training enrollment covering today (``trainer_authority.is_enrolled``'s rule, for all the horses at
-    once);
+  - an accepted training enrollment covering today (``trainer_authority.is_enrolled``'s rule, read once for the
+    blocker's horses);
   - a live care grant from the horse's owner side (``trainer_authority._granted``'s rule, care changes or recommend,
     on a horse whose ``archived_at`` is absent and that isn't deleted), read only;
   - an in-force secondary training grant (``training_secondary_grants._in_force``'s rule), read only;
@@ -48,7 +48,6 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
 """
 from __future__ import annotations
 
-import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -60,14 +59,10 @@ from core import comms_features
 GATE = "contact_blocks"
 BLOCKS = "contact_blocks"
 _ID_LIMIT = 100
+# A row the check can't read gives no ground, so the block applies. Nothing is logged: the check runs only where
+# someone has blocked the sender, so a log line (the request's sender and path ride on every record) would record that
+# a block exists.
 _MISSHAPEN = (KeyError, TypeError, ValueError, AttributeError)
-
-logger = logging.getLogger(__name__)
-
-
-def _unreadable(what: str, row_id: Any) -> None:
-    """A row the check couldn't read gives no ground, so the block applies; it is logged, never raised."""
-    logger.warning("contact_blocks: %s %r could not be read; it gives no ground", what, row_id, exc_info=True)
 
 
 def enabled() -> bool:
@@ -176,8 +171,7 @@ async def _any_in_force(db, cursor, barn_id: str, trainer_id: str, person_id: st
         except HTTPException:
             continue                                                 # the beneficiary or its payer no longer stands
         except _MISSHAPEN:
-            _unreadable("agreement", row.get("id"))
-            continue
+            continue                                                 # misshapen: no ground
         if not await _guardian_payer_now(db, barn_id, payer, kind, named):
             continue                                                 # a guardian payer's link no longer stands now
         return True
@@ -192,7 +186,9 @@ async def _guardian_payer_now(db, barn_id: str, payer: str, kind: str, named: Di
     from core import trainer_billing_authority as billing
     from core.minor_safety import WORKFLOW_PAYMENT, load_verified_guardian_linked_students, minor_status_for_student
     student = named if kind == "student" else None
-    if kind == "rider" and named.get("student_profile_id"):
+    if kind == "rider" and named.get("student_profile_id") is not None:
+        if not _id(named.get("student_profile_id")):
+            return False                                             # a pointer that isn't an id says nobody
         student = await billing._subject_record(db, {"barn_id": barn_id}, "student_profiles",
                                                 named["student_profile_id"], {"_id": 0}, current_guardian=False)
         if not student:
@@ -252,13 +248,8 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
                 await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id):
             return True
     ids = sorted(h["id"] for h in horses)
-    # trainer_authority.is_enrolled for every horse at once: the trainer's enrollments, read once.
-    try:
-        enrolled = await trainer_authority._enrolled(db, barn_id, trainer_id)
-    except _MISSHAPEN:
-        _unreadable("enrollments of trainer", trainer_id)
-        enrolled = set()
-    if set(ids) & enrolled and await trainer_authority.current_here(db, barn_id, trainer_id):
+    if await _enrolled_among(db, barn_id, trainer_id, ids) and await trainer_authority.current_here(db, barn_id,
+                                                                                                    trainer_id):
         return True
     if await _care_granted(db, barn_id, trainer_id, person_id, ids):
         return True
@@ -274,8 +265,23 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
                 if horse and await _secondary_in_force(db, row, horse, today):
                     return True
             except _MISSHAPEN:
-                _unreadable("secondary grant", row.get("id"))
+                continue                                             # misshapen: no ground
     return False
+
+
+async def _enrolled_among(db, barn_id: str, trainer_id: str, ids: List[str]) -> bool:
+    """trainer_authority._enrolled's rule (an accepted enrollment with this trainer covering today, UTC), read once
+    for these horses only, so a misshapen enrollment of someone else's horse hides nothing; one whose horse id isn't
+    an id gives no ground."""
+    from core import training_programs as tp
+    today = datetime.now(timezone.utc).date().isoformat()
+    rows = await db[tp.ENROLLMENTS].find(
+        {"barn_id": barn_id, "trainer_user_id": trainer_id, "effective_from": {"$lte": today}, "horse_id": {"$in": ids},
+         "$and": [{"$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
+                  {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today}}]}]},
+        {"_id": 0, "horse_id": 1}).to_list(None)
+    wanted = set(ids)
+    return any(_id(r.get("horse_id")) in wanted for r in rows)
 
 
 async def _horses_now(db, barn_id: str, person_id: str, ids: Iterable[Any],

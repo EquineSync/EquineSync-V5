@@ -1544,7 +1544,7 @@ def test_an_agreement_whose_program_id_is_not_an_id_gives_no_ground(isolated_app
 @pytest.mark.parametrize("change", [{"session_limit": "2"}, {"date_to": 20991231},
                                     {"granted_as": "lead_trainer", "granted_by_user_id": ["owner_o"]}],
                          ids=["session-limit-text", "date-to-number", "granter-list"])
-def test_a_secondary_grant_misshapen_elsewhere_gives_no_ground(isolated_app_database, switched_on, change, caplog):
+def test_a_secondary_grant_misshapen_elsewhere_gives_no_ground(isolated_app_database, switched_on, change):
     db = _seed(isolated_app_database)
     db.training_secondary_grants.insert_one({
         "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
@@ -1552,9 +1552,7 @@ def test_a_secondary_grant_misshapen_elsewhere_gives_no_ground(isolated_app_data
         "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
         "state": "active", **change})
     _block(db, "owner_o", "trainer_x")
-    with caplog.at_level("WARNING", logger="core.contact_blocks"):
-        assert _allowed(db, "trainer_x", "owner_o") is False
-    assert "tsg-r8" in caplog.text
+    assert _allowed(db, "trainer_x", "owner_o") is False
 
 
 def test_a_misshapen_enrollment_of_the_trainers_gives_no_ground_and_no_error(isolated_app_database, switched_on):
@@ -1566,11 +1564,40 @@ def test_a_misshapen_enrollment_of_the_trainers_gives_no_ground_and_no_error(iso
     assert _allowed(db, "trainer_x", "owner_o") is False
 
 
-def test_what_the_check_could_not_read_is_logged(isolated_app_database, switched_on, caplog):
+def test_what_the_check_could_not_read_leaves_no_log_line(isolated_app_database, switched_on, caplog):
+    """The check only runs where someone has blocked the sender, so a log line from it would record that a block
+    exists (the request's sender and path ride on every record). It writes none."""
     db = _seed(isolated_app_database)
     _agreement(db, beneficiary={"kind": ["horse"], "id": "h1"})
+    db.training_enrollments.insert_one({"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x",
+                                        "horse_id": ["h1"], "state": "accepted", "effective_from": "2026-01-01",
+                                        "effective_to": None})
     _block(db, "owner_o", "trainer_x")
-    with caplog.at_level("WARNING", logger="core.contact_blocks"):
+    with caplog.at_level("DEBUG", logger="core.contact_blocks"):
         assert _allowed(db, "trainer_x", "owner_o") is False
-    assert "tba-r8" in caplog.text
+    assert [r for r in caplog.records if r.name == "core.contact_blocks"] == []
+
+
+def test_a_misshapen_enrollment_never_hides_a_well_formed_one(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.training_enrollments.insert_many([
+        {"id": "te-ok", "barn_id": BARN, "trainer_user_id": "trainer_x", "horse_id": "h1", "state": "accepted",
+         "effective_from": "2026-01-01", "effective_to": None},
+        {"id": "te-bad", "barn_id": BARN, "trainer_user_id": "trainer_x", "horse_id": ["h-someone-else"],
+         "state": "accepted", "effective_from": "2026-01-01", "effective_to": None}])
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+def test_a_rider_whose_profile_pointer_is_not_an_id_gives_no_ground(isolated_app_database, switched_on):
+    """A rider record pointing at its profile with a query, not an id, can't say who the beneficiary is."""
+    db = _seed(isolated_app_database)
+    db.users.update_one({"id": "groom_g"}, {"$set": {"minor_status": "adult"}})
+    db.student_profiles.insert_one({"id": "sp-o", "barn_id": BARN, "linked_user_id": "owner_o", "minor_status": "adult",
+                                    "status": "active"})
+    db.riders.insert_one({"id": "r-q", "barn_id": BARN, "user_id": "owner_o", "minor_status": "adult",
+                          "student_profile_id": {"$exists": True}})
+    _agreement(db, payer="groom_g", beneficiary={"kind": "rider", "id": "r-q"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
 
