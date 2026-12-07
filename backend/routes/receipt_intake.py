@@ -57,7 +57,7 @@ def build_router(*, db, get_current_user, storage, configured, load_usage):
                 unavailable()
             refs.append({"origin": kind, "id": row["id"], "sha256": row["sha256"]})
         lanes = await ai_lanes.availability(db, user, provider_configured=configured(), model=None,
-                                            usage=await load_usage(current))
+                                            usage=await load_usage(user))
         dest = next((lane for lane in lanes["lanes"] if lane["id"] == "draft_extraction"
                      and mail["source_type"] in lane["source_types"] and lane["state"] == "available"), None)
         if not dest:
