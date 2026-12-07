@@ -271,7 +271,7 @@ function Workspace({ user, barnId }) {
           return <div key={v.version} className="border-t mt-3 pt-3">
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
             {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
-            <AgreementTerms v={v} showAcceptedGroupRate={v.payer_user_id === user.id && v.status === "accepted"} />
+            <AgreementTerms v={v} isPayer={v.payer_user_id === user.id} />
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
               <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
               <div className="flex gap-2 mt-2">
@@ -298,7 +298,11 @@ function Workspace({ user, barnId }) {
   </main>;
 }
 
-function AgreementTerms({ v, showAcceptedGroupRate }) {
+function AgreementTerms({ v, isPayer }) {
+  const showAcceptedGroupRate = isPayer && v.status === "accepted"
+    && typeof v.source_hash === "string" && v.source_hash.length > 0
+    && v.accepted_source_hash === v.source_hash && v.accepted_by === v.payer_user_id
+    && ["rider", "student"].includes(v.beneficiary?.kind);
   const groupFraction = v.group_lesson_quarters === 2 ? "half" : v.group_lesson_quarters === 1 ? "quarter" : null;
   const partialAllowance = {
     by_day: "Partial periods are counted by day, rounded up.",
