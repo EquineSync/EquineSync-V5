@@ -393,6 +393,10 @@ async def _refuse_if_blocked(db, broadcast: Dict[str, Any], thread_id: str, auth
         return
     if readers is None:
         readers = await _audience_of(db, thread, broadcast)
+    # A handler who is no longer current staff here reads nothing (thread_detail), so their block reaches nothing.
+    handlers = [h for h in (broadcast.get("handler_user_ids") or []) if h != author]
+    current = set(await audiences.current_staff(db, broadcast["barn_id"], only=handlers)) if handlers else set()
+    readers = [r for r in readers if r not in handlers or r in current]
     await contact_blocks.refuse_if_blocked(db, barn_id=broadcast["barn_id"], sender_id=author, recipient_ids=readers)
 
 

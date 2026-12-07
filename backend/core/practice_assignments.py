@@ -166,8 +166,9 @@ async def _guard_contact_block(db, user, rider: Dict[str, Any]) -> None:
         student = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]},
                                                      {"_id": 0, "linked_user_id": 1}) or {}
         people.add(student.get("linked_user_id"))
-        people.update(u.get("id") for u in await db.users.find({"student_profile_id": sid},
-                                                               {"_id": 0, "id": 1}).to_list(50))
+        if student.get("linked_user_id") is None:     # a user row naming it reads it only then (visible_riders)
+            people.update(u.get("id") for u in await db.users.find({"student_profile_id": sid},
+                                                                   {"_id": 0, "id": 1}).to_list(50))
         people.update(link.get("guardian_user_id") for link in await db.guardian_links.find(
             {"student_profile_id": sid, "status": "active"}, {"_id": 0, "guardian_user_id": 1}).to_list(50))
     await contact_blocks.refuse_if_blocked(db, barn_id=rider["barn_id"], sender_id=user.get("id"),
@@ -297,7 +298,8 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     update["$inc"] = {"version": 1, **({"text_version": 1} if "text" in sets else {})}
     if "text" in sets:
         await _guard_minor_contact(db, user, rider)
-    if "text" in sets or (sets.get("status") == "active" and row.get("status") != "active"):   # new words, or put back
+    if sets.get("status", row.get("status")) == "active" and ("text" in sets or row.get("status") != "active"):
+        # new words on a listed item, or an archived item put back (the family never sees archived items)
         await _guard_contact_block(db, user, rider)
     result = await db[ITEMS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
     if result.modified_count != 1:

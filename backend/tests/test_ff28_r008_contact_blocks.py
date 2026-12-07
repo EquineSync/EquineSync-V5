@@ -831,10 +831,16 @@ def test_editing_or_restoring_a_practice_item_checks_the_block(client, isolated_
     restored = client.patch(path, headers=_headers("trainer_x", "trainer"),
                             json={"request_id": "pa-r8-rest", "version": archived.json()["version"], "status": "active"})
     assert restored.status_code == 422, restored.text
-    edited = client.patch(path, headers=_headers("trainer_x", "trainer"),
+    edited = client.patch(path, headers=_headers("trainer_x", "trainer"),     # archived: the family never sees it
                           json={"request_id": "pa-r8-text", "version": archived.json()["version"], "text": "New text"})
-    assert edited.status_code == 422, edited.text
+    assert edited.status_code == 200, edited.text
+    both = client.patch(path, headers=_headers("trainer_x", "trainer"),
+                        json={"request_id": "pa-r8-both", "version": edited.json()["version"], "status": "active",
+                              "text": "Back with new text"})
+    assert both.status_code == 422, both.text
     assert db.practice_items.find_one({"id": item["id"]})["status"] == "archived"
+    active = _add_item(client, "r-own", "pa-r8-act")                         # an active item's new words are checked
+    assert active.status_code == 422
 
 
 def test_reordering_an_active_practice_item_is_not_a_restore(client, isolated_app_database, switched_on, monkeypatch):
@@ -867,3 +873,69 @@ def test_a_correction_checks_a_blocker_copied_on_the_message(client, isolated_ap
     fixed = client.post(f"/api/messages/{sent.json()['id']}/corrections", headers=_headers("groom_g", "groom"),
                         json={"body": "Wednesday", "expected_version": 1, "request_id": "cor-r8-000003"})
     assert fixed.status_code == 422, fixed.text
+
+
+# ---------------- Review 4 ----------------
+
+def test_a_block_from_a_handler_who_left_the_barn_no_longer_refuses_the_clients_replies(on_mongo, monkeypatch):
+    from test_broadcasts import reply, sent_everyone
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        added = await as_("mgr").post(f"/api/broadcasts/{sent['id']}/handlers",
+                                      json={"user_id": "groom-1", "action": "add", "reason": "Covering"})
+        assert added.status_code == 200, added.text
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="groom-1", blocked_user_id="owner-1")
+        assert (await reply(as_("owner-1"), sent["id"])).status_code == 422
+        await db.account_memberships.update_one({"user_id": "groom-1"}, {"$set": {"membership_status": "ended"}})
+        later = await reply(as_("owner-1"), sent["id"], body="Still there?", request_id="rep-000003")
+        assert later.status_code == 200, later.text                    # the groom no longer reads the thread
+    on_mongo(scenario)
+
+
+def test_a_user_row_naming_a_profile_linked_to_someone_else_is_not_a_practice_reader(client, isolated_app_database,
+                                                                                    switched_on, monkeypatch):
+    db = _seed(isolated_app_database)
+    _practice(db, monkeypatch)
+    db.student_profiles.update_one({"id": "sp-own"}, {"$set": {"linked_user_id": "groom_g"}})
+    _block(db, "owner_o", "trainer_x")
+    assert _add_item(client, "r-own", "pa-r8-other").status_code == 200
+
+
+def test_a_profile_on_the_user_row_with_an_empty_link_is_not_theirs(isolated_app_database, switched_on):
+    """own_lessons.visible_riders accepts the user-row profile only when its link is None or the user: not ""."""
+    db = _seed(isolated_app_database)
+    db.users.update_one({"id": "groom_g"}, {"$set": {"minor_status": "adult"}})
+    db.student_profiles.insert_one({"id": "sp-e", "barn_id": BARN, "linked_user_id": "", "minor_status": "adult",
+                                    "status": "active"})
+    db.users.update_one({"id": "owner_o"}, {"$set": {"student_profile_id": "sp-e"}})
+    _agreement(db, payer="groom_g", beneficiary={"kind": "student", "id": "sp-e"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+def test_a_sender_who_is_not_a_member_here_has_no_protection(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.users.insert_one({"id": "vet_v", "email": "vet_v@example.test", "full_name": "vet_v", "role": "barn_manager",
+                         "barn_id": OTHER_BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active"})                         # management elsewhere, nothing here
+    _block(db, "owner_o", "vet_v")
+    assert _allowed(db, "vet_v", "owner_o") is False
+
+
+def test_a_message_pinned_to_another_barn_checks_that_barns_blocks(isolated_app_database, switched_on):
+    """A provider writes about a horse in the horse's barn (compose_message's barn_id): the block there applies, not
+    one in the sender's own barn."""
+    from core import provider_messaging as pm
+    db = _seed(isolated_app_database)
+    db.users.insert_one({"id": "far_v", "email": "far_v@example.test", "full_name": "far_v", "role": "groom",
+                         "barn_id": OTHER_BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    _block(db, "owner_o", "far_v")                                           # in the horse's barn (BARN)
+    sender = {"id": "far_v", "role": "groom", "barn_id": OTHER_BARN, "full_name": "far_v"}
+    doc = {"to_user_id": "owner_o", "subject": "Shoes", "body": "Friday", "visibility": "staff_only"}
+    with pytest.raises(Exception) as raised:
+        _motor(db, lambda m: pm.compose_message(m, sender, dict(doc), None, new_id=lambda: "m-pinned", barn_id=BARN))
+    assert getattr(raised.value, "status_code", None) == 422
+    assert db.messages.count_documents({}) == 0
