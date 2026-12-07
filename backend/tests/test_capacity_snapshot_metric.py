@@ -330,11 +330,14 @@ def test_places_and_stays_made_through_the_app_are_read_as_capacity(client, app_
 
 def test_a_hold_on_a_restricted_place_is_counted_there_and_each_horse_once(on_mongo):
     q1 = place("Q1", capacity=3, status="quarantined")
+    r1 = place("R1", capacity=2, status="restricted")
     stays = [stay("Q1", "Echo"), stay("Q1", "Fern", status="hold"),          # one in, one held: two horses
-             stay("Q1", "Echo", status="hold")]                               # Echo again: still one horse
+             stay("Q1", "Echo", status="hold"),                               # Echo again: still one horse
+             stay("R1", "Echo", status="hold"),                               # and on another restricted place: still one
+             stay("R1", "Gale", status="hold")]                               # a hold on a restricted (not quarantined) place
 
     async def check(db, r):
-        assert r["in_restricted_places"] == {"stall": rec(2)}
-        assert r["restricted_capacity"] == {"stall": rec(3)}
+        assert r["in_restricted_places"] == {"stall": rec(3)}                 # Echo, Fern, Gale
+        assert r["restricted_capacity"] == {"stall": rec(5)}
         assert r["occupied"] == {"stall": rec(0)} and r["held"] == {"stall": rec(0)}   # never counted as usable
-    on_mongo([q1], stays, check)
+    on_mongo([q1, r1], stays, check)

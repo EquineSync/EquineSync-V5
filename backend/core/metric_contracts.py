@@ -786,17 +786,19 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     and retired places not at all. Occupancy uses the stall map's own rules (core/facility_locations.py): an
     assignment is live until it is ended (archived_at), it occupies when its status is occupied or hold (absent
     reads occupied), and it is on a place by location id or by name. One horse is one horse by its id when the row
-    has one, else by its name (_horse_key). That differs from the stall map's _same_horse, which compares by name
-    whenever either row lacks an id: a row with an id and a name-only row for the same horse count as two here. Only
-    rows written before the location dictionary (or while it was off) have that shape.
+    has one (the row's own horse id, or the server-stamped one under FACILITY_FEATURES=location_ids, as
+    fl._compared reads it), else by its name (_horse_key). That differs from the stall map's _same_horse, which
+    compares by name whenever either row lacks an id: a row with an id and a name-only row for the same horse count
+    as two here. Only rows written before the location dictionary (or while it was off) have that shape.
 
     Unknown denominators: usable capacity is given only when every usable place of the kind has a capacity, and
     the rate only then. The rate counts the occupied and hold stays on each place as the full-place check counts
     them, each place up to its capacity and never more, over usable capacity; stays beyond a place's capacity are
     said apart (over_capacity), so an over-full place never cancels out a free one. Horses in and held are kept
-    apart: a horse that is in counts as in, not also as held. A place with no capacity is counted, never read as
-    zero. A stay on an unavailable place is said once, as that. Only the request time is answered: a stay's hold or
-    occupied status is edited in place, so a past date cannot be told apart."""
+    apart within each kind: a horse that is in a place of a kind counts as in there, not also as held there. A usable
+    place with no capacity is counted (places_without_capacity), never read as zero. A stay on an unavailable place
+    is said once, as that. Only the request time is answered: a stay's hold or occupied status is edited in place,
+    so a past date cannot be told apart."""
     from core import facility_locations as fl
     as_of = as_of or datetime.now(timezone.utc)
     places = await db[fl.COLLECTION].find(
@@ -923,8 +925,8 @@ CAPACITY_SNAPSHOT = register(MetricContract(
     series=(("usable_capacity", "recorded"), ("places_without_capacity", "recorded"), ("occupied", "recorded"),
             ("held", "recorded"), ("occupancy_rate", "recorded"), ("restricted_capacity", "recorded"),
             ("in_restricted_places", "recorded"), ("over_capacity", "recorded")),
-    unit=("summed capacity (usable, restricted), horses (occupied, held, in or held in restricted places), stays "
-          "(over capacity), places (without a capacity) and a fraction (rate)"),
+    unit=("summed capacity (usable, restricted), horses (occupied, held, in or held in restricted or quarantined "
+          "places), stays (over capacity), places (without a capacity) and a fraction (rate)"),
     grain="barn x place kind, at the request time",
     cohort="setup roles (barn management), own active barn only",
     aggregation="ratio",

@@ -1,6 +1,6 @@
 {
  "capacity": {
-  "as_of": "2026-12-07T02:27:55.037578+00:00",
+  "as_of": "2026-12-07T02:44:08.587799+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -92,7 +92,7 @@
   "version": 1
  },
  "capacity_empty": {
-  "as_of": "2026-12-07T02:27:55.136000+00:00",
+  "as_of": "2026-12-07T02:44:08.634587+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -136,7 +136,7 @@
   "version": 1
  },
  "coaching": {
-  "as_of": "2026-12-07T02:27:55.020061+00:00",
+  "as_of": "2026-12-07T02:44:08.568121+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "gone-1": {
@@ -174,14 +174,14 @@
     "value": 2
    }
   },
-  "since": "2026-11-07T02:27:55.020061+00:00",
+  "since": "2026-11-07T02:44:08.568121+00:00",
   "skipped_records": 0,
   "timezone": "America/Chicago",
   "unattributed_sessions": 0,
   "version": 1
  },
  "coaching_empty": {
-  "as_of": "2026-12-07T02:27:55.123607+00:00",
+  "as_of": "2026-12-07T02:44:08.624960+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "missing": "no_telemetry",
@@ -199,7 +199,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-11-07T02:27:55.123607+00:00",
+  "since": "2026-11-07T02:44:08.624960+00:00",
   "skipped_records": 0,
   "timezone": "America/New_York",
   "unattributed_sessions": 0,
@@ -477,14 +477,14 @@
      }
     ],
     "title": "Barn and pasture capacity: usable capacity, occupied and held, restricted kept apart",
-    "unit": "summed capacity (usable, restricted), horses (occupied, held, in or held in restricted places), stays (over capacity), places (without a capacity) and a fraction (rate)",
+    "unit": "summed capacity (usable, restricted), horses (occupied, held, in or held in restricted or quarantined places), stays (over capacity), places (without a capacity) and a fraction (rate)",
     "version": 1
    }
   ]
  },
  "setup": {
   "accounts_with_progress": 1,
-  "as_of": "2026-12-07T02:27:55.031250+00:00",
+  "as_of": "2026-12-07T02:44:08.579242+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "fact_kind": "confirmed",
@@ -635,7 +635,7 @@
  },
  "setup_empty": {
   "accounts_with_progress": 0,
-  "as_of": "2026-12-07T02:27:55.130067+00:00",
+  "as_of": "2026-12-07T02:44:08.630398+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "missing": "no_telemetry",
@@ -707,7 +707,7 @@
   "without_progress_record": 0
  },
  "turnout": {
-  "as_of": "2026-12-07T02:27:55.027401+00:00",
+  "as_of": "2026-12-07T02:44:08.574968+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -736,7 +736,7 @@
     "value": 1
    }
   },
-  "since": "2026-11-07T02:27:55.027401+00:00",
+  "since": "2026-11-07T02:44:08.574968+00:00",
   "turnout_minutes": {
    "h1": {
     "fact_kind": "recorded",
@@ -763,7 +763,7 @@
   "version": 1
  },
  "turnout_empty": {
-  "as_of": "2026-12-07T02:27:55.127669+00:00",
+  "as_of": "2026-12-07T02:44:08.628314+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -777,7 +777,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-11-07T02:27:55.127669+00:00",
+  "since": "2026-11-07T02:44:08.628314+00:00",
   "turnout_minutes": {
    "missing": "no_telemetry",
    "value": null

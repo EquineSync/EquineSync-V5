@@ -339,8 +339,9 @@ test("capacity columns say capacity, and the notes count places and stays in the
   expect(card).toHaveTextContent("A hold counts as taken, as the stall map counts it.");
   expect(card).not.toHaveTextContent("A place held");
   // A hold on a restricted place is in that column too, so its title says held as well as in.
-  expect(within(paddocks).getByText("Horses in or held in restricted places")).toBeInTheDocument();
+  expect(within(paddocks).getByText("Horses in or held in restricted or quarantined places")).toBeInTheDocument();
   expect(within(card).queryByText("Horses in restricted places")).toBeNull();
+  expect(within(card).queryByText("Horses in or held in restricted places")).toBeNull();   // quarantined counts too
 });
 
 test("each kind of place is named and listed in name order", async () => {
@@ -375,5 +376,5 @@ test("each column shows its own series", async () => {
   expect(cell(stalls, "Horses in")).toBe("11");
   expect(cell(stalls, "Held")).toBe("7");
   expect(cell(stalls, "Restricted or quarantined capacity")).toBe("6");
-  expect(cell(stalls, "Horses in or held in restricted places")).toBe("3");
+  expect(cell(stalls, "Horses in or held in restricted or quarantined places")).toBe("3");
 });

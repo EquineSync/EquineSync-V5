@@ -171,7 +171,7 @@ function Capacity({ result }) {
         ["occupied", "Horses in", plain],
         ["held", "Held", plain],
         ["restricted_capacity", "Restricted or quarantined capacity", plain],
-        ["in_restricted_places", "Horses in or held in restricted places", plain],
+        ["in_restricted_places", "Horses in or held in restricted or quarantined places", plain],
       ]} />}
       <Notes notes={[
         // The stays' notes never count places: two stays may be on one place.
