@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { openProtectedFile } from "../lib/openProtectedFile";
 import {
   FAILED_DRAFT, GMAIL_NOT_CONFIRMED, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, gmailReturnProblem,
   importRequestId, inboxCapabilities, parseSenders, startGmailConnect, takeGmailReturn, typeLabel,
@@ -50,6 +51,14 @@ function PartRow({ messageId, subject, part, onImported }) {
       setError(errorText(e, "The draft could not be started. The imported file is kept; try again from here."));
     }
   });
+  // FF-40-R002: the person who imported a PDF opens the exact file the import kept, with or without a draft. The server
+  // serves it only to them, in the barn it was imported into, and checks that again after fetching it; a refusal says
+  // nothing about the file, so neither does this.
+  const isPdf = part.kind !== "body" && part.mime_type === "application/pdf";
+  const openPdf = () => runOnce(async () => {
+    try { await openProtectedFile(`/inbox/gmail/imports/${encodeURIComponent(state.sourceId)}/original`, "imported.pdf"); }
+    catch { setError("The imported PDF couldn't be opened here. Nothing was changed."); }
+  });
 
   return (
     <li className="border rounded p-3" data-testid={`inbox-part-${messageId}-${part.part_id || "body"}`}>
@@ -67,6 +76,7 @@ function PartRow({ messageId, subject, part, onImported }) {
         ) : (
           <div className="mt-2 text-sm space-y-2">
             <p>{state.already ? `Already imported${state.sourceType ? ` as ${typeLabel(state.sourceType)}` : ""}.` : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
+            {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the imported PDF</button>}
             {!state.drafted && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
             {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
           </div>
