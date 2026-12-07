@@ -1179,26 +1179,45 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "owner_audience_user_ids": sorted(set(str(uid) for uid in shown)) if isinstance(shown, list) else shown}
         return hashlib.sha256(json.dumps(sent, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
+    TOLD_MARK = "_owner_told"   # on the care profile: the save that moved it from a version and told the owner
+
     async def _told_already(horse: Dict[str, Any], body: Dict[str, Any], user) -> Optional[Dict[str, Any]]:
         """FF-11-R005: the save route carries no request id. A save sent again after its answer was lost names a care
         profile version the owner was already told about. The same person's identical save is answered with the change
-        and owner update the first one wrote, and nothing is written or sent again. Anything else gets None, and the
-        owner-copy check then refuses it (the version moved: every save moves it, and no route deletes a profile).
-        Called after the authority checks."""
+        and owner update the first one wrote, and nothing is written or sent again. If the first is still recording
+        them, or stopped before it finished, the retry is told so (409 care_plan_change_unfinished), never asked to
+        review the copy again. Anything else gets None, and the owner-copy check then refuses it (the version moved:
+        every save moves it, and no route deletes a profile). Called after the authority checks.
+
+        The told save marks the profile in the same write that moves its version; a later told save replaces the mark,
+        and then the owner update's receipt still names the version."""
         version = (body or {}).get("owner_reviewed_version")
         if not isinstance(version, str):
             return None
-        told = await db.owner_updates.find_one(
-            {"horse_id": horse["id"], "barn_id": horse["barn_id"], "publication.action": "care_plan_change",
-             "publication.reviewed_version": version},
-            {"_id": 0, "id": 1, "publication": 1}, sort=[("publication.published_at", -1)])
-        receipt = (told or {}).get("publication") or {}
-        if not told or receipt.get("published_by") != user.get("id") \
-                or receipt.get("request_sha256") != _told_fingerprint(body):
+        profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, TOLD_MARK: 1}) or {}
+        mark = profile.get(TOLD_MARK) or {}
+        if mark.get("reviewed_version") != version:
+            told = await db.owner_updates.find_one(
+                {"horse_id": horse["id"], "barn_id": horse["barn_id"], "publication.action": "care_plan_change",
+                 "publication.reviewed_version": version},
+                {"_id": 0, "id": 1, "publication": 1}, sort=[("publication.published_at", -1)])
+            receipt = (told or {}).get("publication") or {}
+            mark = {"reviewed_version": receipt.get("reviewed_version"), "request_sha256": receipt.get("request_sha256"),
+                    "by": receipt.get("published_by"), "care_plan_change_id": receipt.get("care_plan_change_id"),
+                    "owner_update_id": (told or {}).get("id")}
+        if mark.get("reviewed_version") != version or mark.get("by") != user.get("id") \
+                or mark.get("request_sha256") != _told_fingerprint(body):
             return None
         change = await db.care_plan_changes.find_one(
-            {"id": receipt.get("care_plan_change_id"), "horse_id": horse["id"]}, {"_id": 0})
-        return {**change, "owner_update_id": told["id"]} if change else None
+            {"id": mark.get("care_plan_change_id"), "horse_id": horse["id"]}, {"_id": 0})
+        update = await db.owner_updates.find_one(
+            {"id": mark.get("owner_update_id"), "horse_id": horse["id"],
+             "publication.care_plan_change_id": mark.get("care_plan_change_id")}, {"_id": 0, "id": 1})
+        if change and update:
+            return {**change, "owner_update_id": update["id"]}
+        raise HTTPException(409, {"code": "care_plan_change_unfinished", "message":
+                                  "Your earlier save of this change is still being recorded, or stopped before the owner "
+                                  "was told. Check the care-plan history and the owner updates before saving it again."})
 
     @router.post("/horse-ledger/{horse_id}/care-plan-changes/owner-preview")
     async def preview_care_plan_owner_copy(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
@@ -1289,18 +1308,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "Who reads this update changed since you reviewed it. Review it again before "
                                          "saving.")
         import uuid as _uuid
+        change_id, update_id = f"cpc_{_uuid.uuid4().hex[:24]}", f"ou_{_uuid.uuid4().hex[:24]}"
         profile_query: Dict[str, Any] = {"horse_id": horse_id}
-        if told:  # FF-11-R005: written only over the version the owner's copy was built against (else 409)
+        told_mark: Dict[str, Any] = {}
+        if told:  # FF-11-R005: written only over the version the owner's copy was built against (else 409), and marked
             profile_query["updated_at"] = told["reviewed_version"] or {"$in": [None, ""]}
-        await care_editor_commands.update_one(db, "horse_care_profiles",
-            profile_query,
-            {"$set": {**_field_sets(updates, existing),
-                      "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"]},
-             "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "created_at": now_iso}},
-            upsert=True,
-        )
+            told_mark = {TOLD_MARK: {"reviewed_version": told["reviewed_version"], "request_sha256": _told_fingerprint(body),
+                                     "by": user.get("id"), "care_plan_change_id": change_id, "owner_update_id": update_id}}
+        try:
+            await care_editor_commands.update_one(db, "horse_care_profiles",
+                profile_query,
+                {"$set": {**_field_sets(updates, existing),
+                          "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"], **told_mark},
+                 "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "created_at": now_iso}},
+                upsert=True,
+            )
+        except HTTPException as refused:
+            # The same save racing this one moved the version first: its answer, or that it is still being recorded.
+            replay = await _told_already(horse, body, user) if told and refused.status_code == 409 else None
+            if replay:
+                return replay
+            raise
         change = {
-            "id": f"cpc_{_uuid.uuid4().hex[:24]}",
+            "id": change_id,
             "horse_id": horse_id, "barn_id": horse["barn_id"],
             "sections": {s: dict(b) for s, b in updates.items()}, "previous": previous, "changed_paths": changed_paths,
             "reason": reason[:1000],
@@ -1332,7 +1362,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
         if change["notify_owner"] and told:
             update_doc = {
-                "id": f"ou_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": horse["barn_id"],
+                "id": update_id, "horse_id": horse_id, "barn_id": horse["barn_id"],
                 "body": told["body"],
                 "kind": "routine", "visibility": "owner_facing", "sensitive": False,
                 "author_user_id": user.get("id"), "status": "published", "published_at": now_iso, "published_by": user.get("id"),

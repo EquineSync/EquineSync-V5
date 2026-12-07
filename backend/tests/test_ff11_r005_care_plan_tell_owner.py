@@ -687,12 +687,16 @@ def test_an_identical_direct_retry_returns_the_original_change_and_tells_the_own
         async with _client(db) as client:
             body = await _tell(client)
             first = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+            assert first.status_code == 200, first.text
+            profile, audits = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}), \
+                await db.horse_ledger_audit.count_documents({})
             again = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
-        assert first.status_code == 200, first.text
         assert again.status_code == 200, again.text
         assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == first.json()["owner_update_id"]
         assert await db.care_plan_changes.count_documents({}) == 1
         assert await db.owner_updates.count_documents({}) == 1
+        assert await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) == profile   # nothing written
+        assert await db.horse_ledger_audit.count_documents({}) == audits
     run_db(check)
 
 
@@ -763,6 +767,136 @@ def test_two_concurrent_identical_direct_saves_tell_the_owner_once(_require_mong
             monkeypatch.setattr(cec, "update_one", held)
             answers = await asyncio.gather(*(client.post("/horse-ledger/horse/care-plan-changes", json=body) for _ in range(2)))
         assert sorted(a.status_code for a in answers) in ([200, 200], [200, 409]), [a.text for a in answers]
+        for answer in answers:   # the save that lost is told the first is still being recorded, or gets its answer
+            assert answer.status_code == 200 or _unfinished(answer), answer.text
+        assert len({a.json()["id"] for a in answers if a.status_code == 200}) == 1
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert await db.owner_updates.count_documents({}) == 1
+    run_db(check)
+
+
+# ---------------- Part B: from the independent review of 56108ebf ----------------
+
+UNFINISHED = "care_plan_change_unfinished"
+
+
+def _unfinished(answer):
+    """Told the earlier save is still being recorded or did not finish; never asked to review the copy again."""
+    detail = answer.json().get("detail")
+    return isinstance(detail, dict) and detail.get("code") == UNFINISHED and "changed" not in answer.text
+
+
+@pytest.mark.requires_mongo
+def test_an_identical_direct_retry_while_the_first_is_still_saving_is_told_to_wait_not_to_review_again(_require_mongo, monkeypatch):
+    """The first save has moved the care profile and is still recording the change and telling the owner when the same
+    save arrives again. That retry is told the first is still being recorded, never that the owner's copy changed (which
+    would lead to a second review and telling the owner twice). Once the first is done, the same save gets its answer."""
+    import asyncio
+    from core import care_editor_commands as cec
+    real = cec.update_one
+    written, release = asyncio.Event(), asyncio.Event()
+
+    async def held(db_, collection, *args, **kwargs):
+        result = await real(db_, collection, *args, **kwargs)
+        if collection == "horse_care_profiles" and not written.is_set():
+            written.set()            # the first save's profile write is done; it waits here before the rest
+            await asyncio.wait_for(release.wait(), 5)
+        return result
+
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _tell(client)
+            monkeypatch.setattr(cec, "update_one", held)
+            first = asyncio.ensure_future(client.post("/horse-ledger/horse/care-plan-changes", json=body))
+            await asyncio.wait_for(written.wait(), 5)
+            during = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+            release.set()
+            first = await first
+            after = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert during.status_code == 409, during.text
+        assert _unfinished(during), during.text
+        assert first.status_code == 200, first.text
+        assert after.status_code == 200 and after.json()["id"] == first.json()["id"], after.text
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert await db.owner_updates.count_documents({}) == 1
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_identical_direct_retry_after_the_first_stopped_before_telling_the_owner_says_so(_require_mongo, monkeypatch):
+    """The first save wrote the care profile and its change, then stopped before the owner update was written. The same
+    save again is told it did not finish, so the history is checked first; it is not asked to review the copy again, and
+    nothing more is written or sent."""
+    from core import owner_update_readers
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("stopped before the owner update was written")
+
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _tell(client)
+            monkeypatch.setattr(owner_update_readers, "stamp", boom)
+            with pytest.raises(RuntimeError):
+                await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+            monkeypatch.undo()
+            again = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert again.status_code == 409, again.text
+        assert _unfinished(again), again.text
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert await db.owner_updates.count_documents({}) == 0
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_identical_direct_retry_after_a_later_told_save_still_returns_the_original_change(_require_mongo):
+    """The owner is told about one change, then about a later one. The first save, sent again late, is still answered
+    with its own change and owner update (its receipt names the version it was reviewed against), and nothing more is
+    written or sent."""
+    later = {"sections": {"feeding": {"grain_feed_type": "Junior"}}, "reason": "Back to junior feed",
+             "effective_date": "2026-12-11"}
+
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _tell(client)
+            first = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+            assert first.status_code == 200, first.text
+            second = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, later))
+            assert second.status_code == 200, second.text
+            again = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert again.status_code == 200, again.text
+        assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == first.json()["owner_update_id"]
+        assert await db.care_plan_changes.count_documents({}) == 2
+        assert await db.owner_updates.count_documents({}) == 2
+        assert (await db.horse_care_profiles.find_one({"horse_id": "horse"}))["feeding"]["grain_feed_type"] == "Junior"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("who", ["removed_manager", "other_barn_manager", "no_longer_a_manager"])
+def test_an_identical_direct_retry_from_a_manager_no_longer_allowed_gets_no_change(_require_mongo, who):
+    """"Return the original receipt on an authorized identical retry": the manager who told the owner through the save
+    route is then removed from the horse (FD-27), acting in another barn, or no longer barn management. The same save
+    again is refused, without the change or its owner update."""
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _tell(client)
+            first = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert first.status_code == 200, first.text
+        user = dict(MANAGER)
+        if who == "removed_manager":
+            await db.horses.update_one({"id": "horse"}, {"$set": {"removed_custodian_user_ids": ["manager"]}})
+        elif who == "other_barn_manager":
+            user["barn_id"] = "barn-other"
+        else:
+            user["role"] = "groom"
+        async with _client(db, user) as client:
+            again = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert again.status_code in (403, 404), again.text
+        assert first.json()["id"] not in again.text and "owner_update_id" not in again.text
         assert await db.care_plan_changes.count_documents({}) == 1
         assert await db.owner_updates.count_documents({}) == 1
     run_db(check)
