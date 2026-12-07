@@ -461,26 +461,35 @@ test("an older mode reply cannot reopen boarding after the current mode read fai
 
 test("a recovered dated request stays intact while new fixed terms are paused", async () => {
   const { form, template } = await openBoardingRequest(false);
-  act(() => mockRestoreDraft({
+  const savedDraft = {
     form: {
       template_id: template.id, subject_user_id: "fictional-adult-owner",
       facility_countersigner_user_id: "fictional-countersigner",
       boarding_effective_from: "2025-10-01", boarding_effective_through: "2026-12-31",
     },
     submission: null,
-  }));
+  };
+  act(() => mockRestoreDraft(savedDraft));
 
   fireEvent.click(form.getByRole("button", { name: "Create request" }));
   await waitFor(() => expect(screen.getByTestId("document-request-add-sheet")).toHaveTextContent(/paused/i));
   expect(api.post).not.toHaveBeenCalled();
   expect(mockCompleteDraft).not.toHaveBeenCalled();
 
+  expect(screen.queryByRole("button", { name: "Refresh" })).not.toBeInTheDocument();
+  fireEvent.click(form.getByRole("button", { name: "Close" }));
+  await screen.findByRole("button", { name: "Refresh" });
+  expect(screen.queryByRole("dialog", { name: "Create document request" })).not.toBeInTheDocument();
+
   wireBoarding(true);
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  expect(await form.findByLabelText(/effective date/i)).toHaveValue("2025-10-01");
-  expect(await form.findByLabelText(/end date/i)).toHaveValue("2026-12-31");
-  await waitFor(() => expect(form.getByRole("button", { name: "Create request" })).toBeEnabled());
-  fireEvent.click(form.getByRole("button", { name: "Create request" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh" })); });
+  fireEvent.click(screen.getByRole("button", { name: "Request" }));
+  const reopened = within(await screen.findByRole("dialog", { name: "Create document request" }));
+  act(() => mockRestoreDraft(savedDraft));
+  expect(await reopened.findByLabelText(/effective date/i)).toHaveValue("2025-10-01");
+  expect(await reopened.findByLabelText(/end date/i)).toHaveValue("2026-12-31");
+  await waitFor(() => expect(reopened.getByRole("button", { name: "Create request" })).toBeEnabled());
+  fireEvent.click(reopened.getByRole("button", { name: "Create request" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/document-signatures/requests", expect.objectContaining({
     boarding_term: { effective_from: "2025-10-01", effective_through: "2026-12-31", continuation: "none" },
   }), expect.any(Object)));
