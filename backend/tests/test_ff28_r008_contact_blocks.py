@@ -1200,7 +1200,8 @@ def test_a_care_grant_from_an_account_that_ended_gives_no_ground(isolated_app_da
 
 
 @pytest.mark.parametrize("change", [{"expires_at": "2026-01-01T00:00:00+00:00"}, {"suspended_at": "2026-11-01T00:00:00+00:00"},
-                                    {"restricted_workflows": ["payment"]}], ids=["expired", "suspended", "payment-restricted"])
+                                    {"disputed": True}, {"restricted_workflows": ["payment"]}],
+                         ids=["expired", "suspended", "disputed", "payment-restricted"])
 def test_an_agreement_a_guardian_pays_counts_only_while_their_link_is_current(isolated_app_database, switched_on,
                                                                             change):
     """guardian_q pays for sp-kid. Once their guardian link has expired, been suspended or been restricted from payment
@@ -1242,8 +1243,8 @@ def test_a_trainer_assigned_to_any_of_the_blockers_horses_cannot_be_blocked(isol
     assert _allowed(db, "trainer_x", "owner_o") is True
 
 
-@pytest.mark.parametrize("change", [{"archived_at": "2026-12-01T00:00:00+00:00"}, {"owner_id": "groom_g"}],
-                         ids=["archived", "sold"])
+@pytest.mark.parametrize("change", [{"archived_at": "2026-12-01T00:00:00+00:00"}, {"deleted_at": "2026-12-01T00:00:00+00:00"},
+                                    {"owner_id": "groom_g"}], ids=["archived", "deleted", "sold"])
 @pytest.mark.parametrize("ground", ["care", "secondary"])
 def test_a_grant_is_judged_against_the_horse_as_it_is_after_the_grant_is_read(isolated_app_database, switched_on,
                                                                              ground, change):
@@ -1357,9 +1358,33 @@ def test_the_check_reads_as_often_however_many_horses_the_blocker_has(isolated_a
     _block(db, "owner_o", "trainer_x")
     check = lambda m: contact_blocks.contact_allowed(m, barn_id=BARN, sender_id="trainer_x", recipient_id="owner_o")  # noqa: E731
     few = _reads(db, check)
-    db.horses.insert_many([{"id": f"h-m{i:03d}", "barn_id": BARN, "name": f"M{i}", "owner_id": "owner_o"}
-                           for i in range(200)])
+    db.horses.insert_many([{"id": f"h-m{i:03d}", "barn_id": BARN, "name": f"M{i}", "owner_id": "owner_o",
+                            "trainer_id": "trainer_t"} for i in range(200)])   # another trainer's horses
     assert _reads(db, check) == few
+
+
+def test_an_agreement_with_a_misshapen_beneficiary_gives_no_ground(isolated_app_database, switched_on):
+    """The check answers rather than raising: a version whose beneficiary kind isn't a name is not in force."""
+    db = _seed(isolated_app_database)
+    _agreement(db, beneficiary={"kind": ["horse"], "id": "h1"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+@pytest.mark.parametrize("ground", ["care", "secondary"])
+def test_a_grant_with_a_misshapen_horse_id_gives_no_ground(isolated_app_database, switched_on, ground):
+    db = _seed(isolated_app_database)
+    if ground == "care":
+        db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": ["h1"], "trainer_user_id": "trainer_x",
+                                            "kind": "care_changes", "active": True, "granted_by_user_id": "owner_o"})
+    else:
+        db.training_secondary_grants.insert_one({
+            "id": "tsg-r8", "barn_id": BARN, "horse_id": ["h1"], "trainer_user_id": "trainer_x", "kind": "specialty",
+            "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
+            "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
+            "state": "active"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
 
 
 def test_a_check_never_allows_contact_with_an_id_it_cannot_read(isolated_app_database, switched_on):

@@ -162,8 +162,8 @@ async def _any_in_force(db, cursor, barn_id: str, trainer_id: str, person_id: st
             continue
         try:
             named = await billing.subject(db, {"barn_id": barn_id}, payer, kind, subject_id)
-        except (HTTPException, KeyError):
-            continue                                                 # the beneficiary or its payer no longer stands
+        except (HTTPException, KeyError, TypeError, ValueError, AttributeError):
+            continue                                 # the beneficiary or its payer no longer stands, or is misshapen
         if not await _guardian_payer_now(db, barn_id, payer, kind, named):
             continue                                                 # a guardian payer's link no longer stands now
         return True
@@ -227,8 +227,8 @@ async def _horses_of(db, barn_id: str, person_id: str) -> List[Dict[str, Any]]:
 
 
 async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: List[Dict[str, Any]]) -> bool:
-    """Whether this trainer is assigned to one of these horses of this person's. Each rule reads once however many
-    horses there are."""
+    """Whether this trainer is assigned to one of these horses of this person's. The horse-record trainer and the
+    enrollments read once however many horses there are; grants are judged one by one."""
     if not horses:
         return False
     from core import community_help, trainer_authority
@@ -244,9 +244,9 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
         return True
     if await _care_granted(db, barn_id, trainer_id, person_id, ids):
         return True
-    rows = await db[secondary.GRANTS].find(
+    rows = [r for r in await db[secondary.GRANTS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "horse_id": {"$in": ids}, "state": secondary.ACTIVE},
-        {"_id": 0}).to_list(None)
+        {"_id": 0}).to_list(None) if _id(r.get("horse_id"))]          # a misshapen row gives no ground
     if rows:
         today = await _barn_today(db, barn_id)
         now = await _horses_now(db, barn_id, person_id, {r["horse_id"] for r in rows}, _LIVE_HORSE)
@@ -277,15 +277,17 @@ async def _care_granted(db, barn_id: str, trainer_id: str, person_id: str, horse
     from core import trainer_authority as ta
     from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
                                           membership_status_for_user)
-    rows = await db[ta.GRANTS].find(
+    rows = [r for r in await db[ta.GRANTS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "kind": {"$in": [ta.CARE_CHANGES, ta.RECOMMEND]},
          "active": True, "horse_id": {"$in": sorted(horse_ids)}},
         {"_id": 0, "horse_id": 1, "granted_by_user_id": 1}).to_list(None)
+            if _id(r.get("horse_id")) and isinstance(r.get("granted_by_user_id"), (str, type(None)))]  # misshapen: none
     granter_ids = sorted({r["granted_by_user_id"] for r in rows if r.get("granted_by_user_id")})
     granters = {u["id"]: u for u in await db.users.find({"id": {"$in": granter_ids}},
                                                          PRINCIPAL_STATUS_PROJECTION).to_list(None)} if granter_ids else {}
-    now = await _horses_now(db, barn_id, person_id, {r.get("horse_id") for r in rows},
-                            {"archived_at": {"$exists": False}})
+    # trainer_authority._granted's horse rule (archived_at absent), and not deleted: the blocker's horses are live ones.
+    now = await _horses_now(db, barn_id, person_id, {r["horse_id"] for r in rows},
+                            {"archived_at": {"$exists": False}, "deleted_at": {"$in": [None, ""]}})
     for row in rows:
         granter, horse = granters.get(row.get("granted_by_user_id")), now.get(row.get("horse_id"))
         if not granter or membership_status_for_user(granter) == MEMBERSHIP_STATUS_ENDED:
