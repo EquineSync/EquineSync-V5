@@ -1203,8 +1203,8 @@ def test_a_care_grant_from_an_account_that_ended_gives_no_ground(isolated_app_da
                                     {"restricted_workflows": ["payment"]}], ids=["expired", "suspended", "payment-restricted"])
 def test_an_agreement_a_guardian_pays_counts_only_while_their_link_is_current(isolated_app_database, switched_on,
                                                                             change):
-    """guardian_q pays for sp-kid. Once their guardian link no longer stands for payment now (expired, suspended, or
-    restricted from payment, though its stored status still reads active), the agreement protects nobody."""
+    """guardian_q pays for sp-kid. Once their guardian link has expired, been suspended or been restricted from payment
+    (though its stored status still reads active), the agreement protects nobody."""
     db = _seed(isolated_app_database)
     db.users.insert_one({"id": "guardian_q", "email": "guardian_q@example.test", "full_name": "guardian_q",
                          "role": "parent", "barn_id": BARN, "email_verified": True, "account_status": "active",
@@ -1212,7 +1212,7 @@ def test_an_agreement_a_guardian_pays_counts_only_while_their_link_is_current(is
     db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "minor_status": "minor_13_to_17"})
     db.guardian_links.insert_one({"id": "gl-q", "barn_id": BARN, "guardian_user_id": "guardian_q",
                                   "student_profile_id": "sp-kid", "status": "active", "consent_status": "granted",
-                                  "authority_scopes": ["LESSON_PARTICIPATION", "PAYMENT"]})
+                                  "authority_scopes": ["LESSON_PARTICIPATION", "BILLING_PAYMENT"]})
     _agreement(db, payer="guardian_q", beneficiary={"kind": "student", "id": "sp-kid"})
     _block(db, "guardian_q", "trainer_x")
     assert _allowed(db, "trainer_x", "guardian_q") is True
@@ -1260,9 +1260,106 @@ def test_a_grant_is_judged_against_the_horse_as_it_is_after_the_grant_is_read(is
             "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
             "state": "active"})
     read_first = db.horses.find_one({"id": "h1"}, {"_id": 0})
-    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", [read_first])) is True
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is True
     db.horses.update_one({"id": "h1"}, {"$set": change})
-    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", [read_first])) is False
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is False
+
+
+@pytest.mark.parametrize("ground", ["care", "secondary"])
+def test_a_horse_sold_to_the_granter_since_it_was_read_gives_no_ground(isolated_app_database, switched_on, ground):
+    """groom_g buys h1 after the blocker's horses were read, and their grant speaks for h1 now; but h1 is no longer
+    the blocker's horse, so the trainer is not assigned to it."""
+    db = _seed(isolated_app_database)
+    if ground == "care":
+        db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
+                                            "kind": "care_changes", "active": True, "granted_by_user_id": "groom_g"})
+    else:
+        db.training_secondary_grants.insert_one({
+            "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
+            "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
+            "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "groom_g",
+            "state": "active"})
+    read_first = db.horses.find_one({"id": "h1"}, {"_id": 0})                   # owner_o's when read
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "groom_g"}})      # then sold to the granter
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is False
+
+
+@pytest.mark.parametrize("payer", ["owner_o", "groom_g"])
+def test_an_adults_rider_record_without_an_age_of_its_own_still_counts(isolated_app_database, switched_on, payer):
+    """owner_o's profile says adult; their rider record is a legacy row with no age of its own. Billing still holds an
+    agreement for it in force, and so does the check: only a guardian payer's link is read as of now."""
+    db = _seed(isolated_app_database)
+    db.users.update_one({"id": "groom_g"}, {"$set": {"minor_status": "adult"}})
+    db.student_profiles.insert_one({"id": "sp-o", "barn_id": BARN, "linked_user_id": "owner_o", "minor_status": "adult",
+                                    "status": "active"})
+    db.riders.insert_one({"id": "r-o", "barn_id": BARN, "student_profile_id": "sp-o"})   # no minor_status, no age
+    _agreement(db, payer=payer, beneficiary={"kind": "rider", "id": "r-o"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+def test_a_guardian_link_the_check_cannot_read_gives_no_ground(isolated_app_database, switched_on):
+    """A malformed restriction on the guardian payer's link is a link that doesn't stand: the trainer is blockable,
+    and the check answers rather than failing."""
+    db = _seed(isolated_app_database)
+    db.users.insert_one({"id": "guardian_q", "email": "guardian_q@example.test", "full_name": "guardian_q",
+                         "role": "parent", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    db.guardian_links.insert_one({"id": "gl-q", "barn_id": BARN, "guardian_user_id": "guardian_q",
+                                  "student_profile_id": "sp-kid", "status": "active", "consent_status": "granted",
+                                  "authority_scopes": ["BILLING_PAYMENT"], "restricted_workflows": 1})
+    _agreement(db, payer="guardian_q", beneficiary={"kind": "student", "id": "sp-kid"})
+    _block(db, "guardian_q", "trainer_x")
+    assert _allowed(db, "trainer_x", "guardian_q") is False
+
+
+def test_an_agreement_for_any_profile_linked_to_the_blocker_counts(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.student_profiles.insert_many([{"id": f"sp-d{i:02d}", "barn_id": BARN, "linked_user_id": "owner_o",
+                                      "minor_status": "adult", "status": "active"} for i in range(50)])
+    db.student_profiles.insert_one({"id": "sp-last", "barn_id": BARN, "linked_user_id": "owner_o", "minor_status": "adult",
+                                    "status": "active"})
+    db.users.update_one({"id": "groom_g"}, {"$set": {"minor_status": "adult"}})
+    _agreement(db, payer="groom_g", beneficiary={"kind": "student", "id": "sp-last"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+def _reads(db, call):
+    """The find and aggregate commands a call sends."""
+    from pymongo import monitoring
+    seen: list = []
+
+    class Listener(monitoring.CommandListener):
+        def started(self, event):
+            if event.command_name in ("find", "aggregate", "count", "distinct"):
+                seen.append(event.command_name)
+
+        def succeeded(self, event):
+            pass
+
+        def failed(self, event):
+            pass
+
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"], event_listeners=[Listener()])
+        try:
+            return await call(client[db.name])
+        finally:
+            client.close()
+    asyncio.run(run())
+    return len(seen)
+
+
+def test_the_check_reads_as_often_however_many_horses_the_blocker_has(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    _block(db, "owner_o", "trainer_x")
+    check = lambda m: contact_blocks.contact_allowed(m, barn_id=BARN, sender_id="trainer_x", recipient_id="owner_o")  # noqa: E731
+    few = _reads(db, check)
+    db.horses.insert_many([{"id": f"h-m{i:03d}", "barn_id": BARN, "name": f"M{i}", "owner_id": "owner_o"}
+                           for i in range(200)])
+    assert _reads(db, check) == few
 
 
 def test_a_check_never_allows_contact_with_an_id_it_cannot_read(isolated_app_database, switched_on):

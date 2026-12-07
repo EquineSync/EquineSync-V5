@@ -28,17 +28,20 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
     which names the blocker: as its payer; as the person behind its student beneficiary (a profile linked to them, or
     the profile on their user row when it is linked to nobody else); as the person behind its rider beneficiary (a
     rider record of that profile, or of their own login). Read the way ``child_rider_trainers.agreements_in_force``
-    reads it.
+    reads it, with one stricter step: for a minor beneficiary, the guardian payer's link as of now (not expired,
+    suspended or disputed, and not restricted from payment), as ``subject``'s ``current_guardian`` reads it.
 * **Assigned to the blocker's horse** (a horse in this barn whose ``deleted_at`` and ``archived_at`` are empty, as
   the other messaging reads count horses, that the blocker owns, is on the owner record of, or leases under an
   active lease, read with the role they hold in this barn):
   - the horse record's trainer (``community_help.assigned_trainer_id``: ``trainer_id``, or a legacy
     ``trainer_user_id`` when none is recorded, while that person is a current trainer here);
-  - an accepted training enrollment covering today (``trainer_authority.is_enrolled``);
+  - an accepted training enrollment covering today (``trainer_authority.is_enrolled``'s rule, for all the horses at
+    once);
   - a live care grant from the horse's owner side (``trainer_authority._granted``'s rule, care changes or recommend,
     on a horse whose ``archived_at`` is absent), read only;
   - an in-force secondary training grant (``training_secondary_grants._in_force``'s rule), read only;
   - an agreement as above whose beneficiary is that horse, whoever pays.
+  A grant is judged against its horse as read after the grant, and only while the horse is still the blocker's.
   Care staff assigned through tasks give no ground. A guardian of a minor owner is not read as the owner here.
 * **Group Messaging** (the feature-module records any staff member may edit) is not wired in PR 1: who sends an
   announcement several people have saved, and whether a delivered one may be hidden, wait for the lead's ruling.
@@ -157,12 +160,38 @@ async def _any_in_force(db, cursor, barn_id: str, trainer_id: str, person_id: st
             {"_id": 0, "id": 1})
         if not program:
             continue
-        try:   # current_guardian: a guardian payer's link must stand for payment now (it reads, never fences)
-            await billing.subject(db, {"barn_id": barn_id}, payer, kind, subject_id, current_guardian=True)
+        try:
+            named = await billing.subject(db, {"barn_id": barn_id}, payer, kind, subject_id)
         except (HTTPException, KeyError):
             continue                                                 # the beneficiary or its payer no longer stands
+        if not await _guardian_payer_now(db, barn_id, payer, kind, named):
+            continue                                                 # a guardian payer's link no longer stands now
         return True
     return False
+
+
+async def _guardian_payer_now(db, barn_id: str, payer: str, kind: str, named: Dict[str, Any]) -> bool:
+    """For a minor beneficiary, the payer's guardian link as ``billing.subject`` reads it with ``current_guardian``:
+    as of now, not expired, suspended or disputed, and not restricted from payment. Only that: not current_guardian's
+    other checks (a rider record's own age), which billing's own readers of an agreement in force don't make. A link
+    this can't read, or a profile it can't find, gives no ground."""
+    from core import trainer_billing_authority as billing
+    from core.minor_safety import WORKFLOW_PAYMENT, load_verified_guardian_linked_students, minor_status_for_student
+    student = named if kind == "student" else None
+    if kind == "rider" and named.get("student_profile_id"):
+        student = await billing._subject_record(db, {"barn_id": barn_id}, "student_profiles",
+                                                named["student_profile_id"], {"_id": 0}, current_guardian=False)
+        if not student:
+            return False
+    if not student or minor_status_for_student(student) == "adult":
+        return True
+    try:
+        links = await load_verified_guardian_linked_students(
+            db, barn_id=barn_id, guardian_user_id=payer, authority_as_of=datetime.now(timezone.utc),
+            unrestricted_workflow=WORKFLOW_PAYMENT)
+    except (TypeError, ValueError, AttributeError):
+        return False                                                 # malformed link data: it doesn't stand
+    return any((link.get("student") or {}).get("id") == student.get("id") for link in links)
 
 
 async def _agreement(db, barn_id: str, trainer_id: str, person_id: str, horse_ids: List[str]) -> bool:
@@ -176,45 +205,51 @@ async def _agreement(db, barn_id: str, trainer_id: str, person_id: str, horse_id
 _LIVE_HORSE = {"deleted_at": {"$in": [None, ""]}, "archived_at": {"$in": [None, ""]}}
 
 
-async def _horses_of(db, barn_id: str, person_id: str) -> List[Dict[str, Any]]:
-    """The horses in this barn this person owns, is on the owner record of, or leases under an active lease (read
-    with the role they hold in this barn, which a second-barn membership may give)."""
+async def _owned(db, barn_id: str, person_id: str) -> Dict[str, Any]:
+    """A horse filter: those this person owns, is on the owner record of, or leases under an active lease (read with
+    the role they hold in this barn, which a second-barn membership may give)."""
     from core import leasee_grants as owners
     from core.facility_maintenance import barn_principal
     clauses = [*owners.owner_clause(person_id)["$or"], *await owners.owner_record_clauses(db, person_id)]
-    live = {"barn_id": barn_id, **_LIVE_HORSE}
-    found = {h["id"]: h for h in await db.horses.find({**live, "$or": clauses}, {"_id": 0}).to_list(None)
-             if _id(h.get("id"))}
     here = await barn_principal(db, barn_id, person_id)
     person = {"id": person_id, "role": here.get("role")} if here else None
-    leased = [h for h in (await owners.leased_horse_ids(db, person) if person else []) if h not in found]
+    leased = sorted({h for h in (await owners.leased_horse_ids(db, person) if person else []) if _id(h)})
     if leased:
-        for horse in await db.horses.find({**live, "id": {"$in": leased}}, {"_id": 0}).to_list(None):
-            found[horse["id"]] = horse
+        clauses.append({"id": {"$in": leased}})
+    return {"$or": clauses}
+
+
+async def _horses_of(db, barn_id: str, person_id: str) -> List[Dict[str, Any]]:
+    """The live horses in this barn that are this person's (``_owned``)."""
+    query = {"barn_id": barn_id, **_LIVE_HORSE, **await _owned(db, barn_id, person_id)}
+    found = {h["id"]: h for h in await db.horses.find(query, {"_id": 0}).to_list(None) if _id(h.get("id"))}
     return [found[k] for k in sorted(found)]
 
 
-async def _assigned(db, barn_id: str, trainer_id: str, horses: List[Dict[str, Any]]) -> bool:
+async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: List[Dict[str, Any]]) -> bool:
+    """Whether this trainer is assigned to one of these horses of this person's. Each rule reads once however many
+    horses there are."""
     if not horses:
         return False
     from core import community_help, trainer_authority
     from core import training_secondary_grants as secondary
-    for horse in horses:
-        if await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id:
+    for horse in horses:      # community_help.assigned_trainer_id, asked only of the horses that name this trainer
+        if (horse.get("trainer_id") or horse.get("trainer_user_id")) == trainer_id and (
+                await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id):
             return True
     ids = sorted(h["id"] for h in horses)
-    for horse_id in ids:
-        if await trainer_authority.is_enrolled(db, barn_id, trainer_id, horse_id):
-            return True
-    by_id = {h["id"]: h for h in horses}
-    if await _care_granted(db, barn_id, trainer_id, by_id):
+    # trainer_authority.is_enrolled for every horse at once: the trainer's enrollments, read once.
+    if set(ids) & await trainer_authority._enrolled(db, barn_id, trainer_id) and (
+            await trainer_authority.current_here(db, barn_id, trainer_id)):
+        return True
+    if await _care_granted(db, barn_id, trainer_id, person_id, ids):
         return True
     rows = await db[secondary.GRANTS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "horse_id": {"$in": ids}, "state": secondary.ACTIVE},
         {"_id": 0}).to_list(None)
     if rows:
         today = await _barn_today(db, barn_id)
-        now = await _horses_now(db, barn_id, {r["horse_id"] for r in rows}, _LIVE_HORSE)
+        now = await _horses_now(db, barn_id, person_id, {r["horse_id"] for r in rows}, _LIVE_HORSE)
         for row in rows:
             horse = now.get(row.get("horse_id"))
             if horse and await _secondary_in_force(db, row, horse, today):
@@ -222,17 +257,19 @@ async def _assigned(db, barn_id: str, trainer_id: str, horses: List[Dict[str, An
     return False
 
 
-async def _horses_now(db, barn_id: str, ids: Iterable[Any], rule: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """These horses as they are now, read after the grants that name them (so a horse archived or sold since the
-    blocker's horses were read gives no ground), under the reading module's own rule for a live horse."""
+async def _horses_now(db, barn_id: str, person_id: str, ids: Iterable[Any],
+                      rule: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """These horses as they are now, read after the grants that name them, under the reading module's own rule for a
+    live horse, and only while they are still this person's: a horse archived or sold since the person's horses were
+    read gives no ground, whoever granted it."""
     wanted = sorted({i for i in ids if _id(i)})
     if not wanted:
         return {}
-    return {h["id"]: h for h in await db.horses.find({"barn_id": barn_id, **rule, "id": {"$in": wanted}},
-                                                     {"_id": 0}).to_list(None)}
+    query = {"barn_id": barn_id, **rule, "id": {"$in": wanted}, **await _owned(db, barn_id, person_id)}
+    return {h["id"]: h for h in await db.horses.find(query, {"_id": 0}).to_list(None)}
 
 
-async def _care_granted(db, barn_id: str, trainer_id: str, horses: Dict[str, Dict[str, Any]]) -> bool:
+async def _care_granted(db, barn_id: str, trainer_id: str, person_id: str, horse_ids: List[str]) -> bool:
     """trainer_authority._granted's rule (a live care-changes or recommend grant whose granter's account hasn't ended
     and who still speaks for the horse, on a horse not archived), read only: a grant whose granter's account ended
     gives no ground here, and is left for trainer_authority's own reads to end."""
@@ -242,12 +279,13 @@ async def _care_granted(db, barn_id: str, trainer_id: str, horses: Dict[str, Dic
                                           membership_status_for_user)
     rows = await db[ta.GRANTS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "kind": {"$in": [ta.CARE_CHANGES, ta.RECOMMEND]},
-         "active": True, "horse_id": {"$in": sorted(horses)}},
+         "active": True, "horse_id": {"$in": sorted(horse_ids)}},
         {"_id": 0, "horse_id": 1, "granted_by_user_id": 1}).to_list(None)
     granter_ids = sorted({r["granted_by_user_id"] for r in rows if r.get("granted_by_user_id")})
     granters = {u["id"]: u for u in await db.users.find({"id": {"$in": granter_ids}},
                                                          PRINCIPAL_STATUS_PROJECTION).to_list(None)} if granter_ids else {}
-    now = await _horses_now(db, barn_id, {r.get("horse_id") for r in rows}, {"archived_at": {"$exists": False}})
+    now = await _horses_now(db, barn_id, person_id, {r.get("horse_id") for r in rows},
+                            {"archived_at": {"$exists": False}})
     for row in rows:
         granter, horse = granters.get(row.get("granted_by_user_id")), now.get(row.get("horse_id"))
         if not granter or membership_status_for_user(granter) == MEMBERSHIP_STATUS_ENDED:
@@ -286,7 +324,7 @@ async def unblockable(db, *, barn_id: str, sender_id: str, recipient_id: str) ->
         return False
     horses = await _horses_of(db, barn, recipient)
     return (await _agreement(db, barn, sender, recipient, [h["id"] for h in horses])
-            or await _assigned(db, barn, sender, horses))
+            or await _assigned(db, barn, sender, recipient, horses))
 
 
 # ---------------------------------------------------------------- the check at send

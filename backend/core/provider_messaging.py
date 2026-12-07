@@ -630,8 +630,9 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         # refused attempt (ids only).
         await refuse_no_eligible(db, user, request, doc, message_submitted_to)
     # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a message that would reach someone who has blocked the
-    # sender in this barn is refused with the same words as above, before anything is written for it, so no reason
-    # is stored and no audit row or notice says why.
+    # sender in this barn is refused with the same words as above, before this writes anything for it, so no reason
+    # is stored and no audit row or notice says why. (A send command the caller recorded stays, marked rejected, as
+    # for the refusal above.)
     from core import contact_blocks
     from core.message_notices import addressees
     from core.tenancy import resolve_barn_id
