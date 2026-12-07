@@ -228,7 +228,9 @@ async def _owned(db, barn_id: str, person_id: str) -> Dict[str, Any]:
     try:
         leased_ids = await owners.leased_horse_ids(db, person) if person else []
     except _MISSHAPEN:
-        leased_ids = []                          # a lease row that helper can't read gives no ground, and never an error
+        # That helper raises on any malformed horse or lease row of the person's, in any barn. The check answers
+        # instead (an error would tell the sender a block exists), and none of their leases gives ground: fail closed.
+        leased_ids = []
     leased = sorted({h for h in leased_ids if _id(h)})
     if leased:
         clauses.append({"id": {"$in": leased}})
@@ -252,7 +254,8 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
     naming = [h["id"] for h in horses if (h.get("trainer_id") or h.get("trainer_user_id")) == trainer_id]
     if naming:                # community_help.assigned_trainer_id, on those horses as they are now and still the blocker's
         for horse in (await _horses_now(db, barn_id, person_id, naming, _LIVE_HORSE)).values():
-            if await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id:
+            if (horse.get("trainer_id") or horse.get("trainer_user_id")) == trainer_id and (
+                    await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id):
                 return True
     ids = sorted(h["id"] for h in horses)
     enrolled = await _enrolled_horses(db, barn_id, trainer_id, ids)

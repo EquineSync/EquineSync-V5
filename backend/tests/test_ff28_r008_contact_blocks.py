@@ -1729,3 +1729,34 @@ def test_the_horse_records_trainer_is_judged_on_the_horse_as_it_is_now(isolated_
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "groom_g"}})
     assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is False
 
+
+def test_horses_retrained_since_they_were_read_cost_no_extra_reads(isolated_app_database, switched_on):
+    """Horses that named this trainer when read, and name another now, give no ground and add no per-horse reads."""
+    db = _seed(isolated_app_database)
+
+    def counted(n):
+        db.horses.delete_many({"id": {"$regex": "^h-r"}})
+        db.horses.insert_many([{"id": f"h-r{i:03d}", "barn_id": BARN, "name": f"R{i}", "owner_id": "owner_o",
+                                "trainer_id": "trainer_x"} for i in range(n)])
+        read_first = list(db.horses.find({"id": {"$regex": "^h-r"}}, {"_id": 0}))
+        db.horses.update_many({"id": {"$regex": "^h-r"}}, {"$set": {"trainer_id": "trainer_t"}})
+        reads = _reads(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", read_first))
+        assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", read_first)) is False
+        return reads
+    assert counted(2) == counted(50)
+
+
+def test_a_lease_the_check_cannot_read_gives_no_ground_for_any_of_the_blockers_leases(isolated_app_database, switched_on):
+    """leasee_grants.leased_horse_ids raises on any malformed horse or lease row of the person's, in any barn. The check
+    answers instead, and none of their leases gives ground (fail closed), even a well-formed one: recorded for the
+    lead, since a per-row rule would mean changing or copying that shared helper."""
+    db = _seed(isolated_app_database)
+    db.horses.insert_one({"id": "h2", "barn_id": BARN, "name": "Blaze", "owner_id": "groom_g", "lessee_user_ids": ["owner_o"],
+                          "trainer_id": "trainer_x"})
+    db.horse_access_grants.insert_one({"id": "lease-r8", "barn_id": BARN, "horse_id": "h2", "grant_type": "lessee",
+                                       "grantee_user_id": "owner_o", "status": "active"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True                    # the lease protects h2's trainer
+    db.horses.insert_one({"id": ["hx"], "barn_id": "barn_other", "name": "Junk", "lessee_user_ids": ["owner_o"]})
+    assert _allowed(db, "trainer_x", "owner_o") is False                   # one unreadable row: no lease ground, no error
+
