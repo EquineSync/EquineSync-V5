@@ -38,7 +38,10 @@ import CareEditorStatus from "./CareEditorStatus";
 // accepted on another tab or device, and when it has lapsed or can no longer be accepted, which the card does not
 // tell apart: one read more than needed), the card has AuthContext read the signed-in user again (refreshMe, which
 // keeps nothing read for a session that has since changed). A decline, an accept refused with any other 4xx, an
-// offer and a withdrawal change nothing that user holds.
+// offer and a withdrawal change nothing that user holds. That read comes first, and the card's own reads (the list,
+// and the record when the answer may have been saved) only once it is done: the client refuses the response to any
+// request sent before the session's identity version moves, and a read of the signed-in user moves it. Until it is
+// done no other answer can be sent, so no two of these reads overlap, and a second accept is not lost to the first.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -119,19 +122,22 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     if (a.sending || a.failed) return;  // as it is now: a click can land before the render that shows it
     a.sending = true; a.sent.set(d.id, Infinity); setSent([...a.sent.keys()]); setAnswering(d.id);
     const back = () => { a.sent.set(d.id, listRead.current); load(); };  // a read asked for from here on shows the answer
-    // An accept saved, perhaps saved, or already answered: read the signed-in user again (limit 13); a failure there
-    // changes nothing here.
-    const readMe = () => { if (decision === "accept") Promise.resolve(auth?.refreshMe?.()).catch(() => {}); };
+    // An accept saved, perhaps saved, or already answered: read the signed-in user again (limit 13), before the card's
+    // own reads; it never fails, and a failure there changes nothing here. A decline reads nothing and waits for nothing.
+    const readMe = () => Promise.resolve(auth?.refreshMe?.()).catch(() => {});
+    const accept = decision === "accept";
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); back();
+      toast.success(accept ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason("");
+      if (accept) await readMe();
+      back();
       editor.reviewSource({ acceptIf: nothingToLose });  // nothing is fetched while the editor is off
-      readMe();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
-      back();  // the answer may have been saved though its response was lost: show what was saved, never send it again
-      if (!err?.response || err.response.status >= 500) { editor.reviewSource({ acceptIf: nothingToLose }); readMe(); }  // and read the record
-      else if (err.response.status === 409) readMe();  // any 409: perhaps already accepted elsewhere
+      toast.error(err?.response?.data?.detail || (accept ? "Could not accept" : "Could not decline"));
+      const unsure = !err?.response || err.response.status >= 500;  // the answer may have been saved though its response was lost
+      if (accept && (unsure || err.response.status === 409)) await readMe();  // any 409: perhaps already accepted elsewhere
+      back();  // show what was saved, never send it again
+      if (unsure) editor.reviewSource({ acceptIf: nothingToLose });  // and read the record
     } finally { a.sending = false; setAnswering(""); }
   };
   const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
