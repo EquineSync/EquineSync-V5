@@ -381,6 +381,21 @@ async def _still_reachable(db, user_id: str, barn_id: str) -> bool:
     return bool(student_users) and bool(await audiences._facility_clients(db, barn_id, only=student_users))
 
 
+async def _refuse_if_blocked(db, broadcast: Dict[str, Any], thread_id: str, author: str, request_id: str, *,
+                             readers=None, thread: Optional[Dict[str, Any]] = None) -> None:
+    """FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new message in a thread read by someone who has blocked
+    its author gets the neutral refusal. A retry of one already written is answered as before. ``readers``: who will
+    read it, or ``thread``'s audience now."""
+    from core import contact_blocks
+    if not contact_blocks.enabled():
+        return
+    if await db[THREAD_MESSAGES].find_one({"_id": _key("bcm", thread_id, author, request_id)}, {"_id": 1}):
+        return
+    if readers is None:
+        readers = await _audience_of(db, thread, broadcast)
+    await contact_blocks.refuse_if_blocked(db, barn_id=broadcast["barn_id"], sender_id=author, recipient_ids=readers)
+
+
 async def _audience_of(db, thread: Dict[str, Any], broadcast: Dict[str, Any]) -> List[str]:
     """Who may read this thread now: the client, current handlers, and the
     client's guardians as of now (never a stale snapshot)."""
@@ -401,6 +416,8 @@ async def reply_as_recipient(db, user: Dict[str, Any], broadcast_id: str, *, bod
         raise HTTPException(403, "You can no longer reply to this broadcast.")
     tid = _key("bct", broadcast_id, client)
     guardians = await _guardians_for(db, broadcast["barn_id"], client)
+    await _refuse_if_blocked(db, broadcast, tid, client, request_id,
+                             readers={client, *(broadcast.get("handler_user_ids") or []), *guardians})
     now = _now()
     await db[THREADS].update_one({"_id": tid}, {
         "$setOnInsert": {"id": tid, "broadcast_id": broadcast_id, "barn_id": broadcast["barn_id"],
@@ -485,6 +502,7 @@ async def reply_in_thread(db, user: Dict[str, Any], thread_id: str, *, body: Any
         pass
     elif not await _still_reachable(db, uid, broadcast["barn_id"]):
         raise HTTPException(403, "You can no longer reply to this broadcast.")
+    await _refuse_if_blocked(db, broadcast, thread["id"], uid, request_id, thread=thread)
     message, created = await _post(db, thread, user, body, request_id)
     if created:
         await db[THREADS].update_one({"id": thread_id}, {"$set": {"updated_at": _now()}})

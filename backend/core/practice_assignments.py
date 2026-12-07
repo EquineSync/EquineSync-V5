@@ -152,8 +152,30 @@ async def verified_guardian(db, user, rider: Dict[str, Any]) -> bool:
     return False
 
 
+async def _guard_contact_block(db, user, rider: Dict[str, Any]) -> None:
+    """FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): trainer text that would reach someone who has blocked its
+    author (the rider's own account, the account that holds the rider record, or a minor rider's guardians) gets the
+    neutral refusal, and nothing is written."""
+    from core import contact_blocks
+    if not contact_blocks.enabled():
+        return
+    sid = rider.get("student_profile_id")
+    student = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]},
+                                                 {"_id": 0, "linked_user_id": 1}) if sid else None
+    people = {rider.get("account_user_id"), rider.get("user_id"), (student or {}).get("linked_user_id")}
+    linked = (student or {}).get("linked_user_id")
+    if linked:
+        from core import minor_communication as minors
+        for item in await minors.resolve_minor_recipients(db, barn_id=rider["barn_id"], user_ids=[linked]):
+            people.update(item.get("guardian_user_ids") or [])
+    await contact_blocks.refuse_if_blocked(db, barn_id=rider["barn_id"], sender_id=user.get("id"),
+                                           recipient_ids=[p for p in people if p])
+
+
 async def _guard_minor_contact(db, user, rider: Dict[str, Any]) -> None:
-    """Trainer text reaching a minor honours the guardian's contact restrictions."""
+    """Trainer text reaching a minor honours the guardian's contact restrictions (and, behind contact_blocks, a block
+    by anyone it reaches)."""
+    await _guard_contact_block(db, user, rider)
     from core import minor_contact_restrictions as mcr
     sid = rider.get("student_profile_id")
     if not sid or not await _is_minor(db, user, rider):

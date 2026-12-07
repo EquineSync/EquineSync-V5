@@ -231,6 +231,10 @@ async def send(db,user,root_id,payload):
             if changed.matched_count!=1:held()
         recipient=next((uid for uid in sorted(people) if uid!=user['id']),None)
         if not recipient:held()
+        # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new reply that would reach someone who has blocked
+        # the sender gets the neutral refusal, and the transaction writes nothing. A completed reply still replays.
+        from core import contact_blocks
+        await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people)
         sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
         claim={'_id':key,'action':ACTION,'barn_id':context['barn_id'],'actor_id':user['id'],'root_id':root_id,
                'parent_id':payload['parent_message_id'],'source_version':payload['expected_context_version'],

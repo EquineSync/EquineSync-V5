@@ -275,6 +275,16 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
     if minor_ids & set(recipients) and not await minor_sender_policy.may_message_minors(db, barn_id, user):
         through_guardians = [uid for uid in recipients if uid in minor_ids]
         recipients = [uid for uid in recipients if uid not in minor_ids]
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): someone who has blocked the sender leaves the audience, at
+    # review, at send and when an interrupted send is finished, and a minor whose every guardian copy left goes too.
+    # A named person who left reads as not eligible, as anyone else outside the audience does.
+    from core import contact_blocks
+    kept = await contact_blocks.leave_out_blockers(db, barn_id=barn_id, sender_id=str(user.get("id")),
+                                                   recipient_ids=recipients, resolved=allowed_resolved)
+    if criteria["kind"] == KIND_NAMED and len(kept) != len(recipients):
+        gone = set(recipients) - set(kept)
+        not_eligible = [uid for uid in criteria["user_ids"] if uid in gone or uid in set(not_eligible)]
+    recipients = kept
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
         {"id": {"$in": recipients}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(recipients) or 1)}
     minor_rule = {"held": len(policy.get("held_from_user_ids") or []) + len(held_alone),

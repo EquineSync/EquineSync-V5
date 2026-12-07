@@ -1682,6 +1682,11 @@ async def _apply_group_message_minor_rules(db, user: Dict[str, Any], module_key:
         await minor_sender_policy.require_may_message(db, barn_id=barn_id, user=user,
                                                       minors=minor_sender_policy.minors_among(resolved, user.get("id")))
         recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved, drop_withheld_guardians=True)
+        # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): someone who has blocked the sender leaves the custom
+        # audience, and a minor whose every guardian copy left goes too.
+        from core import contact_blocks
+        recipient_ids = await contact_blocks.leave_out_blockers(db, barn_id=barn_id, sender_id=user.get("id"),
+                                                                recipient_ids=recipient_ids, resolved=resolved)
         normalized["recipient_user_ids"] = recipient_ids
         if policy:
             normalized["minor_recipient_policy"] = policy
