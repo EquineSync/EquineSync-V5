@@ -204,6 +204,12 @@ async def people(db, user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
     (a guardian's stop-contact, no guardian left) are shown at review instead, per audience. Not size-bound: naming people
     is how a sender narrows an audience too large to review. Names are for the sender only."""
     clients = await _reachable(db, user, barn_id)
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): someone who has blocked the sender isn't offered, as a
+    # client who isn't one is not, so the list and the review agree and neither says why.
+    from core import contact_blocks
+    blocked = set(await contact_blocks.blocked_among(db, barn_id=barn_id, sender_id=str(user.get("id")),
+                                                     recipient_ids=clients))
+    clients = [uid for uid in clients if uid not in blocked]
     staff = await current_staff(db, barn_id)
     wanted = sorted(set(clients) | set(staff))
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(

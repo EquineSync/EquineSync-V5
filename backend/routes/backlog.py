@@ -2244,6 +2244,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             doc = await facility_locations.save_assignment(db, doc["barn_id"], db[mod["collection"]], doc)
         else:
             await db[mod["collection"]].insert_one(doc)
+        if module_key == "group-messaging":
+            # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): judged once, now, and kept apart from the record.
+            from core import contact_blocks
+            await contact_blocks.withhold_from_blockers(db, barn_id=doc["barn_id"], record_id=doc["id"],
+                                                        writer_id=user.get("id"))
         clean = _clean_doc(doc)
         from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
         await turnout_approvals.send_owner_notices(db)
@@ -2376,6 +2381,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             request.state.editor_write_started = True
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+            if module_key == "group-messaging":
+                # FF-28-R008 (dormant): a save that changes what is sent sends it as the saver, judged now.
+                from core import contact_blocks
+                if contact_blocks.enabled() and contact_blocks.changes_what_is_sent(existing.get("data") or {},
+                                                                                    (updated or {}).get("data") or {}):
+                    await contact_blocks.withhold_from_blockers(db, barn_id=existing["barn_id"], record_id=record_id,
+                                                                writer_id=user.get("id"))
         from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
         await turnout_approvals.send_owner_notices(db)
         if module_key == automation_access.MODULE and (not updated or not automation_access.visible(user, updated)):
@@ -3512,8 +3524,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(403, "Permission denied")
         rows = await db.group_messages.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
         if role in ("horse_owner", "parent"):
-            # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): an announcement written after this reader blocked
-            # its writer isn't delivered to them, by whichever field or audience it names them. The stored record and
+            # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): an announcement held back from this reader when it
+            # was written isn't shown to them, by whichever field or audience it names them. The stored record and
             # what its sender sees are unchanged, so nothing tells the sender who blocked them.
             from core import contact_blocks
             rows = await contact_blocks.visible_to_reader(db, barn_id=barn_id, reader_id=user.get("id"), rows=rows)

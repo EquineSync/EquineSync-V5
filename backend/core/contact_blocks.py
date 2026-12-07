@@ -25,16 +25,23 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
   - a trainer billing agreement of this trainer's, active, with a version in force today
     (``trainer_billing_authority.version_at``) accepted by its own payer under its accepted terms, under an active
     program of the same trainer, whose beneficiary and payer still stand (``trainer_billing_authority.subject``), and
-    which names the blocker as its payer, or as the person behind its student or rider beneficiary. Read the way
-    ``child_rider_trainers.agreements_in_force`` reads it.
-* **Assigned to the blocker's horse** (a horse in this barn, not archived, that the blocker owns, is on the owner
-  record of, or leases under an active lease):
+    which names the blocker: as its payer; as the person behind its student beneficiary (a profile linked to them, or
+    the profile on their user row when it is linked to nobody else); as the person behind its rider beneficiary (a
+    rider record of that profile, or of their own login). Read the way ``child_rider_trainers.agreements_in_force``
+    reads it.
+* **Assigned to the blocker's horse** (a horse in this barn whose ``deleted_at`` and ``archived_at`` are empty, as
+  the other messaging reads count horses, that the blocker owns, is on the owner record of, or leases under an
+  active lease, read with the role they hold in this barn):
   - the horse record's trainer (``community_help.assigned_trainer_id``: ``trainer_id``, or a legacy
     ``trainer_user_id`` when none is recorded, while that person is a current trainer here);
   - an accepted training enrollment covering today (``trainer_authority.is_enrolled``);
-  - a live care grant from the horse's owner side (``trainer_authority._granted``, care changes or recommend);
-  - an in-force secondary training grant (``training_secondary_grants._in_force``).
-  Care staff assigned through tasks give no ground.
+  - a live care grant from the horse's owner side (``trainer_authority._granted``, care changes or recommend, which
+    reads horses by its own rule: ``archived_at`` absent);
+  - an in-force secondary training grant (``training_secondary_grants._in_force``);
+  - an agreement as above whose beneficiary is that horse, whoever pays.
+  Care staff assigned through tasks give no ground. A guardian of a minor owner is not read as the owner here.
+* **Group Messaging** is judged once, when a record is written (``withhold_from_blockers``): the people it is held
+  back from are kept apart from the record, and the owner portal leaves it out for them (``visible_to_reader``).
 """
 from __future__ import annotations
 
@@ -93,8 +100,8 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str, 
     from core import trainer_billing_authority as billing
     own = await db.users.find_one({"id": person_id}, {"_id": 0, "student_profile_id": 1}, sort=[("_id", 1)]) or {}
     linked: List[Dict[str, Any]] = [{"linked_user_id": person_id}]
-    if _id(own.get("student_profile_id")):
-        linked.append({"id": own["student_profile_id"]})
+    if _id(own.get("student_profile_id")):        # theirs only when linked to nobody else (own_lessons.visible_riders)
+        linked.append({"id": own["student_profile_id"], "linked_user_id": {"$in": [None, "", person_id]}})
     profiles = sorted({p["id"] for p in await db.student_profiles.find(
         {"barn_id": barn_id, "$or": linked}, {"_id": 0, "id": 1}).to_list(50) if _id(p.get("id"))})
     by_rider: List[Dict[str, Any]] = [{"user_id": person_id}]
@@ -259,25 +266,47 @@ async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: 
         raise refusal()
 
 
+WITHHOLDS = "contact_block_withholds"
+# A one-to-many record's people it is held back from, decided when it is written, kept apart from the record so no read
+# of the record (its sender's, a reader's, an export) can show them.
+_CONTENT_FIELDS = ("subject", "body", "audience", "status", "recipient_user_id", "recipient_user_ids", "owner_user_id",
+                   "owner_user_ids", "guardian_user_id", "guardian_user_ids", "parent_user_id", "parent_user_ids")
+
+
+def changes_what_is_sent(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    """A save that changes the words, the audience, who is named or whether it is sent: what the saver sends."""
+    return any((before or {}).get(f) != (after or {}).get(f) for f in _CONTENT_FIELDS)
+
+
+async def withhold_from_blockers(db, *, barn_id: Any, record_id: Any, writer_id: Any) -> None:
+    """Send time for a one-to-many record: everyone who has blocked its writer in this barn, where the block applies
+    now, is added to the people it is held back from. Later changes to who is protected don't move it either way.
+    Nothing is read or written while the switch is off."""
+    if not enabled():
+        return
+    barn, record, writer = _id(barn_id), _id(record_id), _id(writer_id)
+    if not (barn and record and writer):
+        return
+    rows = await db[BLOCKS].find({"barn_id": barn, "blocked_user_id": writer},
+                                 {"_id": 0, "blocker_user_id": 1}).to_list(None)
+    blockers = sorted({r["blocker_user_id"] for r in rows if _id(r.get("blocker_user_id"))} - {writer})
+    held = [uid for uid in blockers if not await unblockable(db, barn_id=barn, sender_id=writer, recipient_id=uid)]
+    if held:
+        await db[WITHHOLDS].update_one({"_id": f"{barn}:{record}"},
+                                       {"$setOnInsert": {"barn_id": barn, "record_id": record},
+                                        "$addToSet": {"withheld_user_ids": {"$each": held}}}, upsert=True)
+
+
 async def visible_to_reader(db, *, barn_id: Any, reader_id: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Records whose last writer (``updated_by``, else ``created_by``) this reader had blocked when it was written, and
-    whose block still applies, are left out. What was written before the block stays. Unchanged, with nothing read,
-    while the switch is off."""
+    """The records this reader may be shown: those held back from them when written are left out. Unchanged, with
+    nothing read, while the switch is off."""
     if not enabled() or not rows:
         return rows
     barn, reader = _id(barn_id), _id(reader_id)
-    if not (barn and reader):
+    ids = [r.get("id") for r in rows if _id(r.get("id"))]
+    if not (barn and reader and ids):
         return rows
-
-    def author(row: Dict[str, Any]) -> Optional[str]:
-        return _id(row.get("updated_by") or row.get("created_by"))
-
-    authors = sorted({a for a in (author(r) for r in rows) if a and a != reader})
-    if not authors:
-        return rows
-    since = {b["blocked_user_id"]: str(b.get("created_at") or "") for b in await db[BLOCKS].find(
-        {"barn_id": barn, "blocker_user_id": reader, "blocked_user_id": {"$in": authors}},
-        {"_id": 0, "blocked_user_id": 1, "created_at": 1}).to_list(None)}
-    applying = {a for a in since if not await unblockable(db, barn_id=barn, sender_id=a, recipient_id=reader)}
-    return [r for r in rows if not (author(r) in applying
-                                    and str(r.get("updated_at") or r.get("created_at") or "") >= since[author(r)])]
+    held = {w["record_id"] for w in await db[WITHHOLDS].find(
+        {"barn_id": barn, "record_id": {"$in": ids}, "withheld_user_ids": reader},
+        {"_id": 0, "record_id": 1}).to_list(None)}
+    return [r for r in rows if r.get("id") not in held]
