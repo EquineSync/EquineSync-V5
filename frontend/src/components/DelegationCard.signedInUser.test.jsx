@@ -73,6 +73,28 @@ test("a decline reads the signed-in user no more, and the screen stays as it was
   expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents");
 });
 
+test("an accept answered 409, because it was already accepted on another tab, still shows the capability on the gated screen", async () => {
+  saved = true;  // accepted elsewhere; this tab's list is older and still offers Accept
+  let first = true;
+  const read = api.get.getMockImplementation();
+  api.get.mockImplementation(async (url) => {
+    if (url === "/delegations" && first) { first = false; return { data: { acceptance_required: true, can_delegate: false, active_for_me: [], delegable_capabilities: [], delegations: [offer()] } }; }
+    return read(url);
+  });
+  me = () => groom([]);  // this tab's session was read before the accept elsewhere
+  api.post.mockImplementation(async () => { throw { response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } }; });
+  mount();
+  await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents"));
+  me = () => groom([CAP]);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
+  expect(meReads()).toBe(2);
+  await waitFor(() => expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live"));
+});
+
+// This one passes without the card's re-read too: it pins that the re-read the card asks for relies on AuthContext's
+// own check (refreshMe keeps nothing read for an account other than the one signed in), not on anything in the card.
+// api.post is spied here, so the client's own check, which refuses a response for an earlier session, is not run.
 test("an accept whose answer lands after another account signed in puts nothing of the former account on the new one", async () => {
   const answer = defer();
   api.post.mockImplementation(() => answer.promise);

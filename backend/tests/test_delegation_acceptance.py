@@ -529,7 +529,8 @@ def test_the_delegate_holds_an_accepted_capability_on_their_next_read_of_auth_me
     """The card has the signed-in user read again once an accept is saved (limit 13 of #1778), so screens gated on
     ``delegated_capabilities`` show it without a new sign-in. This pins what that read answers: the capability, on the
     delegate's next ``/auth/me`` with the token they already hold. An offer not yet answered, or declined, hands
-    nothing over; one accepted for a window not yet started hands it over only from its start."""
+    nothing over; one accepted for a window not yet started hands it over only from its start (its stored start is
+    moved into the past here, as the clock would)."""
     db = isolated_app_database
     _seed(db)
     _switch(monkeypatch, True)
@@ -553,6 +554,9 @@ def test_the_delegate_holds_an_accepted_capability_on_their_next_read_of_auth_me
     assert _respond(client, accepted["id"], "accept").status_code == 200
     assert held() == [CAP]
     assert _listing(client, GROOM)["active_for_me"] == [CAP]
+    started = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    db.delegations.update_one({"id": scheduled["id"]}, {"$set": {"starts_at": started}})
+    assert sorted(held()) == sorted([CAP, "staff:read"])
 
 
 def test_with_the_switch_off_a_grant_shows_on_the_delegates_next_read_of_auth_me(client, isolated_app_database,

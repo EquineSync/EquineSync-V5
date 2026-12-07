@@ -1102,12 +1102,36 @@ test.each([["its response is lost", () => new Error("Network Error")], ["the ser
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
-test.each([[403], [404], [409], [422], [408], [429]])("an accept the server answers %s, which saved nothing, leaves the signed-in user unread", async (status) => {
+test.each([[403], [404], [422], [408], [429]])("an accept the server answers %s, which saved nothing, leaves the signed-in user unread", async (status) => {
   listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
   api.post.mockRejectedValue({ response: { status, data: { detail: "This offer can no longer be accepted" } } });
   render(<DelegationCard />);
   fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This offer can no longer be accepted"));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+// The independent review of this change: an offer already answered on another tab or device is refused here with 409
+// ("not awaiting an answer"), and the list read after it shows the capability held, so the signed-in user is read too.
+test("an accept answered 409, as when the offer was already accepted on another tab or device, reads the signed-in user again, once", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This delegation is not awaiting an answer"));
+  await act(async () => {});
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a decline answered 409 leaves the signed-in user unread", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This delegation is not awaiting an answer"));
   await act(async () => {});
   expect(refreshMe()).not.toHaveBeenCalled();
 });
@@ -1189,8 +1213,12 @@ test("where no signed-in user is provided, an accept is still sent and saved, an
   mockAuth.current = null;
   listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
   api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  const before = listed();
   render(<DelegationCard />);
   fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  await waitFor(() => expect(listed()).toBeGreaterThan(before + 1));  // the list is read again after the answer
+  await act(async () => {});
+  expect(toast.error).not.toHaveBeenCalled();  // the saved accept is not reported as failed (the independent review)
   expect(api.post).toHaveBeenCalledTimes(1);
 });
