@@ -356,3 +356,24 @@ test("each kind of place is named and listed in name order", async () => {
   // By name, not by id: "area" sorts before "barn", but "Barns" before "Other areas".
   expect(names).toEqual(["Barns", "Other areas", "Paddocks", "Pastures", "Stalls"]);
 });
+
+// Review 4 (FF-37-R003): each column shows its own series.
+test("each column shows its own series", async () => {
+  const distinct = clone(routes.capacity);
+  const set = (series, value) => { distinct[series].stall = { value, fact_kind: "recorded" }; };
+  set("usable_capacity", 40);
+  set("occupancy_rate", 0.5);
+  set("occupied", 11);
+  set("held", 7);
+  set("restricted_capacity", 6);
+  set("in_restricted_places", 3);
+  wire({ [`/analytics/metrics/${CAPACITY}`]: distinct });
+  await show();
+  const stalls = row(screen.getByTestId("metric-capacity"), "Stalls");
+  expect(cell(stalls, "Usable capacity")).toBe("40");
+  expect(cell(stalls, "Taken")).toBe("50%");
+  expect(cell(stalls, "Horses in")).toBe("11");
+  expect(cell(stalls, "Held")).toBe("7");
+  expect(cell(stalls, "Restricted or quarantined capacity")).toBe("6");
+  expect(cell(stalls, "Horses in or held in restricted places")).toBe("3");
+});

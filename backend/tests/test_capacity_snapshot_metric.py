@@ -250,7 +250,7 @@ def test_a_stay_with_no_horse_on_a_usable_place_makes_the_answer_incomplete(on_m
 def test_the_place_bound_refuses_rather_than_read_part(on_mongo):
     """Up to the bound everything is read; one more and the read is refused, never a partial answer."""
     from fastapi import HTTPException
-    assert mc.CAPACITY_MAX_PLACES == 5000                      # the bound the contract and the 409 name
+    assert mc.CAPACITY_MAX_PLACES == 5000                      # the bound the PR states; a change is deliberate
     at_bound = [place(f"P{i}") for i in range(mc.CAPACITY_MAX_PLACES)]
 
     async def check(db, r):
@@ -323,3 +323,18 @@ def test_places_and_stays_made_through_the_app_are_read_as_capacity(client, app_
     assert body["places_without_capacity"]["paddock"] == rec(1)
     assert body["time_zone"] == "America/Chicago" and body["complete"] is True
     assert client.get(f"/api/analytics/metrics/{METRIC}", headers=_h("own_cap", "horse_owner")).status_code == 403
+
+
+# Review 4: the restricted column counts horses in or held there, each horse once.
+
+
+def test_a_hold_on_a_restricted_place_is_counted_there_and_each_horse_once(on_mongo):
+    q1 = place("Q1", capacity=3, status="quarantined")
+    stays = [stay("Q1", "Echo"), stay("Q1", "Fern", status="hold"),          # one in, one held: two horses
+             stay("Q1", "Echo", status="hold")]                               # Echo again: still one horse
+
+    async def check(db, r):
+        assert r["in_restricted_places"] == {"stall": rec(2)}
+        assert r["restricted_capacity"] == {"stall": rec(3)}
+        assert r["occupied"] == {"stall": rec(0)} and r["held"] == {"stall": rec(0)}   # never counted as usable
+    on_mongo([q1], stays, check)
