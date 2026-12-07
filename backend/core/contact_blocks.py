@@ -40,8 +40,8 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
   - an in-force secondary training grant (``training_secondary_grants._in_force``);
   - an agreement as above whose beneficiary is that horse, whoever pays.
   Care staff assigned through tasks give no ground. A guardian of a minor owner is not read as the owner here.
-* **Group Messaging** is judged once, when a record is written (``withhold_from_blockers``): the people it is held
-  back from are kept apart from the record, and the owner portal leaves it out for them (``visible_to_reader``).
+* **Group Messaging** (the feature-module records any staff member may edit) is not wired in PR 1: who sends an
+  announcement several people have saved, and whether a delivered one may be hidden, wait for the lead's ruling.
 """
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str, 
     own = await db.users.find_one({"id": person_id}, {"_id": 0, "student_profile_id": 1}, sort=[("_id", 1)]) or {}
     linked: List[Dict[str, Any]] = [{"linked_user_id": person_id}]
     if _id(own.get("student_profile_id")):        # theirs only when linked to nobody else (own_lessons.visible_riders)
-        linked.append({"id": own["student_profile_id"], "linked_user_id": {"$in": [None, "", person_id]}})
+        linked.append({"id": own["student_profile_id"], "linked_user_id": {"$in": [None, person_id]}})
     profiles = sorted({p["id"] for p in await db.student_profiles.find(
         {"barn_id": barn_id, "$or": linked}, {"_id": 0, "id": 1}).to_list(50) if _id(p.get("id"))})
     by_rider: List[Dict[str, Any]] = [{"user_id": person_id}]
@@ -264,49 +264,3 @@ async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: 
     a grant may end one that has lapsed, as every read of grants does: trainer_authority, training_secondary_grants.)"""
     if await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=recipient_ids):
         raise refusal()
-
-
-WITHHOLDS = "contact_block_withholds"
-# A one-to-many record's people it is held back from, decided when it is written, kept apart from the record so no read
-# of the record (its sender's, a reader's, an export) can show them.
-_CONTENT_FIELDS = ("subject", "body", "audience", "status", "recipient_user_id", "recipient_user_ids", "owner_user_id",
-                   "owner_user_ids", "guardian_user_id", "guardian_user_ids", "parent_user_id", "parent_user_ids")
-
-
-def changes_what_is_sent(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
-    """A save that changes the words, the audience, who is named or whether it is sent: what the saver sends."""
-    return any((before or {}).get(f) != (after or {}).get(f) for f in _CONTENT_FIELDS)
-
-
-async def withhold_from_blockers(db, *, barn_id: Any, record_id: Any, writer_id: Any) -> None:
-    """Send time for a one-to-many record: everyone who has blocked its writer in this barn, where the block applies
-    now, is added to the people it is held back from. Later changes to who is protected don't move it either way.
-    Nothing is read or written while the switch is off."""
-    if not enabled():
-        return
-    barn, record, writer = _id(barn_id), _id(record_id), _id(writer_id)
-    if not (barn and record and writer):
-        return
-    rows = await db[BLOCKS].find({"barn_id": barn, "blocked_user_id": writer},
-                                 {"_id": 0, "blocker_user_id": 1}).to_list(None)
-    blockers = sorted({r["blocker_user_id"] for r in rows if _id(r.get("blocker_user_id"))} - {writer})
-    held = [uid for uid in blockers if not await unblockable(db, barn_id=barn, sender_id=writer, recipient_id=uid)]
-    if held:
-        await db[WITHHOLDS].update_one({"_id": f"{barn}:{record}"},
-                                       {"$setOnInsert": {"barn_id": barn, "record_id": record},
-                                        "$addToSet": {"withheld_user_ids": {"$each": held}}}, upsert=True)
-
-
-async def visible_to_reader(db, *, barn_id: Any, reader_id: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The records this reader may be shown: those held back from them when written are left out. Unchanged, with
-    nothing read, while the switch is off."""
-    if not enabled() or not rows:
-        return rows
-    barn, reader = _id(barn_id), _id(reader_id)
-    ids = [r.get("id") for r in rows if _id(r.get("id"))]
-    if not (barn and reader and ids):
-        return rows
-    held = {w["record_id"] for w in await db[WITHHOLDS].find(
-        {"barn_id": barn, "record_id": {"$in": ids}, "withheld_user_ids": reader},
-        {"_id": 0, "record_id": 1}).to_list(None)}
-    return [r for r in rows if r.get("id") not in held]

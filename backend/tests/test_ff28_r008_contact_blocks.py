@@ -515,89 +515,6 @@ def test_broadcast_thread_replies_honour_a_block_both_ways(on_mongo, monkeypatch
     on_mongo(scenario)
 
 
-def _announce(client, sender, role, subject, **data):
-    r = client.post("/api/feature-modules/group-messaging/records", headers=_headers(sender, role), json={
-        "data": {"subject": subject, "body": "Synthetic", "status": "sent", **data}})
-    assert r.status_code in (200, 201), r.text
-    return r.json()
-
-
-def _announcements(client, uid):
-    r = client.get("/api/owner-portal/announcements", headers=_headers(uid, "horse_owner"))
-    assert r.status_code == 200, r.text
-    return sorted(row["data"]["subject"] for row in r.json())
-
-
-def test_group_messages_written_after_a_block_never_reach_the_blocker_by_any_field(client, isolated_app_database,
-                                                                                   switched_on):
-    db = _seed(isolated_app_database)
-    db.users.insert_one({"id": "owner_p", "email": "owner_p@example.test", "full_name": "owner_p", "role": "horse_owner",
-                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
-    _announce(client, "groom_g", "groom", "Before", audience="owners")
-    _block(db, "owner_o", "groom_g")
-    _announce(client, "groom_g", "groom", "After", audience="owners")
-    _announce(client, "groom_g", "groom", "Direct", audience="custom", owner_user_id="owner_o")
-    listed = _announce(client, "groom_g", "groom", "Listed", audience="custom", recipient_user_ids=["owner_o", "owner_p"])
-    _announce(client, "manager_m", "barn_manager", "Management", audience="owners")
-    assert _announcements(client, "owner_o") == ["Before", "Management"]   # written before the block, or unblockable
-    assert _announcements(client, "owner_p") == ["After", "Before", "Listed", "Management"]
-    # Nothing on the sender's side changes: the list is stored and returned as given, so it never names the blocker.
-    assert listed["data"]["recipient_user_ids"] == ["owner_o", "owner_p"]
-
-
-def test_a_group_message_is_judged_once_when_it_is_written(client, isolated_app_database, switched_on):
-    """Send time, as everywhere else: what was held back stays held back once its writer is protected, and what was
-    delivered stays delivered once its writer is blockable."""
-    db = _seed(isolated_app_database)
-    _block(db, "owner_o", "trainer_x")
-    _announce(client, "trainer_x", "trainer", "Held back", audience="owners")
-    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "trainer_x"}})          # trainer_x now protected
-    _announce(client, "trainer_x", "trainer", "Delivered", audience="owners")
-    assert _announcements(client, "owner_o") == ["Delivered"]
-    db.horses.update_one({"id": "h1"}, {"$unset": {"trainer_id": ""}})                 # blockable again
-    assert _announcements(client, "owner_o") == ["Delivered"]
-
-
-def _edit(client, record, sender, role, **data):
-    r = client.patch(f"/api/feature-modules/group-messaging/records/{record['id']}", headers=_headers(sender, role),
-                   json={"data": {**record["data"], **data}})
-    assert r.status_code == 200, r.text
-    return r.json()
-
-
-def test_a_blocked_member_saving_someone_elses_announcement_hides_it_only_if_they_change_what_is_sent(
-        client, isolated_app_database, switched_on):
-    db = _seed(isolated_app_database)
-    _block(db, "owner_o", "groom_g")
-    note = _announce(client, "manager_m", "barn_manager", "From management", audience="owners")
-    _edit(client, note, "groom_g", "groom", channel="email")                 # metadata only: still management's words
-    assert _announcements(client, "owner_o") == ["From management"]
-    _edit(client, note, "groom_g", "groom", channel="email", body="Rewritten by the groom")
-    assert _announcements(client, "owner_o") == []                            # the groom's words now: held back
-
-
-def test_a_blocked_members_draft_stays_held_back_when_someone_else_sends_it(client, isolated_app_database,
-                                                                           switched_on):
-    db = _seed(isolated_app_database)
-    _block(db, "owner_o", "groom_g")
-    draft = _announce(client, "groom_g", "groom", "Groom's draft", audience="owners", status="draft")
-    _edit(client, draft, "trainer_t", "trainer", status="sent")
-    assert _announcements(client, "owner_o") == []
-
-
-def test_group_message_blocks_are_per_barn_and_reach_parents_too(client, isolated_app_database, switched_on):
-    db = _seed(isolated_app_database)
-    db.users.insert_one({"id": "parent_p", "email": "parent_p@example.test", "full_name": "parent_p", "role": "parent",
-                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
-                         "minor_status": "adult"})
-    _block(db, "owner_o", "groom_g", barn=OTHER_BARN)                       # another barn's block
-    _block(db, "parent_p", "groom_g")
-    _announce(client, "groom_g", "groom", "To both", audience="custom", recipient_user_ids=["owner_o", "parent_p"])
-    assert _announcements(client, "owner_o") == ["To both"]
-    seen = client.get("/api/owner-portal/announcements", headers=_headers("parent_p", "parent"))
-    assert seen.status_code == 200 and seen.json() == []
-
-
 def test_a_blocked_author_cannot_correct_a_message_into_the_blockers_inbox(client, isolated_app_database, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "message_corrections,contact_blocks")
     db = _seed(isolated_app_database)
@@ -736,13 +653,10 @@ def test_with_the_switch_off_nothing_is_read(switched_off):
     assert run(contact_blocks.blocked_among(no, barn_id=BARN, sender_id="a", recipient_ids=["b"])) == []
     assert run(contact_blocks.contact_allowed(no, barn_id=BARN, sender_id="a", recipient_id="b")) is True
     run(contact_blocks.refuse_if_blocked(no, barn_id=BARN, sender_id="a", recipient_ids=["b"]))
-    rows = [{"id": "g1", "updated_by": "a", "updated_at": "2026-12-01T00:00:00+00:00"}]
-    assert run(contact_blocks.visible_to_reader(no, barn_id=BARN, reader_id="b", rows=rows)) == rows
     run(broadcasts._refuse_if_blocked(no, {"barn_id": BARN}, "t1", "a", "req-1", readers=["b"]))
     from core import practice_assignments
     run(practice_assignments._guard_contact_block(no, {"id": "a"}, {"id": "r", "barn_id": BARN,
                                                                    "student_profile_id": "sp"}))
-    run(contact_blocks.withhold_from_blockers(no, barn_id=BARN, record_id="g1", writer_id="a"))
 
 
 # ---------------- Review 1: the facts, at their edges ----------------
@@ -910,6 +824,16 @@ def test_editing_or_restoring_a_practice_item_checks_the_block(client, isolated_
                           json={"request_id": "pa-r8-text", "version": archived.json()["version"], "text": "New text"})
     assert edited.status_code == 422, edited.text
     assert db.practice_items.find_one({"id": item["id"]})["status"] == "archived"
+
+
+def test_reordering_an_active_practice_item_is_not_a_restore(client, isolated_app_database, switched_on, monkeypatch):
+    db = _seed(isolated_app_database)
+    _practice(db, monkeypatch)
+    item = _add_item(client, "r-own", "pa-r8-ord").json()
+    _block(db, "owner_o", "trainer_x")
+    moved = client.patch(f"/api/practice-items/{item['id']}", headers=_headers("trainer_x", "trainer"),
+                         json={"request_id": "pa-r8-ord2", "version": item["version"], "status": "active", "order": 5})
+    assert moved.status_code == 200, moved.text
 
 
 def test_a_guardian_whose_link_ended_is_not_a_reader_of_the_practice_list(client, isolated_app_database, switched_on,

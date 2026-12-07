@@ -297,7 +297,7 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     update["$inc"] = {"version": 1, **({"text_version": 1} if "text" in sets else {})}
     if "text" in sets:
         await _guard_minor_contact(db, user, rider)
-    if "text" in sets or sets.get("status") == "active":          # new words, or an archived item put back
+    if "text" in sets or (sets.get("status") == "active" and row.get("status") != "active"):   # new words, or put back
         await _guard_contact_block(db, user, rider)
     result = await db[ITEMS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
     if result.modified_count != 1:
