@@ -394,3 +394,28 @@ test("a refused open says nothing about the file and changes nothing", async () 
   expect(api.post.mock.calls.map((c) => c[0])).toEqual(["/inbox/gmail/search", "/inbox/gmail/import"]);
   expect(screen.getByRole("button", { name: "Create AI draft from invoice.pdf (Invoice 1)" })).toBeEnabled();
 });
+
+test("a newly imported receipt waits for private destination confirmation before offering extraction", async () => {
+  const choice = { barn_id: "barn-a", destination_id: "draft_extraction", candidate_type: "invoice",
+    manual_source_id: "manual-copy", version: "a".repeat(64) };
+  servePdf();
+  const get = api.get.getMockImplementation();
+  const path = "/ai/receipt-intake/ai_src_1";
+  api.get.mockImplementation((url, config) => url === path ? Promise.resolve({ data: {
+    choice, barn_name: "Synthetic Hay Barn", comparison: "exact_bytes",
+    sources: [{ id: "ai_src_1", origin: "gmail" }, { id: "manual-copy", origin: "manual" }],
+  } }) : get(url, config));
+  await importPdf();
+  api.post.mockImplementation(async url => {
+    if (url === "/inbox/gmail/import") return { data: { source: { id: "ai_src_1", source_type: "invoice", receipt_review_required: true } } };
+    if (url === path + "/confirm") return { data: { ...choice, source_id: "ai_src_1" } };
+    throw new Error("Unexpected downstream call");
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Import invoice.pdf (Invoice 1)" }));
+  fireEvent.click(await screen.findByText("Review receipt destination"));
+  expect(await screen.findByText(/identical content/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm receipt destination" }));
+  expect(await screen.findByRole("button", { name: /Create AI draft/ })).toBeEnabled();
+  expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/inbox/gmail/search", "/inbox/gmail/import", path + "/confirm"]);
+});

@@ -1,3 +1,4 @@
+import ReceiptIntakeReview from "./ReceiptIntakeReview";
 import AiExtractionFailure from "./AiExtractionFailure";
 import InventorySourceObservation from "./InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
@@ -296,7 +297,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       // extraction request for this source meanwhile. A file attached under it would look like what was sent.
       if (attemptsRef.current[slot] || busyRef.current.has(slot) || busyRef.current.has(`upload:${source.id}`)) return "An extraction was requested for this source in the meantime, so nothing was attached.";
       delete files.current[source.client_id];
-      changeSource(source, { source_text: "", attachment: { name, size: part.size, type: imported.mime_type || part.mime_type, source_id: imported.id, status: "confirmed", origin: "gmail" } });
+      changeSource(source, { source_text: "", attachment: { name, size: part.size, type: imported.mime_type || part.mime_type, source_id: imported.id, status: "confirmed", origin: "gmail", reviewRequired: imported.receipt_review_required, manualSourceId: sourceInput(source).attachment?.origin !== "gmail" ? sourceInput(source).attachment?.source_id : undefined } });
       setMessage(`${name} from your Gmail is now the file for ${source.label}. Nothing has been sent for extraction.`);
       return null;
     } catch (error) {
@@ -453,7 +454,11 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           {inboxSearchable(inbox, source.source_type) && <MigrationInboxPicker label={source.label} limit={inbox.limit} onUse={(mail, part) => attachInboxPart(source, mail, part)} onConnection={inboxProblem} />}
           {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. {local.attachment.origin === "gmail" ? "Chosen from your Gmail. " : ""}File bytes are not retained in private recovery.</p>}
           <label className="block">{source.source_type === "care_evidence" ? "How can the assistant help with" : "Instructions for"} {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
-          <button className={button} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
+          {local.attachment?.reviewRequired && !local.attachment.confirmedDestination && <ReceiptIntakeReview
+            key={local.attachment.source_id} sourceId={local.attachment.source_id} sourceType={source.source_type}
+            manualSourceId={local.attachment.manualSourceId}
+            onConfirmed={result => changeSource(source, { attachment: { ...local.attachment, confirmedDestination: result } })} />}
+          <button className={button} disabled={local.attachment?.reviewRequired && !local.attachment.confirmedDestination} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
           <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
           {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record failed upload</button>}
         </fieldset>}

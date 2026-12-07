@@ -1,0 +1,112 @@
+"""Private review of retained Gmail receipts against the importer's own uploaded PDFs."""
+import hashlib
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from core import ai_lanes, hlc_features, inbox_gmail as inbox
+from core.ai_original_sources import PRIVATE_HEADERS
+from core.ai_workflows import current_actor
+
+
+def receipt_source(row):
+    return ((row.get("origin") or {}).get("kind") == "gmail" and row.get("mime_type") == "application/pdf"
+            and row.get("source_type") in {"invoice", "service_invoice"})
+
+
+def unavailable(status=409):
+    raise HTTPException(status, "This receipt review is unavailable. Open it again.", headers=PRIVATE_HEADERS)
+
+
+class Choice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    barn_id: str = Field(max_length=128)
+    destination_id: str = Field(max_length=80)
+    candidate_type: str = Field(max_length=64)
+    manual_source_id: str | None = Field(default=None, max_length=80)
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def build_router(*, db, get_current_user, storage, configured, load_usage):
+    router = APIRouter(prefix="/ai/receipt-intake", tags=["receipt-intake"])
+
+    async def review(actor, source_id, manual_id):
+        if not hlc_features.enabled(inbox.FEATURE):
+            unavailable(404)
+        user = await current_actor(db, actor)
+        scope = {"barn_id": user["barn_id"], "user_id": user["id"], "status": "uploaded",
+                 "mime_type": "application/pdf", "deleted_at": None, "discarded_at": None}
+        sources = db[inbox.SOURCES]
+        mail = await sources.find_one({**scope, "id": source_id}, {"_id": 0})
+        if not mail or not receipt_source(mail) or not inbox._retained_pdf(mail):
+            unavailable(404)
+        manual_query = {**scope, "origin": {"$exists": False}, "source_type": {"$in": ["invoice", "service_invoice"]}}
+        lookup = {"id": manual_id} if manual_id else {"sha256": mail["sha256"], "byte_size": mail["byte_size"]}
+        manual = await sources.find_one({**manual_query, **lookup}, {"_id": 0}, sort=[("id", 1)])
+        if manual_id and not manual:
+            unavailable(404)
+        refs = []
+        for kind, row in [("gmail", mail), ("manual", manual)]:
+            if row is None:
+                continue
+            size = row.get("byte_size")
+            if not isinstance(size, int) or not 0 < size <= inbox.MAX_PART_BYTES or not row.get("sha256"):
+                unavailable()
+            if await inbox._stored_copy(storage, row) is None:
+                unavailable()
+            refs.append({"origin": kind, "id": row["id"], "sha256": row["sha256"]})
+        lanes = await ai_lanes.availability(db, user, provider_configured=configured(), model=None,
+                                            usage=await load_usage(current))
+        dest = next((lane for lane in lanes["lanes"] if lane["id"] == "draft_extraction"
+                     and mail["source_type"] in lane["source_types"] and lane["state"] == "available"), None)
+        if not dest:
+            unavailable()
+        barn = await db.barns.find_one({"id": user["barn_id"]}, {"name": 1})
+        for row in (mail, manual):
+            if row and await sources.find_one({**scope, "id": row["id"]}, {"_id": 0}) != row:
+                unavailable()
+        current = await current_actor(db, actor)
+        if any(current[k] != user[k] for k in ("id", "barn_id", "role")) or not hlc_features.enabled(inbox.FEATURE):
+            unavailable()
+        barn_name = (barn or {}).get("name") or current["barn_id"]
+        version = hashlib.sha256(json.dumps([refs, current["role"], barn_name], sort_keys=True).encode()).hexdigest()
+        choice = {"barn_id": current["barn_id"], "candidate_type": mail["source_type"], "destination_id": dest["id"],
+                  "manual_source_id": manual["id"] if manual else None, "version": version}
+        comparison = "no_match" if not manual else ("exact_bytes" if manual["sha256"] == mail["sha256"] else "different_bytes")
+        return mail, current, {"sources": refs, "comparison": comparison, "barn_name": barn_name, "choice": choice}
+
+    @router.get("/{source_id}")
+    async def propose(source_id: str, response: Response, manual_source_id: str | None = None, user=Depends(get_current_user)):
+        response.headers.update(PRIVATE_HEADERS)
+        _, _, proposal = await review(user, source_id, manual_source_id)
+        return proposal
+
+    @router.post("/{source_id}/confirm")
+    async def confirm(source_id: str, body: Choice, response: Response, user=Depends(get_current_user)):
+        response.headers.update(PRIVATE_HEADERS)
+        source, proposed_actor, proposal = await review(user, source_id, body.manual_source_id)
+        if body.model_dump() != proposal["choice"]:
+            unavailable()
+        actor = await current_actor(db, user)
+        # Bind the confirmation to precisely the choice, current authority and retained bytes.
+        if any(actor[k] != proposed_actor[k] for k in ("id", "barn_id", "role")):
+            unavailable()
+        result = {**proposal["choice"], "source_id": source_id, "sha256": source["sha256"], "role": actor["role"]}
+        write = await db[inbox.SOURCES].update_one({**source, "deleted_at": None, "discarded_at": None,
+                                                    "receipt_review": source.get("receipt_review")},
+                                                   {"$set": {"receipt_review": result}})
+        if not write.matched_count:
+            unavailable()
+        return result
+
+    async def require_confirmed(actor, source):
+        prior = source.get("receipt_review") or {}
+        if not prior:
+            unavailable()
+        retained, current, proposal = await review(actor, source["id"], prior.get("manual_source_id"))
+        expected = {**proposal["choice"], "source_id": retained["id"], "sha256": retained["sha256"], "role": current["role"]}
+        if prior != expected or retained.get("receipt_review") != expected:
+            unavailable()
+
+    return router, require_confirmed

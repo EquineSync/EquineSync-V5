@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import ReceiptIntakeReview from "../components/ReceiptIntakeReview";
 import { openProtectedFile } from "../lib/openProtectedFile";
 import {
   FAILED_DRAFT, GMAIL_NOT_CONFIRMED, INBOX_HOME, IMPORT_TYPES, PAUSE_REASONS, draftKey, errorText, formatSize, gmailReturnProblem,
@@ -30,7 +31,7 @@ function PartRow({ messageId, subject, part, onImported }) {
     const { data } = await api.post("/inbox/gmail/import", {
       request_id: importRequestId(messageId, part.part_id), message_id: messageId, part_id: part.part_id, source_type: sourceType,
     });
-    return { sourceId: data.source.id, sourceType: data.source.source_type, already: data.already_imported };
+    return { sourceId: data.source.id, sourceType: data.source.source_type, reviewRequired: data.source.receipt_review_required, already: data.already_imported };
   };
   const doImport = () => runOnce(async () => {
     try { setState(await importPart(type)); onImported?.(messageId); }
@@ -40,6 +41,7 @@ function PartRow({ messageId, subject, part, onImported }) {
     try {
       const source = state.sourceType ? state : { ...state, ...(await importPart(type)) };
       setState(source);
+      if (source.reviewRequired && !source.confirmed) return;
       const { data } = await api.post("/ai/draft-jobs", { idempotency_key: draftKey(source.sourceId, attempt), source_type: source.sourceType, source_id: source.sourceId });
       if (FAILED_DRAFT.has(data?.job?.status)) {
         setAttempt((n) => n + 1);
@@ -77,7 +79,10 @@ function PartRow({ messageId, subject, part, onImported }) {
           <div className="mt-2 text-sm space-y-2">
             <p>{state.already ? `Already imported${state.sourceType ? ` as ${typeLabel(state.sourceType)}` : ""}.` : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
             {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the imported PDF</button>}
-            {!state.drafted && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
+            {state.reviewRequired && !state.confirmed && <ReceiptIntakeReview sourceId={state.sourceId} sourceType={state.sourceType}
+              onConfirmed={result => setState({ ...state, confirmed: result })} />}
+            {state.confirmed && <p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>}
+            {!state.drafted && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
             {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
           </div>
         )}

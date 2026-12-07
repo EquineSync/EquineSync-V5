@@ -116,3 +116,9 @@ All routes are under `/api/inbox/gmail` and use the barn-facility dependency.
 - `GET /imports/{source_id}/original`: the importer's own read of an imported PDF ("Opening an imported PDF" above)
 - `PUT /recurrence` `{enabled, senders, subject_contains?, has_attachment?}`
 - `GET /candidates`, `POST /candidates/{id}/dismiss`
+
+### Reviewing a receipt destination
+
+After importing a supplier or service invoice PDF, choose **Review receipt destination**. The page identifies the active barn, the private AI draft destination and the candidate type. It looks for an exact manual-upload match belonging to the importer in that barn. **Compare a manual PDF** also lets the importer upload a specific receipt for comparison. The review checks the retained bytes against each source's size and digest. It shows the two source references and whether their contents match. Each upload and Gmail import keeps its own history.
+
+**Cancel receipt review** closes the proposal. **Confirm receipt destination** records the selected destination on the importer's private source. Confirmation rechecks current access, the source references and draft-lane availability, including provider configuration and the daily budget. Creating a draft is a separate action that rechecks the confirmed destination. Receipt review does not post records, process payments, sync data or run extraction.

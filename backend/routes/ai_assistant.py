@@ -1070,6 +1070,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(409, "AI source upload is not confirmed")
             if source_doc.get("source_type") != body.source_type:
                 raise HTTPException(400, "source_type mismatch")
+            from routes.receipt_intake import receipt_source
+            if receipt_source(source_doc):
+                await require_receipt_confirmation(user, source_doc)
             mime_type = source_doc["mime_type"]
             filename = source_doc.get("filename") or _generic_source_filename(None, mime_type=mime_type)
         else:
@@ -1904,6 +1907,12 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             return None
         usage = await _load_ai_usage(db, barn_id=resolve_barn_id(lane_user), date_key=_today_key())
         return _usage_projection(usage, _ai_budget_config())
+
+    from routes.receipt_intake import build_router as receipt_intake_router
+    receipt_router, require_receipt_confirmation = receipt_intake_router(db=db, get_current_user=get_current_user, storage=storage_client,
+        configured=lambda: extractor.configured() if callable(getattr(extractor, "configured", None))
+        else not isinstance(extractor, OpenAIDraftExtractor), load_usage=_lane_usage)
+    combined.include_router(receipt_router)
 
     combined.include_router(build_lanes_router(db=db, get_current_user=get_current_user,
         provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor),
