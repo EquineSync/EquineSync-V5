@@ -183,3 +183,50 @@ def test_an_owner_through_an_owner_record_reads_the_reason_they_were_told(_requi
         assert await _reason(db, "rec_person") == "Kicks the wall at night"
         assert await _reason(db, "rec_later") is None   # behind the record now, not when it was told
     run_db(check)
+
+
+# ---------------- From CodeRabbit's first review of A (d4ea9ecf, 7 Dec 2026) ----------------
+
+@pytest.mark.requires_mongo
+def test_a_sale_during_the_save_publishes_to_the_owners_at_publication(_require_mongo, monkeypatch):
+    """The horse is read when the save starts. A change of hands that lands while the care plan is being written moves
+    the horse before the update is published, so the update goes to the owner at publication, not the one before."""
+    from core import care_ledger_turnout
+
+    async def check(db):
+        await seed(db)
+        real = care_ledger_turnout.gate_save
+
+        async def sold_meanwhile(*args, **kwargs):
+            await db.horses.update_one({"id": "horse"}, {"$set": {"owner_id": "owner2"}})
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(care_ledger_turnout, "gate_save", sold_meanwhile)
+        async with _client(db) as client:
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+        assert saved.status_code == 200, saved.text
+        update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+        assert update["audience_user_ids"] == ["owner2"]
+        assert await _reason(db, "owner2") == "Kicks the wall at night"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_failed_read_of_the_readers_saves_nothing(_require_mongo, monkeypatch):
+    """Who the update goes to is read before anything is written: if that read fails, the change is not saved without
+    its owner update, and the care plan stays as it was."""
+    from core import owner_update_publication
+
+    async def unreadable(*_args, **_kwargs):
+        raise RuntimeError("the horse's readers could not be read")
+
+    async def check(db):
+        await seed(db)
+        monkeypatch.setattr(owner_update_publication, "audience_at_publish", unreadable)
+        transport = httpx.ASGITransport(app=make_app(db, dict(MANAGER)), raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+        assert saved.status_code == 500
+        await _nothing_written(db)
+        profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
+        assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
+    run_db(check)

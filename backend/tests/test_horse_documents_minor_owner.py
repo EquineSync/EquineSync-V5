@@ -376,6 +376,7 @@ def test_the_guardian_reads_an_older_told_reason_only_with_proof_their_ward_was_
     update = _tell_the_minor_owner(client, world)
     db = world["db"]
     db.owner_updates.update_one({"id": update["id"]}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
+    db.task_events.delete_many({"id": oue.event_id(update["id"])})   # and no delivery record, whatever the save wrote
     assert _reason_read_by(client, world, headers) is None
     db.task_events.insert_one({   # the update's delivery record, as emit_care_update wrote it, naming the ward
         "id": oue.event_id(update["id"]), "tenant_id": oue.TENANT, "barn_id": update["barn_id"], "event_type": oue.EVENT_TYPE,
@@ -392,6 +393,7 @@ def test_a_guardian_is_judged_as_their_ward_for_an_older_told_reason(client, wor
     update = _tell_the_minor_owner(client, world)
     db = world["db"]
     db.owner_updates.update_one({"id": update["id"]}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
+    db.task_events.delete_many({"id": oue.event_id(update["id"])})   # the only delivery record is the one below
     db.task_events.insert_one({
         "id": oue.event_id(update["id"]), "tenant_id": oue.TENANT, "barn_id": update["barn_id"], "event_type": oue.EVENT_TYPE,
         "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [guardian_id],
@@ -413,6 +415,34 @@ def test_a_guardian_reads_no_reason_told_before_their_ward_joined_the_owner_reco
     assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == ["rec_x"]
     db.owners.update_one({"id": "rec_x"}, {"$push": {"user_ids": world["owner_id"]}})   # the minor joins the record now
     assert _reason_read_by(client, world, headers) is None
+
+
+# ---------------- From CodeRabbit's first review of A (d4ea9ecf, 7 Dec 2026) ----------------
+
+def test_a_guardian_who_also_co_owns_the_horse_reads_the_reason_their_ward_was_told(client, world):
+    # Owning the horse too adds the guardian's own reading to the ward's; it never takes the ward's away. A co-owner
+    # with no ward it was told to still reads no reason (test_a_later_co_owner_does_not_read_the_reason_told_to_the_minor_owner).
+    headers, guardian_id = guardian(client, world, role="horse_owner")
+    _tell_the_minor_owner(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"secondary_owner_ids": [guardian_id]}})
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_a_guardian_reads_the_reason_told_to_a_ward_stored_alone_on_a_list_owner_field(client, world):
+    # One id stored alone on a list owner field is that owner, for a guardian's ward as for the update's audience
+    # (core/owner_update_publication.audience_at_publish).
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    adult = _signup(client)
+    _place(db, adult["user"]["id"], world["bid"], "horse_owner")
+    db.horses.update_one({"id": hid}, {"$set": {"owner_id": adult["user"]["id"], "secondary_owner_ids": world["owner_id"]}})
+    change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10", "notify_owner": True}
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json=change)
+    assert saved.status_code == 200, saved.text
+    update = db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+    assert world["owner_id"] in update["audience_user_ids"]
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
 
 
 def test_a_guardian_reads_a_reason_told_to_their_ward_who_leases_the_horse(client, world, monkeypatch):

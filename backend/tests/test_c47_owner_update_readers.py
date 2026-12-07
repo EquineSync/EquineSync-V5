@@ -579,3 +579,27 @@ def test_updates_from_a_care_plan_change_or_the_migration_reach_the_owner_as_the
         assert sorted(u["id"] for u in listed) == sorted([legacy["id"], "ou_care"])
         assert [set(u) for u in listed] == [OWNER_COPY, OWNER_COPY]
     _scenario(check)
+
+
+# ---------------- From CodeRabbit's first review of FF-11-R005 A (d4ea9ecf, 7 Dec 2026) ----------------
+
+def test_a_guardian_who_later_co_owns_their_childs_horse_still_reads_what_was_published_to_the_child():
+    """Owning the horse too adds the guardian's own reading to the child's; it never takes the child's away. What was
+    published to the child alone stays the child's copy, named; what was published to them both reads as their own."""
+    async def seed(db):
+        await db.guardian_links.insert_one({"id": "gl-adult", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "adult", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"]})
+
+    async def check(db, as_):
+        kids = await _publish(as_, "tr")   # published to Tia alone
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["adult"]}})
+        both = await _publish(as_, "tr", body="After the guardian joined.")
+        got = {u["id"]: u for u in (await as_("adult").get("/api/owner-updates", params={"horse_id": "h1"})).json()}
+        assert set(got) == {kids["id"], both["id"]}
+        assert got[kids["id"]]["for_child"] == "Tia" and "for_child" not in got[both["id"]]
+        alone = await as_("adult").get(f"/api/owner-updates/{kids['id']}")
+        assert alone.status_code == 200 and alone.json()["for_child"] == "Tia"
+        own = await as_("adult").get(f"/api/owner-updates/{both['id']}")
+        assert own.status_code == 200 and "for_child" not in own.json()
+    _scenario(check, seed=seed)

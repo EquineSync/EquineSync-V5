@@ -49,40 +49,45 @@ def _person(uid):
             "role_status": "active", "email_verified": True, **PEOPLE[uid]}
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _mongo_for_this_module(_require_mongo):
+    """Every scenario here runs on a real MongoDB: the shared gate skips locally without one and fails in CI."""
+
+
 def _scenario(callback, *, email=False):
     async def run():
         import notifications as N
         from core import audit
+        real, real_audit = N._deliver_email, audit.record
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
         db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_ff11_{uuid.uuid4().hex[:8]}"]
-        await db.users.insert_many([_person(uid) for uid in PEOPLE])
-        await db.barns.insert_one({"id": BARN, "name": "Alder Farm", "status": "active"})
-        await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Mercury", "owner_id": "own", "trainer_id": "tr_own"},
-                                     {"id": "h2", "barn_id": BARN, "name": "Comet", "owner_id": "other_own", "trainer_id": "tr_own"}])
-        acting = {"user": None}
-        sent = []
-
-        async def test_adapter(_db, uid, event, _mailer, to_email=None):   # the test delivery adapter
-            sent.append((uid, event["payload_snapshot"].get("owner_update_id")))
-            return "accepted"
-
-        async def no_audit(**_kwargs):
-            return None
-        real, real_audit = N._deliver_email, audit.record
-        N._deliver_email, audit.record = test_adapter, no_audit
-
-        async def list_collection(coll, query=None, sort_field=None, limit=500):
-            return await db[coll].find(query or {}, {"_id": 0}).sort(sort_field or "created_at", -1).to_list(limit)
-        from routes import horse_transfers
-        from routes.owner_updates import build_router
-        app = FastAPI()
-        app.include_router(build_router(db=db, get_current_user=lambda: acting["user"], list_collection=list_collection,
-                                        clean=lambda d: {k: v for k, v in d.items() if k != "_id"},
-                                        new_id=lambda: uuid.uuid4().hex), prefix="/api")
-        app.include_router(N.build_router(db, lambda: acting["user"], include_sms_webhooks=False), prefix="/api")
-        app.include_router(horse_transfers.build_router(db=db, get_current_user=lambda: acting["user"],
-                                                        new_id=lambda: uuid.uuid4().hex), prefix="/api")
         try:
+            await db.users.insert_many([_person(uid) for uid in PEOPLE])
+            await db.barns.insert_one({"id": BARN, "name": "Alder Farm", "status": "active"})
+            await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Mercury", "owner_id": "own", "trainer_id": "tr_own"},
+                                         {"id": "h2", "barn_id": BARN, "name": "Comet", "owner_id": "other_own", "trainer_id": "tr_own"}])
+            acting = {"user": None}
+            sent = []
+
+            async def test_adapter(_db, uid, event, _mailer, to_email=None):   # the test delivery adapter
+                sent.append((uid, event["payload_snapshot"].get("owner_update_id")))
+                return "accepted"
+
+            async def no_audit(**_kwargs):
+                return None
+            N._deliver_email, audit.record = test_adapter, no_audit
+
+            async def list_collection(coll, query=None, sort_field=None, limit=500):
+                return await db[coll].find(query or {}, {"_id": 0}).sort(sort_field or "created_at", -1).to_list(limit)
+            from routes import horse_transfers
+            from routes.owner_updates import build_router
+            app = FastAPI()
+            app.include_router(build_router(db=db, get_current_user=lambda: acting["user"], list_collection=list_collection,
+                                            clean=lambda d: {k: v for k, v in d.items() if k != "_id"},
+                                            new_id=lambda: uuid.uuid4().hex), prefix="/api")
+            app.include_router(N.build_router(db, lambda: acting["user"], include_sms_webhooks=False), prefix="/api")
+            app.include_router(horse_transfers.build_router(db=db, get_current_user=lambda: acting["user"],
+                                                            new_id=lambda: uuid.uuid4().hex), prefix="/api")
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
                 def as_(uid):
                     acting["user"] = _person(uid)
@@ -92,8 +97,10 @@ def _scenario(callback, *, email=False):
                 await callback(db, as_)
         finally:
             N._deliver_email, audit.record = real, real_audit
-            await client.drop_database(db.name)
-            client.close()
+            try:
+                await client.drop_database(db.name)
+            finally:
+                client.close()
     saved = {name: os.environ.get(name) for name in ("COMMS_FEATURES", "HLC_FEATURES")}
     os.environ["COMMS_FEATURES"] = EMAIL_ON if email else ""
     os.environ["HLC_FEATURES"] = ""   # the single-step change of hands
@@ -654,3 +661,98 @@ def test_the_staff_note_other_horses_and_unsaved_ai_text_never_reach_the_owner()
         events = await db.task_events.find({"payload_snapshot.owner_update_id": draft["id"]}, {"_id": 0}).to_list(None)
         assert events and note not in str(events) and "RAW MODEL OUTPUT" not in str(events)
     _scenario(check, email=True)
+
+
+# ---------------- From CodeRabbit's first review of A (d4ea9ecf, 7 Dec 2026) ----------------
+
+def test_a_delivery_record_does_not_prove_a_buyer_whose_recorded_ownership_began_after_the_update():
+    """Before audiences were recorded, the email event was written just after the update was saved, from the owners of
+    that later moment. A sale that went through in between left the buyer on the event, with the update's earlier
+    publication time. The recorded change of hands shows their ownership began after the update, so the event proves
+    nothing for them."""
+    async def check(db, as_):
+        stamp = await _sell(as_, db)
+        before = _after(stamp, seconds=-1)
+        await db.owner_updates.insert_one(_older("older", before))
+        await _delivery_record(db, "older", ["own2"], before)
+        assert await _listed(as_, "own2") == [] and await _single(as_, "own2", "older") == 404
+        assert await _email_audience(db, "older") == []
+    _scenario(check)
+
+
+def test_a_delivery_record_does_not_prove_a_lessee_whose_lease_began_after_the_update():
+    """The same race for a lease: the event names a lessee whose only lease of the horse began after the update. The
+    owner the event names, whose history says nothing against it, still reads it."""
+    async def check(db, as_):
+        at = _ago(hours=2)
+        await db.owner_updates.insert_one(_older("older", at))
+        await _lease(db, "les", activated_at=_after(at, seconds=1))
+        await _delivery_record(db, "older", ["own", "les"], at)
+        assert await _listed(as_, "les") == [] and await _single(as_, "les", "older") == 404
+        assert await _listed(as_, "own") == ["older"] and await _single(as_, "own", "older") == 200
+        assert await _email_audience(db, "older") == ["own"]
+    _scenario(check)
+
+
+
+def test_a_delivery_record_does_not_prove_an_owner_whose_horse_changed_hands_at_an_unreadable_time():
+    """A change of hands named on the horse without a readable date cannot rule the race out, so the delivery record
+    proves nothing for its current owner (fail closed, as core/ownership_period)."""
+    async def check(db, as_):
+        at = _ago(hours=2)
+        await db.owner_updates.insert_one(_older("older", at))
+        await _delivery_record(db, "older", ["own"], at)
+        assert await _listed(as_, "own") == ["older"]   # the record proves the owner of a horse never transferred
+        await db.horses.update_one({"id": "h1"}, {"$set": {"ownership_transfer_last_id": "tr-undated"}})
+        assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404
+        assert await _email_audience(db, "older") == []
+    _scenario(check)
+
+def test_an_unreadable_delivery_record_does_not_hide_the_lease_that_proves_the_reader():
+    """Each source of evidence is read on its own: a delivery record that cannot be read proves nothing, and the lease
+    active at publication still proves the lessee. With no source that proves them, the update stays withheld."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        at = _ago(hours=2)
+        await db.owner_updates.insert_one(_older("older", at))
+        await _lease(db, "les", activated_at=_ago(days=90))
+        await db.task_events.insert_one({"id": oue.event_id("older"), "barn_id": BARN, "recipient_user_ids": ["les", "own"],
+                                         "payload_snapshot": "unreadable"})
+        assert await _listed(as_, "les") == ["older"] and await _single(as_, "les", "older") == 200
+        assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404   # nothing proves the owner
+    _scenario(check)
+
+
+def _comet_rows(count, audience=None):
+    """``count`` updates on Comet, each newer than the last, published to its earlier owner (or, with no audience,
+    before audiences were recorded, with no evidence for anyone)."""
+    base = datetime.now(timezone.utc) + timedelta(minutes=5)
+    rows = []
+    for n in range(count):
+        row = _older(f"comet-{n:03d}", (base + timedelta(seconds=n)).isoformat(), horse="h2", body=f"Comet {n}.")
+        if audience is not None:
+            row["audience_user_ids"] = list(audience)
+        rows.append(row)
+    return rows
+
+
+def test_the_owner_list_is_not_crowded_out_by_updates_published_to_someone_else():
+    """The list holds at most 500 updates. Updates on a horse the reader joined later, published to its owner before
+    them, are not theirs and never take the place of one that is."""
+    async def check(db, as_):
+        mine = await _published(as_)
+        await db.horses.update_one({"id": "h2"}, {"$set": {"secondary_owner_ids": ["own"]}})   # own joins Comet later
+        await db.owner_updates.insert_many(_comet_rows(510, audience=["other_own"]))
+        assert await _listed(as_, "own") == [mine["id"]]
+    _scenario(check)
+
+
+def test_the_owner_list_reads_past_older_updates_nothing_proves_for_the_reader():
+    """The same with 510 updates from before audiences were recorded that nothing proves were sent to the reader: the
+    list reads on past them to the reader's own."""
+    async def check(db, as_):
+        mine = await _published(as_)
+        await db.horses.update_one({"id": "h2"}, {"$set": {"secondary_owner_ids": ["own"]}})
+        await db.owner_updates.insert_many(_comet_rows(510))
+        assert await _listed(as_, "own") == [mine["id"]]
+    _scenario(check)
