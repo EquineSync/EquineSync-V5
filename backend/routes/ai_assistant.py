@@ -603,12 +603,13 @@ class DraftJobCreateIn(BaseModel):
     source_text: Optional[str] = Field(default=None, max_length=16000)
     # FF-48-R002/R006: typed text that came from iOS on-device dictation. Provenance only.
     capture_origin: Optional[Literal["ios_on_device_dictation"]] = None
+    receipt_review_version: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     def model_dump(self, **kwargs):
-        # Without a dictation origin the body dumps exactly as before the field
-        # existed, so fingerprints and stored bodies (queued creates, the invoice
-        # generation binding) still match.
+        # Omit absent provenance and review fields so legacy command fingerprints still replay.
         data = super().model_dump(**kwargs)
+        if data.get("receipt_review_version") is None:
+            data.pop("receipt_review_version", None)
         if data.get("capture_origin") is None:
             data.pop("capture_origin", None)
         return data
@@ -1045,6 +1046,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 return await _create_replay(previous, fingerprint)
         configured = getattr(extractor, "configured", None)
         if callable(configured) and not configured():
+            if body.source_id and body.source_type in {"invoice", "service_invoice"}:
+                from routes.receipt_intake import receipt_source, unavailable
+                retained = await db[AI_SOURCE_COLLECTION].find_one(
+                    {"id": body.source_id, "barn_id": barn_id, "user_id": user["id"]},
+                    {"origin.kind": 1, "mime_type": 1, "source_type": 1})
+                if retained and receipt_source(retained):
+                    unavailable()
             # FF-38-R013: say so before a job, usage or source is recorded.
             raise HTTPException(503, {
                 "code": "ai_provider_not_configured",
@@ -1056,6 +1064,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         source_doc = None
         source_text = body.source_text
         file_bytes = None
+        verified_receipt = False
         mime_type = "text/plain"
         filename = "source.txt"
         inline_source_doc = None
@@ -1070,6 +1079,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(409, "AI source upload is not confirmed")
             if source_doc.get("source_type") != body.source_type:
                 raise HTTPException(400, "source_type mismatch")
+            from routes.receipt_intake import receipt_source
+            if receipt_source(source_doc):
+                file_bytes = await require_receipt_confirmation(user, source_doc, body.receipt_review_version)
+                verified_receipt = True
             mime_type = source_doc["mime_type"]
             filename = source_doc.get("filename") or _generic_source_filename(None, mime_type=mime_type)
         else:
@@ -1175,6 +1188,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 config=budget_config,
             )
         except HTTPException as exc:
+            if verified_receipt and exc.status_code == 429 and isinstance(exc.detail, dict) and exc.detail.get("code") == "ai_budget_exhausted":
+                from routes.receipt_intake import receipt_budget_refusal
+                receipt_budget_refusal(exc)
             if image_estimate_enabled:
                 return await image_admission_refusal(exc)
             raise
@@ -1904,6 +1920,12 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             return None
         usage = await _load_ai_usage(db, barn_id=resolve_barn_id(lane_user), date_key=_today_key())
         return _usage_projection(usage, _ai_budget_config())
+
+    from routes.receipt_intake import build_router as receipt_intake_router
+    receipt_router, require_receipt_confirmation = receipt_intake_router(db=db, get_current_user=get_current_user, storage=storage_client,
+        configured=lambda: extractor.configured() if callable(getattr(extractor, "configured", None))
+        else not isinstance(extractor, OpenAIDraftExtractor), load_usage=_lane_usage)
+    combined.include_router(receipt_router)
 
     combined.include_router(build_lanes_router(db=db, get_current_user=get_current_user,
         provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor),
