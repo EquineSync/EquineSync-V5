@@ -267,6 +267,8 @@ async def prepare_message_attachment(db,user,draft_id,attachment_id):
            'status':'uploaded','message_id':None,'created_at':now()}
     if row['adapter']=='participant_reply':
         value.update(inbox_root_id=row['subject_id'],inbox_parent_id=row['record_id'],inbox_context_version=row['source_version'])
+    from core import attachment_scan
+    value.update(attachment_scan.new_file_fields(value['created_at']))   # FF-31-R002 PR B: pending its scan
     await db.message_attachments.update_one({'_id':identity},{'$setOnInsert':value},upsert=True)
     existing=await db.message_attachments.find_one({'_id':identity})
     if existing.get('message_id'):fail(409,'attachment_already_sent','This attachment already belongs to a sent message. Check that message before sending again.')

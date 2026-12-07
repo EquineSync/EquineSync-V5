@@ -48,7 +48,7 @@ function matchesPublication(receipt, work, preview) {
     receipt.delivery.notice === (preview.notice || "not_sent");
 }
 
-export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, onClose, onExcluded, disabled = false,
+export function SelectedTrainingUpdate({ work, enrollmentContext, openerRef, onSignedOut, onClose, onExcluded, disabled = false,
   foreground = true, onPublicationChange = noop }) {
   const path = `/training-work/${encodeURIComponent(work.id)}/owner-update`;
   const { id, date } = work;
@@ -68,6 +68,7 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
   const { idFor, reset } = useRequestIds();
   const [result, setResult] = useState(null);
   const outcome = useRef(null);
+  const heading = useRef(null);
   const posting = useRef(false);
   const mounted = useRef(false);
 
@@ -78,7 +79,13 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
   useLayoutEffect(() => {
     if (read.status === "signedOut") onSignedOut();
   }, [read.status, onSignedOut]);
-  useLayoutEffect(() => { if (foreground) outcome.current?.focus(); }, [foreground, result, read.status]);
+  useLayoutEffect(() => {
+    if (!foreground) return;
+    if (outcome.current) outcome.current.focus();
+    else if (!result && openerRef?.current && openerRef.current.ownerDocument.activeElement === openerRef.current) {
+      heading.current?.focus();
+    }
+  }, [foreground, result, read.status, openerRef]);
 
   const unavailable = result?.unavailable || read.data?.unavailable;
   useLayoutEffect(() => {
@@ -173,7 +180,7 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, onSignedOut, o
       {result?.kind === "changed" && <p ref={outcome} tabIndex={-1} role="status">
         The update or its audience changed. Review this preview before publishing.
       </p>}
-      <h3 className="font-display text-xl">Update preview</h3>
+      <h3 ref={heading} tabIndex={openerRef ? -1 : undefined} className="font-display text-xl">Update preview</h3>
       <p className="whitespace-pre-wrap">{preview.text}</p>
       <h4 className="font-medium">Owners listed in this preview</h4>
       {audience.owners.length > 0 ? <ul aria-label="Eligible owners">{audience.owners.map(person =>
