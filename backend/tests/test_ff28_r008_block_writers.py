@@ -162,10 +162,12 @@ def test_a_block_refuses_a_block_collection_dropped_since_it_was_prepared(isolat
 
 
 async def _until_waiting_or_done(db, name, drop):
-    """Until the drop has finished, or the server shows it waiting for a lock."""
+    """Until this database's drop has finished, or the server shows it waiting for a lock (review 4: only this
+    database's, so another run's drop on the same server can't end the wait)."""
     async def poll():
         while not drop.done():
-            ops = (await asyncio.to_thread(db.client.admin.command, {"currentOp": 1, "command.drop": name}))["inprog"]
+            ops = (await asyncio.to_thread(db.client.admin.command,
+                                           {"currentOp": 1, "command.drop": name, "command.$db": db.name}))["inprog"]
             if any(op.get("waitingForLock") for op in ops):
                 return
             await asyncio.sleep(0.01)
@@ -830,7 +832,8 @@ def test_with_the_switch_on_an_unknown_method_is_not_found_and_nothing_beyond_th
 
 
 @pytest.mark.parametrize("on", [True, False])
-def test_the_routes_are_in_the_schema_only_when_the_switch_is_on_at_boot(monkeypatch, on):
+def test_the_router_puts_its_routes_in_the_schema_only_when_the_switch_is_on_at_boot(monkeypatch, on):
+    """The router's own flags (review 4 checked the app's schema both ways by hand)."""
     from core import contact_block_routes
     if on:
         monkeypatch.setenv("COMMS_FEATURES", contact_blocks.GATE)

@@ -68,9 +68,10 @@ async def touch(db, barn_id: Any, user_ids: Iterable[Any], *, session) -> List[s
     if not _id(barn_id) or not people or not all(_id(uid) for uid in people):
         raise ValueError("A contact gate names a barn and at least one person, by their stored ids.")
     ordered = sorted(set(people))
-    # Read through the session first, so the transaction's snapshot is set before the index is checked. A collection
-    # dropped between the check and the write then fails the write as a transient conflict, and the retry refuses,
-    # instead of the transaction making it again without its unique index (review 3).
+    # Read through the session first, so the transaction holds the collection before the index is checked. A drop that
+    # comes after the check then waits for this transaction, which writes while the unique index is still there; the
+    # drop runs after the commit. Without the read the drop finished first and the transaction made the collection
+    # again without its unique index (reviews 3 and 4).
     await db[COLLECTION].find_one({"barn_id": barn_id, "user_id": ordered[0]}, {"_id": 1}, session=session)
     if not await has_unique_index(db[COLLECTION], INDEX_NAME):
         raise GateUnavailable("Prepare the contact gate (ensure_indexes) before starting the transaction.")
