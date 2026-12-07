@@ -1171,6 +1171,34 @@ def test_a_restricted_minor_blocking_changes_no_one_else_in_the_audience(on_mong
     on_mongo(scenario, extra={**WITHHELD_MOM, "minor_contact_restrictions": [restriction]})
 
 
+def test_a_send_to_a_padded_spelling_of_a_blocker_is_refused(isolated_app_database, switched_on):
+    """The send paths match a recipient by its trimmed form, so a caller that trims afterwards can't get past a block;
+    callers get back the spelling they gave."""
+    db = _seed(isolated_app_database)
+    _block(db, "owner_o", "groom_g")
+    for given in (" owner_o", "owner_o\t"):
+        assert _motor(db, lambda m: contact_blocks.blocked_among(
+            m, barn_id=BARN, sender_id="groom_g", recipient_ids=[given, "manager_m"])) == [given]
+        with pytest.raises(Exception) as raised:
+            _motor(db, lambda m: contact_blocks.refuse_if_blocked(m, barn_id=BARN, sender_id="groom_g",
+                                                                 recipient_ids=[given]))
+        assert getattr(raised.value, "status_code", None) == 422
+
+
+def test_a_care_grant_from_an_account_that_ended_gives_no_ground(isolated_app_database, switched_on):
+    """co_c co-owns h1, so speaks for it; their grant counts only while their account hasn't ended."""
+    db = _seed(isolated_app_database)
+    db.users.insert_one({"id": "co_c", "email": "co_c@example.test", "full_name": "co_c", "role": "horse_owner",
+                         "barn_id": BARN, "account_status": "deleted"})
+    db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["co_c"]}})
+    db.trainer_horse_grants.insert_one({"id": "thg-e", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
+                                        "kind": "care_changes", "active": True, "granted_by_user_id": "co_c"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+    db.users.update_one({"id": "co_c"}, {"$set": {"account_status": "active"}})
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
 def test_a_check_never_allows_contact_with_an_id_it_cannot_read(isolated_app_database, switched_on):
     """An id with surrounding spaces is no id: Cedar's check answers no, so a caller that trims the id afterwards
     can never reach a blocker through it."""

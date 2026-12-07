@@ -278,13 +278,17 @@ async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iter
     if not enabled():
         return []
     barn, sender = _id(barn_id), _id(sender_id)
-    ids = [uid for uid in _ids(recipient_ids) if uid != sender]
+    # A recipient is matched by its trimmed form (no stored id has surrounding spaces), so a caller that trims an id
+    # after asking can't get past a block; the caller gets back the spelling it gave.
+    given = sorted({v for v in (recipient_ids or []) if isinstance(v, str)})
+    ids = [uid for uid in _ids(v.strip() for v in given) if uid != sender]
     if not (barn and sender and ids):
         return []
     rows = await db[BLOCKS].find({"barn_id": barn, "blocked_user_id": sender, "blocker_user_id": {"$in": ids}},
                                  {"_id": 0, "blocker_user_id": 1}).to_list(None)
     blockers = sorted({r["blocker_user_id"] for r in rows if r.get("blocker_user_id") in ids})
-    return [uid for uid in blockers if not await unblockable(db, barn_id=barn, sender_id=sender, recipient_id=uid)]
+    applies = {uid for uid in blockers if not await unblockable(db, barn_id=barn, sender_id=sender, recipient_id=uid)}
+    return [v for v in given if v.strip() in applies]
 
 
 async def contact_allowed(db, *, barn_id: str, sender_id: str, recipient_id: str) -> bool:
