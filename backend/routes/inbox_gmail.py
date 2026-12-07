@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
@@ -264,6 +264,22 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
         await _audit("inbox.gmail.imported", user, request, conn["id"], source_id=source_id,
                      source_type=source_type, mime_type=mime_type, byte_size=len(data), part_kind=meta["kind"])
         return {"source": _source_projection(source), "already_imported": False}
+
+    @router.get("/imports/{source_id}/original")
+    async def open_imported_original(source_id: str, user=Depends(get_current_user)):
+        """FF-40-R002: the importer opens the exact PDF an import kept (core.inbox_gmail.imported_original). The API
+        serves the bytes itself and hands out no signed storage link, so its checks hold for every read."""
+        from core.ai_original_sources import PRIVATE_HEADERS
+        if not inbox.hlc_features.enabled(inbox.FEATURE):
+            raise HTTPException(404, "Not found")
+        try:
+            data = await inbox.imported_original(db, storage, user, source_id)
+        except HTTPException as exc:   # the authority check's own refusals are private too
+            exc.headers = {**(exc.headers or {}), **PRIVATE_HEADERS}
+            raise
+        return Response(data, media_type="application/pdf", headers={
+            **PRIVATE_HEADERS, "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": 'attachment; filename="imported.pdf"'})
 
     @router.put("/recurrence")
     async def set_recurrence(body: RecurrenceIn, request: Request, user=Depends(get_current_user)):

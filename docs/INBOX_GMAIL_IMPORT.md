@@ -37,6 +37,17 @@ Each level needs its own action:
 
    Sources already imported stay, because they are the person's AI sources under their own retention.
 
+## Opening an imported PDF (FF-40-R002)
+
+The person who imported a PDF can open the exact file the import kept, from the Gmail import page ("Open the imported PDF"), with or without a draft: `GET /api/inbox/gmail/imports/{source_id}/original`. It is a read of the stored private copy (`core.inbox_gmail.imported_original`). It writes nothing: no draft, record, usage or audit row. It contacts neither Google nor an AI provider.
+
+- **Who and where.** Only the person who imported it, while working in the barn it was imported into. Their authority is read fresh, as the original-source reader reads it (`core.ai_workflows.current_actor`): account and session, membership and AI-draft role in the active barn, and that barn's facility. Anyone else in the barn, a manager included, and the importer working in another barn, are told the file is unavailable and nothing about it.
+- **Which file.** Only a source that came from a Gmail import, is labelled as a PDF, and has its private copy stored (`uploaded`, not deleted or discarded). The recorded size bounds the read. The stored bytes must start with `%PDF-`, and their size and SHA-256 must match the import.
+- **During the fetch.** After the copy is read, the source row and the person's authority are read again. Nothing is released if either changed meanwhile: access withdrawn, or the source removed, replaced or used for a draft that started. These rechecks cannot lock every account writer against the HTTP delivery itself.
+- **How it is served.** The API serves the bytes itself, as `application/pdf` with `Cache-Control: private, no-store`, `Vary: Authorization, X-Active-Barn`, `X-Content-Type-Options: nosniff` and the neutral name `imported.pdf`. No signed storage link is handed out. The page displays the sender's attachment name and saves the file as `imported.pdf`.
+- **Refusals.** A refusal is either the authority check's own, or `inbox_gmail_original_unavailable`. That code is 404 when there is nothing of this person's here, 409 when the source changed during the read, and 503 when the stored copy can't be read or doesn't match. No refusal names anything about the file. With the switch off, the route answers 404.
+- **Not part of this read:** reviewers other than the importer, comparing duplicates, and confirming a destination.
+
 ## Inside guided migration (FF-05-R005)
 
 Setup's migration guide (`/setup/facility`; `components/AiWorkflowPanel.jsx` with `guidedMigration`) offers the same connection and search on a source. It is front-end only (`components/onboarding/MigrationInbox.jsx`): no new route, collection or switch.
@@ -102,5 +113,6 @@ All routes are under `/api/inbox/gmail` and use the barn-facility dependency.
 - `GET /connection`, `DELETE /connection`
 - `POST /search` `{senders?, after?, before?, has_attachment?, subject_contains?}`
 - `POST /import` `{request_id, message_id, part_id, source_type}`
+- `GET /imports/{source_id}/original`: the importer's own read of an imported PDF ("Opening an imported PDF" above)
 - `PUT /recurrence` `{enabled, senders, subject_contains?, has_attachment?}`
 - `GET /candidates`, `POST /candidates/{id}/dismiss`
