@@ -1,0 +1,119 @@
+"""FF-28-R008 PR 2: block and unblock, from the participant inbox. Dormant.
+
+Behind ``COMMS_FEATURES=contact_blocks``: with the switch off every route answers 404 and reads nothing.
+
+* ``GET /contact-blocks`` lists the blocks you made in your active barn, newest first. Each has the blocked person's
+  name, when you blocked them, and whether the block applies now. A barn owner or manager, or a trainer with an
+  agreement with you or assigned to your horse, can never be blocked. So a block of someone who has since gained such
+  a ground doesn't apply while it lasts (the check runs at send, core/contact_blocks.py).
+* ``POST /contact-blocks`` ``{conversation_id, message_id}`` blocks the author of a message you received there, read
+  through the inbox's own current-authority rules. It takes no user id, so it can't be used to learn who belongs to a
+  barn, and it reaches only someone who has written to you. Someone who can't be blocked now is refused, with words
+  saying why.
+* ``DELETE /contact-blocks/{id}`` removes your own block.
+
+Founder CM-02: "adults may block other barn members, and staff". A minor, or a rider with no age on file, can't block.
+Each change is one transaction that also writes both people's contact gates (core/contact_gates.py). Nothing here
+audits or notifies anyone: a block stays between the blocker and the record.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from fastapi import Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from pymongo.errors import PyMongoError
+
+from core import contact_blocks, contact_gates
+from core import participant_inbox as inbox
+
+PRIVATE = inbox.PRIVATE_HEADERS
+NOT_ALLOWED = {"code": "CONTACT_BLOCK_NOT_ALLOWED",
+               "message": "Barn owners and managers, and trainers who have an agreement with you or are assigned to "
+                          "your horse, can't be blocked."}
+UNCONFIRMED = {"code": "CONTACT_BLOCK_UNCONFIRMED",
+               "message": "We couldn't confirm that change. Check your blocked list before trying again."}
+
+
+class BlockIn(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=256)
+    message_id: str = Field(min_length=1, max_length=256)
+
+
+async def _context(db, user) -> Dict[str, Any]:
+    """The inbox's own current context (a participant role, current here, not a minor), held to an adult account."""
+    if not contact_blocks.enabled():
+        raise HTTPException(404, "Not Found")
+    context = await inbox.current_context(db, user)
+    if context is None:
+        inbox.deny()
+    from core.billing_access import is_minor_account
+    from routes.adulthood import rider_age_missing
+    fresh = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    if not fresh or is_minor_account(fresh) or rider_age_missing(fresh):
+        raise HTTPException(403, "Blocking is available to adult accounts.", headers=PRIVATE)
+    return context
+
+
+async def _transact(db, work):
+    try:
+        return await contact_blocks.in_transaction(db, work)
+    except (PyMongoError, contact_gates.GateUnavailable):
+        raise HTTPException(503, UNCONFIRMED, headers=PRIVATE) from None
+
+
+async def _view(db, barn_id: str, user_id: str, row: Dict[str, Any]) -> Dict[str, Any]:
+    blocked = row["blocked_user_id"]
+    person = await db.users.find_one({"id": blocked}, {"_id": 0, "full_name": 1}) or {}
+    applies = not await contact_blocks.unblockable(db, barn_id=barn_id, sender_id=blocked, recipient_id=user_id)
+    return {"id": row["id"], "name": inbox.safe_name(person.get("full_name")), "blocked_at": row.get("created_at"),
+            "in_effect": applies}
+
+
+def register_routes(router, db, get_current_user):
+    @router.get("/contact-blocks")
+    async def my_contact_blocks(user=Depends(get_current_user)):
+        context = await _context(db, user)
+        rows = await db[contact_blocks.BLOCKS].find(
+            {"barn_id": context["barn_id"], "blocker_user_id": user["id"]}, {"_id": 0}
+        ).sort([("created_at", -1), ("id", -1)]).to_list(500)
+        blocks = [await _view(db, context["barn_id"], user["id"], row) for row in rows
+                  if contact_blocks._id(row.get("id")) and contact_blocks._id(row.get("blocked_user_id"))]
+        return JSONResponse({"blocks": blocks}, headers=PRIVATE)
+
+    @router.post("/contact-blocks")
+    async def block_an_author(body: BlockIn, user=Depends(get_current_user)):
+        context = await _context(db, user)
+        barn = context["barn_id"]
+        roots = await db.messages.find({"id": body.conversation_id, "barn_id": barn}, {"_id": 0}).to_list(2)
+        if len(roots) != 1:
+            inbox.deny()
+        shown = await inbox.project(db, user, context, roots[0])
+        if body.message_id not in {m.get("id") for m in shown.get("messages") or []}:
+            inbox.deny()
+        found = await db.messages.find({"id": body.message_id, "barn_id": barn},
+                                       {"_id": 0, "from_user_id": 1}).to_list(2)
+        if len(found) != 1:
+            inbox.deny()
+        author = found[0].get("from_user_id")
+        if author == user["id"]:
+            raise HTTPException(422, "You can't block yourself.", headers=PRIVATE)
+
+        async def work(session):
+            if await contact_blocks.unblockable(contact_blocks.reads_in(db, session), barn_id=barn,
+                                                sender_id=author, recipient_id=user["id"]):
+                raise HTTPException(409, NOT_ALLOWED, headers=PRIVATE)
+            return await contact_blocks.block(db, barn_id=barn, blocker_user_id=user["id"], blocked_user_id=author,
+                                              session=session)
+        row = await _transact(db, work)
+        return JSONResponse({"block": await _view(db, barn, user["id"], row)}, headers=PRIVATE)
+
+    @router.delete("/contact-blocks/{block_id}")
+    async def unblock(block_id: str, user=Depends(get_current_user)):
+        context = await _context(db, user)
+        done = await _transact(db, lambda session: contact_blocks.unblock(
+            db, barn_id=context["barn_id"], blocker_user_id=user["id"], block_id=block_id, session=session))
+        if not done:
+            raise HTTPException(404, "This block isn't on your list.", headers=PRIVATE)
+        return JSONResponse({"unblocked": True}, headers=PRIVATE)
