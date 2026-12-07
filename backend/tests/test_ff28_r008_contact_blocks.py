@@ -1760,3 +1760,19 @@ def test_a_lease_the_check_cannot_read_gives_no_ground_for_any_of_the_blockers_l
     db.horses.insert_one({"id": ["hx"], "barn_id": "barn_other", "name": "Junk", "lessee_user_ids": ["owner_o"]})
     assert _allowed(db, "trainer_x", "owner_o") is False                   # one unreadable row: no lease ground, no error
 
+
+@pytest.mark.parametrize("horse", [
+    {"id": "h3", "barn_id": BARN, "name": "Ash", "owner_id": "owner_o", "archived_at": "2026-11-01T00:00:00Z"},
+    {"id": "h4", "barn_id": OTHER_BARN, "name": "Elm", "owner_id": "owner_o"}], ids=["archived", "other-barn"])
+def test_an_agreement_for_an_archived_or_other_barns_horse_gives_no_ground(isolated_app_database, switched_on, horse):
+    """An agreement whose beneficiary is the blocker's horse counts only for a live horse in this barn; billing's own
+    beneficiary check doesn't look at archived_at. (The other-barn case is stopped twice, by the blocker's horses
+    being read in this barn and by billing's barn-scoped beneficiary read, so it fails only if both go.)"""
+    db = _seed(isolated_app_database)
+    db.horses.insert_one(dict(horse))
+    _agreement(db, payer="groom_g", beneficiary={"kind": "horse", "id": horse["id"]})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+    db.horses.update_one({"id": horse["id"]}, {"$set": {"barn_id": BARN}, "$unset": {"archived_at": ""}})
+    assert _allowed(db, "trainer_x", "owner_o") is True                    # the same agreement, on a live horse here
+
