@@ -38,8 +38,10 @@ def require_transaction(session: Any) -> None:
 
 
 async def ensure_indexes(db) -> None:
-    """Make the unique (barn, person) index, once per process and database, outside any transaction. Without it, two
-    transactions could each insert a first gate for the same person, and neither would conflict with the other."""
+    """Make the unique (barn, person) index, once per process and database. Call it before starting the transaction
+    that touches gates: a collection made inside an open transaction fails that transaction at commit. Without the
+    index, two transactions could each insert a first gate for the same person, and neither would conflict with the
+    other."""
     key = getattr(db, "name", None)
     if key in _indexed:
         return
@@ -52,12 +54,16 @@ async def ensure_indexes(db) -> None:
 
 async def touch(db, barn_id: Any, user_ids: Iterable[Any], *, session) -> List[str]:
     """Write each named person's gate in this barn, in sorted order, inside ``session``'s transaction. Returns the
-    people touched. Refuses without a transaction, and refuses ids it can't read (it never trims one)."""
+    people touched. It refuses:
+    * without a transaction;
+    * before ``ensure_indexes`` has run in this process (it never makes the index inside a transaction);
+    * ids it can't read (it never trims one)."""
     require_transaction(session)
+    if getattr(db, "name", None) not in _indexed:
+        raise GateUnavailable("Prepare the contact gate (ensure_indexes) before starting the transaction.")
     people = list(user_ids) if isinstance(user_ids, (list, tuple, set, frozenset)) else []
     if not _id(barn_id) or not people or not all(_id(uid) for uid in people):
         raise ValueError("A contact gate names a barn and at least one person, by their stored ids.")
-    await ensure_indexes(db)
     ordered = sorted(set(people))
     for uid in ordered:
         await db[COLLECTION].update_one({"barn_id": barn_id, "user_id": uid}, {"$inc": {"revision": 1}},

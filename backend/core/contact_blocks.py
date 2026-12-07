@@ -98,7 +98,7 @@ _indexed: set = set()
 
 
 async def _ensure_index(db) -> None:
-    """One row per barn, blocker and blocked person: made once per process and database, outside any transaction."""
+    """One row per barn, blocker and blocked person: made once per process and database, before any transaction."""
     key = getattr(db, "name", None)
     if key in _indexed:
         return
@@ -111,9 +111,25 @@ async def _ensure_index(db) -> None:
 
 
 async def ensure_indexes(db) -> None:
-    """Review 1 interface (red run): the gate's and the block record's indexes."""
+    """The gate's and the block record's indexes, made before any transaction that writes either (review 1: a
+    collection made inside an open transaction fails it at commit). Raises ``GateUnavailable`` if they can't be."""
     await contact_gates.ensure_indexes(db)
     await _ensure_index(db)
+
+
+UNAVAILABLE = {"code": "CONTACT_UNAVAILABLE", "message": "This can't be sent right now. Nothing was sent."}
+
+
+async def prepare(db) -> None:
+    """For a send path that writes contact gates in its own transaction: prepare the store before that transaction
+    starts. Nothing while the switch is off. A store that can't be prepared keeps new sends unavailable (503), the
+    same for every sender, so it says nothing about any block."""
+    if not enabled():
+        return
+    try:
+        await ensure_indexes(db)
+    except contact_gates.GateUnavailable:
+        raise HTTPException(503, dict(UNAVAILABLE)) from None
 
 
 async def block(db, *, barn_id: Any, blocker_user_id: Any, blocked_user_id: Any, session,
@@ -123,7 +139,8 @@ async def block(db, *, barn_id: Any, blocker_user_id: Any, blocked_user_id: Any,
     one row per barn, blocker and blocked person, and recording it again keeps the first."""
     contact_gates.require_transaction(session)
     barn, blocker, blocked = _who(barn_id, blocker_user_id, blocked_user_id)
-    await _ensure_index(db)
+    if getattr(db, "name", None) not in _indexed:
+        raise contact_gates.GateUnavailable("Prepare the store (ensure_indexes) before starting the transaction.")
     await contact_gates.touch(db, barn, [blocker, blocked], session=session)
     key = {"barn_id": barn, "blocker_user_id": blocker, "blocked_user_id": blocked}
     await db[BLOCKS].update_one(key, {"$setOnInsert": {
@@ -148,13 +165,48 @@ async def unblock(db, *, barn_id: Any, blocker_user_id: Any, block_id: Any, sess
     return (await db[BLOCKS].delete_one(key, session=session)).deleted_count == 1
 
 
+_RETRY_SECONDS = 120          # as pymongo's with_transaction
+
+
 async def in_transaction(db, work):
-    """Run ``work(session)`` as one transaction, retried whole on a transient error, the gate's conflict included."""
+    """Run ``work(session)`` as one transaction, after preparing the store. A transient error, the gate's conflict
+    included, retries it whole, at the commit too. Motor 3.3.1's ``with_transaction`` commits inside its context
+    manager, so a transient error at commit escapes it (review 1); this loop is pymongo's rule, written out."""
+    import time
+    from pymongo.errors import PyMongoError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
+    await ensure_indexes(db)
+    started = time.monotonic()
+
+    def again(error) -> bool:
+        return (isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError")
+                and time.monotonic() - started < _RETRY_SECONDS)
     async with await db.client.start_session() as session:
-        return await session.with_transaction(work, read_concern=ReadConcern("snapshot"),
-                                              write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        while True:
+            session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                                      max_commit_time_ms=10000)
+            try:
+                result = await work(session)
+            except Exception as error:
+                if session.in_transaction:
+                    await session.abort_transaction()
+                if again(error):
+                    continue
+                raise
+            while True:
+                try:
+                    await session.commit_transaction()
+                    return result
+                except PyMongoError as error:
+                    if (error.has_error_label("UnknownTransactionCommitResult")
+                            and time.monotonic() - started < _RETRY_SECONDS):
+                        continue
+                    if session.in_transaction:
+                        await session.abort_transaction()
+                    if again(error):
+                        break
+                    raise
 
 
 async def record_block(db, *, barn_id: str, blocker_user_id: str, blocked_user_id: str,
@@ -172,8 +224,10 @@ async def gate_send(db, *, barn_id: Any, user_ids: Iterable[Any], session) -> No
     conflicts with the send. Nothing is written while the switch is off."""
     if not enabled():
         return
-    await contact_gates.touch(db, barn_id, _ids(v.strip() for v in (user_ids or []) if isinstance(v, str)),
-                              session=session)
+    people = _ids(v.strip() for v in (user_ids or []) if isinstance(v, str))
+    if not _id(barn_id) or not people:
+        return                    # a barn id that can't be a block's barn has no blocks, so no gate (review 1)
+    await contact_gates.touch(db, barn_id, people, session=session)
 
 
 # ---------------------------------------------------------------- reading inside the send's transaction

@@ -2726,9 +2726,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R009: what happened for each person a message names.
     from core import message_outcomes
     message_outcomes.register_routes(router, db, get_current_user)
-    # FF-28-R008 PR 2: block and unblock from the participant inbox, dormant (COMMS_FEATURES=contact_blocks).
-    from core import contact_block_routes
-    contact_block_routes.register_routes(router, db, get_current_user)
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):

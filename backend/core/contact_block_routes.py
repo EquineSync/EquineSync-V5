@@ -12,17 +12,19 @@ Behind ``COMMS_FEATURES=contact_blocks``: with the switch off every route answer
   saying why.
 * ``DELETE /contact-blocks/{id}`` removes your own block.
 
-Founder CM-02: "adults may block other barn members, and staff". A minor, or a rider with no age on file, can't block.
-Each change is one transaction that also writes both people's contact gates (core/contact_gates.py). Nothing here
-audits or notifies anyone: a block stays between the blocker and the record.
+Founder CM-02: "adults may block other barn members, and staff". The inbox's own context (``current_context``) turns
+away a minor or a rider with no age on file, as it does for reading. Each change is one transaction that also writes
+both people's contact gates (core/contact_gates.py). Nothing here audits or notifies anyone: a block stays between the
+blocker and the record. With the switch off the switch is read first, before sign-in and before the body, so nothing
+answers but 404.
 """
 from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from pymongo.errors import PyMongoError
 
 from core import contact_blocks, contact_gates
@@ -41,19 +43,25 @@ class BlockIn(BaseModel):
     message_id: str = Field(min_length=1, max_length=256)
 
 
-async def _context(db, user) -> Dict[str, Any]:
-    """The inbox's own current context (a participant role, current here, not a minor), held to an adult account."""
+def switched_on() -> None:
+    """Mounted ahead of the facility gate (server.py), so it runs before sign-in and before the body (review 1)."""
     if not contact_blocks.enabled():
         raise HTTPException(404, "Not Found")
+
+
+async def _context(db, user) -> Dict[str, Any]:
+    """The inbox's own current context: a participant role, current here, not a minor."""
     context = await inbox.current_context(db, user)
     if context is None:
         inbox.deny()
-    from core.billing_access import is_minor_account
-    from routes.adulthood import rider_age_missing
-    fresh = await db.users.find_one({"id": user["id"]}, {"_id": 0})
-    if not fresh or is_minor_account(fresh) or rider_age_missing(fresh):
-        raise HTTPException(403, "Blocking is available to adult accounts.", headers=PRIVATE)
     return context
+
+
+async def _body(request: Request) -> BlockIn:
+    try:
+        return BlockIn.model_validate(await request.json())
+    except (ValueError, ValidationError):
+        raise HTTPException(422, "Choose a message you received.", headers=PRIVATE) from None
 
 
 async def _transact(db, work):
@@ -71,7 +79,9 @@ async def _view(db, barn_id: str, user_id: str, row: Dict[str, Any]) -> Dict[str
             "in_effect": applies}
 
 
-def register_routes(router, db, get_current_user):
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["contact-blocks"], dependencies=[Depends(switched_on)])
+
     @router.get("/contact-blocks")
     async def my_contact_blocks(user=Depends(get_current_user)):
         context = await _context(db, user)
@@ -83,8 +93,9 @@ def register_routes(router, db, get_current_user):
         return JSONResponse({"blocks": blocks}, headers=PRIVATE)
 
     @router.post("/contact-blocks")
-    async def block_an_author(body: BlockIn, user=Depends(get_current_user)):
+    async def block_an_author(request: Request, user=Depends(get_current_user)):
         context = await _context(db, user)
+        body = await _body(request)
         barn = context["barn_id"]
         roots = await db.messages.find({"id": body.conversation_id, "barn_id": barn}, {"_id": 0}).to_list(2)
         if len(roots) != 1:
@@ -117,3 +128,5 @@ def register_routes(router, db, get_current_user):
         if not done:
             raise HTTPException(404, "This block isn't on your list.", headers=PRIVATE)
         return JSONResponse({"unblocked": True}, headers=PRIVATE)
+
+    return router

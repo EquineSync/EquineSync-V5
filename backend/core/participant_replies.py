@@ -262,6 +262,10 @@ async def send(db,user,root_id,payload):
                 held()
             await accept_attachment(db,user,row,message_id,session)
         return public_receipt(claim)
+    # FF-28-R008 PR 2 (dormant, COMMS_FEATURES=contact_blocks): the contact gate's index is made before the
+    # transaction that writes gates (nothing while the switch is off; 503 if it can't be).
+    from core import contact_blocks
+    await contact_blocks.prepare(db)
     result=await transact(db,apply)
     # A read-only completed-command replay performs no conflicting writes.
     # Even a new reply can lose actor access after commit. Revalidate outside
