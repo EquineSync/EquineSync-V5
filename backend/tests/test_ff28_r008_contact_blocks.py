@@ -1019,7 +1019,8 @@ def _handled_by_groom(as_, sent):
                            json={"user_id": "groom-1", "action": "add", "reason": "Covering"})
 
 
-@pytest.mark.parametrize("change", ["account suspended", "staff row suspended", "staff row only a client role"])
+@pytest.mark.parametrize("change", ["account suspended", "account deleted", "account disabled", "legacy status suspended",
+                                    "account pending review", "staff row suspended", "staff row only a client role"])
 def test_a_handler_who_cannot_read_the_thread_has_a_block_that_reaches_nothing(on_mongo, monkeypatch, change):
     from test_broadcasts import reply, sent_everyone
     monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
@@ -1029,8 +1030,11 @@ def test_a_handler_who_cannot_read_the_thread_has_a_block_that_reaches_nothing(o
         assert (await _handled_by_groom(as_, sent)).status_code == 200
         await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="groom-1", blocked_user_id="owner-1")
         assert (await reply(as_("owner-1"), sent["id"])).status_code == 422
-        if change == "account suspended":
-            await db.users.update_one({"id": "groom-1"}, {"$set": {"account_status": "suspended"}})
+        account = {"account suspended": {"account_status": "suspended"}, "account deleted": {"account_status": "deleted"},
+                   "account disabled": {"disabled": True}, "legacy status suspended": {"status": "suspended"},
+                   "account pending review": {"role_status": "pending_review"}}.get(change)
+        if account:
+            await db.users.update_one({"id": "groom-1"}, {"$set": account})
         elif change == "staff row suspended":
             await db.account_memberships.update_one({"user_id": "groom-1"}, {"$set": {"role_status": "suspended"}})
         else:
@@ -1048,9 +1052,11 @@ def test_a_clients_guardian_reads_their_reply(on_mongo, monkeypatch):
     async def scenario(db, as_):
         first = (await review(as_("mgr"), {"kind": "facility_clients"})).json()
         sent = (await send(as_("mgr"), first["criteria"], first["review_token"])).json()
+        assert (await reply(as_("teen-1"), sent["id"], request_id="rep-000006")).status_code == 200   # no block yet
         await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="aunt-1", blocked_user_id="teen-1")
-        refused = await reply(as_("teen-1"), sent["id"])
+        refused = await reply(as_("teen-1"), sent["id"], body="Again", request_id="rep-000007")
         assert refused.status_code == 422, refused.text                   # aunt-1 reads teen-1's thread
+        assert refused.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT"
     on_mongo(scenario)
 
 
@@ -1060,14 +1066,20 @@ def test_a_participant_reply_checks_a_participant_who_is_neither_addressee_nor_a
     db = seed(isolated_app_database)
     db.messages.update_one({"id": "incoming-owner"},
                            {"$set": {"participant_user_ids": ["trainer", "owner", "peer", "rider"]}})
+
+    def send(rid):
+        view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
+        assert view.status_code == 200, view.text
+        return client.post("/api/messages/conversations/incoming-owner/replies",
+                           headers=headers("owner", "horse_owner"),
+                           json={"request_id": rid, "parent_message_id": "incoming-owner",
+                                 "expected_context_version": view.json()["context_version"], "body": "To all four",
+                                 "attachment_ids": []})
+    assert send("reply-r8-000011").status_code == 201                    # no block yet
     _block(db, "rider", "owner", barn="participant_inbox_audit")
-    view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
-    assert view.status_code == 200, view.text
-    sent = client.post("/api/messages/conversations/incoming-owner/replies", headers=headers("owner", "horse_owner"),
-                       json={"request_id": "reply-r8-000010", "parent_message_id": "incoming-owner",
-                             "expected_context_version": view.json()["context_version"], "body": "To all four",
-                             "attachment_ids": []})
+    sent = send("reply-r8-000010")
     assert sent.status_code == 422, sent.text
+    assert sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT"
 
 
 def test_a_guardian_of_a_profile_not_in_the_riders_barn_is_not_a_practice_reader(client, isolated_app_database,
@@ -1077,3 +1089,16 @@ def test_a_guardian_of_a_profile_not_in_the_riders_barn_is_not_a_practice_reader
     db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"barn_id": OTHER_BARN}})
     _block(db, "guardian_q", "trainer_x")
     assert _add_item(client, "r-kid", "pa-r8-gaway").status_code == 200
+
+
+# ---------------- Review 7 ----------------
+
+def test_a_guardian_copy_on_a_composer_message_is_checked(client, isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    body = {"to_user_id": "trainer_x", "guardian_user_ids": ["owner_o"], "subject": "Hay", "body": "Tuesday"}
+    assert client.post("/api/messages", headers=_headers("groom_g", "groom"), json=body).status_code == 200
+    _block(db, "owner_o", "groom_g")
+    sent = client.post("/api/messages", headers=_headers("groom_g", "groom"), json={**body, "body": "Wednesday"})
+    assert sent.status_code == 422, sent.text
+    assert sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT"
+    assert db.messages.count_documents({"body": "Wednesday"}) == 0
