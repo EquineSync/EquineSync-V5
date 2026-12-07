@@ -335,8 +335,9 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str
     from core import leasee_grants as owners
     from core.account_memberships import without_terminated_principals
     from core.minor_communication import resolve_minor_recipients
+    listed = [horse.get(f) for f in owners.OWNER_LIST_FIELDS]   # a list; one id stored alone is that owner
     named = {i for i in [horse.get(f) for f in owners.OWNER_FIELDS]
-             + [i for f in owners.OWNER_LIST_FIELDS for i in (horse.get(f) or [])] if isinstance(i, str) and i}
+             + [i for value in listed for i in (value if isinstance(value, list) else [value])] if isinstance(i, str) and i}
     if not named:
         return [], set(), {}
     people = set(named)

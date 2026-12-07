@@ -191,6 +191,9 @@ async def sources(db, reader, horse_id):
 SPEC = Spec(
     kind="horse-week", feature=FEATURE, label="Your horse's week", actor=actor, sources=sources, subject=True,
     notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter,
+    # FF-11-R005, FF11-1: a week built before updates were limited to the readers they were published to may hold
+    # another reader's update, so it is stale and the next ask rebuilds it.
+    source_rule="ff11-r005-published-audience",
     prompt=("Write a short, plain-language summary for the owner of how the horse's week went, from the separately "
             "identified records: shared training, published updates, vet visits, medications, injuries, wellness "
             "checks and documents. For any vet, provider, medication, injury or wellness record, restate only what "

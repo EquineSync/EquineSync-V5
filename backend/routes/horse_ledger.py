@@ -1185,6 +1185,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
         await care_ledger_turnout.gate_save(db, user, horse, existing,
                                             cir.profile_after(existing, _field_sets(updates, existing)), horse_changes)
+        from core import owner_update_publication as publication
+        audience = None
+        if (body or {}).get("notify_owner"):
+            # FF-11-R005, FF11-1: the update's readers are the horse's as it is now, read again after the checks and
+            # before anything is written: a change of hands while the save was checked publishes to the new owner, and
+            # a read that fails saves nothing.
+            current = await db.horses.find_one({"id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0}) or horse
+            audience = await publication.audience_at_publish(db, current)
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
@@ -1238,8 +1246,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             from core import owner_update_readers  # C47 row 13: may the author reach a minor reader
             update_doc.update(await owner_update_readers.stamp(db, horse["barn_id"], user.get("id")))
-            from core import owner_update_publication as publication   # FF-11-R005, FF11-1: its readers, fixed now
-            update_doc[publication.AUDIENCE] = await publication.audience_at_publish(db, horse)
+            update_doc[publication.AUDIENCE] = audience   # FF-11-R005, FF11-1: its readers, as read before the writes
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
@@ -1287,11 +1294,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # An owner or lessee of the horse reads as themselves. A guardian reads for a ward ("on behalf of a qualifying
         # minor", the lead, 6 Dec 2026), judged as the ward, as routes/owner_updates judges them: by the C47 link
         # (owner_update_readers) or, as this view admits them, as the verified guardian of the horse's minor owner
-        # (care_item_instructions).
-        if not told or owns or await is_active_lessee(db, user, horse):
-            reader_ids = [user.get("id")]
-        else:
-            reader_ids = [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
+        # (care_item_instructions). A guardian who also owns or leases the horse is judged both ways, so keeps what was
+        # told to their ward; a co-owner with no such ward reads only what was told to them.
+        reader_ids = [user.get("id")] if told and (owns or await is_active_lessee(db, user, horse)) else []
+        if told:
+            reader_ids += [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
                 + await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True)
         proof: dict = {}
         projected = []

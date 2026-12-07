@@ -10,7 +10,12 @@ evidence that they qualified when it was published (the lead, 6 Dec 2026: "If th
 update from an unverified reader. Do not infer the old audience from today's membership."). The evidence read:
 
 - the update's own delivery record: the each-update email event written at publication
-  (``owner_update_email.emit_care_update``) names them among its recipients;
+  (``owner_update_email.emit_care_update``) names them among its recipients. It was written just after the update was
+  saved, from the owners and lessees of that later moment, so a sale or lease that landed in between could put
+  someone on it who had no access at publication. It proves a reader only when nothing recorded dates their access
+  after the publication: not the start of their present ownership by the recorded changes of hands (an undated or
+  unreadable change rules nothing out, so proves nothing), nor, for someone who isn't an owner now, their leases of
+  the horse (one of them must have been active then);
 - ownership: by the recorded changes of hands (``ownership_period.cut_for``), their present ownership began at or
   before the publication. Someone named among the owners before every recorded change who owns the horse now was an
   owner at the last change, so theirs is shown from then on, as a buyer's is from the purchase. A horse never
@@ -20,8 +25,9 @@ update from an unverified reader. Do not infer the old audience from today's mem
   at or before the publication, that had not ended or been revoked by then, nor was held for a new owner's review
   then (a hold the new owner lifted, by keeping the lease, before the publication no longer counts).
 
-Any unreadable date or record proves nothing, so the update is withheld. One decision for every reader and delivery
-path; a guardian is judged as the minors they read for.
+Each source is read on its own, so one that cannot be read leaves the others to decide. Any unreadable date or record
+proves nothing, so with no source that proves the reader the update is withheld. One decision for every reader and
+delivery path; a guardian is judged as the minors they read for.
 """
 from __future__ import annotations
 
@@ -66,6 +72,32 @@ def recorded(doc: Dict[str, Any]) -> Optional[List[str]]:
     return list(audience) if isinstance(audience, list) else None
 
 
+def audience_clause(reader_ids: Iterable[str]) -> Dict[str, Any]:
+    """A query clause for updates that may reach ``reader_ids``: a recorded audience naming one of them, or none recorded
+    (decided by evidence). It only narrows what is read: ``reaches`` still decides every row."""
+    ids = sorted({uid for uid in reader_ids if isinstance(uid, str) and uid})
+    return {"$or": [{AUDIENCE: {"$in": ids}}, {AUDIENCE: None}]}
+
+
+async def prime(db, docs: Iterable[Dict[str, Any]], cache: Cache) -> None:
+    """Reads the delivery records of these updates' older rows in one query, into ``cache`` for ``reaches``. Only
+    saves reads: if it cannot read them, each row's own lookup decides, as without it."""
+    from core import owner_update_email as oue   # read when used: harnesses stub core modules
+    ids = sorted({d["id"] for d in docs if isinstance(d, dict) and d.get(AUDIENCE) is None and isinstance(d.get("id"), str)
+                  and d["id"] and ("delivery", d["id"]) not in cache})
+    if not ids:
+        return
+    try:
+        events = {e.get("id"): e for e in await db.task_events.find(
+            {"id": {"$in": [oue.event_id(i) for i in ids]}},
+            {"_id": 0, "id": 1, "barn_id": 1, "recipient_user_ids": 1, "payload_snapshot": 1}).to_list(len(ids))}
+    except Exception:  # noqa: BLE001 - each row reads its own record instead
+        logger.exception("delivery records unreadable for %d owner updates", len(ids))
+        return
+    for i in ids:
+        cache[("delivery", i)] = events.get(oue.event_id(i))
+
+
 async def reaches(db, doc: Dict[str, Any], reader_ids: Iterable[str], cache: Optional[Cache] = None) -> bool:
     """Whether the update was published to any of ``reader_ids``: a reader, or the minors a guardian reads for. A
     recorded audience decides by membership; an older update, by evidence that one of them qualified when it was
@@ -89,21 +121,28 @@ async def _qualified_at_publication(db, doc: Dict[str, Any], uid: str, cache: Ca
     key = ("qualified", doc.get("id"), uid)
     if key in cache:
         return cache[key]
+    proven = False
     try:
         published = fd08.parse_iso(doc.get("published_at"))
-        proven = bool(published and doc.get("id") and doc.get("horse_id") and doc.get("barn_id")) and (
-            await _named_by_delivery_record(db, doc, uid, cache)
-            or await _owner_since(db, doc, uid, published, cache)
-            or await _lessee_then(db, doc, uid, published, cache))
-    except Exception:  # noqa: BLE001 - fail closed: an unreadable record withholds, never shows
-        logger.exception("publication evidence unreadable for owner update %s", doc.get("id"))
-        proven = False
+        readable = bool(published and doc.get("id") and doc.get("horse_id") and doc.get("barn_id"))
+    except Exception:  # noqa: BLE001 - fail closed: an unreadable update withholds, never shows
+        logger.exception("publication time unreadable for owner update %s", doc.get("id"))
+        readable = False
+    if readable:
+        for source in (_named_by_delivery_record, _owner_since, _lessee_then):
+            try:
+                if await source(db, doc, uid, published, cache):
+                    proven = True
+                    break
+            except Exception:  # noqa: BLE001 - this source proves nothing; the others still decide
+                logger.exception("publication evidence (%s) unreadable for owner update %s", source.__name__, doc.get("id"))
     cache[key] = proven
     return proven
 
 
-async def _named_by_delivery_record(db, doc: Dict[str, Any], uid: str, cache: Cache) -> bool:
-    """The update's each-update email event, written once at publication with the readers of that moment."""
+async def _named_by_delivery_record(db, doc: Dict[str, Any], uid: str, published: datetime, cache: Cache) -> bool:
+    """The update's each-update email event, written just after publication with the readers of that moment, names
+    them, and nothing recorded dates their access after the publication."""
     from core import owner_update_email as oue   # read when used: harnesses stub core modules
     key = ("delivery", doc["id"])
     if key not in cache:
@@ -115,19 +154,47 @@ async def _named_by_delivery_record(db, doc: Dict[str, Any], uid: str, cache: Ca
     if event.get("barn_id") != doc.get("barn_id"):
         return False
     recipients = event.get("recipient_user_ids")
-    return isinstance(recipients, list) and uid in recipients
+    if not (isinstance(recipients, list) and uid in recipients):
+        return False
+    return await _access_not_dated_after(db, doc, uid, published, cache)
+
+
+async def _access_not_dated_after(db, doc: Dict[str, Any], uid: str, published: datetime, cache: Cache) -> bool:
+    """Nothing recorded dates this reader's access after the publication: the start of their present ownership by the
+    recorded changes of hands is at or before it (or there is none: never transferred, or owned throughout), and, for
+    someone who isn't an owner now and holds a lease of the horse, a lease was active then."""
+    from core import ownership_period   # read when used: harnesses stub core modules
+    horse = await _horse(db, doc, cache)
+    if horse is None:
+        return False
+    cut = await ownership_period.cut_for(db, [uid], doc["horse_id"], cache.setdefault(("cuts",), {}))
+    if cut == ownership_period.EVERY_ROW:
+        return False   # an undated or unreadable change of hands rules nothing out
+    if cut:
+        began = fd08.parse_iso(cut)
+        if began is None or began > published:
+            return False   # their present ownership began after the update
+    if _owns_now(horse, uid, ownership_period.OWNER_FIELDS):
+        return True
+    grants = await _leases(db, doc, uid, cache)
+    return not grants or any(_lease_active_at(grant, published) for grant in grants)
+
+
+async def _horse(db, doc: Dict[str, Any], cache: Cache) -> Optional[Dict[str, Any]]:
+    from core import ownership_period   # read when used: harnesses stub core modules
+    key = ("horse", doc["horse_id"])
+    if key not in cache:
+        cache[key] = await db.horses.find_one(
+            {"id": doc["horse_id"]},
+            {"_id": 0, ownership_period.MERGE_FENCE: 1, "ownership_transfer_last_at": 1,
+             **{field: 1 for field in ownership_period.OWNER_FIELDS}})
+    return cache[key]
 
 
 async def _owner_since(db, doc: Dict[str, Any], uid: str, published: datetime, cache: Cache) -> bool:
     """Their present ownership began, by the recorded changes of hands, at or before the publication."""
     from core import ownership_period   # read when used: harnesses stub core modules
-    horse_key = ("horse", doc["horse_id"])
-    if horse_key not in cache:
-        cache[horse_key] = await db.horses.find_one(
-            {"id": doc["horse_id"]},
-            {"_id": 0, ownership_period.MERGE_FENCE: 1, "ownership_transfer_last_at": 1,
-             **{field: 1 for field in ownership_period.OWNER_FIELDS}})
-    horse = cache[horse_key]
+    horse = await _horse(db, doc, cache)
     if horse is None or horse.get(ownership_period.MERGE_FENCE):
         return False   # unreadable, or merged from two profiles whose histories cannot both be spoken for
     cut = await ownership_period.cut_for(db, [uid], doc["horse_id"], cache.setdefault(("cuts",), {}))
@@ -155,12 +222,17 @@ def _owns_now(horse: Dict[str, Any], uid: str, fields: Iterable[str]) -> bool:
 
 async def _lessee_then(db, doc: Dict[str, Any], uid: str, published: datetime, cache: Cache) -> bool:
     """A lessee grant for the horse that was active at the publication."""
+    return any(_lease_active_at(grant, published) for grant in await _leases(db, doc, uid, cache))
+
+
+async def _leases(db, doc: Dict[str, Any], uid: str, cache: Cache) -> List[Dict[str, Any]]:
+    """Their lessee grants for the horse, issued in the update's barn: a lease reads the horse only there."""
     key = ("leases", doc["horse_id"], doc["barn_id"], uid)
     if key not in cache:
-        cache[key] = await db[fd08.COLLECTION].find(   # issued in the update's barn: a lease reads the horse only there
+        cache[key] = await db[fd08.COLLECTION].find(
             {"horse_id": doc["horse_id"], "barn_id": doc["barn_id"], "grant_type": fd08.GRANT_TYPE, "grantee_user_id": uid},
             {"_id": 0, "activated_at": 1, "history": 1, **{field: 1 for field in _LEASE_END_FIELDS}}).to_list(50)
-    return any(_lease_active_at(grant, published) for grant in cache[key])
+    return cache[key]
 
 
 def _lease_active_at(grant: Dict[str, Any], at: datetime) -> bool:
