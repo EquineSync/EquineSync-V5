@@ -9,6 +9,7 @@ FRONTEND = ROOT / "frontend" / "src"
 README = ROOT / "BUILD_NEXT_13B_ROLE_NAVIGATION_README.md"
 ROLE_NAV = FRONTEND / "lib" / "roleNavigation.js"
 SIDEBAR = FRONTEND / "components" / "Sidebar.jsx"
+SIDEBAR_NAV = FRONTEND / "components" / "useSidebarNavigation.js"
 
 
 def _read(path: Path) -> str:
@@ -32,13 +33,19 @@ def test_bn13b_artifacts_exist():
 
 
 def test_sidebar_consumes_role_navigation_source_of_truth():
-    src = _read(SIDEBAR)
+    sidebar = _read(SIDEBAR)
+    navigation = _read(SIDEBAR_NAV)
 
-    assert "getRoleNavigation" in src
-    assert "const navSections = getRoleNavigation(user)" in src
-    assert 'key={`${sec.label}:${item.label}:${item.to}`}' in src
-    assert "NAV_SECTIONS" not in src
-    assert "ROLE_GROUPS" not in src
+    assert 'import { useSidebarNavigation } from "./useSidebarNavigation"' in sidebar
+    assert "const navigation = useSidebarNavigation(user, pathname)" in sidebar
+    assert "<SidebarView navigation={navigation}" in sidebar
+    assert 'import { getRoleNavigation } from "../lib/roleNavigation"' in navigation
+    assert "const navSections = user ? getRoleNavigation(user) : []" in navigation
+    assert "withArrivals(navSections, arrivals)" in navigation
+    assert 'key={`${sec.label}:${item.label}:${item.to}`}' in sidebar
+    for source in (sidebar, navigation):
+        assert "NAV_SECTIONS" not in source
+        assert "ROLE_GROUPS" not in source
 
 
 def test_platform_navigation_stays_in_admin_portal_lane():
