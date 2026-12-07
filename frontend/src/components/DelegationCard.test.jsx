@@ -1235,3 +1235,35 @@ test("where no signed-in user is provided, an accept is still sent and saved, an
   expect(toast.error).not.toHaveBeenCalled();  // the saved accept is not reported as failed (the independent review)
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+// A read of the signed-in user moves the session's identity version, and the API client refuses the response to any
+// request sent before it moved. So the card's own reads after an accept (the list, and the record when the answer may
+// have been saved) are asked for only once that read is done, and until then no other offer can be answered: two
+// reads of the signed-in user never overlap, so a second accept is not lost to the first.
+test.each([
+  ["is saved", () => Promise.resolve({ data: { id: "d2", status: "active" } }), true],
+  ["is lost", () => Promise.reject(new Error("Network Error")), true],
+  ["fails (503)", () => Promise.reject({ response: { status: 503 } }), true],
+  ["is answered 409", () => Promise.reject({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } }), false],
+])("an accept that %s: the list is read again only once the signed-in user's read is done, and nothing else can be answered meanwhile", async (_name, answer, reviews) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true })] });
+  const me = deferred(); mockAuth.current.refreshMe.mockReturnValue(me.promise);
+  api.post.mockImplementation(answer);
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  const before = listed();
+  fireEvent.click(accept);
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(listed()).toBe(before);  // the list is not read again before, or while, the signed-in user is read
+  expect(mockReviewSource).not.toHaveBeenCalled();
+  expect(screen.getByTestId("delegation-accept-d3")).toBeDisabled();
+  expect(screen.getByTestId("delegation-decline-d3")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+  await act(async () => { me.resolve(null); });
+  await waitFor(() => expect(listed()).toBe(before + 1));
+  expect(mockReviewSource).toHaveBeenCalledTimes(reviews ? 1 : 0);
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+  expect(api.post).toHaveBeenCalledTimes(1);  // the click on d3 while the user was read sent nothing
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+});

@@ -111,3 +111,84 @@ test("an accept whose answer lands after another account signed in puts nothing 
   expect(session.user.id).toBe("o");
   expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents");
 });
+
+// Through the real API client: an adapter answers, so the client's own checks on every request and response run. Reading
+// the signed-in user again moves the session's identity version, and the client refuses the response to any request
+// sent before that (lib/api.js), so the card's reads after an answer must not overlap that read.
+describe("through the real API client", () => {
+  const CAP2 = "care:acknowledge_miss";
+  const offers = () => [
+    offer({ id: "d2", ...(server.held.has(CAP) ? { status: "active", live: true, can_respond: false } : {}) }),
+    offer({ id: "d3", to_name: "Gus", capabilities: [CAP2], ...(server.held.has(CAP2) ? { status: "active", live: true, can_respond: false } : {}) }),
+  ];
+  const capOf = { d2: CAP, d3: CAP2 };
+  let server, adapter;
+  const reply = (config, data) => ({ data, status: 200, statusText: "OK", headers: {}, config });
+  const failure = (config, status, data) => Object.assign(new Error(status ? `Request failed with status code ${status}` : "Network Error"),
+    { config, isAxiosError: true, ...(status ? { response: { status, data, headers: {}, config } } : {}) });
+  const later = (ms) => new Promise((done) => setTimeout(done, ms));
+  beforeEach(() => {
+    jest.restoreAllMocks();  // no spies here: every request goes through the client to the adapter
+    adapter = api.defaults.adapter;
+    server = { held: new Set(), posts: [], answered: false, listDelay: 0, holdMe: false, meQueue: [], answer: "saved" };
+    api.defaults.adapter = async (config) => {
+      const url = config.url;
+      if (url === "/auth/me") {
+        const snapshot = groom([...server.held]);  // what the server holds when the read arrives
+        if (server.holdMe && server.answered) await new Promise((release) => server.meQueue.push(release));
+        return reply(config, snapshot);
+      }
+      if (url === "/delegations") {
+        const list = { acceptance_required: true, can_delegate: false, active_for_me: [...server.held], delegable_capabilities: [], delegations: offers() };
+        if (server.answered && server.listDelay) await later(server.listDelay);  // the list answers after the user read does
+        return reply(config, list);
+      }
+      const answer = /^\/delegations\/(d\d)\/respond$/.exec(url);
+      if (answer && config.method === "post") {
+        server.posts.push(answer[1]); server.answered = true; server.held.add(capOf[answer[1]]);  // saved, or saved elsewhere
+        if (server.answer === "409") throw failure(config, 409, { detail: "This delegation is not awaiting an answer" });
+        if (server.answer === "503") throw failure(config, 503, { detail: "Service unavailable" });
+        return reply(config, { id: answer[1], status: "active" });
+      }
+      return reply(config, []);
+    };
+  });
+  afterEach(() => { api.defaults.adapter = adapter; });
+
+  function Gate2() { const { user } = useAuth(); return <output data-testid="gate2">{user && can(user, CAP2) ? "may acknowledge a missed check" : "may not acknowledge a missed check"}</output>; }
+  function CardWhenSignedIn() { const { user, loading } = useAuth(); return !loading && user ? <DelegationCard /> : null; }  // as behind the app's routes
+  const mountSignedIn = () => render(<AuthProvider><Gate /><Gate2 /><CardWhenSignedIn /></AuthProvider>);
+
+  test.each([["is saved", "saved"], ["is answered 409, as when it was already accepted on another tab", "409"], ["is answered 503, though it was saved", "503"]])(
+    "an accept that %s: the list read after it is not refused for the signed-in user's read, so the card shows the answer", async (_, answer) => {
+      server.answer = answer; server.listDelay = 30;
+      mountSignedIn();
+      fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+      await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
+      await waitFor(() => expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live"));
+      await act(async () => { await later(60); });
+      expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
+      expect(server.posts).toEqual(["d2"]);
+    });
+
+  test("two accepts in a row: the gated screens show both capabilities, and each answer is sent once", async () => {
+    server.holdMe = true;
+    mountSignedIn();
+    const releaseAll = async () => { while (server.meQueue.length) { const release = server.meQueue.shift(); await act(async () => { release(); await later(5); }); } };
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(server.meQueue.length).toBe(1));
+    fireEvent.click(screen.getByTestId("delegation-accept-d3"));  // as soon as the first answer is back
+    await act(async () => { await later(5); });
+    await releaseAll();
+    const second = screen.queryByTestId("delegation-accept-d3");  // still offered only if the click above did nothing
+    if (second && !server.posts.includes("d3")) {
+      await waitFor(() => expect(second).not.toBeDisabled());
+      fireEvent.click(second);
+      await waitFor(() => expect(server.meQueue.length).toBe(1));
+      await releaseAll();
+    }
+    await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
+    await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
+    expect(server.posts).toEqual(["d2", "d3"]);
+  });
+});
