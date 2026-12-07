@@ -89,6 +89,29 @@ test("a horse no one reads updates for says so before the owner is told", async 
   expect(await screen.findByTestId("care-plan-owner-audience")).toHaveTextContent("No one reads this horse's updates yet");
 });
 
+// FF-11-R005 review: the success message does not claim an owner was told when the preview showed no one reads it.
+test("saving with no readers says no one was told, and with readers says the owner was", async () => {
+  const { toast } = require("sonner");
+  api.post.mockResolvedValue({ data: { ...SHOWN, audience_user_ids: [], audience: [] } });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  toast.success.mockClear();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; no one reads this horse's updates yet, so no one was told"));
+  expect(toast.success).not.toHaveBeenCalledWith("Care plan changed; the owner has been told");
+  cleanup();
+  api.post.mockResolvedValue({ data: SHOWN });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  toast.success.mockClear();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; the owner has been told"));
+});
+
 test("the owner sees which fields changed, when and why, and no form", async () => {
   api.get.mockResolvedValue({ data: { owner_view: true, changes: [{ id: "c1", fields: { feeding: ["grain_feed_type"] }, reason: "Vet advised", effective_date: "2026-09-24", created_by_name: "Ada" }] } });
   render(<CarePlanChangesPanel horseId="h1" ownerView />);

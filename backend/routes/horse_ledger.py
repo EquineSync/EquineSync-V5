@@ -1169,6 +1169,37 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, "Who reads this update changed since you reviewed it. Review it again before saving.")
         return {**now, "audience_shown": sorted(set(str(uid) for uid in shown))}
 
+    def _told_fingerprint(body: Dict[str, Any]) -> str:
+        """FF-11-R005: a save that tells the owner, as sent: the change, and the owner's copy, version and readers."""
+        body = body or {}
+        shown = body.get("owner_audience_user_ids")
+        sent = {"sections": body.get("sections"), "reason": str(body.get("reason") or "").strip(),
+                "effective_date": body.get("effective_date"), "urgent": bool(body.get("urgent")),
+                "owner_copy": body.get("owner_copy"), "owner_reviewed_version": body.get("owner_reviewed_version"),
+                "owner_audience_user_ids": sorted(set(str(uid) for uid in shown)) if isinstance(shown, list) else shown}
+        return hashlib.sha256(json.dumps(sent, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+    async def _told_already(horse: Dict[str, Any], body: Dict[str, Any], user) -> Optional[Dict[str, Any]]:
+        """FF-11-R005: the save route carries no request id. A save sent again after its answer was lost names a care
+        profile version the owner was already told about. The same person's identical save is answered with the change
+        and owner update the first one wrote, and nothing is written or sent again. Anything else gets None, and the
+        owner-copy check then refuses it (the version moved: every save moves it, and no route deletes a profile).
+        Called after the authority checks."""
+        version = (body or {}).get("owner_reviewed_version")
+        if not isinstance(version, str):
+            return None
+        told = await db.owner_updates.find_one(
+            {"horse_id": horse["id"], "barn_id": horse["barn_id"], "publication.action": "care_plan_change",
+             "publication.reviewed_version": version},
+            {"_id": 0, "id": 1, "publication": 1}, sort=[("publication.published_at", -1)])
+        receipt = (told or {}).get("publication") or {}
+        if not told or receipt.get("published_by") != user.get("id") \
+                or receipt.get("request_sha256") != _told_fingerprint(body):
+            return None
+        change = await db.care_plan_changes.find_one(
+            {"id": receipt.get("care_plan_change_id"), "horse_id": horse["id"]}, {"_id": 0})
+        return {**change, "owner_update_id": told["id"]} if change else None
+
     @router.post("/horse-ledger/{horse_id}/care-plan-changes/owner-preview")
     async def preview_care_plan_owner_copy(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
         """FF-11-R005: shown when "Tell the owner" is ticked, before saving: the exact text, its version and who reads
@@ -1226,6 +1257,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                           "message": "Ask a barn manager to tell the owner about this change."})
             updates, changed_paths = _plan_fields_of(updates, existing)
         # FF-11-R005: telling the owner publishes only the copy and readers the owner preview showed; checked first.
+        # The same person's identical save, sent again after the owner was told, gets the first save's answer.
+        if (body or {}).get("notify_owner"):
+            replay = await _told_already(horse, body, user)
+            if replay:
+                return replay
         told = await _check_owner_copy(horse, body) if (body or {}).get("notify_owner") else None
         previous = {section: {k: (existing.get(section) or {}).get(k) for k in section_body}
                     for section, section_body in updates.items()}
@@ -1253,8 +1289,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "Who reads this update changed since you reviewed it. Review it again before "
                                          "saving.")
         import uuid as _uuid
+        profile_query: Dict[str, Any] = {"horse_id": horse_id}
+        if told:  # FF-11-R005: written only over the version the owner's copy was built against (else 409)
+            profile_query["updated_at"] = told["reviewed_version"] or {"$in": [None, ""]}
         await care_editor_commands.update_one(db, "horse_care_profiles",
-            {"horse_id": horse_id},
+            profile_query,
             {"$set": {**_field_sets(updates, existing),
                       "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"]},
              "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "created_at": now_iso}},
@@ -1309,7 +1348,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "action": "care_plan_change", "care_plan_change_id": change["id"],
                 "body_sha256": hashlib.sha256(told["body"].encode("utf-8")).hexdigest(),
                 "reviewed_version": told["reviewed_version"], "audience_shown": told["audience_shown"],
-                "audience_user_ids": audience, "published_by": user.get("id"), "published_at": now_iso}
+                "audience_user_ids": audience, "published_by": user.get("id"), "published_at": now_iso,
+                "request_sha256": _told_fingerprint(body)}
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose

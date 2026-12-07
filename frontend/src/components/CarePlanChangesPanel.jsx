@@ -115,7 +115,8 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       // Not saved: the editor shows why (a refusal, or a held save to check). The owner's copy may have changed since it
       // was shown, so it is shown again before another save tells the owner.
       if (!result) { if (notify) setOwnerCopy(null); return; }
-      toast.success(notify ? "Care plan changed; the owner has been told" : "Care plan changed");
+      toast.success(!notify ? "Care plan changed" : told.owner_audience_user_ids?.length ? "Care plan changed; the owner has been told"
+        : "Care plan changed; no one reads this horse's updates yet, so no one was told");
       setValue(""); setReason(""); setNotify(false); setOwnerCopy(null); load();
     } catch (err) {
       const detail = err?.response?.data?.detail;

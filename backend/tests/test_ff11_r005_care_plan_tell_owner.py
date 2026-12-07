@@ -673,3 +673,96 @@ def test_an_owner_is_refused_the_owner_preview(_require_mongo):
         assert "audience" not in refused.text and "reviewed_version" not in refused.text
         await _nothing_written(db)
     run_db(check)
+
+
+# ---------------- Part B: from the independent review of 796430ce ----------------
+
+@pytest.mark.requires_mongo
+def test_an_identical_direct_retry_returns_the_original_change_and_tells_the_owner_once(_require_mongo):
+    """The save route itself (no editor command, so no request id): its response is lost and the same save is sent
+    again. The care profile version it was reviewed against is told about once, so the retry by the same manager, for
+    exactly that change, is answered with the original change and its owner update; nothing is written or sent again."""
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _tell(client)
+            first = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+            again = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert first.status_code == 200, first.text
+        assert again.status_code == 200, again.text
+        assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == first.json()["owner_update_id"]
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert await db.owner_updates.count_documents({}) == 1
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("who", ["same_manager", "another_manager", "changed_copy", "changed_readers"])
+def test_a_changed_or_someone_elses_retry_of_a_told_version_is_refused(_require_mongo, who):
+    """A save against a care profile version the owner was already told about, with a changed value (the copy is the
+    same: its labels, date and reason), a changed copy or changed readers, or by another manager, is refused for a
+    fresh review; nothing more is written."""
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _tell(client)
+            first = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert first.status_code == 200, first.text
+        user, retry = dict(MANAGER), dict(body)
+        if who == "same_manager":
+            retry["sections"] = {"feeding": {"grain_feed_type": "Junior"}}
+        elif who == "changed_copy":
+            retry["owner_copy"] = body["owner_copy"] + " (edited)"
+        elif who == "changed_readers":
+            retry["owner_audience_user_ids"] = body["owner_audience_user_ids"] + ["someone"]
+        else:
+            user["id"] = "manager2"
+        async with _client(db, user) as client:
+            refused = await client.post("/horse-ledger/horse/care-plan-changes", json=retry)
+        assert refused.status_code == 409, refused.text
+        assert first.json()["id"] not in refused.text
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert await db.owner_updates.count_documents({}) == 1
+        assert (await db.horse_care_profiles.find_one({"horse_id": "horse"}))["feeding"]["grain_feed_type"] == "Senior"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("profile", ["none_yet", "existing"])
+def test_two_concurrent_identical_direct_saves_tell_the_owner_once(_require_mongo, monkeypatch, profile):
+    """Two identical saves through the save route, both past the owner-copy check before either writes. The first
+    writes the care profile; only then does the second reach its write (the review's sequence). The write is bound to
+    the version reviewed, so the second is refused: one change, and the owner told once."""
+    import asyncio
+    from core import care_editor_commands as cec
+    real, arrived, second_in, first_done = cec.update_one, [], None, None
+
+    async def held(db_, collection, *args, **kwargs):
+        if collection != "horse_care_profiles":
+            return await real(db_, collection, *args, **kwargs)
+        arrived.append(collection)
+        if len(arrived) == 1:   # the first: past its check, waits for the second to be past its check too
+            await asyncio.wait_for(second_in.wait(), 5)
+            try:
+                return await real(db_, collection, *args, **kwargs)
+            finally:
+                first_done.set()
+        second_in.set()         # the second: writes only once the first has written
+        await asyncio.wait_for(first_done.wait(), 5)
+        return await real(db_, collection, *args, **kwargs)
+
+    async def check(db):
+        nonlocal second_in, first_done
+        second_in, first_done = asyncio.Event(), asyncio.Event()
+        await seed(db)
+        if profile == "existing":
+            await db.horse_care_profiles.insert_one({"id": "hcp", "horse_id": "horse", "barn_id": "barn",
+                                                     "updated_at": "2026-12-05T09:00:00+00:00"})
+        async with _client(db) as client:
+            body = await _tell(client)
+            monkeypatch.setattr(cec, "update_one", held)
+            answers = await asyncio.gather(*(client.post("/horse-ledger/horse/care-plan-changes", json=body) for _ in range(2)))
+        assert sorted(a.status_code for a in answers) in ([200, 200], [200, 409]), [a.text for a in answers]
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert await db.owner_updates.count_documents({}) == 1
+    run_db(check)
