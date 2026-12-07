@@ -1010,3 +1010,70 @@ def test_a_participant_reply_checks_every_participant(client, isolated_app_datab
                              "expected_context_version": view.json()["context_version"], "body": "To all",
                              "attachment_ids": []})
     assert sent.status_code == 422, sent.text
+
+
+# ---------------- Review 6 ----------------
+
+def _handled_by_groom(as_, sent):
+    return as_("mgr").post(f"/api/broadcasts/{sent['id']}/handlers",
+                           json={"user_id": "groom-1", "action": "add", "reason": "Covering"})
+
+
+@pytest.mark.parametrize("change", ["account suspended", "staff row suspended", "staff row only a client role"])
+def test_a_handler_who_cannot_read_the_thread_has_a_block_that_reaches_nothing(on_mongo, monkeypatch, change):
+    from test_broadcasts import reply, sent_everyone
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+
+    async def scenario(db, as_):
+        sent = await sent_everyone(as_)
+        assert (await _handled_by_groom(as_, sent)).status_code == 200
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="groom-1", blocked_user_id="owner-1")
+        assert (await reply(as_("owner-1"), sent["id"])).status_code == 422
+        if change == "account suspended":
+            await db.users.update_one({"id": "groom-1"}, {"$set": {"account_status": "suspended"}})
+        elif change == "staff row suspended":
+            await db.account_memberships.update_one({"user_id": "groom-1"}, {"$set": {"role_status": "suspended"}})
+        else:
+            await db.account_memberships.update_one({"user_id": "groom-1"}, {"$set": {"role": "horse_owner"}})
+        later = await reply(as_("owner-1"), sent["id"], body="Anyone?", request_id="rep-000005")
+        assert later.status_code == 200, (change, later.text)
+    on_mongo(scenario)
+
+
+def test_a_clients_guardian_reads_their_reply(on_mongo, monkeypatch):
+    from test_broadcast_audiences import review
+    from test_broadcasts import reply, send
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+
+    async def scenario(db, as_):
+        first = (await review(as_("mgr"), {"kind": "facility_clients"})).json()
+        sent = (await send(as_("mgr"), first["criteria"], first["review_token"])).json()
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="aunt-1", blocked_user_id="teen-1")
+        refused = await reply(as_("teen-1"), sent["id"])
+        assert refused.status_code == 422, refused.text                   # aunt-1 reads teen-1's thread
+    on_mongo(scenario)
+
+
+def test_a_participant_reply_checks_a_participant_who_is_neither_addressee_nor_author(client, isolated_app_database,
+                                                                                      switched_on):
+    from test_participant_inbox_reads import seed, headers
+    db = seed(isolated_app_database)
+    db.messages.update_one({"id": "incoming-owner"},
+                           {"$set": {"participant_user_ids": ["trainer", "owner", "peer", "rider"]}})
+    _block(db, "rider", "owner", barn="participant_inbox_audit")
+    view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
+    assert view.status_code == 200, view.text
+    sent = client.post("/api/messages/conversations/incoming-owner/replies", headers=headers("owner", "horse_owner"),
+                       json={"request_id": "reply-r8-000010", "parent_message_id": "incoming-owner",
+                             "expected_context_version": view.json()["context_version"], "body": "To all four",
+                             "attachment_ids": []})
+    assert sent.status_code == 422, sent.text
+
+
+def test_a_guardian_of_a_profile_not_in_the_riders_barn_is_not_a_practice_reader(client, isolated_app_database,
+                                                                               switched_on, monkeypatch):
+    db = _seed(isolated_app_database)
+    _practice(db, monkeypatch)
+    db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"barn_id": OTHER_BARN}})
+    _block(db, "guardian_q", "trainer_x")
+    assert _add_item(client, "r-kid", "pa-r8-gaway").status_code == 200

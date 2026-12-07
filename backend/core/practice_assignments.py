@@ -170,8 +170,9 @@ async def _guard_contact_block(db, user, rider: Dict[str, Any]) -> None:
         if student is not None and student.get("linked_user_id") is None:   # a user row naming it reads it only then
             people.update(u.get("id") for u in await db.users.find({"student_profile_id": sid},
                                                                    {"_id": 0, "id": 1}).to_list(50))
-        people.update(link.get("guardian_user_id") for link in await db.guardian_links.find(
-            {"student_profile_id": sid, "status": "active"}, {"_id": 0, "guardian_user_id": 1}).to_list(50))
+        if student is not None:                       # guardians read through a profile in the rider's barn only
+            people.update(link.get("guardian_user_id") for link in await db.guardian_links.find(
+                {"student_profile_id": sid, "status": "active"}, {"_id": 0, "guardian_user_id": 1}).to_list(50))
     await contact_blocks.refuse_if_blocked(db, barn_id=rider["barn_id"], sender_id=user.get("id"),
                                            recipient_ids=[p for p in people if p])
 

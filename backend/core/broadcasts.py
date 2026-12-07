@@ -260,6 +260,13 @@ async def _handled(db, user: Dict[str, Any], barn_id: str, broadcast_id: str) ->
     return row
 
 
+async def _account_current(db, user_id: Any) -> bool:
+    """The account can sign in at all (a suspended or ended one reads nothing: get_current_user refuses it)."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    return principal_is_current(await db.users.find_one({"id": user_id}, PRINCIPAL_STATUS_PROJECTION,
+                                                        sort=[("_id", 1)]))
+
+
 async def _staff_row_here(db, user_id: Any, barn_id: str) -> bool:
     """An active staff membership row in this barn: the fact a handler's reads rest on (_require_current_staff)."""
     rows = await db.account_memberships.find({
@@ -402,9 +409,10 @@ async def _refuse_if_blocked(db, broadcast: Dict[str, Any], thread_id: str, auth
                                                  recipient_ids=readers)
     handlers = set(broadcast.get("handler_user_ids") or [])
     for uid in blocked:
-        # A handler reads the thread only while thread_detail's own staff check holds (the same rows); one who no
-        # longer does reads nothing, so their block reaches nothing.
-        if uid not in handlers or await _staff_row_here(db, uid, broadcast["barn_id"]):
+        # A handler reads the thread only while their account is current and thread_detail's own staff check holds
+        # (the same rows); one who no longer does reads nothing, so their block reaches nothing.
+        if uid not in handlers or (await _account_current(db, uid)
+                                   and await _staff_row_here(db, uid, broadcast["barn_id"])):
             raise contact_blocks.refusal()
 
 
