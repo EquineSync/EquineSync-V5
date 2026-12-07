@@ -205,20 +205,24 @@ async def _counted_cancel(db, user, row, op, request, *, group=False) -> None:
     fence completion and every agreement writer increment), so a late cancel's use is counted against the uses already
     recorded."""
     from core import audit, lesson_allowance as allowance, lesson_coverage_safety as coverage
-    from core import lesson_group_vacancies as vacancies, lesson_op_identity as op_identity
+    from core import lesson_group_bookings as groups, lesson_group_vacancies as vacancies
+    from core import lesson_op_identity as op_identity
     trainer = _trainer(row)
     recorded: list = []
 
     async def apply(session):
         recorded.clear()  # with_transaction may run this again
         fresh = await db.lessons.find_one({"barn_id": row["barn_id"], "id": row["id"]}, {"_id": 0}, session=session)
-        if not fresh or fresh.get("deleted_at"):
+        if not fresh or fresh.get("deleted_at") or fresh.get("rider_id") != row["rider_id"]:
             raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
         # This request's own cancel, committed after the family's read: answered as it stands, nothing written
         # (CodeRabbit on #1642). This id with other terms is refused there (request_id_reused); another id goes on below.
         if op_identity.replayed(fresh, "cancel", op, user, outcome_holds=_is_cancelled(fresh)):
+            if group:
+                # The group check in the first transaction rolled back at the late handoff.
+                await groups._family_authority(db, user, fresh["rider_id"], session)
             return
-        if (fresh.get("rider_id") != row["rider_id"] or _trainer(fresh) != trainer
+        if (_trainer(fresh) != trainer
                 # the lesson as the family read it, by the ordinary path's own fence fields
                 or any((key in fresh, fresh.get(key)) != (key in row, row.get(key)) for key in op_identity.CANCEL_FENCE)
                 or not (allowance.on() if group else allowance.counts(fresh))):
