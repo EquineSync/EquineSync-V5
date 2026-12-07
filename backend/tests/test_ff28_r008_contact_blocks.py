@@ -10,8 +10,9 @@ import asyncio
 import os
 
 import motor.motor_asyncio
-from training_fixtures import with_request_id
 import pytest
+
+from training_fixtures import with_request_id
 
 from core import contact_blocks
 from core.auth import create_token
@@ -391,11 +392,11 @@ def test_a_health_review_grant_alone_gives_no_ground(isolated_app_database, swit
 def test_a_trainer_with_an_in_force_secondary_grant_cannot_be_blocked(isolated_app_database, switched_on):
     """Proposed fact 3(c): an in-force secondary training grant (training_secondary_grants._in_force)."""
     db = _seed(isolated_app_database)
-    db.training_secondary_grants.insert_one({
+    db.training_secondary_grants.insert_one(with_request_id({
         "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
         "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
         "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
-        "state": "active"})
+        "state": "active"}))
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is True
     db.training_secondary_grants.update_one({"id": "tsg-r8"}, {"$set": {"sessions_used": 2}})
@@ -1256,11 +1257,11 @@ def test_a_grant_is_judged_against_the_horse_as_it_is_after_the_grant_is_read(is
         db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
                                             "kind": "care_changes", "active": True, "granted_by_user_id": "owner_o"})
     else:
-        db.training_secondary_grants.insert_one({
+        db.training_secondary_grants.insert_one(with_request_id({
             "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
             "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
             "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
-            "state": "active"})
+            "state": "active"}))
     read_first = db.horses.find_one({"id": "h1"}, {"_id": 0})
     assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is True
     db.horses.update_one({"id": "h1"}, {"$set": change})
@@ -1276,11 +1277,11 @@ def test_a_horse_sold_to_the_granter_since_it_was_read_gives_no_ground(isolated_
         db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
                                             "kind": "care_changes", "active": True, "granted_by_user_id": "groom_g"})
     else:
-        db.training_secondary_grants.insert_one({
+        db.training_secondary_grants.insert_one(with_request_id({
             "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
             "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
             "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "groom_g",
-            "state": "active"})
+            "state": "active"}))
     read_first = db.horses.find_one({"id": "h1"}, {"_id": 0})                   # owner_o's when read
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "groom_g"}})      # then sold to the granter
     assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is False
@@ -1379,11 +1380,11 @@ def test_a_grant_with_a_misshapen_horse_id_gives_no_ground(isolated_app_database
         db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": ["h1"], "trainer_user_id": "trainer_x",
                                             "kind": "care_changes", "active": True, "granted_by_user_id": "owner_o"})
     else:
-        db.training_secondary_grants.insert_one({
+        db.training_secondary_grants.insert_one(with_request_id({
             "id": "tsg-r8", "barn_id": BARN, "horse_id": ["h1"], "trainer_user_id": "trainer_x", "kind": "specialty",
             "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
             "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
-            "state": "active"})
+            "state": "active"}))
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is False
 
@@ -1434,11 +1435,11 @@ def test_a_care_grant_counts_only_from_someone_who_speaks_for_a_live_horse(isola
 
 def test_a_secondary_grant_counts_only_from_someone_who_stands_for_the_horse(isolated_app_database, switched_on):
     db = _seed(isolated_app_database)
-    db.training_secondary_grants.insert_one({
+    db.training_secondary_grants.insert_one(with_request_id({
         "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
         "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
         "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "groom_g",
-        "state": "active"})
+        "state": "active"}))
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is False                 # the groom isn't on h1's owner side
     db.training_secondary_grants.update_one({"id": "tsg-r8"}, {"$set": {"granted_by_user_id": "owner_o"}})
@@ -1458,11 +1459,11 @@ def test_the_check_never_writes_a_grant(isolated_app_database, switched_on):
     """A spent secondary grant and a care grant whose granter's account ended give no ground, and reading them for a
     block leaves both rows exactly as they were."""
     db = _seed(isolated_app_database)
-    db.training_secondary_grants.insert_one({
+    db.training_secondary_grants.insert_one(with_request_id({
         "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
         "label": "Driving", "session_limit": 2, "sessions_used": 2, "recurring": None, "period_used": {},
         "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
-        "state": "active"})
+        "state": "active"}))
     db.users.insert_one({"id": "gone_u", "email": "gone_u@example.test", "full_name": "gone_u", "role": "horse_owner",
                          "barn_id": BARN, "account_status": "deleted"})
     db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
@@ -1547,11 +1548,11 @@ def test_an_agreement_whose_program_id_is_not_an_id_gives_no_ground(isolated_app
                          ids=["session-limit-text", "date-to-number", "granter-list"])
 def test_a_secondary_grant_misshapen_elsewhere_gives_no_ground(isolated_app_database, switched_on, change):
     db = _seed(isolated_app_database)
-    db.training_secondary_grants.insert_one({
+    db.training_secondary_grants.insert_one(with_request_id({
         "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
         "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
         "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
-        "state": "active", **change})
+        "state": "active", **change}))
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is False
 
@@ -1620,7 +1621,7 @@ def test_an_adult_rider_with_an_empty_profile_pointer_still_counts(isolated_app_
 
 def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isolated_app_database, switched_on,
                                                                           monkeypatch):
-    """_enrolled_among answers as trainer_authority._enrolled does for each kind of enrollment, alone and among the
+    """_enrolled_horses answers as trainer_authority._enrolled does for each kind of enrollment, alone and among the
     blocker's other horses, on one fixed UTC day."""
     from datetime import datetime as real_datetime, timezone
     from core import trainer_authority
@@ -1653,12 +1654,13 @@ def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isola
     enrolled = _motor(db, lambda m: trainer_authority._enrolled(m, BARN, "trainer_x"))
     assert enrolled == {"h-acc", "h-end", "h-today"}                  # each kind lands where trainer_authority says
     for horse in cases:
-        assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", [horse])) is (
-            horse in enrolled), horse
+        assert _motor(db, lambda m: contact_blocks._enrolled_horses(m, BARN, "trainer_x", [horse])) == (
+            [horse] if horse in enrolled else []), horse
     rest = sorted(set(cases) - enrolled)
-    assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", rest)) is False
+    assert _motor(db, lambda m: contact_blocks._enrolled_horses(m, BARN, "trainer_x", rest)) == []
     for horse in sorted(enrolled):                                  # first, middle and last among the others
-        assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", sorted([*rest, horse]))), horse
+        assert _motor(db, lambda m: contact_blocks._enrolled_horses(m, BARN, "trainer_x", sorted([*rest, horse]))) == [
+            horse], horse
 
 
 def test_an_enrollment_with_a_listed_state_gives_no_ground(isolated_app_database, switched_on):
@@ -1690,4 +1692,40 @@ def test_a_horse_row_with_a_listed_id_never_stops_a_grant_being_judged(isolated_
                                         "kind": "care_changes", "active": True, "granted_by_user_id": "owner_o"})
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+@pytest.mark.parametrize("over", [{"trainer_user_id": ["trainer_x", "trainer_t"]}, {"barn_id": [BARN, "barn_other"]},
+                                  {"effective_from": ["2026-01-01"]}, {"effective_to": [None]},
+                                  {"effective_to": ["2099-01-01"]}, {"state": "ended", "ended_from_state": ["accepted"]}],
+                         ids=["trainer-list", "barn-list", "from-list", "to-none-list", "to-list", "ended-from-list"])
+def test_an_enrollment_with_a_listed_field_gives_no_ground(isolated_app_database, switched_on, over):
+    """Each of these would match the query's equality or range; as stored, none is an enrollment covering today."""
+    db = _seed(isolated_app_database)
+    db.training_enrollments.insert_one(with_request_id({
+        "id": "te-l", "barn_id": BARN, "trainer_user_id": "trainer_x", "horse_id": "h1", "state": "accepted",
+        "effective_from": "2026-01-01", "effective_to": None, **over}))
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+def test_a_lessee_blocker_with_a_listed_horse_row_still_gets_an_answer(isolated_app_database, switched_on):
+    """leasee_grants raises on a horse row whose id is a list. The check answers instead (the leases give no ground),
+    since an error would tell the sender a block exists."""
+    db = _seed(isolated_app_database)
+    db.horses.insert_one({"id": "h2", "barn_id": BARN, "name": "Blaze", "owner_id": "groom_g", "lessee_user_ids": ["owner_o"]})
+    db.horses.insert_one({"id": ["h2"], "barn_id": BARN, "name": "Shadow", "owner_id": "groom_g",
+                          "lessee_user_ids": ["owner_o"]})
+    db.horse_access_grants.insert_one({"id": "lease-r8", "barn_id": BARN, "horse_id": "h2", "grant_type": "lessee",
+                                       "grantee_user_id": "owner_o", "status": "active"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+def test_the_horse_records_trainer_is_judged_on_the_horse_as_it_is_now(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "trainer_x"}})
+    read_first = db.horses.find_one({"id": "h1"}, {"_id": 0})
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is True
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "groom_g"}})
+    assert _motor(db, lambda m: contact_blocks._assigned(m, BARN, "trainer_x", "owner_o", [read_first])) is False
 

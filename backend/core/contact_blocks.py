@@ -41,7 +41,8 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
     on a horse whose ``archived_at`` is absent and that isn't deleted), read only;
   - an in-force secondary training grant (``training_secondary_grants._in_force``'s rule), read only;
   - an agreement as above whose beneficiary is that horse, whoever pays.
-  A grant is judged against its horse as read after the grant, and only while the horse is still the blocker's.
+  A grant, an enrollment or the horse record's trainer is judged against the horse as read after it, and only while
+  the horse is still the blocker's.
   Care staff assigned through tasks give no ground. A guardian of a minor owner is not read as the owner here.
 * **Group Messaging** (the feature-module records any staff member may edit) is not wired in PR 1: who sends an
   announcement several people have saved, and whether a delivered one may be hidden, wait for the lead's ruling.
@@ -224,7 +225,11 @@ async def _owned(db, barn_id: str, person_id: str) -> Dict[str, Any]:
     clauses = [*owners.owner_clause(person_id)["$or"], *await owners.owner_record_clauses(db, person_id)]
     here = await barn_principal(db, barn_id, person_id)
     person = {"id": person_id, "role": here.get("role")} if here else None
-    leased = sorted({h for h in (await owners.leased_horse_ids(db, person) if person else []) if _id(h)})
+    try:
+        leased_ids = await owners.leased_horse_ids(db, person) if person else []
+    except _MISSHAPEN:
+        leased_ids = []                          # a lease row that helper can't read gives no ground, and never an error
+    leased = sorted({h for h in leased_ids if _id(h)})
     if leased:
         clauses.append({"id": {"$in": leased}})
     return {"$or": clauses}
@@ -244,10 +249,11 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
         return False
     from core import community_help, trainer_authority
     from core import training_secondary_grants as secondary
-    for horse in horses:      # community_help.assigned_trainer_id, asked only of the horses that name this trainer
-        if (horse.get("trainer_id") or horse.get("trainer_user_id")) == trainer_id and (
-                await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id):
-            return True
+    naming = [h["id"] for h in horses if (h.get("trainer_id") or h.get("trainer_user_id")) == trainer_id]
+    if naming:                # community_help.assigned_trainer_id, on those horses as they are now and still the blocker's
+        for horse in (await _horses_now(db, barn_id, person_id, naming, _LIVE_HORSE)).values():
+            if await community_help.assigned_trainer_id(db, barn_id, horse) == trainer_id:
+                return True
     ids = sorted(h["id"] for h in horses)
     enrolled = await _enrolled_horses(db, barn_id, trainer_id, ids)
     if enrolled and await trainer_authority.current_here(db, barn_id, trainer_id) and (
@@ -271,28 +277,25 @@ async def _assigned(db, barn_id: str, trainer_id: str, person_id: str, horses: L
     return False
 
 
-async def _enrolled_among(db, barn_id: str, trainer_id: str, ids: List[str]) -> bool:
-    return bool(await _enrolled_horses(db, barn_id, trainer_id, ids))
-
-
 async def _enrolled_horses(db, barn_id: str, trainer_id: str, ids: List[str]) -> List[str]:
     """Of these horses, those with an enrollment by trainer_authority._enrolled's rule (an accepted enrollment with
     this trainer covering today, UTC), read once for these horses only, so a misshapen enrollment of someone else's
-    horse hides nothing. A row is checked again here as stored: one whose horse id isn't an id, or whose state or dates
-    aren't single values (a list would match the query's equality), gives no ground."""
+    horse hides nothing. A row is checked again here as stored: one whose horse id isn't an id, or whose barn, trainer,
+    state or dates aren't single values (a list would match the query's equality), gives no ground."""
     from core import training_programs as tp
     today = datetime.now(timezone.utc).date().isoformat()
     rows = await db[tp.ENROLLMENTS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "effective_from": {"$lte": today}, "horse_id": {"$in": ids},
          "$and": [{"$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
                   {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today}}]}]},
-        {"_id": 0, "horse_id": 1, "state": 1, "ended_from_state": 1, "effective_from": 1, "effective_to": 1}
+        {"_id": 0, "barn_id": 1, "trainer_user_id": 1, "horse_id": 1, "state": 1, "ended_from_state": 1,
+         "effective_from": 1, "effective_to": 1}
     ).to_list(None)
     wanted = set(ids)
 
     def holds(r: Dict[str, Any]) -> bool:
         state, start, end = r.get("state"), r.get("effective_from"), r.get("effective_to")
-        return (_id(r.get("horse_id")) in wanted
+        return (_id(r.get("horse_id")) in wanted and r.get("barn_id") == barn_id and r.get("trainer_user_id") == trainer_id
                 and (state == tp.ACCEPTED or (state == tp.ENDED and r.get("ended_from_state") == tp.ACCEPTED))
                 and isinstance(start, str) and start <= today and (end is None or (isinstance(end, str) and end >= today)))
     return sorted({r["horse_id"] for r in rows if holds(r)})
