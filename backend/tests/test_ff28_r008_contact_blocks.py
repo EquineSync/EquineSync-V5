@@ -1575,7 +1575,7 @@ def test_what_the_check_could_not_read_leaves_no_log_line(isolated_app_database,
     _block(db, "owner_o", "trainer_x")
     with caplog.at_level("DEBUG"):
         assert _allowed(db, "trainer_x", "owner_o") is False
-    assert [r for r in caplog.records if not (r.name == "asyncio" and r.levelno < 30)] == []   # no module on the path logs
+    assert [r for r in caplog.records if not (r.name == "asyncio" and r.levelno == 10)] == []  # no module on the path logs
 
 
 def test_a_misshapen_enrollment_never_hides_a_well_formed_one(isolated_app_database, switched_on):
@@ -1602,7 +1602,7 @@ def test_a_rider_whose_profile_pointer_is_not_an_id_gives_no_ground(isolated_app
     assert _allowed(db, "trainer_x", "owner_o") is False
 
 
-@pytest.mark.parametrize("pointer", ["", 0, False, [], {}], ids=["empty", "zero", "false", "list", "dict"])
+@pytest.mark.parametrize("pointer", [None, "", 0, False, [], {}], ids=["none", "empty", "zero", "false", "list", "dict"])
 @pytest.mark.parametrize("rider_of,payer", [("owner_o", "groom_g"), ("groom_g", "owner_o")],
                          ids=["blockers-rider", "blocker-pays"])
 def test_an_adult_rider_with_an_empty_profile_pointer_still_counts(isolated_app_database, switched_on, rider_of, payer,
@@ -1617,11 +1617,21 @@ def test_an_adult_rider_with_an_empty_profile_pointer_still_counts(isolated_app_
     assert _allowed(db, "trainer_x", "owner_o") is True
 
 
-def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isolated_app_database, switched_on):
-    """_enrolled_among answers as trainer_authority._enrolled does, horse by horse, for each kind of enrollment."""
+def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isolated_app_database, switched_on,
+                                                                          monkeypatch):
+    """_enrolled_among answers as trainer_authority._enrolled does for each kind of enrollment, alone and among the
+    blocker's other horses, on one fixed UTC day."""
+    from datetime import datetime as real_datetime, timezone
     from core import trainer_authority
+
+    class _Frozen(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(trainer_authority, "datetime", _Frozen)
+    monkeypatch.setattr(contact_blocks, "datetime", _Frozen)
     db = _seed(isolated_app_database)
-    today = _today()
+    today = "2026-12-07"
     cases = {"h-acc": {"state": "accepted", "effective_from": "2026-01-01", "effective_to": None},
              "h-end": {"state": "ended", "ended_from_state": "accepted", "effective_from": "2026-01-01",
                        "effective_to": "2099-01-01"},
@@ -1633,6 +1643,8 @@ def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isola
                          "effective_to": None},                     # a stale hand-over proposal, ended
              "h-elsewhere": {"state": "accepted", "effective_from": "2026-01-01", "effective_to": None,
                              "barn_id": "barn_other"},
+             "h-other": {"state": "accepted", "effective_from": "2026-01-01", "effective_to": None,
+                         "trainer_user_id": "trainer_t"},                # another trainer's
              "h-later": {"state": "accepted", "effective_from": "2099-01-01", "effective_to": None},
              "h-today": {"state": "accepted", "effective_from": today, "effective_to": today}}
     db.training_enrollments.insert_many([{"id": f"te-{h}", "barn_id": BARN, "trainer_user_id": "trainer_x",
@@ -1642,4 +1654,8 @@ def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isola
     for horse in cases:
         assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", [horse])) is (
             horse in enrolled), horse
+    rest = sorted(set(cases) - enrolled)
+    assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", rest)) is False
+    for horse in sorted(enrolled):                                  # first, middle and last among the others
+        assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", sorted([*rest, horse]))), horse
 
