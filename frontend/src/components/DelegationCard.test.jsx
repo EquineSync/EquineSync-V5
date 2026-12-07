@@ -1125,6 +1125,19 @@ test("an accept answered 409, as when the offer was already accepted on another 
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+// Its re-check: the respond route answers 409 for two more reasons, and the card cannot tell them apart from the status,
+// so it reads the signed-in user then too: one read more than needed, kept only for the same account.
+test.each([["This offer has lapsed"], ["This offer can no longer be accepted"]])(
+  "an accept answered 409 \"%s\" also reads the signed-in user again, once, as any 409 does", async (detail) => {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail));
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(1);
+  });
+
 test("a decline answered 409 leaves the signed-in user unread", async () => {
   listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } });

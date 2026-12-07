@@ -34,10 +34,11 @@ import CareEditorStatus from "./CareEditorStatus";
 // they are when the click lands; an answered offer is turned off by the render of the click that sent its answer.
 // Limit 13 of #1778: the server applies an accepted capability at once, but screens gated on the signed-in user's
 // delegated_capabilities read it from /auth/me. So once an accept is saved, or may have been (no response came back,
-// or a 5xx), or is answered 409 because the offer is no longer awaiting an answer (it may have been accepted on
-// another tab or device), the card has AuthContext read the signed-in user again (refreshMe, which keeps nothing read
-// for a session that has since changed). A decline, an accept refused otherwise, an offer and a withdrawal change
-// nothing that user holds.
+// or a 5xx), or is answered 409 (the route's answer when the offer is no longer awaiting an answer, as when it was
+// accepted on another tab or device, and when it has lapsed or can no longer be accepted, which the card does not
+// tell apart: one read more than needed), the card has AuthContext read the signed-in user again (refreshMe, which
+// keeps nothing read for a session that has since changed). A decline, an accept refused with any other 4xx, an
+// offer and a withdrawal change nothing that user holds.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -130,7 +131,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
       toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
       back();  // the answer may have been saved though its response was lost: show what was saved, never send it again
       if (!err?.response || err.response.status >= 500) { editor.reviewSource({ acceptIf: nothingToLose }); readMe(); }  // and read the record
-      else if (err.response.status === 409) readMe();  // no longer awaiting an answer: perhaps accepted elsewhere
+      else if (err.response.status === 409) readMe();  // any 409: perhaps already accepted elsewhere
     } finally { a.sending = false; setAnswering(""); }
   };
   const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
