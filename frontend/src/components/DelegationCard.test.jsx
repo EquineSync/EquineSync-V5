@@ -1267,3 +1267,32 @@ test.each([
   expect(api.post).toHaveBeenCalledTimes(1);  // the click on d3 while the user was read sent nothing
   expect(refreshMe()).toHaveBeenCalledTimes(1);
 });
+
+// The independent review of that order: the API client has no timeout, so a read of the signed-in user that never
+// answers would leave the answer in progress, the list unread and every answer off. The card waits for it five seconds
+// at most, then reads the list anyway.
+test.each([
+  ["is saved", () => Promise.resolve({ data: { id: "d2", status: "active" } })],
+  ["is lost", () => Promise.reject(new Error("Network Error"))],
+  ["is answered 409", () => Promise.reject({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } })],
+])("an accept that %s, whose read of the signed-in user never answers: after five seconds the list is read again anyway, and answers come back on", async (_name, answer) => {
+  jest.useFakeTimers();
+  try {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true })] });
+    mockAuth.current.refreshMe.mockReturnValue(new Promise(() => {}));  // never answers
+    api.post.mockImplementation(answer);
+    render(<DelegationCard />);
+    const accept = await screen.findByTestId("delegation-accept-d2");
+    const before = listed();
+    fireEvent.click(accept);
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(listed()).toBe(before);  // still waiting for the signed-in user's read
+    expect(screen.getByTestId("delegation-accept-d3")).toBeDisabled();
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(refreshMe()).toHaveBeenCalledTimes(1);
+  } finally { jest.useRealTimers(); }
+});
