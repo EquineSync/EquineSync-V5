@@ -1169,6 +1169,90 @@ def test_a_covered_group_late_cancel_uses_the_accepted_fraction(ctx, monkeypatch
     assert packages.find_one({"id": package}) == package_before
 
 
+def test_family_balance_and_trainer_trace_follow_a_returned_group_allowance_use(ctx, monkeypatch):
+    from core import lesson_openings, own_lessons
+
+    current = datetime(2026, 3, 2, 1, tzinfo=timezone.utc)
+
+    class WorkspaceDate(date):
+        @classmethod
+        def today(cls):
+            return current.date()
+
+    class WorkspaceDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return current.replace(tzinfo=None)
+            return current.astimezone(tz)
+
+    monkeypatch.setattr(own_lessons, "date", WorkspaceDate)
+    monkeypatch.setattr(own_lessons, "datetime", WorkspaceDateTime)
+    agreement = ctx.agreement(
+        count=2, period="monthly", allowance_unit="lesson units", group_lesson_quarters=2,
+        reviewed_terms="Two monthly lesson units, with half a unit used per covered group lesson.",
+    )
+    lesson, = _join_group_lessons(ctx, monkeypatch, 1)
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: current)
+
+    def family_period():
+        workspace = ok(ctx.call("GET", "/my-lessons", role="rider"))
+        allowance, = [row for row in workspace["allowances"]
+                      if row["rider_id"] == ctx.rider and row["kind"] == "contract_allowance"]
+        period = allowance.get("current_period")
+        if period is None:
+            return None
+        fields = ("start", "end", "zone", "total_quarters", "used_quarters", "remaining_quarters")
+        return {field: period[field] for field in fields}
+
+    def trainer_uses():
+        lessons = ok(ctx.call("GET", "/lessons"))
+        row, = [row for row in lessons if row["id"] == lesson]
+        uses = row.get("allowance_uses")
+        if uses is None:
+            return None
+        fields = ("id", "lesson_id", "agreement_id", "version", "kind", "unit_quarters", "state")
+        return [{field: use[field] for field in fields} for use in uses]
+
+    periods = [family_period()]
+    current = datetime(2026, 3, 2, 14, tzinfo=timezone.utc)
+    path = f"/my-lessons/{lesson}/cancel"
+    cancel = {"request_id": f"{ctx.key}-readback-cancel"}
+    assert ok(ctx.call("POST", path, cancel, role="rider"))["late"] is True
+    use = one_use(ctx, lesson)
+    assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 1, 2)
+    periods.append(family_period())
+    used = trainer_uses()
+
+    assert ok(ctx.call("POST", path, cancel, role="rider"))["late"] is True
+    periods.append(family_period())
+    used_after_retry = trainer_uses()
+    assert ctx.uses(lesson_id=lesson) == [use]
+
+    return_path = f"/lessons/{lesson}/allowance-return"
+    command = {"request_id": f"{ctx.key}-readback-return"}
+    assert ok(ctx.call("POST", return_path, command))["allowance_state"] == "returned"
+    assert ok(ctx.call("POST", return_path, command))["allowance_state"] == "returned"
+    returned_use = one_use(ctx, lesson)
+    assert (returned_use["id"], returned_use["state"]) == (use["id"], "returned")
+    current = datetime(2026, 4, 1, 1, tzinfo=timezone.utc)  # Still March on the barn clock.
+    periods.append(family_period())
+    returned = trainer_uses()
+
+    expected_periods = [
+        {"start": "2026-03-01", "end": "2026-03-31", "zone": ZONE,
+         "total_quarters": 8, "used_quarters": used_quarters, "remaining_quarters": 8 - used_quarters}
+        for used_quarters in (0, 2, 2, 0)
+    ]
+    trace = {"id": use["id"], "lesson_id": lesson, "agreement_id": agreement,
+             "version": 1, "kind": "late_cancel", "unit_quarters": 2}
+    assert (periods, used, used_after_retry, returned) == (
+        expected_periods, [{**trace, "state": "used"}], [{**trace, "state": "used"}],
+        [{**trace, "state": "returned"}],
+    )
+
+
 @pytest.mark.parametrize("after_winner", ["authorized", "withdrawn", "different_rider"])
 def test_group_late_cancel_replay_checks_current_family_authority(ctx, monkeypatch, after_winner):
     from core import lesson_client_cancel, lesson_openings
