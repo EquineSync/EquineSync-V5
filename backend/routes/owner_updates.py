@@ -84,6 +84,19 @@ _LIST_LIMIT = 500
 _LIST_PAGES = 10
 
 
+def _after(row: dict):
+    """The query clause for the updates after ``row`` in the owner list's order: newest publication time first, then the
+    highest id; an update with no publication time comes last. None when ``row`` cannot be placed (the list then ends)."""
+    at, rid = row.get("published_at"), row.get("id")
+    if not isinstance(rid, str):
+        return None
+    if isinstance(at, str):
+        return {"$or": [{"published_at": {"$lt": at}}, {"published_at": at, "id": {"$lt": rid}}, {"published_at": None}]}
+    if at is None:
+        return {"published_at": None, "id": {"$lt": rid}}
+    return None
+
+
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["owner-updates"])
 
@@ -241,17 +254,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "visibility": "owner_facing",
             }
             # FF-11-R005, FF11-1: the list's 500 are updates this reader can open. The query leaves out those published
-            # to someone else; the rest are read a page at a time, newest first, until 500 are readable.
+            # to someone else; the rest are read a page at a time, newest first (by publication time, then id, so a page
+            # of updates published at one moment is read past too), until 500 are readable.
             audience = publication.audience_clause([user["id"]] + [w for who in guarded.values() for w, _name in who])
             seen: set = set()
             out: list = []
-            cursor = None
+            after = None
             proof: dict = {}
             cuts: dict = {}
             for _page in range(_LIST_PAGES):
-                clauses = [audience] if cursor is None else [audience, {"published_at": {"$lte": cursor}}]
-                page = await list_collection("owner_updates", barn_filter(user, {**extra, "$and": clauses}),
-                                             sort_field="published_at")
+                clauses = [audience] if after is None else [audience, after]
+                page = await db.owner_updates.find(barn_filter(user, {**extra, "$and": clauses}), {"_id": 0}) \
+                    .sort([("published_at", -1), ("id", -1)]).to_list(_LIST_LIMIT)
                 fresh = [r for r in page if r.get("id") not in seen]
                 if not fresh:
                     break
@@ -268,8 +282,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         out.append(copy)
                         if len(out) >= _LIST_LIMIT:
                             return out
-                cursor = min((r["published_at"] for r in page if isinstance(r.get("published_at"), str)), default=None)
-                if cursor is None:
+                after = _after(page[-1]) if len(page) >= _LIST_LIMIT else None
+                if after is None:
                     break
             return out
 

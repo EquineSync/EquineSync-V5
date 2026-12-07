@@ -230,3 +230,27 @@ def test_a_failed_read_of_the_readers_saves_nothing(_require_mongo, monkeypatch)
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
         assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_horse_that_left_the_barn_during_the_save_saves_nothing(_require_mongo, monkeypatch):
+    """The readers are read from the horse as it is in this barn. If it is no longer here by then, the save is refused
+    before anything is written, rather than published to the owners it had when the save began."""
+    from core import care_ledger_turnout
+
+    async def check(db):
+        await seed(db)
+        real = care_ledger_turnout.gate_save
+
+        async def moved_meanwhile(*args, **kwargs):
+            result = await real(*args, **kwargs)
+            await db.horses.update_one({"id": "horse"}, {"$set": {"barn_id": "barn-elsewhere"}})
+            return result
+        monkeypatch.setattr(care_ledger_turnout, "gate_save", moved_meanwhile)
+        async with _client(db) as client:
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+        assert saved.status_code == 409, saved.text
+        await _nothing_written(db)
+        profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
+        assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
+    run_db(check)

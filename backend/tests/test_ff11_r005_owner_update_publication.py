@@ -708,6 +708,40 @@ def test_a_delivery_record_does_not_prove_an_owner_whose_horse_changed_hands_at_
         assert await _email_audience(db, "older") == []
     _scenario(check)
 
+
+
+def test_a_delivery_record_does_not_prove_a_co_owner_a_later_change_of_hands_does_not_show_continuing():
+    """A management "completed" change of hands records no list of the owners before it, so it shows nobody continued
+    through it (core/ownership_period, fail closed). For each owner now, their ownership is dated from that change, after
+    the update, and the delivery record proves nothing for them: withheld, as their older fenced rows are."""
+    async def check(db, as_):
+        at = _ago(hours=3)
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+        await db.owner_updates.insert_one(_older("older", at))
+        await _delivery_record(db, "older", ["own", "own2"], at)
+        assert await _listed(as_, "own2") == ["older"]   # never transferred: the record proves them
+        changed = _ago(hours=1)
+        await db.horse_transfers.insert_one({"id": "tr-mgmt", "horse_id": "h1", "barn_id": BARN, "status": "completed",
+                                             "from_owner_id": "own", "to_owner_id": "own", "completed_at": changed})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"ownership_transfer_last_id": "tr-mgmt",
+                                                           "ownership_transfer_last_at": changed}})
+        for who in ("own", "own2"):
+            assert await _listed(as_, who) == [] and await _single(as_, who, "older") == 404
+        assert await _email_audience(db, "older") == []
+    _scenario(check)
+
+def test_a_delivery_record_still_proves_a_co_owner_who_also_holds_a_later_lease():
+    """A lease says nothing about when someone's ownership began: for a reader who owns the horse now, with nothing
+    recorded dating that after the update, a lease that began later does not count against the delivery record."""
+    async def check(db, as_):
+        at = _ago(hours=2)
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})   # never transferred
+        await db.owner_updates.insert_one(_older("older", at))
+        await _lease(db, "own2", activated_at=_after(at, seconds=1))
+        await _delivery_record(db, "older", ["own", "own2"], at)
+        assert await _listed(as_, "own2") == ["older"] and await _single(as_, "own2", "older") == 200
+    _scenario(check)
+
 def test_an_unreadable_delivery_record_does_not_hide_the_lease_that_proves_the_reader():
     """Each source of evidence is read on its own: a delivery record that cannot be read proves nothing, and the lease
     active at publication still proves the lessee. With no source that proves them, the update stays withheld."""
@@ -746,6 +780,19 @@ def test_the_owner_list_is_not_crowded_out_by_updates_published_to_someone_else(
         assert await _listed(as_, "own") == [mine["id"]]
     _scenario(check)
 
+
+
+def test_the_owner_list_reads_past_more_than_a_page_of_updates_published_at_the_same_moment():
+    """Updates can share a publication time (a migration dates every undated row with its own run). More than a page of
+    them, none the reader's, does not stop the list before the reader's own older update."""
+    async def check(db, as_):
+        mine = await _published(as_)
+        await db.horses.update_one({"id": "h2"}, {"$set": {"secondary_owner_ids": ["own"]}})
+        same = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        await db.owner_updates.insert_many(
+            [_older(f"tied-{n:03d}", same, horse="h2", body=f"Comet {n}.") for n in range(510)])
+        assert await _listed(as_, "own") == [mine["id"]]
+    _scenario(check)
 
 def test_the_owner_list_reads_past_older_updates_nothing_proves_for_the_reader():
     """The same with 510 updates from before audiences were recorded that nothing proves were sent to the reader: the

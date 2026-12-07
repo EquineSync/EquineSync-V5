@@ -603,3 +603,18 @@ def test_a_guardian_who_later_co_owns_their_childs_horse_still_reads_what_was_pu
         own = await as_("adult").get(f"/api/owner-updates/{both['id']}")
         assert own.status_code == 200 and "for_child" not in own.json()
     _scenario(check, seed=seed)
+
+
+def test_a_guardian_reads_for_a_child_stored_alone_on_a_list_owner_field():
+    """One id stored alone on a list owner field is that owner: the child named that way is a ward their guardian reads
+    for, as the update's audience counts them (core/owner_update_publication.audience_at_publish)."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "adult", "secondary_owner_ids": "kid"}})
+        update = await _publish(as_, "tr")
+        assert "kid" in (await db.owner_updates.find_one({"id": update["id"]}))["audience_user_ids"]
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+        single = await as_("mom").get(f"/api/owner-updates/{update['id']}")
+        assert single.status_code == 200 and single.json()["for_child"] == "Tia"
+    _scenario(check)
