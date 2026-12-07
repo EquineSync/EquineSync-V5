@@ -19,6 +19,11 @@ def unavailable(status=409):
     raise HTTPException(status, {"code": "receipt_review_required", "message": "This receipt review is unavailable. Open it again."}, headers=PRIVATE_HEADERS)
 
 
+def receipt_budget_refusal(exc):
+    # Preserve the particular daily limit and the standard budget guidance.
+    raise HTTPException(exc.status_code, {**exc.detail, "code": "receipt_budget_exhausted"}, headers=PRIVATE_HEADERS) from exc
+
+
 class Choice(BaseModel):
     model_config = ConfigDict(extra="forbid")
     barn_id: str = Field(max_length=128)
@@ -64,8 +69,10 @@ def build_router(*, db, get_current_user, storage, configured, load_usage):
         usage = await load_usage(user)
         try:
             _check_ai_budget_capacity(usage=usage, estimate=_estimate_ai_usage(source_text=None, source_doc=mail), config=usage)
-        except HTTPException:
-            unavailable()
+        except HTTPException as exc:
+            if exc.status_code == 429 and isinstance(exc.detail, dict) and exc.detail.get("code") == "ai_budget_exhausted":
+                receipt_budget_refusal(exc)
+            raise
         lanes = await ai_lanes.availability(db, user, provider_configured=configured(), model=None,
                                             usage=usage)
         dest = next((lane for lane in lanes["lanes"] if lane["id"] == "draft_extraction"
@@ -110,13 +117,15 @@ def build_router(*, db, get_current_user, storage, configured, load_usage):
             unavailable()
         return result
 
-    async def require_confirmed(actor, source):
+    async def require_confirmed(actor, source, review_version):
         prior = source.get("receipt_review") or {}
-        if not prior:
+        if not review_version or prior.get("version") != review_version:
             unavailable()
         try:
             retained, current, data, proposal = await review(actor, source["id"], prior.get("manual_source_id"))
         except HTTPException as exc:
+            if exc.status_code == 429:
+                raise
             unavailable(exc.status_code)
         expected = {**proposal["choice"], "source_id": retained["id"], "sha256": retained["sha256"], "role": current["role"]}
         if prior != expected or retained.get("receipt_review") != expected:

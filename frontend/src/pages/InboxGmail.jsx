@@ -42,7 +42,7 @@ function PartRow({ messageId, subject, part, onImported }) {
       const source = state.sourceType ? state : { ...state, ...(await importPart(type)) };
       setState(source);
       if (source.reviewRequired && !source.confirmed) return;
-      const { data } = await api.post("/ai/draft-jobs", { idempotency_key: draftKey(source.sourceId, attempt), source_type: source.sourceType, source_id: source.sourceId });
+      const { data } = await api.post("/ai/draft-jobs", { idempotency_key: draftKey(source.sourceId, attempt), ...(source.confirmed ? { receipt_review_version: source.confirmed.version } : {}), source_type: source.sourceType, source_id: source.sourceId });
       if (FAILED_DRAFT.has(data?.job?.status)) {
         setAttempt((n) => n + 1);
         setError("That draft attempt did not finish. The imported file is kept; Create AI draft again to start a new attempt.");
@@ -50,7 +50,7 @@ function PartRow({ messageId, subject, part, onImported }) {
       }
       setState({ ...source, drafted: true, replayed: Boolean(data?.create_replayed) });
     } catch (e) {
-      if (e?.response?.data?.detail?.code === "receipt_review_required") {
+      if (["receipt_review_required", "receipt_budget_exhausted"].includes(e?.response?.data?.detail?.code)) {
         setState(prev => ({ ...prev, confirmed: null }));
       }
       setError(errorText(e, "The draft could not be started. The imported file is kept; try again from here."));

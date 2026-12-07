@@ -395,7 +395,7 @@ test("a refused open says nothing about the file and changes nothing", async () 
   expect(screen.getByRole("button", { name: "Create AI draft from invoice.pdf (Invoice 1)" })).toBeEnabled();
 });
 
-test("a newly imported receipt waits for private destination confirmation before offering extraction", async () => {
+test.each(["receipt_review_required", "receipt_budget_exhausted"])("a newly imported receipt requires destination confirmation and reopens for %s", async errorCode => {
   const choice = { barn_id: "barn-a", destination_id: "draft_extraction", candidate_type: "invoice",
     manual_source_id: "manual-copy", version: "a".repeat(64) };
   servePdf();
@@ -418,8 +418,9 @@ test("a newly imported receipt waits for private destination confirmation before
   fireEvent.click(screen.getByRole("button", { name: "Confirm receipt destination" }));
   expect(await screen.findByRole("button", { name: /Create AI draft/ })).toBeEnabled();
   expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/inbox/gmail/search", "/inbox/gmail/import", path + "/confirm"]);
-  api.post.mockRejectedValueOnce({ response: { data: { detail: { code: "receipt_review_required" } } } });
+  api.post.mockRejectedValueOnce({ response: { data: { detail: { code: errorCode } } } });
   fireEvent.click(screen.getByRole("button", { name: /Create AI draft/ }));
   expect(await screen.findByText("Review receipt destination")).toBeVisible();
+  expect(api.post).toHaveBeenLastCalledWith("/ai/draft-jobs", expect.objectContaining({ receipt_review_version: choice.version }));
   expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
 });

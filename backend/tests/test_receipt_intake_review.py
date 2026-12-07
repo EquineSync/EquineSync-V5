@@ -77,6 +77,12 @@ def test_cross_source_identity_lookalike_and_repeat(monkeypatch):
         assert result["candidate_type"] == "invoice" and result["source_id"] == mail
         assert (await client.post(path + "/confirm", json=review["choice"])).json() == result
         assert (await db.ai_draft_sources.find_one({"id": mail}))["receipt_review"] == result
+        extraction["receipt_review_version"] = result["version"]
+        # A second screen selects a different manual receipt. The first choice cannot authorize it.
+        second = await client.post(path + "/confirm", json=separate["choice"])
+        assert second.status_code == 200 and second.json()["version"] != result["version"]
+        assert (await client.post("/api/ai/draft-jobs", json=extraction)).status_code == 409
+        assert (await client.post(path + "/confirm", json=review["choice"])).json() == result
         # A paired manual source can be withdrawn after confirmation but before extraction.
         await db.ai_draft_sources.update_one({"id": manual}, {"$set": {"discarded_at": "synthetic-withdrawal"}})
         assert (await client.post("/api/ai/draft-jobs", json=extraction)).status_code == 404
@@ -108,7 +114,11 @@ def test_changed_receipt_destination_or_authority_refuses_confirmation(monkeypat
         else:
             choice = {**choice, "destination_id": "inventory_supply"}
         refused = await client.post(path + "/confirm", json=choice)
-        assert refused.status_code in (403, 404, 409, 422), refused.text
+        if change in ("destination", "insufficient_bytes"):
+            assert refused.status_code == 429 and refused.json()["detail"]["code"] == "receipt_budget_exhausted"
+            assert refused.json()["detail"]["limit"] == ("daily_job_limit" if change == "destination" else "daily_source_byte_limit")
+        else:
+            assert refused.status_code in (403, 404, 409, 422), refused.text
         assert (await db.ai_draft_sources.find_one({"id": mail})).get("receipt_review") is None
         if change in ("destination", "insufficient_bytes"):
             await db.ai_usage_daily.drop()
@@ -131,7 +141,7 @@ def test_extraction_consumes_the_verified_buffer(monkeypatch):
     async def case(as_user, db, google, storage):
         client = as_user("mgr")
         await gmail._connect(as_user)
-        mail, manual, _ = await import_receipts(client, storage, data, other)
+        mail, manual, lookalike = await import_receipts(client, storage, data, other)
         path = f"/api/ai/receipt-intake/{mail}"
         choice = (await client.get(path)).json()["choice"]
         assert (await client.post(path + "/confirm", json=choice)).status_code == 200
@@ -148,10 +158,20 @@ def test_extraction_consumes_the_verified_buffer(monkeypatch):
             return result
 
         monkeypatch.setattr(storage, "read_bytes", read)
-        r = await client.post("/api/ai/draft-jobs", json={"source_type": "invoice", "source_id": mail,
-                                                          "idempotency_key": "receipt-byte-check"})
-        assert r.status_code == 201, r.text
+        request = {"source_type": "invoice", "source_id": mail, "idempotency_key": "receipt-byte-check",
+                   "receipt_review_version": choice["version"]}
+        first = await client.post("/api/ai/draft-jobs", json=request)
+        assert first.status_code == 201, first.text
         assert reads == [key] and sent == [data]
+
+        monkeypatch.setattr(storage, "read_bytes", original_read)
+        storage.put_bytes(key=key, data=data, mime_type="application/pdf")
+        replacement = (await client.get(path, params={"manual_source_id": lookalike})).json()["choice"]
+        assert replacement["version"] != request["receipt_review_version"]
+        assert (await client.post(path + "/confirm", json=replacement)).status_code == 200
+        replay = await client.post("/api/ai/draft-jobs", json=request)
+        assert replay.status_code == 201 and replay.json()["create_replayed"]
+        assert replay.json()["job"]["id"] == first.json()["job"]["id"] and sent == [data]
     gmail._run(case, monkeypatch, include_ai=True)
 
 
@@ -167,24 +187,61 @@ def test_guided_receipt_recovery_keeps_references_without_approval():
         validate(payload)
 
 
-def test_stale_guided_receipt_refusal_restores_the_attempt():
-    import asyncio
-    from unittest.mock import AsyncMock
-    from fastapi import HTTPException
-    from core.ai_workflows import Coordinator, COMMANDS
-    previous = {"attempt_count": 2, "state": "failed", "generation_request_id": "previous", "job_id": None}
-    source = {**previous, "id": "slot", "attempt_count": 3, "state": "running",
-              "generation_request_id": "current", "generation_in_flight": True}
-    claim = {"_id": "claim", "request_id": "current", "state": "running", "source_slot_id": "slot",
-             "before_generation": previous, "draft_body": {"source_type": "invoice", "source_id": "ai_src_mail"}}
-    collection = AsyncMock()
-    collection.find_one.return_value = claim
-    coordinator = Coordinator({COMMANDS: collection}, AsyncMock(side_effect=HTTPException(
-        409, {"code": "receipt_review_required"})))
-    coordinator.load = AsyncMock(return_value={"sources": [source]})
-    coordinator.persist = AsyncMock()
-    coordinator.transaction = lambda fn: fn(None)
-    asyncio.run(coordinator.generate("workflow", claim, None, {"id": "reviewer"}))
-    assert not source["generation_in_flight"] and source["attempt_count"] == 2
-    assert source["state"] == previous["state"] and source["generation_request_id"] == "previous"
-    assert claim["state"] == "rejected" and claim["error_code"] == "receipt_review_required"
+@pytest.mark.parametrize("withdrawal", ["actor", "late_budget"])
+def test_stale_guided_receipt_refusal_restores_the_attempt(monkeypatch, withdrawal):
+    from core.ai_workflows import COMMANDS, WORKFLOWS, Coordinator
+    data = (FIXTURES / "synthetic-hay-receipt.pdf").read_bytes()
+    other = (FIXTURES / "synthetic-hay-receipt-lookalike.pdf").read_bytes()
+    monkeypatch.setattr(gmail, "PDF", data)
+
+    async def check(as_user, db, google, storage):
+        client = as_user("mgr")
+        await gmail._connect(as_user)
+        mail, _, _ = await import_receipts(client, storage, data, other)
+        path = f"/api/ai/receipt-intake/{mail}"
+        choice = (await client.get(path)).json()["choice"]
+        assert (await client.post(path + "/confirm", json=choice)).status_code == 200
+        created = await client.post("/api/ai/workflows", json={"request_id": "create_receipt_workflow",
+            "title": "Private synthetic receipt", "sources": [{"client_id": "s0", "label": "receipt", "source_type": "invoice"}]})
+        assert created.status_code == 201, created.text
+        workflow = created.json()["workflow"]
+        slot = workflow["sources"][0]
+        target = f"/api/ai/workflows/{workflow['id']}/commands"
+        body = {"request_id": "denied_receipt_generation", "action": "generate", "payload": {
+            "source_slot_id": slot["id"], "expected_source_version": slot["version"], "source_id": mail, "receipt_review_version": choice["version"]}}
+        generate = Coordinator.generate
+        entered = []
+
+        async def revoke_after_claim(self, wid, command, request, user):
+            entered.append(command["request_id"])
+            if withdrawal == "actor":
+                await db.users.update_one({"id": "mgr"}, {"$set": {"disabled": True}})
+            else:
+                from routes import ai_assistant as ai
+                original = ai._check_ai_budget_capacity
+                calls = []
+                def changed_budget(**kw):
+                    calls.append(1)
+                    if len(calls) == 2:
+                        kw["usage"] = {**kw["usage"], "draft_jobs_created": kw["config"]["daily_job_limit"]}
+                    return original(**kw)
+                monkeypatch.setattr(ai, "_check_ai_budget_capacity", changed_budget)
+            return await generate(self, wid, command, request, user)
+        monkeypatch.setattr(Coordinator, "generate", revoke_after_claim)
+        refused = await client.post(target, json=body)
+        if withdrawal == "actor":
+            assert refused.status_code == 403 and "workflow" not in refused.json(), refused.text
+            assert (await client.get(target + "/" + body["request_id"])).status_code == 403
+        else:
+            assert refused.status_code == 200 and refused.json()["command"]["state"] == "rejected", refused.text
+        held = await db[COMMANDS].find_one({"request_id": body["request_id"]})
+        assert held["state"] == "rejected"
+        assert held["error_code"] == ("receipt_review_required" if withdrawal == "actor" else "receipt_budget_exhausted")
+        stored = (await db[WORKFLOWS].find_one({"_id": workflow["id"]}))["sources"][0]
+        assert not stored["generation_in_flight"] and stored["attempt_count"] == 0 and stored["state"] == "empty"
+        await db.users.update_one({"id": "mgr"}, {"$unset": {"disabled": ""}})
+        replay = await client.post(target, json=body)
+        assert replay.status_code == 200 and replay.json()["command"]["state"] == "rejected"
+        assert replay.json()["workflow"]["sources"][0]["capabilities"]["can_generate"]
+        assert entered == [body["request_id"]] and await db.ai_draft_jobs.count_documents({}) == 0
+    gmail._run(check, monkeypatch, include_ai=True)
