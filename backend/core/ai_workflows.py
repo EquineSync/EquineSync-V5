@@ -541,6 +541,7 @@ class Coordinator:
                 "expected_source_version",
                 "source_id",
                 "source_text",
+                "receipt_review_version",
                 "prompt",
             ),
             "source_failed": ("source_slot_id", "expected_source_version", "reason"),
@@ -606,6 +607,7 @@ class Coordinator:
                                 source_type=s["source_type"],
                                 idempotency_key="wf_" + digest([w["id"], c["request_id"]]),
                                 source_id=payload.get("source_id"),
+                                receipt_review_version=payload.get("receipt_review_version"),
                                 source_text=payload.get("source_text"),
                                 prompt=payload.get("prompt"),
                             )
@@ -615,6 +617,9 @@ class Coordinator:
                                 "Provide exactly one source.",
                                 422,
                             )
+                        if draft_body.source_id:
+                            c["before_generation"] = {k: s.get(k) for k in
+                                ("state", "generation_request_id", "job_id", "attempt_count")}
                         s.update(
                             state="running",
                             generation_in_flight=True,
@@ -1070,23 +1075,50 @@ class Coordinator:
             # have no extraction effect. Missing job after arbitrary failure is held.
             # FF-38-R013: an unconfigured provider refuses before any job claim.
             known_refusal = isinstance(exc.detail, dict) and exc.detail.get("code") == "ai_provider_not_configured"
-            if exc.status_code in {400, 404, 409, 422, 429} or known_refusal:
+            receipt_refusal_code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+            receipt_refused = receipt_refusal_code in ("receipt_review_required", "receipt_budget_exhausted")
+            if exc.status_code in {400, 404, 409, 422, 429} or known_refusal or receipt_refused:
 
                 async def reject(session):
-                    w = await self.load(wid, user, session=session)
-                    s = self.source(w, c["source_slot_id"])
-                    current = await self.db[COMMANDS].find_one(
-                        {"_id": c["_id"]}, session=session
-                    )
-                    if current["state"] != "running" or s.get("job_id"):
-                        return
+                    if receipt_refused:
+                        # Settle only the owned, unstarted generation. Public readback still requires current access.
+                        scope = {"user_id": user["id"], "barn_id": resolve_barn_id(user)}
+                        w = await self.db[WORKFLOWS].find_one({"_id": wid, **scope}, session=session)
+                        if not w:
+                            return
+                        current = await self.db[COMMANDS].find_one({
+                            "_id": command_key(wid, c["request_id"]), **scope, "workflow_id": wid,
+                            "request_id": c["request_id"], "source_slot_id": c["source_slot_id"],
+                            "request_sha256": c["request_sha256"], "state": "running",
+                        }, session=session)
+                        if not current or not current.get("before_generation"):
+                            return
+                        s = self.source(w, c["source_slot_id"])
+                        if (s.get("generation_request_id") != c["request_id"] or not s.get("generation_in_flight")
+                                or s["state"] not in {"running", "cancelled"} or s.get("job_id")
+                                or s["attempt_count"] != current["before_generation"]["attempt_count"] + 1
+                                or await self.db.ai_draft_jobs.find_one({
+                                    "workflow_id": wid, "workflow_source_slot_id": s["id"],
+                                    "workflow_generation_request_id": c["request_id"]}, {"_id": 1}, session=session)):
+                            return
+                    else:
+                        w = await self.load(wid, user, session=session)
+                        s = self.source(w, c["source_slot_id"])
+                        current = await self.db[COMMANDS].find_one({"_id": c["_id"]}, session=session)
+                        if current["state"] != "running" or s.get("job_id"):
+                            return
                     s["generation_in_flight"] = False
-                    if s["state"] != "cancelled":
+                    if receipt_refused and s["state"] == "cancelled":
+                        # The cancellation owns the visible state and its generation identity.
+                        s["attempt_count"] = current["before_generation"]["attempt_count"]
+                    elif receipt_refused:
+                        s.update(current["before_generation"])
+                    elif s["state"] != "cancelled":
                         s["state"] = "failed"
                     bump(s)
                     current.update(
                         state="rejected",
-                        error_code="generation_admission_refused",
+                        error_code=receipt_refusal_code if receipt_refused else "generation_admission_refused",
                         updated_at=now(),
                     )
                     await self.persist(w, session)

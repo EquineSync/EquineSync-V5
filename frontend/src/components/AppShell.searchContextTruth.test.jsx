@@ -14,7 +14,7 @@ jest.mock("../lib/api", () => {
     subscribeAuthorityChanges: jest.fn(),
   };
 });
-jest.mock("../lib/recoveryLifecycle", () => ({ sealRecovery: jest.fn(), requestRecoveryLeave: jest.fn() }));
+jest.mock("../lib/recoveryLifecycle", () => ({ sealRecovery: jest.fn(), requestRecoveryLeave: jest.fn(), registerRecoveryLifecycle: jest.fn() }));
 jest.mock("./Sidebar", () => () => <aside>Sidebar</aside>);
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);

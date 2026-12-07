@@ -110,6 +110,9 @@ class FakeStorage:
     def configured(self):
         return True
 
+    def presigned_put(self, *, key, mime_type):
+        return "https://storage.invalid/" + key
+
     def put_bytes(self, *, key, data, mime_type):
         if self.fail:
             raise RuntimeError("storage refused " + data[:8].decode("latin-1"))
@@ -117,6 +120,14 @@ class FakeStorage:
 
     def delete_key(self, *, key):
         self.deleted.append(key)
+
+    def read_bytes(self, *, key, mime_type, max_bytes=None):   # FF-40-R002: the importer opening what was stored
+        data = next(stored for k, stored, _ in reversed(self.puts) if k == key)
+
+        class Stored:
+            bytes_value = data
+        Stored.mime_type = mime_type
+        return Stored()
 
 
 USERS = {
@@ -126,7 +137,7 @@ USERS = {
 }
 
 
-def _run(callback, monkeypatch, *, env=ENV):
+def _run(callback, monkeypatch, *, env=ENV, include_ai=False):
     url = os.getenv("HLC_TEST_MONGO_URL") or os.getenv("PAYER_TEST_MONGO_URL")
     if not url:
         pytest.skip("Set HLC_TEST_MONGO_URL to an isolated loopback Mongo")
@@ -160,6 +171,11 @@ def _run(callback, monkeypatch, *, env=ENV):
 
         app = FastAPI()
         app.include_router(routes.build_router(db=db, get_current_user=current, storage_client=storage), prefix="/api")
+        if include_ai:
+            from routes.ai_assistant import build_router as ai_router
+            from test_ai_draft_pipeline import FakeExtractor
+            app.include_router(ai_router(db=db, get_current_user=current, extractor=FakeExtractor(),
+                                         storage_client=storage, audit_record=AsyncMock()), prefix="/api")
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
                 def as_user(uid):
@@ -310,6 +326,39 @@ def test_import_creates_one_private_source_and_dedupes(monkeypatch):
         assert zipped.status_code == 422
         assert await db[inbox.IMPORTS].count_documents({"part_id": "2"}) == 0
     _run(check, monkeypatch)
+
+
+def test_the_importer_opens_the_imported_pdf_before_any_draft(monkeypatch):
+    """FF-40-R002 end to end on Mongo: the import's own source row and stored copy, opened by the importer only
+    (the five access cases are in test_inbox_gmail_original_pdf)."""
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        req = {"request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"}
+        src = (await as_user("mgr").post("/api/inbox/gmail/import", json=req)).json()["source"]
+        url = f"/api/inbox/gmail/imports/{src['id']}/original"
+        rows_before = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+        opened = await as_user("mgr").get(url)
+        assert opened.status_code == 200, opened.text
+        assert opened.content == PDF and opened.headers.get("content-type", "") == "application/pdf"
+        assert "no-store" in opened.headers.get("cache-control", "")
+        refused = await as_user("other").get(url)   # another manager in the same barn
+        assert refused.status_code == 404 and PDF not in refused.content
+        assert refused.json()["detail"]["code"] == "inbox_gmail_original_unavailable"
+        text = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0002", "part_id": "0"})
+        body_url = f"/api/inbox/gmail/imports/{text.json()['source']['id']}/original"
+        assert (await as_user("mgr").get(body_url)).status_code == 404   # a text body is not a PDF to open
+        rows_after = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+        # Only the second import wrote anything: one source row and one ledger row. No draft job.
+        assert rows_after == {**rows_before, "ai_draft_sources": rows_before["ai_draft_sources"] + 1,
+                              inbox.IMPORTS: rows_before[inbox.IMPORTS] + 1}
+        assert await db.ai_draft_jobs.count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+def test_switched_off_the_imported_pdf_route_is_not_there(monkeypatch):
+    async def check(as_user, db, google, storage):
+        assert (await as_user("mgr").get("/api/inbox/gmail/imports/ai_src_x/original")).status_code == 404
+    _run(check, monkeypatch, env={})
 
 
 def test_recurrence_is_a_separate_opt_in_that_lists_candidates_only(monkeypatch):

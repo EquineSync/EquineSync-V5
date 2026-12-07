@@ -166,3 +166,94 @@ def test_undated_choices_check_switch_actor_and_horse_before_reading_today(clien
     off = client.get(path, headers=h())
     assert off.status_code == 404 and off.json() == {"detail": "Not found"}
     barn_today.assert_not_awaited()
+
+
+def test_profile_choices_continue_past_1000_eligible_sessions(client, done, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    day = done["date"]
+    later_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    monkeypatch.setattr(training_program_work, "_barn_today", AsyncMock(return_value=day))
+    program = db.training_programs.find_one({"id": done["program_id"]}, {"_id": 0})
+    enrollment = db.training_enrollments.find_one({"id": done["enrollment_id"]}, {"_id": 0})
+    work = db.training_program_work.find_one({"id": done["id"]}, {"_id": 0})
+    programs, enrollments, sessions = [], [], []
+
+    def seed(key, *, horse="h1", trainer="trainer_pu", session_day=day, declined=False):
+        program_id, enrollment_id, work_id = (f"{prefix}_chooser_{key}" for prefix in ("tpg", "ten", "tpw"))
+        owner = "owner_pu" if horse == "h1" else "owner_b"
+        programs.append({**program, "id": program_id, "trainer_user_id": trainer,
+                         "created_by_user_id": trainer, "create_request_id": f"chooser-program-{key}"})
+        enrollments.append({**enrollment, "id": enrollment_id, "program_id": program_id, "horse_id": horse,
+                            "trainer_user_id": trainer, "proposed_by_user_id": trainer, "decided_by_user_id": owner,
+                            "create_request_id": f"chooser-enrollment-{key}", "request_log": []})
+        brief = {**work["completion"]["brief_update"], "text": f"Accepted session {key}.",
+                 "decided_by_user_id": trainer}
+        if declined:
+            brief.update(state="declined", text=None)
+        row = {**work, "id": work_id, "program_id": program_id, "enrollment_id": enrollment_id,
+               "horse_id": horse, "trainer_user_id": trainer, "created_by_user_id": trainer,
+               "date": session_day, "slot": 2, "create_request_id": f"chooser-work-{key}", "request_log": [],
+               "completion": {**work["completion"], "performer_user_id": trainer, "recorded_by_user_id": trainer,
+                              "brief_update": brief}}
+        sessions.append(row)
+        return row
+
+    seed("0000-declined", declined=True)
+    other_horse = seed("0000-horse", horse="h2")
+    other_day = seed("0000-day", session_day=later_day)
+    other_trainer = seed("0000-trainer", trainer="trainer_2")
+    eligible = [done, *(seed(f"{i:04d}") for i in range(1, 1001))]
+    db.training_programs.insert_many(programs)
+    db.training_enrollments.insert_many(enrollments)
+    db.training_program_work.insert_many(sessions)
+
+    path = "/api/horses/h1/training-update-options"
+
+    def item(row):
+        return {key: row[key] for key in ("id", "enrollment_id", "date", "slot")}
+
+    for horse, requested, user, row in [
+        ("h2", day, "trainer_pu", other_horse),
+        ("h1", later_day, "trainer_pu", other_day),
+        ("h1", day, "trainer_2", other_trainer),
+    ]:
+        assert ok(choices(client, horse, requested, user))["items"] == [item(row)]
+
+    first = ok(client.get(path, headers=h()))
+    assert first["horse_id"] == "h1" and first["date"] == day and first["truncated"] is True
+    assert first["items"] == [item(row) for row in eligible[:1000]]
+    cursor = first.get("next_cursor")
+    assert isinstance(cursor, str) and cursor
+
+    params = {"date": day, "cursor": cursor}
+    second = ok(client.get(path, params=params, headers=h()))
+    assert second["horse_id"] == "h1" and second["date"] == day
+    assert second["truncated"] is False and not second.get("next_cursor")
+    assert second["items"] == [item(eligible[-1])]
+    assert ok(client.get(path, params=params, headers=h())) == second
+    assert client.get(path, params=params, headers=h("other_bm")).status_code == 404
+
+    target = eligible[-1]
+    shown = ok(preview(client, second["items"][0]))
+    assert (shown["work_id"], shown["date"], shown["text"]) == (
+        target["id"], day, target["completion"]["brief_update"]["text"],
+    )
+    assert db.training_owner_updates.count_documents({"work_id": target["id"]}) == 0
+
+
+def test_profile_choice_cursor_requires_the_original_publisher_horse_and_day(client, done, monkeypatch):
+    day = done["date"]
+    later = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    second = next_session(client, done, 2)
+    monkeypatch.setattr(training_program_work, "QUEUE_LIMIT", 1)
+    cursor = ok(choices(client, "h1", day))["next_cursor"]
+
+    def page(token, horse="h1", requested=day, user="trainer_pu"):
+        return client.get(f"/api/horses/{horse}/training-update-options",
+                          headers=h(user), params={"date": requested, "cursor": token})
+
+    assert [row["id"] for row in ok(page(cursor))["items"]] == [second["id"]]
+    for response in (page(""), page("malformed"), page(cursor, horse="h2"),
+                     page(cursor, requested=later), page(cursor, user="manager_pu")):
+        assert response.status_code == 422
+    assert page(cursor, user="owner_pu").status_code == 403

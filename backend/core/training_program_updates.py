@@ -153,7 +153,12 @@ async def _family_audience(db, row, owners, sender_ok):
     return display, guardians
 
 
-async def update_options(db, user, horse_id: str, day: str | None) -> Dict[str, Any]:
+def _choice_cursor(context, slot, work_id):
+    digest = _te()._digest([context, slot, work_id])
+    return f"{digest}.{slot}.{work_id}"
+
+
+async def update_options(db, user, horse_id: str, day: str | None, cursor: str | None = None) -> Dict[str, Any]:
     """Completed, privately accepted decisions for the publisher's selected horse and day."""
     from core.tenancy import barn_filter
     tp, work = _tp(), _work()
@@ -166,6 +171,16 @@ async def update_options(db, user, horse_id: str, day: str | None) -> Dict[str, 
                                "completion.brief_update.published": {"$in": [False, None]}})
     if not tp._manages(user):
         scope["trainer_user_id"] = user["id"]
+    context = [horse["barn_id"], horse["id"], day, user["id"], user["role"]]
+    if cursor is not None:
+        # This is a position within the freshly authorized result.
+        parts = cursor.split(".", 2)
+        if len(parts) != 3 or parts[1] not in {str(slot) for slot in work.SLOTS} or not parts[2]:
+            raise HTTPException(422, "Invalid update options cursor.")
+        slot, work_id = int(parts[1]), parts[2]
+        if cursor != _choice_cursor(context, slot, work_id):
+            raise HTTPException(422, "Invalid update options cursor.")
+        scope["$or"] = [{"slot": {"$gt": slot}}, {"slot": slot, "id": {"$gt": work_id}}]
     # An older publication can be durable even if its work marker was interrupted.
     # Match the decision, so a freshly accepted replacement is still offered.
     current_decision = {"from": UPDATES, "localField": "id", "foreignField": "work_id",
@@ -179,7 +194,11 @@ async def update_options(db, user, horse_id: str, day: str | None) -> Dict[str, 
         {"$lookup": current_decision}, {"$match": {"publication": {"$size": 0}}},
         {"$limit": limit + 1}, {"$project": {"_id": 0, "id": 1, "enrollment_id": 1, "date": 1, "slot": 1}},
     ]).to_list(limit + 1)
-    return {"horse_id": horse["id"], "date": day, "items": rows[:limit], "truncated": len(rows) > limit}
+    page = {"horse_id": horse["id"], "date": day, "items": rows[:limit], "truncated": len(rows) > limit}
+    if page["truncated"]:
+        last = page["items"][-1]
+        page["next_cursor"] = _choice_cursor(context, last["slot"], last["id"])
+    return page
 
 
 async def preview(db, user, work_id: str) -> Dict[str, Any]:

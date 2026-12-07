@@ -22,6 +22,8 @@ its lesson, so those lessons start hours from now, under a contract-term allowan
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -215,6 +217,185 @@ def test_switch_off_an_allowance_alone_completes_with_nothing_counted(ctx, monke
 
 
 # ---------------- counting ----------------
+
+def _book_group_lessons(ctx, monkeypatch, quarters):
+    covered = 4 // quarters
+    agreement = ctx.agreement(count=1, period="monthly", allowance_unit="lesson units",
+                              group_lesson_quarters=quarters,
+                              reviewed_terms=f"One monthly lesson unit covers {covered} group lessons.")
+    version = ctx.db.trainer_billing_agreements.find_one({"id": agreement})["versions"][0]
+    assert version["status"] == "accepted" and version["group_lesson_quarters"] == quarters
+    assert version["accepted_source_hash"] == version["source_hash"]
+    return agreement, _join_group_lessons(ctx, monkeypatch, covered + 1)
+
+
+def _join_group_lessons(ctx, monkeypatch, number):
+    from core import lesson_openings
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 1, 12, tzinfo=timezone.utc))
+    student = _student(ctx)
+    ctx.db.student_profiles.update_one({"id": student}, {"$set": {"linked_user_id": ctx.payer}})
+    opening = ok(ctx.call("POST", "/lesson-openings", {
+        "request_id": ctx.key + "-opening", "weekday": 0, "start": "10:00", "duration_min": 45,
+        "valid_from": "2026-03-01", "notice_hours": 0, "horizon_days": 40, "group": True,
+        "capacity": 2, "eligible": [{"rider_id": ctx.rider, "starts_on": None}],
+    }))
+    lessons = []
+    for index in range(number):
+        day = date(2026, 3, 2) + timedelta(weeks=index)
+        joined = ok(ctx.call("POST", "/my-lessons/group-lessons/join", {
+            "opening_id": opening["id"], "date": day.isoformat(), "rider_id": ctx.rider,
+            "request_id": f"{ctx.key}-join-{index}",
+        }, role="rider"))
+        lessons.append(joined["lesson_id"])
+    return lessons
+
+
+@pytest.mark.parametrize(("original", "changes", "expected"), [
+    pytest.param(2, {}, 2, id="price-only-half"),
+    pytest.param(1, {}, 1, id="price-only-quarter"),
+    pytest.param(2, {"group_lesson_quarters": 1}, 1, id="explicit-quarter"),
+    pytest.param(2, {"group_lesson_quarters": None}, None, id="remove-group-only"),
+    pytest.param(None, {}, None, id="historical-no-rate"),
+    pytest.param(2, {"allowance_period": "not_included", "allowance_count": 0}, None, id="no-allowance"),
+])
+def test_group_rate_amendment_through_payer_acceptance_and_completion(ctx, monkeypatch, original, changes, expected):
+    from core import trainer_billing_authority as authority
+
+    class ProposalDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 3, 1)
+
+    monkeypatch.setattr(authority, "date", ProposalDate)
+    terms = dict(count=1, period="monthly", allowance_unit="lesson units",
+                 reviewed_terms="Synthetic monthly lesson coverage for this rider.")
+    group_terms = {} if original is None else {"group_lesson_quarters": original}
+    agreement = ctx.agreement(**terms, **group_terms)
+    first, second = _join_group_lessons(ctx, monkeypatch, 2)
+    collection = ctx.db.trainer_billing_agreements
+    before = collection.find_one({"id": agreement})
+    path = "/billing/trainer-bindings"
+    payload = ctx.proposal(**terms, start="2026-03-09", price_cents=31000,
+                           program_id=before["program_id"], agreement_id=agreement, **changes)
+    receipt = ok(ctx.call("POST", path, payload))
+    assert receipt["version"] == 2
+    assert ok(ctx.call("POST", path, payload)) == receipt
+    assert ctx.call("POST", path, {**payload, "price_cents": 32000}).status_code == 409
+    visible = ok(ctx.call("GET", path, role="rider"))["agreements"]
+    pending = next(v for row in visible if row["id"] == agreement for v in row["versions"] if v["version"] == 2)
+    answer = {"version": 2, "accept": True, "confirmed": True}
+    accepted = ok(ctx.call("POST", f"{path}/agreements/{agreement}/respond", answer, role="rider"))
+    assert accepted["status"] == "accepted"
+    ok(ctx.complete(first))
+    ok(ctx.complete(second))
+    v1, v2 = collection.find_one({"id": agreement})["versions"]
+    assert v1 == before["versions"][0]
+    assert v2["effective_from"] == "2026-03-09" and v2["price_cents"] == 31000
+    assert v2["accepted_source_hash"] == v2["source_hash"]
+    assert ok(ctx.call("POST", path, payload)) == receipt
+    assert (v2.get("group_lesson_quarters"), state(ctx, second)) == (expected, "used" if expected else None)
+    assert pending["status"] == "pending" and pending.get("group_lesson_quarters") == expected
+    effective = {k: v for k, v in payload.items() if k not in {"request_id", "issuer_review_confirmed"}}
+    effective["pricing_disclosure"] = v2["pricing_disclosure"]
+    effective.pop("group_lesson_quarters", None)
+    if expected is not None:
+        effective["group_lesson_quarters"] = expected
+    encoded = json.dumps(effective, sort_keys=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(encoded).hexdigest() == pending["source_hash"] == v2["accepted_source_hash"]
+    if expected is None:
+        assert "group_lesson_quarters" not in v2 and not ctx.uses(lesson_id=second)
+    else:
+        use = one_use(ctx, second)
+        assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 2, expected)
+    if original:
+        use = one_use(ctx, first)
+        assert (use["version"], use["unit_quarters"]) == (1, original)
+    else:
+        assert not ctx.uses(lesson_id=first)
+
+    if original and expected is None and payload["allowance_count"]:
+        private = ctx.lesson("2026-04-06T10:00:00-05:00")
+        ok(ctx.complete(private))
+        use = one_use(ctx, private)
+        assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 2, 4)
+    if original and payload["allowance_count"] and changes.get("group_lesson_quarters") is None:
+        alternate = dict(payload)
+        if "group_lesson_quarters" in alternate:
+            del alternate["group_lesson_quarters"]
+        else:
+            alternate["group_lesson_quarters"] = None
+        assert ctx.call("POST", path, alternate).status_code == 409
+
+
+@pytest.mark.parametrize(("quarters", "covered"), [(2, 2), (1, 4)], ids=["half", "quarter"])
+def test_covered_group_lessons_spend_the_accepted_fraction(ctx, monkeypatch, quarters, covered):
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    for index, lesson in enumerate(lessons):
+        ok(ctx.complete(lesson))
+        if index < covered:
+            assert state(ctx, lesson) == "used"
+            use = one_use(ctx, lesson)
+            assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 1, quarters)
+            if index == 0:
+                private = ctx.lesson("2026-03-03T10:00:00-06:00")
+                ok(ctx.complete(private))
+                assert state(ctx, private) == "none_left" and not ctx.uses(lesson_id=private)
+        else:
+            assert state(ctx, lesson) == "none_left"
+            assert not ctx.uses(lesson_id=lesson)
+
+
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_exhausted_group_allowance_holds_an_ordinary_package(ctx, monkeypatch, quarters):
+    _, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    purchase_id = ctx.package(credits=4)
+    packages = ctx.db.trainer_package_purchases
+    before = packages.find_one({"id": purchase_id})
+    assert before["lesson_credits_remaining"] == 4 and before["lesson_credit_events"] == []
+    for lesson in lessons[:-1]:
+        ok(ctx.complete(lesson))
+        assert one_use(ctx, lesson)["unit_quarters"] == quarters
+    assert packages.find_one({"id": purchase_id}) == before
+
+    last = lessons[-1]
+    listed = next(row for row in ok(ctx.call("GET", "/lessons")) if row["id"] == last)
+    result = ctx.complete(last)
+    after = packages.find_one({"id": purchase_id})
+    hold = "lesson_coverage_review_required"
+    assert ((listed.get("completion_review") or {}).get("code"), result.status_code,
+            after["lesson_credits_remaining"], len(after["lesson_credit_events"])) == (hold, 409, 4, 0)
+    refused(result, hold)
+    assert after == before
+    assert not ctx.stored(last).get("completed") and not ctx.uses(lesson_id=last)
+
+
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_reopening_group_lesson_restores_its_fraction_once(ctx, monkeypatch, quarters):
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    first, replacement = lessons[0], lessons[-1]
+    for lesson in lessons[:-1]:
+        ok(ctx.complete(lesson))
+    original = one_use(ctx, first)
+    assert sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used")) == 4
+
+    request = {"request_id": ctx.key + "-reopen", "reason": "Correcting attendance"}
+    ok(ctx.call("POST", f"/lessons/{first}/reopen", request))
+    returned = ctx.uses(lesson_id=first)
+    assert len(returned) == 1
+    assert (returned[0]["id"], returned[0]["state"], returned[0]["unit_quarters"]) == (
+        original["id"], "returned", quarters)
+    assert sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used")) == 4 - quarters
+    ok(ctx.complete(replacement))
+    assert one_use(ctx, replacement)["unit_quarters"] == quarters
+
+    ok(ctx.call("POST", f"/lessons/{first}/reopen", request))
+    assert ctx.uses(lesson_id=first) == returned
+    ok(ctx.complete(first))
+    assert state(ctx, first) == "none_left"
+    assert sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used")) == 4
+
 
 def test_weekly_uses_are_counted_and_unused_units_lapse(ctx):
     """A1: a week's unused unit doesn't carry into the next week. The record names the period on the barn's clock."""
@@ -874,12 +1055,33 @@ def _join_rival(tasks, watch):
 def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
     """A rival completion starts while the first holds its transaction open, after the first has counted. The trainer's
     coverage fence makes the rival wait and count again, so the last unit is used once."""
-    import httpx
-    import server
-    from core import lesson_allowance
     c = ctx
     c.agreement(count=1, period="weekly")
     first, rival = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00")
+    _race_for_last_use(c, monkeypatch, first, rival)
+    assert len(c.uses(state="used")) == 1
+
+
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_competing_group_completions_spend_last_fraction_once(ctx, monkeypatch, quarters):
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    for lesson in lessons[:-2]:
+        ok(ctx.complete(lesson))
+    def used_quarters():
+        return sum(row["unit_quarters"] for row in ctx.uses(agreement_id=agreement, state="used"))
+
+    assert used_quarters() == 4 - quarters
+    first, rival = lessons[-2:]
+    _race_for_last_use(ctx, monkeypatch, first, rival)
+    assert one_use(ctx, first)["unit_quarters"] == quarters
+    assert not ctx.uses(lesson_id=rival)
+    assert used_quarters() == 4
+
+
+def _race_for_last_use(c, monkeypatch, first, rival):
+    import httpx
+    import server
+    from core import lesson_allowance
     original = lesson_allowance.open_uses
     results, tasks, started, held = [], [], [], []
     fence_tries, watch = _count_fence_tries(monkeypatch)
@@ -907,7 +1109,6 @@ def test_two_completions_racing_for_the_last_unit_use_it_once(ctx, monkeypatch):
             time.sleep(0.1)
         assert results and results[0][0] == 200, results
         assert (state(c, first), state(c, rival)) == ("used", "none_left")
-        assert len(c.uses(state="used")) == 1
     finally:
         _join_rival(tasks, watch)
 
@@ -931,6 +1132,99 @@ def _soon(hours):
 
 def _family_cancel(c, lesson):
     return c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider")
+
+
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_a_covered_group_late_cancel_uses_the_accepted_fraction(ctx, monkeypatch, quarters):
+    from core import lesson_openings
+
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    late, early = lessons[:2]
+    package = ctx.package()
+    packages = ctx.db.trainer_package_purchases
+    package_before = packages.find_one({"id": package})
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+
+    assert ok(_family_cancel(ctx, early))["late"] is False
+    assert not ctx.uses(lesson_id=early)
+
+    path = f"/my-lessons/{late}/cancel"
+    request = {"request_id": f"{ctx.key}-group-late-cancel"}
+    assert ok(ctx.call("POST", path, request, role="rider"))["late"] is True
+    assert state(ctx, late) == "used"
+    use = one_use(ctx, late)
+    assert (use["agreement_id"], use["version"], use["kind"], use["unit_quarters"]) == (
+        agreement, 1, "late_cancel", quarters)
+    assert ok(ctx.call("POST", path, request, role="rider"))["late"] is True
+    assert ctx.uses(lesson_id=late) == [use]
+
+    return_path = f"/lessons/{late}/allowance-return"
+    return_request = {"request_id": f"{ctx.key}-group-late-return"}
+    assert ok(ctx.call("POST", return_path, return_request))["allowance_state"] == "returned"
+    returned, = ctx.uses(lesson_id=late)
+    assert (returned["id"], returned["state"], returned["unit_quarters"]) == (use["id"], "returned", quarters)
+    assert ok(ctx.call("POST", return_path, return_request))["allowance_state"] == "returned"
+    assert ctx.uses(lesson_id=late) == [returned]
+    assert packages.find_one({"id": package}) == package_before
+
+
+@pytest.mark.parametrize("after_winner", ["authorized", "withdrawn", "different_rider"])
+def test_group_late_cancel_replay_checks_current_family_authority(ctx, monkeypatch, after_winner):
+    from core import lesson_client_cancel, lesson_openings
+
+    _, lessons = _book_group_lessons(ctx, monkeypatch, 2)
+    lesson = lessons[0]
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+    original = lesson_client_cancel._counted_cancel
+    committed = []
+
+    async def interleaved_winner(db, user, row, op, request, *, group=False):
+        assert group is True
+        await original(db, user, row, op, request, group=group)
+        committed.extend(await db[USES].find({"lesson_id": lesson}, {"_id": 0}).to_list(length=2))
+        if after_winner == "withdrawn":
+            rider = await db.riders.find_one({"id": ctx.rider})
+            await db.riders.update_one({"id": ctx.rider}, {"$unset": {"account_user_id": ""}})
+            await db.student_profiles.update_one({"id": rider["student_profile_id"]}, {"$unset": {"linked_user_id": ""}})
+        elif after_winner == "different_rider":
+            await db.lessons.update_one({"id": lesson}, {"$set": {"rider_id": ctx.key + "-different-rider"}})
+        return await original(db, user, row, op, request, group=group)
+
+    monkeypatch.setattr(lesson_client_cancel, "_counted_cancel", interleaved_winner)
+    response = _family_cancel(ctx, lesson)
+    if after_winner == "authorized":
+        assert ok(response)["late"] is True
+    elif after_winner == "withdrawn":
+        assert response.status_code == 404, response.text
+    else:
+        refused(response, "lesson_changed")
+    use, = committed
+    assert (use["kind"], use["unit_quarters"]) == ("late_cancel", 2)
+    assert ctx.uses(lesson_id=lesson) == committed
+
+
+def test_a_group_late_cancel_uses_neither_private_allowance_nor_ordinary_package(ctx, monkeypatch):
+    from core import lesson_openings
+
+    agreement = ctx.agreement(count=1, period="monthly")
+    lesson, = _join_group_lessons(ctx, monkeypatch, 1)
+    package = ctx.package()
+    packages = ctx.db.trainer_package_purchases
+    package_before = packages.find_one({"id": package})
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+
+    assert ok(_family_cancel(ctx, lesson))["late"] is True
+    assert state(ctx, lesson) is None
+    assert not ctx.uses(lesson_id=lesson)
+    assert packages.find_one({"id": package}) == package_before
+    private = ctx.lesson("2026-03-03T10:00:00-06:00")
+    ok(ctx.complete(private))
+    use = one_use(ctx, private)
+    assert (use["agreement_id"], use["unit_quarters"]) == (agreement, 4)
+    assert packages.find_one({"id": package}) == package_before
 
 
 def test_a_late_cancel_uses_a_unit_and_the_trainer_can_return_it(ctx, monkeypatch):

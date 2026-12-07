@@ -1,5 +1,6 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { readFailure } from "../lib/readFailure";
 import { Card } from "./Primitives";
 import SignInAgain from "./SignInAgain";
 import { SelectedTrainingUpdate, usePublicationSession } from "./SelectedTrainingUpdate";
@@ -12,6 +13,60 @@ function calendarDay(value) {
 }
 const noop = () => {};
 const validId = value => typeof value === "string" && value.trim().length > 0;
+
+async function getOptions(horseId, date, config, cursor) {
+  const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-update-options`,
+    date ? { ...config, params: cursor ? { date, cursor } : { date } } : config);
+  const day = data?.date;
+  if (data?.horse_id !== horseId || !calendarDay(day) || (date && day !== date) || typeof data.truncated !== "boolean" ||
+      !Array.isArray(data.items) || data.items.some(row => !validId(row?.id) || !validId(row.enrollment_id) ||
+        row.date !== day || !Number.isInteger(row.slot)) ||
+      (data.next_cursor != null && (!data.truncated || !validId(data.next_cursor) || data.next_cursor === cursor))) {
+    throw new Error("Unconfirmed work options");
+  }
+  return data;
+}
+
+function useChoicePages(load, horseId, onInvalidCursor) {
+  const first = useProgramRead(load);
+  const [more, setMore] = useState(null);
+  const pending = useRef(null);
+  // A new first read (including a refresh on the same date) owns a new set of pages.
+  useLayoutEffect(() => {
+    setMore(null);
+    return () => { pending.current = null; };
+  }, [first.data, load]);
+  const page = more && more.base === first.data ? more : null;
+  const data = page ? page.data : first.data;
+  async function loadMore() {
+    if (pending.current || !data?.next_cursor) return;
+    const current = first.capture();
+    pending.current = current;
+    const base = first.data;
+    setMore({ base, data, status: "loading" });
+    try {
+      const next = await getOptions(horseId, data.date, first.requestConfig, data.next_cursor);
+      if (pending.current !== current || !current()) return;
+      const byId = new Map(data.items.map(row => [row.id, row]));
+      const firstAdded = next.items.find(row => !byId.has(row.id));
+      for (const row of next.items) byId.set(row.id, row);
+      setMore({ base, data: { ...next, items: [...byId.values()] }, status: "ready", firstAddedId: firstAdded?.id });
+    } catch (error) {
+      if (pending.current !== current || !current()) return;
+      if (error?.response?.status === 422) {
+        onInvalidCursor(data.date);
+        first.retry();
+        return;
+      }
+      const status = readFailure(error);
+      setMore({ base, data: status === "failed" ? data : null, status });
+    } finally {
+      if (pending.current === current) pending.current = null;
+    }
+  }
+  const status = page && !page.data ? page.status : first.status;
+  return { read: { ...first, data, status }, moreStatus: page?.status, firstAddedId: page?.firstAddedId, loadMore };
+}
 
 // HorseProfile already keys its body by horse, user, role and active barn. Only a
 // started publication (including its receipt) needs to survive leaving Training.
@@ -38,6 +93,9 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
   const opener = useRef(null);
   const exclusionNotice = useRef(null);
   const dateInput = useRef(null);
+  const moreButton = useRef(null);
+  const firstAddedButton = useRef(null);
+  const [pagingFromButton, setPagingFromButton] = useState(false);
   const workDay = useRef("");
   const endSession = useCallback(() => setSignedOut(true), []);
   function closePreview() {
@@ -45,18 +103,25 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     retain(false);
     (opener.current?.isConnected ? opener.current : dateInput.current)?.focus();
   }
-  const load = useCallback(async config => {
-    if (!active) return null;
-    const requested = selectedDay || workDay.current;
-    const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/training-update-options`,
-      requested ? { ...config, params: { date: requested } } : config);
-    const day = data?.date;
-    if (data?.horse_id !== horseId || !calendarDay(day) || (requested && day !== requested) || typeof data.truncated !== "boolean" ||
-        !Array.isArray(data.items) || data.items.some(row => !validId(row?.id) || !validId(row.enrollment_id) ||
-          row.date !== day || !Number.isInteger(row.slot))) throw new Error("Unconfirmed work options");
-    return data;
-  }, [selectedDay, horseId, active]);
-  const read = useProgramRead(load);
+  const load = useCallback(async config => active ? getOptions(horseId, selectedDay || workDay.current, config) : null,
+    [selectedDay, horseId, active]);
+  function invalidateChoices(day) {
+    workDay.current = day;
+    setVisitAuthorized(false);
+    // Only an already submitted publication owns an independent command/receipt.
+    setChoice(previous => previous?.phase === "pending" || previous?.phase === "published"
+      ? { ...previous, context: null } : null);
+  }
+  const { read, moreStatus, firstAddedId, loadMore } = useChoicePages(load, horseId, invalidateChoices);
+  useLayoutEffect(() => {
+    if (!pagingFromButton || moreStatus === "loading") return;
+    const button = moreButton.current;
+    if (active && moreStatus === "ready" && button && button.ownerDocument.activeElement === button) {
+      const destination = firstAddedButton.current || (read.data?.next_cursor ? button : dateInput.current);
+      destination?.focus();
+    }
+    setPagingFromButton(false);
+  }, [active, pagingFromButton, moreStatus, read.data]);
   const { retry } = read;
   const refreshExcludedChoice = useCallback(() => {
     setChoice({ phase: "excluded" });
@@ -116,8 +181,10 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
     {items.length > 0 && <ul>{items.map(item => {
       const context = truncated || slotCounts.get(item.slot) > 1 ? `Enrollment ${item.enrollment_id}` : null;
       return <li key={item.id}>
-        <button type="button" className="underline min-h-[44px]" disabled={publicationPending} onClick={event => {
+        <button type="button" ref={item.id === firstAddedId ? firstAddedButton : null}
+          className="underline min-h-[44px]" disabled={publicationPending} onClick={event => {
           opener.current = event.currentTarget;
+          opener.current.focus();
           workDay.current = item.date;
           rememberDay(item.date);
           retain(false);
@@ -127,8 +194,18 @@ export default function TrainingProgramUpdatePreviews({ horseId, active = true, 
         </button>
       </li>;
     })}</ul>}
+    {moreStatus === "failed" && <p role="alert">More sessions could not be loaded.</p>}
+    {(read.data?.next_cursor || (pagingFromButton && moreStatus === "ready")) &&
+      <button type="button" ref={moreButton} className="btn-secondary min-h-[44px]"
+        disabled={publicationPending} aria-disabled={moreStatus === "loading" || undefined} onClick={event => {
+          if (moreStatus === "loading" || !read.data?.next_cursor) return;
+          setPagingFromButton(event.currentTarget.ownerDocument.activeElement === event.currentTarget);
+          loadMore();
+        }}>
+      {moreStatus === "loading" ? "Loading more sessions…" : moreStatus === "failed" ? "Retry loading more sessions" : "Load more sessions"}
+    </button>}
     {showExclusion && <p role="status" tabIndex={-1} ref={exclusionNotice}>This update is no longer ready to preview.</p>}
-    {choice?.work && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context}
+    {choice?.work && <SelectedTrainingUpdate key={choice.attempt} work={choice.work} enrollmentContext={choice.context} openerRef={opener}
       foreground={showChoice} disabled={read.status !== "ready"} onSignedOut={endSession}
       onClose={closePreview} onExcluded={refreshExcludedChoice} onPublicationChange={publicationChanged} />}
   </Card>;

@@ -150,7 +150,8 @@ export default function Settings() {
       </Card>
 
       {/* G1 WS-E identity: scoped delegation remains with workspace settings. */}
-      {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) && <DelegationCard className="mt-6" />}
+      {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) ? <DelegationCard className="mt-6" />
+        : <DelegationCard offersOnly className="mt-6" />  /* FF-04-R004 PR 2: anyone else may be offered one (a barn owner is in its "To" list); it reads the list, and shows nothing with the switch off */}
       {["admin", "barn_owner", "barn_manager", "trainer"].includes(user?.role) && <BarnGrantsCard user={user} className="mt-6" />}
       {["admin", "barn_owner"].includes(user?.role) && <ReviewDelegatesCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager"].includes(user?.role) && <TrainingProgramRunnersCard className="mt-6" />}

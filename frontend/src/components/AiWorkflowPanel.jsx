@@ -1,3 +1,4 @@
+import ReceiptIntakeReview from "./ReceiptIntakeReview";
 import AiExtractionFailure from "./AiExtractionFailure";
 import InventorySourceObservation from "./InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
@@ -75,6 +76,16 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     { ...newSource(), label: "Handwritten feed board", source_type: "care_evidence" },
     { ...newSource(), label: "Care spreadsheet", source_type: "care_evidence" },
   ] : [newSource()]);
+  const [receiptApprovals, setReceiptApprovals] = useState({});
+  const receiptVersion = (slotId, sourceId) => {
+    const approval = receiptApprovals[slotId];
+    return approval && approval.sourceId === sourceId ? approval.version : null;
+  };
+  const clearReceipt = slotId => setReceiptApprovals(current => {
+    const next = { ...current };
+    delete next[slotId];
+    return next;
+  });
   const [edits, setEdits] = useState({});
   const [selectedUnitIds, setSelected] = useState([]);
   const [attempts, setAttempts] = useState({});
@@ -132,11 +143,13 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     label: "AI workflow", enabled: !locked,
     onSubmit: () => false,
     onRestore: (value) => {
+      setReceiptApprovals({});
       setTitle(value.title || ""); setSources(list(value.sources)); setEdits(value.edits || {});
       setSelected(list(value.selectedUnitIds)); attemptsRef.current = value.attempts || {}; setAttempts(attemptsRef.current);
       setStaff([]); setAssignmentChoices({}); setQuantityAcknowledged({}); clearReview(); setMessage("Private input restored. Review again; check any pending receipts before another action.");
     },
     onLock: () => {
+      setReceiptApprovals({});
       generation.current += 1; latest.current = null; setQuantityAcknowledged({}); setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
       attemptsRef.current = {}; setAttempts({}); files.current = {}; clearReview(); setMessage("");
     },
@@ -173,6 +186,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     const command = data?.command;
     if (command?.request_id !== entry.request_id || command?.action !== entry.action || (entry.workflow_id && data?.workflow?.id !== entry.workflow_id)) throw new Error("Unverified command receipt");
     apply(data.workflow); clearReview();
+    if (["receipt_review_required", "receipt_budget_exhausted"].includes(command.error_code)) clearReceipt(entry.body.payload.source_slot_id);
     if (!TERMINAL.has(command.state)) {
       setMessage("The outcome is still pending or unknown. Check the original receipt; do not submit a replacement request."); return;
     }
@@ -191,6 +205,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     }
     if (entry.action === "confirm") { setSelected([]); onRecordsChanged?.(); }
     setMessage(command.state === "partial" ? "Part of this request completed. Review each item’s receipt; remaining items were not automatically retried."
+      : command.error_code === "receipt_budget_exhausted" ? "The daily AI budget cannot cover this receipt. Review the destination again after the budget resets."
       : command.state === "rejected" ? "This request was rejected. Refresh and review the current values before choosing a new action."
       : entry.action === "cancel" ? "Cancellation recorded. Completed records remain; provider work or retention may still require review."
       : "The recorded outcome is shown below. No additional request was made.");
@@ -267,7 +282,8 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         attachment = { ...attachment, sha256, status: "confirmed" }; await persistAttachment(attachment); delete files.current[source.client_id];
       }
       if (epoch !== generation.current) return;
-      await command("generate", { source_slot_id: source.id, expected_source_version: source.version, ...(attachment?.status === "confirmed" ? { source_id: attachment.source_id } : { source_text: local.source_text }), ...(local.prompt?.trim() ? { prompt: local.prompt } : {}) }, slot);
+      const version = receiptVersion(source.id, attachment?.source_id);
+      await command("generate", { ...(version ? { receipt_review_version: version } : {}), source_slot_id: source.id, expected_source_version: source.version, ...(attachment?.status === "confirmed" ? { source_id: attachment.source_id } : { source_text: local.source_text }), ...(local.prompt?.trim() ? { prompt: local.prompt } : {}) }, slot);
     } catch (_) {
       if (epoch === generation.current) { changeSource(source, { attachment: attachment ? { ...attachment, status: "upload_failed" } : { name: file?.name || "File", status: "upload_failed" } }); setMessage("The source upload did not finish with a verified confirmation. No generation was submitted. Retain or reattach the source; you can record this upload failure below."); }
     } finally { busyRef.current.delete(`upload:${source.id}`); if (epoch === generation.current) setBusy((old) => ({ ...old, [`upload:${source.id}`]: false })); }
@@ -296,7 +312,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       // extraction request for this source meanwhile. A file attached under it would look like what was sent.
       if (attemptsRef.current[slot] || busyRef.current.has(slot) || busyRef.current.has(`upload:${source.id}`)) return "An extraction was requested for this source in the meantime, so nothing was attached.";
       delete files.current[source.client_id];
-      changeSource(source, { source_text: "", attachment: { name, size: part.size, type: imported.mime_type || part.mime_type, source_id: imported.id, status: "confirmed", origin: "gmail" } });
+      changeSource(source, { source_text: "", attachment: { name, size: part.size, type: imported.mime_type || part.mime_type, source_id: imported.id, status: "confirmed", origin: "gmail", manualSourceId: sourceInput(source).attachment?.origin !== "gmail" ? sourceInput(source).attachment?.source_id : undefined } });
       setMessage(`${name} from your Gmail is now the file for ${source.label}. Nothing has been sent for extraction.`);
       return null;
     } catch (error) {
@@ -442,7 +458,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           <div className="flex gap-2 flex-wrap"><button className="btn-primary" disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading} onClick={cancelIntake}>Yes, cancel this intake</button><button className={button} onClick={() => setCancelAsk(false)}>Keep working</button></div>
         </>}
       </section>}
-      {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = inIntake(source.id) || attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; const importing = Boolean(busy[`inbox:${source.id}`]); return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
+      {list(workflow.sources).map((source) => { const local = sourceInput(source); const approvedVersion = receiptVersion(source.id, local.attachment?.source_id); const needsReceiptReview = local.attachment?.origin === "gmail" && local.attachment.type === "application/pdf" && ["invoice", "service_invoice"].includes(source.source_type); const uploading = busy[`upload:${source.id}`]; const generating = inIntake(source.id) || attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; const importing = Boolean(busy[`inbox:${source.id}`]); return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
         <h4 className="font-semibold">{source.label}</h4><p>{human(source.source_type)} · {human(source.state)} · {source.attempt_count || 0} extraction attempts</p>
         <Cleanup cleanup={source.cleanup} />
         <AiExtractionFailure job={source.job} />
@@ -453,7 +469,14 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           {inboxSearchable(inbox, source.source_type) && <MigrationInboxPicker label={source.label} limit={inbox.limit} onUse={(mail, part) => attachInboxPart(source, mail, part)} onConnection={inboxProblem} />}
           {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. {local.attachment.origin === "gmail" ? "Chosen from your Gmail. " : ""}File bytes are not retained in private recovery.</p>}
           <label className="block">{source.source_type === "care_evidence" ? "How can the assistant help with" : "Instructions for"} {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
-          <button className={button} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
+          {needsReceiptReview && !approvedVersion && <ReceiptIntakeReview
+            key={local.attachment.source_id} sourceId={local.attachment.source_id} sourceType={source.source_type}
+            manualSourceId={local.attachment.manualSourceId}
+            onManualSelected={id => changeSource(source, { attachment: { ...local.attachment, manualSourceId: id || undefined } })}
+            onConfirmed={result => setReceiptApprovals(old => ({ ...old, [source.id]: { sourceId: local.attachment.source_id, version: result.version } }))} />}
+          {needsReceiptReview && approvedVersion && <button className={button}
+            onClick={() => clearReceipt(source.id)}>Review destination again</button>}
+          <button className={button} disabled={needsReceiptReview && !approvedVersion} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
           <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
           {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record failed upload</button>}
         </fieldset>}
