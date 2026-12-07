@@ -16,7 +16,7 @@ jest.mock("../lib/api", () => {
   const real = jest.requireActual("../lib/api");
   return { ...real, api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() }, subscribeAuthorityChanges: jest.fn() };
 });
-jest.mock("../lib/recoveryLifecycle", () => ({ sealRecovery: jest.fn(), requestRecoveryLeave: jest.fn() }));
+jest.mock("../lib/recoveryLifecycle", () => ({ sealRecovery: jest.fn(), requestRecoveryLeave: jest.fn(), registerRecoveryLifecycle: jest.fn() }));
 jest.mock("./Sidebar", () => () => <aside>Sidebar</aside>);
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
