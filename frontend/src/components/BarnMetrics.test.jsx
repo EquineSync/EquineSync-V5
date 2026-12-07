@@ -252,9 +252,9 @@ test("capacity says which stays it could not count, and which places are out of 
   wire({ [`/analytics/metrics/${CAPACITY}`]: partial });
   await show();
   const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
-  expect(notes).toHaveTextContent("2 stays name a place that isn't set up and are not counted.");
+  expect(notes).toHaveTextContent("2 stays aren't counted: each names a place that isn't set up.");
   expect(notes).toHaveTextContent("1 stay names no horse, so it is counted as one horse.");
-  expect(notes).toHaveTextContent("1 stay is on a place marked unavailable and is not counted.");
+  expect(notes).toHaveTextContent("1 stay isn't counted: it's on a place marked unavailable.");
   expect(notes).toHaveTextContent("3 places are unavailable and not counted as capacity.");
 });
 
@@ -283,13 +283,15 @@ test("stays beyond a place's capacity are said apart, and that place counts as f
   wire({ [`/analytics/metrics/${CAPACITY}`]: over });
   await show();
   const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
-  expect(notes).toHaveTextContent("1 stay is over capacity and not counted in Taken: a place counts as full, never more.");
-  over.over_capacity.paddock.value = 1;                                // one more, in another kind: the total, said once
+  expect(notes).toHaveTextContent("1 stay is over capacity. A place counts as full, never more.");
+  over.over_capacity.stall.value = 2;                                  // two in one kind, one in another: the total of
+  over.over_capacity.paddock.value = 1;                                // stays (3), never the count of kinds (2)
   wire({ [`/analytics/metrics/${CAPACITY}`]: over });
   cleanup();
   await show();
-  expect(within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes"))
-    .toHaveTextContent("2 stays are over capacity and not counted in Taken: a place counts as full, never more.");
+  const total = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
+  expect(total).toHaveTextContent("3 stays are over capacity. A place counts as full, never more.");
+  expect(total).not.toHaveTextContent("Taken");                       // a kind's Taken may itself be "Not shown"
 });
 
 test("the date is the barn's date, in the barn's zone, whatever the viewer's clock says", async () => {
@@ -329,20 +331,28 @@ test("capacity columns say capacity, and the notes count places and stays in the
   expect(within(paddocks).getByText("Restricted or quarantined capacity")).toBeInTheDocument();
   expect(within(card).queryByText("Usable places")).toBeNull();
   const notes = within(card).getByTestId("metric-notes");
-  expect(notes).toHaveTextContent("1 stay names a place that isn't set up and is not counted.");
+  expect(notes).toHaveTextContent("1 stay isn't counted: it names a place that isn't set up.");
   expect(notes).toHaveTextContent("2 stays name no horse, so each is counted as one horse.");
-  expect(notes).toHaveTextContent("2 stays are on places marked unavailable and are not counted.");
+  // Two stays may be on one unavailable place: the stays' note never counts places.
+  expect(notes).toHaveTextContent("2 stays aren't counted: each is on a place marked unavailable.");
   expect(notes).toHaveTextContent("1 place is unavailable and not counted as capacity.");
-  expect(card).toHaveTextContent("A place held for a horse counts as taken, as the stall map counts it.");
+  expect(card).toHaveTextContent("A hold counts as taken, as the stall map counts it.");
+  expect(card).not.toHaveTextContent("A place held");
+  // A hold on a restricted place is in that column too, so its title says held as well as in.
+  expect(within(paddocks).getByText("Horses in or held in restricted places")).toBeInTheDocument();
+  expect(within(card).queryByText("Horses in restricted places")).toBeNull();
 });
 
 test("each kind of place is named and listed in name order", async () => {
   const kinds = clone(routes.capacity);
   for (const series of Object.keys(kinds)) {
-    if (kinds[series] && typeof kinds[series] === "object" && kinds[series].stall) kinds[series].pasture = clone(kinds[series].stall);
+    if (kinds[series] && typeof kinds[series] === "object" && kinds[series].stall) {
+      for (const kind of ["pasture", "area", "barn"]) kinds[series][kind] = clone(kinds[series].stall);
+    }
   }
   wire({ [`/analytics/metrics/${CAPACITY}`]: kinds });
   await show();
   const names = within(screen.getByTestId("metric-capacity")).getAllByRole("listitem").map(li => li.querySelector("div").textContent);
-  expect(names).toEqual(["Paddocks", "Pastures", "Stalls"]);
+  // By name, not by id: "area" sorts before "barn", but "Barns" before "Other areas".
+  expect(names).toEqual(["Barns", "Other areas", "Paddocks", "Pastures", "Stalls"]);
 });

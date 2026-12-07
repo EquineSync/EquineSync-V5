@@ -162,7 +162,7 @@ function Capacity({ result }) {
   return (
     <>
       <p className="text-sm mt-1">
-        Now{result.as_of ? `, as of ${barnDay(result.as_of, result.time_zone)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A place held for a horse counts as taken, as the stall map counts it.
+        Now{result.as_of ? `, as of ${barnDay(result.as_of, result.time_zone)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A hold counts as taken, as the stall map counts it.
       </p>
       {!ids.length && <p className="mt-3">No places are set up yet. Add them on Stalls &amp; Locations.</p>}
       {ids.length > 0 && <Rows testId="metric-capacity" ids={ids} label={label} result={result} columns={[
@@ -171,17 +171,21 @@ function Capacity({ result }) {
         ["occupied", "Horses in", plain],
         ["held", "Held", plain],
         ["restricted_capacity", "Restricted or quarantined capacity", plain],
-        ["in_restricted_places", "Horses in restricted places", plain],
+        ["in_restricted_places", "Horses in or held in restricted places", plain],
       ]} />}
       <Notes notes={[
-        result.unplaced_assignments > 0 && `${count(result.unplaced_assignments, "stay names", "stays name")} a place that isn't set up and ${result.unplaced_assignments === 1 ? "is" : "are"} not counted.`,
+        // The stays' notes never count places: two stays may be on one place.
+        result.unplaced_assignments > 0 && (result.unplaced_assignments === 1
+          ? "1 stay isn't counted: it names a place that isn't set up."
+          : `${result.unplaced_assignments} stays aren't counted: each names a place that isn't set up.`),
         result.unidentified_assignments > 0 && `${count(result.unidentified_assignments, "stay names", "stays name")} no horse, so ${result.unidentified_assignments === 1 ? "it is" : "each is"} counted as one horse.`,
         result.assignments_on_unavailable_places > 0 && (result.assignments_on_unavailable_places === 1
-          ? "1 stay is on a place marked unavailable and is not counted."
-          : `${result.assignments_on_unavailable_places} stays are on places marked unavailable and are not counted.`),
+          ? "1 stay isn't counted: it's on a place marked unavailable."
+          : `${result.assignments_on_unavailable_places} stays aren't counted: each is on a place marked unavailable.`),
         result.unavailable_places > 0 && `${count(result.unavailable_places, "place is", "places are")} unavailable and not counted as capacity.`,
-        // Only the total is known, not how many places hold them, so the words never count places.
-        over > 0 && `${count(over, "stay is", "stays are")} over capacity and not counted in Taken: a place counts as full, never more.`,
+        // Only the total is known, not how many places hold them, so the words never count places; and a kind's
+        // Taken may itself be "Not shown", so the note doesn't point at it.
+        over > 0 && `${count(over, "stay is", "stays are")} over capacity. A place counts as full, never more.`,
       ]} />
     </>
   );

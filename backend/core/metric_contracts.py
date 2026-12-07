@@ -909,7 +909,7 @@ CAPACITY_SNAPSHOT = register(MetricContract(
     version=1,
     domain="facility",
     owner_group="Communications",
-    title="Barn and pasture capacity: usable places, occupied and held, restricted kept apart",
+    title="Barn and pasture capacity: usable capacity, occupied and held, restricted kept apart",
     sources=(
         SourceFact("core/facility_locations.py", "facility_locations", "kind, capacity, status, live, name_key",
                    "location-dictionary-v1", "recorded"),

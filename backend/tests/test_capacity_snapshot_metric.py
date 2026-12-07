@@ -198,6 +198,7 @@ def test_the_contract_names_its_denominator_and_answers_now_only():
     assert {s.collection for s in c.sources} == {"facility_locations", "stall_assignments"}   # never pasture_schedules
     assert all(kind == "recorded" for _, kind in c.series)
     assert [name for name, _ in c.series] == list(SERIES)                   # over_capacity included
+    assert "usable capacity" in c.title and "usable places" not in c.title  # it sums capacity; it doesn't count places
 
 
 # Review 1: the rate counts each place as the stall map's full-place check does, one place at a time.
@@ -249,6 +250,7 @@ def test_a_stay_with_no_horse_on_a_usable_place_makes_the_answer_incomplete(on_m
 def test_the_place_bound_refuses_rather_than_read_part(on_mongo):
     """Up to the bound everything is read; one more and the read is refused, never a partial answer."""
     from fastapi import HTTPException
+    assert mc.CAPACITY_MAX_PLACES == 5000                      # the bound the contract and the 409 name
     at_bound = [place(f"P{i}") for i in range(mc.CAPACITY_MAX_PLACES)]
 
     async def check(db, r):
