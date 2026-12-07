@@ -41,5 +41,7 @@ def register_routes(router, db, get_current_user) -> None:
                                       {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(MAX_REPLIES + 1)
         if not rows:
             raise unavailable
+        from core import attachment_scan
+        rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         items = message_corrections.annotate(user, rows, [message_response_projection(r, viewer_id=user.get('id')) for r in rows])
         return JSONResponse({"conversation_id": root_id, "messages": items}, headers=PRIVATE)

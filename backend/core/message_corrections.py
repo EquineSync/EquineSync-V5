@@ -263,7 +263,8 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     # request ids live in ``correction_requests``, which no response carries.
     replay = _replay(row, payload["request_id"], payload["body"], reason)
     if replay is not None:
-        return replay
+        from core import attachment_scan
+        return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
     if not correctable(user, row):
         raise HTTPException(409, "This message cannot be corrected.")
     version = current_version(row)
@@ -297,13 +298,16 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
         again = await db.messages.find_one({"id": message_id, "barn_id": barn_id, "from_user_id": user["id"]}, {"_id": 0})
         replay = _replay(again or {}, payload["request_id"], body, reason)
         if replay is not None:
-            return replay
+            from core import attachment_scan
+            return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
         raise HTTPException(409, "This message changed since you opened it. Reload and try again.")
     await audit.record(
         action="message.corrected", user=user, request=request, resource_type="message", resource_id=message_id,
         metadata={"version": version + 1, "reason_given": bool(reason)}, _db=db,
     )
-    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}), viewer_id=user.get('id'))
+    from core import attachment_scan
+    return message_response_projection(await attachment_scan.clean_attachments_of(
+        db, await db.messages.find_one({"id": message_id}, {"_id": 0})), viewer_id=user.get('id'))
 
 
 def register_routes(router, db, get_current_user) -> None:
