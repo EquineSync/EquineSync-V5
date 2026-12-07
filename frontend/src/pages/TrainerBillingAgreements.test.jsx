@@ -237,6 +237,29 @@ test('the payer sees no accepted group rate on a historical private-only agreeme
   expect(screen.queryByText(/Each covered group lesson uses/)).not.toBeInTheDocument();
 });
 
+test.each([
+  ['missing source hash', { source_hash: undefined }],
+  ['missing acceptance hash', { accepted_source_hash: undefined }],
+  ['conflicting acceptance hash', { accepted_source_hash: 'different-terms' }],
+  ['different accepter', { accepted_by: 'another-adult' }],
+  ['unsupported beneficiary', { beneficiary: { kind: 'horse', id: 'horse' } }],
+])('unverified group rate stays hidden for %s while a verified sibling remains readable', async (_reason, changes) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const verified = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer',
+    beneficiary: { kind: 'student', id: 'student' }, allowance_count: 8, allowance_period: 'monthly',
+    allowance_unit: 'lesson units', group_lesson_quarters: 1, source_hash: 'accepted-terms',
+    accepted_source_hash: 'accepted-terms', accepted_by: 'payer' };
+  const unverified = { ...verified, version: 2, group_lesson_quarters: 2,
+    reviewed_terms: 'The second version keeps its regular terms readable.', ...changes };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [verified, unverified] },
+  ] } });
+  render(page());
+  expect(await screen.findByText(unverified.reviewed_terms)).toBeInTheDocument();
+  expect(screen.getByText('Each covered group lesson uses one quarter of a lesson unit.')).toBeInTheDocument();
+  expect(screen.queryByText('Each covered group lesson uses one half of a lesson unit.')).not.toBeInTheDocument();
+});
+
 test('minor account has no agreement fetch or authoring surface', () => {
   mockUser = { ...mockUser, minor_status: 'minor_13_to_17' };
   render(page()); expect(screen.getByText('Billing is not available on this account.')).toBeInTheDocument();
