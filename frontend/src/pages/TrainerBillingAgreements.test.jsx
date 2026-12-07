@@ -219,6 +219,24 @@ test.each([
   expect(screen.getByText(`Each covered group lesson uses one ${fraction} of a lesson unit.`)).toBeInTheDocument();
 });
 
+test('the payer sees no accepted group rate on a historical private-only agreement or pending amendment', async () => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const historical = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer',
+    allowance_count: 8, allowance_period: 'monthly', allowance_unit: 'lesson units',
+    source_hash: 'accepted-terms', accepted_source_hash: 'accepted-terms', accepted_by: 'payer',
+    reviewed_terms: 'Eight lesson units per month.' };
+  const pending = { ...historical, version: 2, status: 'pending', allowance_count: 6,
+    group_lesson_quarters: 1, source_hash: 'proposed-terms', accepted_source_hash: undefined, accepted_by: undefined,
+    reviewed_terms: 'Six lesson units per month.' };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [historical, pending] },
+  ] } });
+  render(page());
+  expect(await screen.findByText('8 lesson units (monthly)', { exact: false })).toBeInTheDocument();
+  expect(screen.getByText('6 lesson units (monthly)', { exact: false })).toBeInTheDocument();
+  expect(screen.queryByText(/Each covered group lesson uses/)).not.toBeInTheDocument();
+});
+
 test('minor account has no agreement fetch or authoring surface', () => {
   mockUser = { ...mockUser, minor_status: 'minor_13_to_17' };
   render(page()); expect(screen.getByText('Billing is not available on this account.')).toBeInTheDocument();

@@ -271,7 +271,7 @@ function Workspace({ user, barnId }) {
           return <div key={v.version} className="border-t mt-3 pt-3">
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
             {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
-            <AgreementTerms v={v} />
+            <AgreementTerms v={v} showAcceptedGroupRate={v.payer_user_id === user.id && v.status === "accepted"} />
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
               <label><input type="checkbox" checked={Boolean(checks[key])} onChange={(e) => setChecks((s) => ({ ...s, [key]: e.target.checked }))} /> I reviewed this exact version and am ready to respond.</label>
               <div className="flex gap-2 mt-2">
@@ -298,7 +298,8 @@ function Workspace({ user, barnId }) {
   </main>;
 }
 
-function AgreementTerms({ v }) {
+function AgreementTerms({ v, showAcceptedGroupRate }) {
+  const groupFraction = v.group_lesson_quarters === 2 ? "half" : v.group_lesson_quarters === 1 ? "quarter" : null;
   const partialAllowance = {
     by_day: "Partial periods are counted by day, rounded up.",
     by_week: v.allowance_period === "monthly"
@@ -311,6 +312,9 @@ function AgreementTerms({ v }) {
     <p>Agreement {v.source_reference} ({v.source_version})</p>
     <p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
     {v.allowance_count > 0 && <>
+      {showAcceptedGroupRate && groupFraction
+        ? <p>Each covered group lesson uses one {groupFraction} of a lesson unit.</p>
+        : null}
       <p>{v.allowance_period === "contract_term" && !v.effective_through
         ? "This open-ended term keeps its full allowance even if a later version ends it early."
         : partialAllowance[v.proration_method ?? "by_day"]}</p>
