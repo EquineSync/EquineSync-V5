@@ -1,13 +1,19 @@
-"""FF-11-R005, part A (#1615; the lead's ruling of 6 Dec 2026 on #1700 and #1864): a care-plan change that tells the
-owner publishes an owner update. Only barn management publishes it, in the current barn and never someone the owner
-removed from the horse (FD-27); it records the owners and lessees of that moment (FF11-1), and the change's reason
-reaches only them. A reason told before audiences were recorded reaches a reader only with reliable evidence that
-they were told.
+"""FF-11-R005 (#1615; the lead's ruling of 6 Dec 2026 on #1700 and #1864): a care-plan change that tells the owner
+publishes an owner update.
 
-The owner preview, "Tell the owner" off by default and the publication receipt are part B, after this.
+Part A: only barn management publishes it, in the current barn and never someone the owner removed from the horse
+(FD-27); it records the owners and lessees of that moment (FF11-1), and the change's reason reaches only them. A
+reason told before audiences were recorded reaches a reader only with reliable evidence that they were told.
+
+Part B: the owner is told only when the person saving chose to ("Tell the owner" is off by default), and only with
+the exact owner-facing text, version and readers their own owner preview showed. A change to any of them between the
+preview and the save is refused, and the care plan, its change record and the owner update are all left unwritten.
+The update published carries the same receipt as one published from the owner-update routes. A retry of the same
+editor command by someone still allowed to save it replays the first save; one with changed data is refused.
 
 Real Mongo, private database, the care-editor routes in process (the harness of test_care_editor_recovery).
 """
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -30,9 +36,27 @@ def _client(db, user=None):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, dict(user or MANAGER))), base_url="http://test")
 
 
+async def _preview(client, change=None):
+    shown = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=change or CHANGE)
+    assert shown.status_code == 200, shown.text
+    return shown.json()
+
+
+def _told(preview, base=None, **changed):
+    return {**(base or CHANGE), "notify_owner": True, "owner_copy": preview["body"], "owner_reviewed_version": preview["reviewed_version"],
+            "owner_audience_user_ids": preview["audience_user_ids"], **changed}
+
+
+async def _tell(client, change=None):
+    """Tell the owner as the saver's own owner preview showed it."""
+    return _told(await _preview(client, change), change)
+
+
 async def _nothing_written(db):
     assert await db.care_plan_changes.count_documents({}) == 0
     assert await db.owner_updates.count_documents({}) == 0
+    profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}) or {}
+    assert (profile.get("feeding") or {}).get("grain_feed_type") != "Senior"
 
 
 async def _reason(db, uid):
@@ -47,7 +71,7 @@ def test_telling_the_owner_records_who_it_was_published_to(_require_mongo):
     async def check(db):
         await seed(db)
         async with _client(db) as client:
-            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**CHANGE, "notify_owner": True})
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client))
         assert saved.status_code == 200, saved.text
         update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
         assert update["body"] == COPY and update["status"] == "published" and update["published_by"] == "manager"
@@ -72,7 +96,7 @@ def test_a_later_owner_reads_no_reason_told_only_to_the_owner_before_them(_requi
     async def check(db):
         await seed(db)
         async with _client(db) as client:
-            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
             assert told.status_code == 200, told.text
         await db.horses.update_one({"id": "horse"}, {"$set": {"secondary_owner_ids": ["owner2"]}})
         assert await _reason(db, "owner") == "Kicks the wall at night"
@@ -91,7 +115,7 @@ def test_an_older_told_reason_reaches_only_a_reader_shown_to_have_been_told(_req
         from core import owner_update_email as oue
         await seed(db)
         async with _client(db) as client:
-            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
             assert told.status_code == 200, told.text
         update_id = told.json()["owner_update_id"]
         await db.owner_updates.update_one({"id": update_id}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
@@ -119,8 +143,8 @@ def test_an_older_told_reason_reaches_only_a_reader_shown_to_have_been_told(_req
 @pytest.mark.requires_mongo
 def test_a_plan_only_editor_cannot_tell_the_owner(_require_mongo, monkeypatch):
     """A trainer with plan authority for this horse (QR-094) may change its turnout location but not publish an owner
-    update about it: the save and the editor command each refuse with plan_fields_only, before anything is claimed or
-    written. The change is one the trainer may save, so only the refusal to tell the owner applies."""
+    update about it: the preview, the save and the editor command each refuse with plan_fields_only, before anything
+    is claimed or written. The change is one the trainer may save, so only the refusal to tell the owner applies."""
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")   # turnout plans on; trainer approvals (C72) off
     trainer = {"id": "trainer", "barn_id": "barn", "role": "trainer"}
 
@@ -132,21 +156,25 @@ def test_a_plan_only_editor_cannot_tell_the_owner(_require_mongo, monkeypatch):
         moved = {"sections": {"turnout": {"pasture_paddock_assignment": "North paddock"}}, "reason": "Moved for the winter",
                  "effective_date": "2026-12-10"}
         async with _client(db) as manager:
+            shown = await _preview(manager, moved)
             source = await manager.get("/editor-sources/care_editor_plan_change", params={"subject_id": "horse"})
         async with _client(db, trainer) as client:
-            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**moved, "notify_owner": True})
+            previewed = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=moved)
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=_told(shown, moved))
             commanded = await client.post("/editor-commands/care_editor_plan_change/save", json={
                 "request_id": "care-tell-plan-only", "base_version": source.json()["source_version"],
-                "data": {**moved, "notify_owner": True},
+                "data": _told(shown, moved),
                 "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
         refusal = "Ask a barn manager to tell the owner about this change."
-        assert saved.status_code == 403, saved.text
-        assert saved.json()["detail"] == {"code": "plan_fields_only", "message": refusal}, saved.text
+        for refused in (previewed, saved):
+            assert refused.status_code == 403, refused.text
+            assert refused.json()["detail"] == {"code": "plan_fields_only", "message": refusal}, refused.text
         # The editor framework reports its validator's refusal as editor_command_rejected, with the validator's words.
         assert commanded.status_code == 403, commanded.text
         assert commanded.json()["detail"] == {"code": "editor_command_rejected", "message": refusal}
         assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
-        await _nothing_written(db)
+        assert await db.care_plan_changes.count_documents({}) == 0
+        assert await db.owner_updates.count_documents({}) == 0
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}) or {}
         assert (profile.get("turnout") or {}).get("pasture_paddock_assignment") != "North paddock"
         # Without telling the owner, the same change is the trainer's to save.
@@ -164,13 +192,17 @@ def test_a_manager_the_owner_removed_or_of_another_barn_cannot_tell_the_owner(_r
     async def check(db):
         await seed(db)
         user = dict(MANAGER)
+        async with _client(db) as client:
+            shown = await _preview(client)   # shown to a manager allowed to tell the owner
         if who == "removed_manager":
             await db.horses.update_one({"id": "horse"}, {"$set": {"removed_custodian_user_ids": ["manager"]}})
         else:
             user["barn_id"] = "barn-other"
         async with _client(db, user) as client:
-            refused = await client.post("/horse-ledger/horse/care-plan-changes", json={**CHANGE, "notify_owner": True})
-        assert refused.status_code == 404, refused.text
+            previewed = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=CHANGE)
+            refused = await client.post("/horse-ledger/horse/care-plan-changes", json=_told(shown))
+        for answer in (previewed, refused):
+            assert answer.status_code == 404, answer.text
         await _nothing_written(db)
     run_db(check)
 
@@ -186,7 +218,7 @@ def test_an_owner_through_an_owner_record_reads_the_reason_they_were_told(_requi
         await db.owners.insert_one({"id": "rec_1", "barn_id": "barn", "user_id": "rec_person", "user_ids": ["rec_person"]})
         await db.horses.update_one({"id": "horse"}, {"$set": {"owner_id": "rec_1"}})
         async with _client(db) as client:
-            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert told.status_code == 200, told.text
         update = await db.owner_updates.find_one({"id": told.json()["owner_update_id"]}, {"_id": 0})
         assert update["audience_user_ids"] == ["rec_1", "rec_person"]
@@ -451,3 +483,193 @@ def test_a_failed_ward_lookup_does_not_withhold_the_owners_own_told_reason(_requ
         assert calls == [name]   # the ward lookup was made, and failed, while the owner read the reason
     run_db(check)
 
+
+# ---------------- Part B: told exactly as previewed ----------------
+
+@pytest.mark.requires_mongo
+def test_the_owner_preview_shows_the_exact_copy_its_version_and_who_reads_it(_require_mongo):
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            shown = await _preview(client)
+        assert shown["body"] == COPY
+        assert shown["audience_user_ids"] == ["owner"] and shown["audience"] == [{"id": "owner", "name": "Owner"}]
+        assert shown["reviewed_version"] == ""   # no care profile yet
+        await _nothing_written(db)   # a preview writes nothing
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_telling_the_owner_needs_the_copy_and_readers_shown(_require_mongo):
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            refused = await client.post("/horse-ledger/horse/care-plan-changes", json={**CHANGE, "notify_owner": True})
+        assert refused.status_code == 422, refused.text
+        await _nothing_written(db)
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_saving_with_the_copy_shown_publishes_exactly_it_with_its_receipt(_require_mongo):
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            shown = await _preview(client)
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=_told(shown))
+        assert saved.status_code == 200, saved.text
+        update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+        assert update["body"] == COPY and update["status"] == "published" and update["audience_user_ids"] == ["owner"]
+        receipt = update["publication"]
+        assert receipt["action"] == "care_plan_change" and receipt["published_by"] == "manager"
+        assert receipt["body_sha256"] == hashlib.sha256(COPY.encode()).hexdigest()
+        assert receipt["reviewed_version"] == "" and receipt["audience_shown"] == ["owner"] and receipt["audience_user_ids"] == ["owner"]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("what", ["copy", "readers", "version"])
+def test_a_change_between_the_preview_and_the_save_is_refused_and_nothing_is_written(_require_mongo, what):
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            shown = await _preview(client)
+            body = _told(shown)
+            if what == "copy":       # the reason, and so the owner's text, edited after the preview
+                body["reason"] = "Switched to senior feed; owner to pay the difference"
+            elif what == "readers":  # a second owner added after the preview
+                await db.horses.update_one({"id": "horse"}, {"$set": {"secondary_owner_ids": ["owner2"]}})
+            else:                    # the care profile changed by someone else after the preview
+                await db.horse_care_profiles.insert_one({"id": "hcp", "horse_id": "horse", "barn_id": "barn",
+                                                         "updated_at": "2026-12-05T09:00:00+00:00"})
+            refused = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert refused.status_code == 409, refused.text
+        assert await db.care_plan_changes.count_documents({}) == 0
+        assert await db.owner_updates.count_documents({}) == 0
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_matching_retry_tells_the_owner_once_and_a_changed_retry_is_refused(_require_mongo):
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            adapter = "care_editor_plan_change"
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            assert source.status_code == 200, source.text
+            shown = await _preview(client)
+            body = {"request_id": "care-tell-1", "base_version": source.json()["source_version"], "data": _told(shown),
+                    "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}}
+            first = await client.post(f"/editor-commands/{adapter}/save", json=body)
+            assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+            again = await client.post(f"/editor-commands/{adapter}/save", json=body)
+            assert again.json() == first.json()
+            changed = await client.post(f"/editor-commands/{adapter}/save",
+                                        json={**body, "data": _told(shown, owner_copy="Care plan updated: owner to pay more")})
+            assert changed.status_code == 409, changed.text   # the same request with a changed copy: refused, nothing sent
+            assert changed.json()["detail"]["code"] == "editor_command_mismatch"
+        assert await db.owner_updates.count_documents({}) == 1   # told once
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert (await db.owner_updates.find_one({}))["body"] == COPY
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_editor_refuses_a_stale_owner_copy_before_claiming_the_command(_require_mongo):
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            adapter = "care_editor_plan_change"
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            shown = await _preview(client)
+            await db.horses.update_one({"id": "horse"}, {"$set": {"secondary_owner_ids": ["owner2"]}})
+            stale = await client.post(f"/editor-commands/{adapter}/save", json={
+                "request_id": "care-tell-stale", "base_version": source.json()["source_version"], "data": _told(shown),
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        assert stale.status_code == 409, stale.text
+        assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
+        await _nothing_written(db)
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_editor_refuses_a_reason_edited_after_the_owner_preview_before_claiming_the_command(_require_mongo):
+    # The care record is unchanged, so the editor's own source check passes; only the owner copy no longer matches.
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            adapter = "care_editor_plan_change"
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            shown = await _preview(client)
+            edited = _told(shown, reason="Switched to senior feed; owner to pay the difference")
+            refused = await client.post(f"/editor-commands/{adapter}/save", json={
+                "request_id": "care-tell-edited", "base_version": source.json()["source_version"], "data": edited,
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        assert refused.status_code == 409, refused.text
+        assert await db.registered_editor_command_receipts.count_documents({}) == 0   # refused before it was claimed
+        await _nothing_written(db)
+    run_db(check)
+
+
+# ---------------- Part B: the lead's ruling of 6 Dec 2026 ----------------
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("sent", ["omitted", "copy_without_choosing"])
+def test_the_owner_is_told_only_when_the_saver_chose_to(_require_mongo, sent):
+    """"Default 'Tell the owner' off": a save that does not choose it publishes nothing, even one carrying a previewed
+    copy, and the change is recorded as not told."""
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = dict(CHANGE)
+            if sent == "copy_without_choosing":
+                body = {k: v for k, v in (await _tell(client)).items() if k != "notify_owner"}
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=body)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["notify_owner"] is False and not saved.json().get("owner_update_id")
+        assert await db.care_plan_changes.count_documents({}) == 1
+        assert await db.owner_updates.count_documents({}) == 0
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("who", ["removed_manager", "other_barn_manager"])
+def test_an_identical_editor_retry_from_a_manager_no_longer_allowed_gets_no_receipt(_require_mongo, who):
+    """"Return the original receipt on an authorized identical retry": the manager who told the owner is then removed
+    from the horse by its owner (FD-27), or is acting in another barn. The same editor command again is refused, with
+    no receipt, and the owner is not told again."""
+    async def check(db):
+        await seed(db)
+        adapter = "care_editor_plan_change"
+        async with _client(db) as client:
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            body = {"request_id": "care-tell-1", "base_version": source.json()["source_version"], "data": await _tell(client),
+                    "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}}
+            first = await client.post(f"/editor-commands/{adapter}/save", json=body)
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        user = dict(MANAGER)
+        if who == "removed_manager":
+            await db.horses.update_one({"id": "horse"}, {"$set": {"removed_custodian_user_ids": ["manager"]}})
+        else:
+            user["barn_id"] = "barn-other"
+        async with _client(db, user) as client:
+            again = await client.post(f"/editor-commands/{adapter}/save", json=body)
+            receipt = await client.get(f"/editor-commands/{adapter}/save/care-tell-1")
+        for refused in (again, receipt):
+            assert refused.status_code in (403, 404), refused.text
+            assert "owner_update_id" not in refused.text and "completed" not in refused.text
+        assert await db.owner_updates.count_documents({}) == 1   # told once, by the first save
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_owner_is_refused_the_owner_preview(_require_mongo):
+    """The owner preview names the readers and the version reviewed: staff's, never an owner's."""
+    async def check(db):
+        await seed(db)
+        async with _client(db, {"id": "owner", "barn_id": "barn", "role": "horse_owner"}) as client:
+            refused = await client.post("/horse-ledger/horse/care-plan-changes/owner-preview", json=CHANGE)
+        assert refused.status_code == 403, refused.text
+        assert "audience" not in refused.text and "reviewed_version" not in refused.text
+        await _nothing_written(db)
+    run_db(check)

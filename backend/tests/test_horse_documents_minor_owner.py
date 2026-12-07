@@ -336,7 +336,12 @@ def _tell_the_minor_owner(client, world):
     hid = world["hid"]
     change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
               "effective_date": "2026-12-10"}
-    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={**change, "notify_owner": True})
+    shown = client.post(f"/api/horse-ledger/{hid}/care-plan-changes/owner-preview", json=change, headers=world["mgr"])
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["audience_user_ids"] == [world["owner_id"]]
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={
+        **change, "notify_owner": True, "owner_copy": shown.json()["body"],
+        "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
     assert saved.status_code == 200, saved.text
     update = world["db"].owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
     assert update["audience_user_ids"] == [world["owner_id"]]   # FF11-1: published to the minor owner
@@ -355,6 +360,21 @@ def test_the_guardian_reads_the_reason_their_ward_was_told(client, world):
     headers, _ = guardian(client, world)
     _tell_the_minor_owner(client, world)
     assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_the_guardian_reads_the_told_reason_but_no_receipt_or_review_detail(client, world):
+    # FF-11-R005 part B (the lead, 6 Dec 2026: "Keep private review information out of owner and guardian responses"):
+    # the update carries its publication receipt; the guardian's care-plan history shows the told reason only. (The
+    # guardian's own read of the update is test_c47_owner_update_readers: the owner's copy, exactly.)
+    headers, _ = guardian(client, world)
+    update = _tell_the_minor_owner(client, world)
+    assert update["publication"]["reviewed_version"] is not None   # the receipt is on the staff record
+    history = client.get(f"/api/horse-ledger/{world['hid']}/care-plan-changes", headers=headers)
+    assert history.status_code == 200, history.text
+    assert history.json()["changes"][0]["reason"] == "Kicks the wall at night"
+    for private in ("publication", "request_key", "reviewed_version", "audience_shown", "body_sha256",
+                    "audience_user_ids", "owner_copy", "reviewed_by", "review_note", "published_by", update["id"]):
+        assert private not in history.text, private
 
 
 def test_a_later_co_owner_does_not_read_the_reason_told_to_the_minor_owner(client, world):
@@ -419,7 +439,11 @@ def test_a_guardian_reads_no_reason_told_before_their_ward_joined_the_owner_reco
     db.horses.update_one({"id": hid}, {"$set": {"owner_id": "rec_x"}})
     change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
               "effective_date": "2026-12-10"}
-    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={**change, "notify_owner": True})
+    shown = client.post(f"/api/horse-ledger/{hid}/care-plan-changes/owner-preview", json=change, headers=world["mgr"])
+    assert shown.status_code == 200, shown.text
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={
+        **change, "notify_owner": True, "owner_copy": shown.json()["body"],
+        "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
     assert saved.status_code == 200, saved.text
     assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == ["rec_x"]
     db.owners.update_one({"id": "rec_x"}, {"$push": {"user_ids": world["owner_id"]}})   # the minor joins the record now

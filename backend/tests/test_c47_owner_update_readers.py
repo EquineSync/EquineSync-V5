@@ -30,6 +30,17 @@ PEOPLE = {
     "rkid": {"role": "rider", "full_name": "Rae Rider", "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"},
 }
 
+async def _as_reviewed(api, update_id, verb):
+    """FF-11-R005: publish or approve exactly as the publication preview showed it."""
+    import uuid as _uuid
+    shown = await api.get(f"/api/owner-updates/{update_id}/publication-preview")
+    assert shown.status_code == 200, shown.text
+    shown = shown.json()
+    return await api.post(f"/api/owner-updates/{update_id}/{verb}", json={
+        "request_id": _uuid.uuid4().hex, "reviewed_version": shown["reviewed_version"], "body": shown["body"],
+        "audience_user_ids": shown["audience_user_ids"]})
+
+
 
 @pytest.fixture(autouse=True, scope="module")
 def _mongo_for_this_module(_require_mongo):
@@ -96,7 +107,7 @@ async def _owner_since(db, horse_id, at="2026-09-01T00:00:00+00:00"):
 async def _publish(as_, author, horse="h1", body="A good session."):
     made = await as_(author).post("/api/owner-updates", json={"horse_id": horse, "body": body})
     assert made.status_code in (200, 201), made.text
-    out = await as_(author).post(f"/api/owner-updates/{made.json()['id']}/publish")
+    out = await _as_reviewed(as_(author), made.json()['id'], "publish")
     assert out.status_code == 200, out.text
     return out.json()
 
@@ -243,7 +254,7 @@ def test_the_review_approval_path_stamps_the_author_not_the_approver():
         async def via_review(author, approver):
             made = (await as_(author).post("/api/owner-updates", json={"horse_id": "h1", "body": "Reviewed."})).json()
             assert (await as_(author).post(f"/api/owner-updates/{made['id']}/submit")).status_code == 200
-            out = await as_(approver).post(f"/api/owner-updates/{made['id']}/approve")
+            out = await _as_reviewed(as_(approver), made['id'], "approve")
             assert out.status_code == 200, out.text
             return await db.owner_updates.find_one({"id": made["id"]})
         assert (await via_review("mgr", "tr"))["author_may_reach_minors"] is False
@@ -526,11 +537,12 @@ async def _reviewed(as_, horse):
                                  json={"request_id": "rq-ff11", "source_version": sent["updated_at"], "review_note": NOTE})
     assert back.status_code == 200 and back.json()["status"] == "draft", back.text
     assert (await as_("tr").post(f"/api/owner-updates/{made['id']}/submit")).status_code == 200
-    approved = await as_("mgr").post(f"/api/owner-updates/{made['id']}/approve")
+    approved = await _as_reviewed(as_("mgr"), made['id'], "approve")
     assert approved.status_code == 200, approved.text
     stored = approved.json()
     assert stored["review_note"] == NOTE and stored["reviewed_by"] == "mgr" and stored["author_user_id"] == "tr"
     assert stored["sensitive"] is True and stored["recovery_receipts"] and "author_may_reach_minors" in stored
+    assert stored["publication"]["action"] == "approve"   # FF-11-R005 part B: the receipt, staff's only
     return stored
 
 
