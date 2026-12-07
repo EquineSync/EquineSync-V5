@@ -150,6 +150,42 @@ def test_touch_refuses_a_gate_collection_dropped_since_it_was_prepared(isolated_
     assert contact_gates.COLLECTION not in db.list_collection_names()
 
 
+def test_a_block_refuses_a_block_collection_dropped_since_it_was_prepared(isolated_app_database):
+    """Review 3: block() reads its own unique index too, not only the gate's."""
+    db = _seed(isolated_app_database)
+    _block(db, "owner_o", "groom_g")
+    db.drop_collection(contact_blocks.BLOCKS)
+    with pytest.raises(contact_gates.GateUnavailable):
+        _run(db, lambda c, m: _in_txn(c, lambda s: contact_blocks.block(
+            m, barn_id=BARN, blocker_user_id="owner_o", blocked_user_id="groom_g", session=s)), prepared=False)
+    assert contact_blocks.BLOCKS not in db.list_collection_names()
+
+
+@pytest.mark.parametrize("writer", ["touch", "block"])
+def test_a_drop_between_the_index_check_and_the_write_is_a_conflict(isolated_app_database, monkeypatch, writer):
+    """Review 3: the writer reads through the session before it checks the index, so the transaction's snapshot is
+    set first. A collection dropped after the check then fails the write as a transient conflict (the retry refuses),
+    instead of being made again inside the transaction without its unique index."""
+    db = _seed(isolated_app_database)
+    real = contact_gates.has_unique_index
+    dropped = []
+
+    async def check_then_drop(collection, name):
+        answer = await real(collection, name)
+        if not dropped:
+            dropped.append(collection.name)
+            await asyncio.to_thread(db.drop_collection, collection.name)
+        return answer
+    monkeypatch.setattr(contact_gates, "has_unique_index", check_then_drop)
+    write = {"touch": lambda m, s: contact_gates.touch(m, BARN, ["groom_g"], session=s),
+             "block": lambda m, s: contact_blocks.block(m, barn_id=BARN, blocker_user_id="owner_o",
+                                                        blocked_user_id="groom_g", session=s)}[writer]
+    with pytest.raises(OperationFailure) as conflict:
+        _run(db, lambda c, m: _in_txn(c, lambda s: write(m, s)))
+    assert conflict.value.has_error_label("TransientTransactionError")
+    assert dropped and dropped[0] not in db.list_collection_names()
+
+
 def test_the_first_block_on_a_fresh_store_commits_first_time(isolated_app_database):
     """Review 1: the writers' own transaction prepares the store before it starts."""
     db = _seed(isolated_app_database)
@@ -755,10 +791,38 @@ def test_with_the_switch_off_even_an_anonymous_or_malformed_request_finds_no_rou
     for method, path in [("PUT", "/api/contact-blocks"), ("PATCH", "/api/contact-blocks"),
                          ("DELETE", "/api/contact-blocks"), ("GET", "/api/contact-blocks/cb_x"),
                          ("PATCH", "/api/contact-blocks/cb_x"), ("GET", "/api/contact-blocks/"),
-                         ("POST", "/api/contact-blocks/")]:
+                         ("POST", "/api/contact-blocks/"), ("TRACE", "/api/contact-blocks"),
+                         ("FOO", "/api/contact-blocks/cb_x"), ("PROPFIND", "/api/contact-blocks")]:
         for who in ({}, owner):
             answer = client.request(method, path, headers=who, follow_redirects=False)
             assert answer.status_code == 404, (method, path, answer.status_code, answer.headers.get("allow"))
+
+
+def test_with_the_switch_on_an_unknown_method_is_not_found_and_nothing_beyond_the_prefix_is_claimed(
+        client, isolated_app_database, switched_on):
+    """Review 3: any method a route doesn't take answers 404, never a 405 naming the methods. The catch-all claims
+    only /contact-blocks and what lies under it."""
+    db, headers = _inbox(isolated_app_database)
+    owner = headers("owner", "horse_owner")
+    for method in ("PUT", "TRACE", "FOO"):
+        answer = client.request(method, "/api/contact-blocks", headers=owner)
+        assert answer.status_code == 404 and "allow" not in answer.headers, method
+    assert client.get("/api/contact-blocks-x").status_code == 404                   # anonymous: no 401 from the gate
+    assert client.get("/api/contact-blocksfoo").status_code == 404
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_routes_are_in_the_schema_only_when_the_switch_is_on_at_boot(monkeypatch, on):
+    from core import contact_block_routes
+    if on:
+        monkeypatch.setenv("COMMS_FEATURES", contact_blocks.GATE)
+    else:
+        monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    router = contact_block_routes.build_router(db=None, get_current_user=lambda: None)
+    shown = {(r.path, tuple(sorted(r.methods))) for r in router.routes if r.include_in_schema}
+    expected = {("/contact-blocks", ("GET",)), ("/contact-blocks", ("POST",)),
+                ("/contact-blocks/{block_id}", ("DELETE",))}
+    assert shown == (expected if on else set())
 
 
 def test_an_adult_blocks_the_author_of_a_message_they_received(client, isolated_app_database, switched_on):
@@ -810,8 +874,8 @@ def test_barn_management_cannot_be_blocked_and_the_answer_says_why(client, isola
 
 
 @pytest.mark.parametrize("age", [{"minor_status": "unknown", "birthdate": "1990-01-01"}, {"minor_status": False},
-                                 {"minor_status": 0}, {"minor_status": "adult", "birthdate": "2015-01-01"}],
-                         ids=["unknown-status", "false-status", "zero-status", "adult-but-minor-birthdate"])
+                                 {"minor_status": 0}],
+                         ids=["unknown-status", "false-status", "zero-status"])
 def test_an_account_the_inbox_reads_but_not_as_an_adult_cannot_block(client, isolated_app_database, switched_on, age):
     """Review 2: the inbox's context lets these through, so the route holds the account to billing's adult rule."""
     db, headers = _inbox(isolated_app_database)
@@ -819,10 +883,11 @@ def test_an_account_the_inbox_reads_but_not_as_an_adult_cannot_block(client, iso
     made = client.post("/api/contact-blocks", headers=headers("owner", "horse_owner"),
                        json={"conversation_id": "incoming-owner", "message_id": "incoming-owner"})
     assert made.status_code == 403, made.text
+    assert made.json()["detail"] == "Blocking is available to adult accounts."     # the route's own check
     assert db.contact_blocks.count_documents({}) == 0
 
 
-@pytest.mark.parametrize("who", ["teen", "ageless-rider"])
+@pytest.mark.parametrize("who", ["teen", "ageless-rider", "adult-but-minor-birthdate"])
 def test_only_an_adult_can_block(client, isolated_app_database, switched_on, who):
     """The inbox's own context (participant_inbox.current_context) turns away a minor or a rider with no age on file,
     as it does for reading."""
@@ -831,10 +896,13 @@ def test_only_an_adult_can_block(client, isolated_app_database, switched_on, who
     if who == "teen":
         db.messages.insert_one(row("incoming-teen", "teen"))
         actor = headers("teen", "rider")
+    elif who == "adult-but-minor-birthdate":
+        db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "adult", "birthdate": "2015-01-01"}})
+        actor = headers("owner", "horse_owner")
     else:
         db.users.update_one({"id": "rider"}, {"$unset": {"minor_status": "", "birthdate": ""}})
         actor = headers("rider", "rider")
-    target = "incoming-teen" if who == "teen" else "incoming-rider"
+    target = {"teen": "incoming-teen", "adult-but-minor-birthdate": "incoming-owner"}.get(who, "incoming-rider")
     made = client.post("/api/contact-blocks", headers=actor, json={"conversation_id": target, "message_id": target})
     assert made.status_code == 403, made.text
     assert made.json()["detail"] == "This conversation is unavailable."      # the inbox's own minor gate
