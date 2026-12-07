@@ -37,9 +37,37 @@ function PartRow({ messageId, subject, part, onImported }) {
     try { setState(await importPart(type)); onImported?.(messageId); }
     catch (e) { setError(errorText(e, "The import could not be confirmed. Nothing was saved as an official record; try again.")); }
   });
-  const createDraft = () => runOnce(async () => {
+  const readPriorDraft = async (source, key) => {
+    setState({ ...source, priorRequest: key });
+    let job;
     try {
-      const source = state.sourceType ? state : { ...state, ...(await importPart(type)) };
+      const { data } = await api.get(`/ai/draft-jobs/create-receipts/${encodeURIComponent(key)}`);
+      job = data?.job;
+    } catch {
+      setError("The earlier draft request could not be verified. Check its receipt again.");
+      return;
+    }
+    if (!job?.id || job.source_id !== source.sourceId || job.source_type !== source.sourceType
+        || job.requested_output !== "draft_extraction" || job.workflow_id) {
+      setError("The earlier draft receipt could not be matched to this import.");
+      return;
+    }
+    if (job.output_removed) {
+      setState({ ...source, priorRequest: null, removed: true });
+    } else if (["draft_ready", "draft_needs_manual_review"].includes(job.status)) {
+      setState({ ...source, priorRequest: null, drafted: true, replayed: true });
+    } else if (job.status === "extraction_failed") {
+      setState({ ...source, priorRequest: null });
+      setAttempt(n => n + 1);
+      setError("The earlier draft attempt failed. Create AI draft again to start a new attempt.");
+    } else {
+      setError("The earlier draft request has no confirmed result yet. Check its receipt again.");
+    }
+  };
+  const createDraft = () => runOnce(async () => {
+    let source = state;
+    try {
+      source = state.sourceType ? state : { ...state, ...(await importPart(type)) };
       setState(source);
       if (source.reviewRequired && !source.confirmed) return;
       const { data } = await api.post("/ai/draft-jobs", { idempotency_key: draftKey(source.sourceId, attempt), ...(source.confirmed ? { receipt_review_version: source.confirmed.version } : {}), source_type: source.sourceType, source_id: source.sourceId });
@@ -50,6 +78,10 @@ function PartRow({ messageId, subject, part, onImported }) {
       }
       setState({ ...source, drafted: true, replayed: Boolean(data?.create_replayed) });
     } catch (e) {
+      if (source.reviewRequired && e?.response?.status === 409 && e.response.data?.detail?.code === "create_request_conflict") {
+        await readPriorDraft(source, draftKey(source.sourceId, attempt));
+        return;
+      }
       if (["receipt_review_required", "receipt_budget_exhausted"].includes(e?.response?.data?.detail?.code)) {
         setState(prev => ({ ...prev, confirmed: null }));
       }
@@ -85,9 +117,11 @@ function PartRow({ messageId, subject, part, onImported }) {
             {state.reviewRequired && !state.confirmed && <ReceiptIntakeReview sourceId={state.sourceId} sourceType={state.sourceType} manualSourceId={state.manualSourceId}
               onManualSelected={id => setState(prev => ({ ...prev, manualSourceId: id }))}
               onConfirmed={result => setState({ ...state, confirmed: result })} />}
-            {state.confirmed && <><p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>
+            {state.confirmed && !state.priorRequest && !state.removed && <><p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>
               <button type="button" disabled={busy} onClick={() => setState({ ...state, confirmed: null })}>Review destination again</button></>}
-            {!state.drafted && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
+            {state.priorRequest && !state.drafted && <button className={button} disabled={busy} onClick={() => runOnce(() => readPriorDraft(state, state.priorRequest))}>Check earlier draft receipt</button>}
+            {state.removed && <p>The earlier draft output was removed.</p>}
+            {!state.drafted && !state.priorRequest && !state.removed && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
             {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
           </div>
         )}

@@ -169,6 +169,12 @@ def test_extraction_consumes_the_verified_buffer(monkeypatch):
         replacement = (await client.get(path, params={"manual_source_id": lookalike})).json()["choice"]
         assert replacement["version"] != request["receipt_review_version"]
         assert (await client.post(path + "/confirm", json=replacement)).status_code == 200
+        changed = await client.post("/api/ai/draft-jobs", json={**request, "receipt_review_version": replacement["version"]})
+        assert changed.status_code == 409 and changed.json()["detail"]["code"] == "create_request_conflict"
+        recovered = await client.get("/api/ai/draft-jobs/create-receipts/receipt-byte-check")
+        assert recovered.status_code == 200 and recovered.json()["job"]["source_id"] == mail
+        assert recovered.json()["job"]["id"] == first.json()["job"]["id"]
+        assert await db.ai_draft_jobs.count_documents({}) == 1 and sent == [data]
         replay = await client.post("/api/ai/draft-jobs", json=request)
         assert replay.status_code == 201 and replay.json()["create_replayed"]
         assert replay.json()["job"]["id"] == first.json()["job"]["id"] and sent == [data]
