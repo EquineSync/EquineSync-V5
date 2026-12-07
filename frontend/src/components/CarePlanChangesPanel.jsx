@@ -6,7 +6,7 @@ import CareEditorStatus from "./CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ClipboardList } from "lucide-react";
 import { toast } from "sonner";
-import { fmtDate } from "../lib/api";
+import { api, fmtDate } from "../lib/api";
 import { Card } from "./Primitives";
 import OwnerReadsHint from "./OwnerReadsHint";
 
@@ -38,8 +38,13 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
   const [effective, setEffective] = useState("");
-  const [notify, setNotify] = useState(true);
+  // FF-11-R005 (#1615; lead CQ10, #1700): off until the person chooses to tell the owner, and then the exact text and
+  // who reads it are shown first; the save sends exactly what was shown, and any edit asks for it to be shown again.
+  const [notify, setNotify] = useState(false);
+  const [ownerCopy, setOwnerCopy] = useState(null);
   const [busy, setBusy] = useState(false);
+  const copyKey = JSON.stringify([horseId, section, field, value, reason.trim(), effective || null]);
+  const shownCopy = ownerCopy?.key === copyKey ? ownerCopy : null;
 
   const editor = useCareEditor({ name: "plan_change", subjectId: horseId,
     form: { section, field, value, reason, effective, notify },
@@ -88,14 +93,34 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   }, [ready]);
   const fields = FIELDS[section] || [];
 
-  const submit = async (e) => {
-    e.preventDefault(); if (!reason.trim() || editor.disabled) return; setBusy(true);
+  const showOwnerCopy = async () => {
+    if (!reason.trim()) return;
+    const key = copyKey;
     try {
-      const result = await editor.execute("save", { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null, notify_owner: notify });
-      if (!result) return;
+      const response = await api.post(`/horse-ledger/${horseId}/care-plan-changes/owner-preview`,
+        { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null }, editor.requestConfig);
+      setOwnerCopy({ key, ...response.data });
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(detail?.message || detail || "Could not show what the owner will read");
+    }
+  };
+
+  const submit = async (e) => {
+    e.preventDefault(); if (!reason.trim() || editor.disabled || (notify && !shownCopy)) return; setBusy(true);
+    try {
+      const told = notify && shownCopy ? { owner_copy: shownCopy.body, owner_reviewed_version: shownCopy.reviewed_version,
+        owner_audience_user_ids: shownCopy.audience_user_ids } : {};
+      const result = await editor.execute("save", { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null, notify_owner: notify, ...told });
+      // Not saved: the editor shows why (a refusal, or a held save to check). The owner's copy may have changed since it
+      // was shown, so it is shown again before another save tells the owner.
+      if (!result) { if (notify) setOwnerCopy(null); return; }
       toast.success(notify ? "Care plan changed; the owner has been told" : "Care plan changed");
-      setValue(""); setReason(""); load();
-    } catch (err) { toast.error(err?.response?.data?.detail || "Could not record the change"); }
+      setValue(""); setReason(""); setNotify(false); setOwnerCopy(null); load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(detail?.message || detail || "Could not record the change");
+    }
     finally { setBusy(false); }
   };
 
@@ -124,8 +149,24 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
           <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input disabled={editor.busy || editor.pending || editor.locked} type="date" value={effective} onChange={(e) => setEffective(e.target.value)} data-testid="care-plan-effective" className={input} /></label>
           <div className="flex items-end gap-3">
             <label className="flex items-center gap-2 text-[12.5px] text-equine-inkMuted pb-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>
-            <button type="submit" disabled={!reason.trim() || busy || editor.disabled} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record change</button>
+            <button type="submit" disabled={!reason.trim() || busy || editor.disabled || (notify && !shownCopy)} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record change</button>
           </div>
+          {notify && (
+            <div className="md:col-span-4 rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid="care-plan-owner-step">
+              {shownCopy ? (
+                <>
+                  <div className="label-eyebrow mb-1">The owner will read</div>
+                  <p className="text-equine-ink" data-testid="care-plan-owner-copy">{shownCopy.body}</p>
+                  <p className="text-equine-inkMuted mt-1" data-testid="care-plan-owner-audience">
+                    {shownCopy.audience?.length ? `Read by: ${shownCopy.audience.map((person) => person.name).join(", ")}` : "No one reads this horse's updates yet."}
+                  </p>
+                </>
+              ) : (
+                <button type="button" onClick={showOwnerCopy} disabled={!reason.trim() || editor.busy || editor.pending || editor.locked}
+                  className="text-equine-lilac disabled:opacity-40" data-testid="care-plan-owner-preview">Show what the owner will read</button>
+              )}
+            </div>
+          )}
         </form>
       )}
       {historyMessage && <div role="status" className="text-[13px] text-equine-inkMuted" data-testid="care-plan-history-state">{historyMessage}</div>}

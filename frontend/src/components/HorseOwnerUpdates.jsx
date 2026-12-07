@@ -8,6 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { OwnerUpdateEditor } from "./OwnerUpdateEditors";
 import CitedSummary, { useSummaryOffered } from "./CitedSummary";
+import { PublicationConfirm, asReviewed, loadPublication } from "./OwnerUpdatePublication";
 
 /**
  * Phase 7C-2 — staff composer for Owner Updates, scoped to one horse.
@@ -34,12 +35,13 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
   const [items, setItems] = useState(null);
   const generation = useRef(0);
   useEffect(() => {
-    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setBusyId(null); setEditing({}); return true; } });
+    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setBusyId(null); setEditing({}); setConfirm(null); return true; } });
     return () => { generation.current += 1; remove(); };
   }, []);
   const retained = useOwnerUpdateRecoveryContexts("owner_update_edit", horseId);
   const [busyId, setBusyId] = useState(null);
   const [editing, setEditing] = useState({});
+  const [confirm, setConfirm] = useState(null);   // FF-11-R005: the publication preview being confirmed
   // FF-38-R011 T3: an owner update drafted from this week's shared training, for trainers.
   const draftOffered = useSummaryOffered("owner-update", user?.role === "trainer");
   const [seed, setSeed] = useState(null);
@@ -52,6 +54,39 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
       .catch(() => { if (version === generation.current) setItems([]); });
   }, [horseId, requestContext]);
   useEffect(load, [load]);
+
+  // FF-11-R005: Publish shows the exact copy and who will read it first; confirming sends exactly that.
+  const review = async (id) => {
+    const version = generation.current;
+    setBusyId(id);
+    try {
+      const shown = await loadPublication(api, id, requestContext);
+      if (version === generation.current) setConfirm({ id, shown });
+    } catch (err) {
+      if (version !== generation.current) return;
+      toast.error(err?.response?.data?.detail || "Could not show what the owner will read.");
+    } finally {
+      if (version === generation.current) setBusyId(null);
+    }
+  };
+  const publish = async () => {
+    const version = generation.current;
+    const { id, shown } = confirm;
+    setBusyId(id);
+    try {
+      await api.post(`/owner-updates/${id}/publish`, asReviewed(shown), requestContext);
+      if (version !== generation.current) return;
+      toast.success("Published to the owner.");
+      setConfirm(null);
+      load();
+    } catch (err) {
+      if (version !== generation.current) return;
+      if (err?.response?.status === 409) setConfirm(null);   // changed since the preview: review it again
+      toast.error(err?.response?.data?.detail || "Action failed.");
+    } finally {
+      if (version === generation.current) setBusyId(null);
+    }
+  };
 
   const act = async (id, verb, label) => {
     const version = generation.current;
@@ -128,9 +163,13 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
                   <div className="flex gap-2 mt-3 flex-wrap">
                     <RowBtn testid={`update-submit-${u.id}`} onClick={() => act(u.id, "submit", "Submitted for review.")} icon={Send} label="Submit for review" busy={busy} />
                     {!u.sensitive && (
-                      <RowBtn testid={`update-publish-${u.id}`} onClick={() => act(u.id, "publish", "Published to the owner.")} icon={Upload} label="Publish" busy={busy} primary />
+                      <RowBtn testid={`update-publish-${u.id}`} onClick={() => review(u.id)} icon={Upload} label="Publish" busy={busy} primary />
                     )}
                   </div>
+                )}
+                {confirm?.id === u.id && u.status === "draft" && confirm.shown.reviewed_version === u.updated_at && (
+                  <PublicationConfirm shown={confirm.shown} verb="publish" busy={busy} onConfirm={publish}
+                    onCancel={() => setConfirm(null)} testid={`update-publish-confirm-${u.id}`} />
                 )}
                 {u.status === "published" && (
                   <div className="flex gap-2 mt-3">

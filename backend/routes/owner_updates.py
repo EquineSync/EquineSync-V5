@@ -21,8 +21,9 @@ No frontend, no task-engine/billing/onboarding changes.
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -98,6 +99,25 @@ def _after(row: dict):
     return None
 
 
+class PublicationIn(BaseModel):
+    """FF-11-R005: what the publisher reviewed in the publication preview, sent back with the publish or approval
+    that it binds: the request (a retry of the same one replays its receipt), the update's version, the exact
+    owner-facing copy, and the people shown as its readers."""
+    request_id: str = Field(min_length=1, max_length=200)
+    reviewed_version: str = Field(min_length=1)
+    body: str = Field(min_length=1)
+    audience_user_ids: List[str]
+
+
+STALE = "This update changed since you reviewed it. Review it again before publishing."
+AUDIENCE_CHANGED = "Who reads this update changed since you reviewed it. Review it again before publishing."
+RETRY_CHANGED = "This update was already published as reviewed. A changed copy or audience needs a fresh review."
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["owner-updates"])
 
@@ -152,6 +172,79 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(409, "The horse's last change of hands is dated after this publication. Check who owns "
                                      "it before publishing.")
         return await publication.audience_at_publish(db, horse)
+
+    async def _publish_as_reviewed(update_id: str, body: PublicationIn, request: Request, user, action: str):
+        """FF-11-R005: publish (``publish``, from a draft) or approve (``approve``, from review) exactly what was
+        reviewed. The receipt binds the copy (sha256), the reviewed version and the audience shown; a retry of the
+        same request with those same values returns the publication and delivers nothing again, and one that changes
+        them is refused for a fresh review. Before the first publication the update's version, its copy and who reads
+        it must still be what the preview showed, or nothing is written or sent."""
+        from core import owner_update_publication as publication
+        scope = barn_filter(user, {"id": update_id})
+        doc = await db.owner_updates.find_one(scope, {"_id": 0})
+        if not doc:
+            raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
+        await _require_publisher(user, doc["horse_id"])
+        key = commands.request_key(user, body.request_id, action)
+        shown = sorted(set(body.audience_user_ids))
+        receipt = doc.get("publication") or {}
+        if receipt.get("request_key") == key:
+            if (receipt.get("body_sha256") == _sha256(body.body) and receipt.get("reviewed_version") == body.reviewed_version
+                    and receipt.get("audience_shown") == shown):
+                # The same reviewed publication: already done. Its email event is queued again in case the first
+                # attempt's never was; the event is keyed by the update, so nothing is delivered twice.
+                await _email_readers(doc, user)
+                return doc
+            raise HTTPException(409, RETRY_CHANGED)
+        if action == "publish":
+            if doc["status"] != "draft":
+                # 7A only publishes from draft. (Sensitive -> pending_review is 7B.)
+                raise HTTPException(409, "Only draft updates can be published")
+            if doc.get("sensitive"):
+                # 7A guardrail: sensitive updates cannot be published until the 7B
+                # review gate exists. Status is unchanged; no publish audit emitted.
+                raise HTTPException(409, "Sensitive updates require review")
+        else:
+            if doc["status"] != "pending_review":
+                raise HTTPException(409, "Only updates pending review can be approved")
+            if doc.get("sensitive") and doc.get("author_user_id") == user["id"]:
+                raise HTTPException(403, "Author cannot approve their own sensitive update")
+        if body.reviewed_version != doc.get("updated_at") or body.body != doc.get("body"):
+            raise HTTPException(409, STALE)
+        now = _iso(_now_utc())   # FF-11-R005: the publication time is taken first, then its readers are read
+        audience = await _audience_now(user, doc, now)
+        if shown != audience:
+            raise HTTPException(409, AUDIENCE_CHANGED)
+        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
+        try:
+            await _write_current(scope, doc, {
+            "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
+            **({"reviewed_by": user["id"]} if action == "approve" else {}),
+            **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
+            publication.AUDIENCE: audience,
+            "publication": {"request_key": key, "action": action, "body_sha256": _sha256(doc["body"]),
+                            "reviewed_version": body.reviewed_version, "audience_shown": shown,
+                            "audience_user_ids": audience, "published_by": user["id"], "published_at": now},
+            })
+        except HTTPException:
+            # A retry of this same request that raced it and lost: the publication it asked for is the one written,
+            # so it is answered with that, and nothing is delivered again (the email event is keyed by the update).
+            current = await db.owner_updates.find_one(scope, {"_id": 0}) or {}
+            written = current.get("publication") or {}
+            if (written.get("request_key") == key and written.get("body_sha256") == _sha256(body.body)
+                    and written.get("reviewed_version") == body.reviewed_version and written.get("audience_shown") == shown):
+                await _email_readers(current, user)
+                return current
+            raise
+        await audit.record(
+            action="owner_update.published" if action == "publish" else "owner_update.approved",
+            user=user, request=request, resource_type="owner_update", resource_id=update_id,
+            metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
+        )
+        published = await db.owner_updates.find_one(scope, {"_id": 0})
+        await _email_readers(published, user)
+        return published
 
     async def _owner_horse_ids(user) -> list[str]:
         uid = user["id"]
@@ -329,6 +422,33 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await _require_horse(user, doc["horse_id"])
         return JSONResponse({"state": "completed", "result": {"id": doc["id"]}}, headers={"Cache-Control": "no-store, private"})
 
+    # ---------------- Publication preview (FF-11-R005) ----------------
+
+    @router.get(
+        "/owner-updates/{update_id}/publication-preview",
+        dependencies=[Depends(require_capability("owner_update:publish", get_current_user))],
+    )
+    async def publication_preview(update_id: str, user=Depends(get_current_user)):
+        """What publishing or approving this update would send: the exact owner-facing copy, the version it is, and
+        the people who would read it (FF11-1). Shown before publishing, and sent back with it. Approvers hold the
+        review capability by role, and every role that does also publishes."""
+        require(user, "owner_update:publish")
+        doc = await db.owner_updates.find_one(barn_filter(user, {"id": update_id}), {"_id": 0})
+        if not doc:
+            raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
+        await _require_publisher(user, doc["horse_id"])
+        if doc["status"] not in ("draft", "pending_review"):
+            raise HTTPException(409, "Only an update that is not yet published has a publication preview")
+        audience = await _audience_now(user, doc, _iso(_now_utc()))
+        names = {u["id"]: u.get("full_name") for u in await db.users.find(
+            {"id": {"$in": audience}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(audience) or 1)}
+        return JSONResponse({"update_id": doc["id"], "horse_id": doc["horse_id"], "body": doc["body"],
+                             "reviewed_version": doc.get("updated_at"), "visibility": doc.get("visibility"),
+                             "audience_user_ids": audience,
+                             "audience": [{"id": uid, "name": names.get(uid) or "Owner"} for uid in audience]},
+                            headers={"Cache-Control": "no-store, private"})
+
     # ---------------- Read one ----------------
 
     @router.get("/owner-updates/{update_id}")
@@ -399,37 +519,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         "/owner-updates/{update_id}/publish",
         dependencies=[Depends(require_capability("owner_update:publish", get_current_user))],
     )
-    async def publish_update(update_id: str, request: Request, user=Depends(get_current_user)):
+    async def publish_update(update_id: str, body: PublicationIn, request: Request, user=Depends(get_current_user)):
         require(user, "owner_update:publish")
-        scope = barn_filter(user, {"id": update_id})
-        doc = await db.owner_updates.find_one(scope, {"_id": 0})
-        if not doc:
-            raise HTTPException(404, "Owner update not found")
-        await _require_horse(user, doc["horse_id"])
-        await _require_publisher(user, doc["horse_id"])
-        if doc["status"] != "draft":
-            # 7A only publishes from draft. (Sensitive -> pending_review is 7B.)
-            raise HTTPException(409, "Only draft updates can be published")
-        if doc.get("sensitive"):
-            # 7A guardrail: sensitive updates cannot be published until the 7B
-            # review gate exists. Status is unchanged; no publish audit emitted.
-            raise HTTPException(409, "Sensitive updates require review")
-        now = _iso(_now_utc())
-        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
-        from core import owner_update_publication as publication   # FF-11-R005, FF11-1: its readers, fixed now
-        await _write_current(scope, doc, {
-            "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
-            **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
-            publication.AUDIENCE: await _audience_now(user, doc, now),
-        })
-        await audit.record(
-            action="owner_update.published", user=user, request=request,
-            resource_type="owner_update", resource_id=update_id,
-            metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
-        )
-        published = await db.owner_updates.find_one(scope, {"_id": 0})
-        await _email_readers(published, user)
-        return published
+        return await _publish_as_reviewed(update_id, body, request, user, "publish")
 
     # ---------------- Phase 7B: review workflow ----------------
 
@@ -463,37 +555,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         "/owner-updates/{update_id}/approve",
         dependencies=[Depends(require_capability("owner_update:review", get_current_user))],
     )
-    async def approve_update(update_id: str, request: Request, user=Depends(get_current_user)):
-        """pending_review -> published. Four-eyes: the author of a *sensitive*
+    async def approve_update(update_id: str, body: PublicationIn, request: Request, user=Depends(get_current_user)):
+        """pending_review -> published, exactly as reviewed (FF-11-R005). Four-eyes: the author of a *sensitive*
         update cannot approve their own submission."""
         require(user, "owner_update:review")
-        scope = barn_filter(user, {"id": update_id})
-        doc = await db.owner_updates.find_one(scope, {"_id": 0})
-        if not doc:
-            raise HTTPException(404, "Owner update not found")
-        await _require_horse(user, doc["horse_id"])
-        await _require_publisher(user, doc["horse_id"])
-        if doc["status"] != "pending_review":
-            raise HTTPException(409, "Only updates pending review can be approved")
-        if doc.get("sensitive") and doc.get("author_user_id") == user["id"]:
-            raise HTTPException(403, "Author cannot approve their own sensitive update")
-        now = _iso(_now_utc())
-        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
-        from core import owner_update_publication as publication   # FF-11-R005, FF11-1: its readers, fixed now
-        await _write_current(scope, doc, {
-            "status": "published", "published_at": now, "published_by": user["id"],
-            "reviewed_by": user["id"], "updated_at": now,
-            **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
-            publication.AUDIENCE: await _audience_now(user, doc, now),
-        })
-        await audit.record(
-            action="owner_update.approved", user=user, request=request,
-            resource_type="owner_update", resource_id=update_id,
-            metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
-        )
-        published = await db.owner_updates.find_one(scope, {"_id": 0})
-        await _email_readers(published, user)
-        return published
+        return await _publish_as_reviewed(update_id, body, request, user, "approve")
 
     @router.post(
         "/owner-updates/{update_id}/request-changes",
