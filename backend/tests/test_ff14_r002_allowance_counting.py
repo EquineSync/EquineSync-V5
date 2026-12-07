@@ -1169,6 +1169,42 @@ def test_a_covered_group_late_cancel_uses_the_accepted_fraction(ctx, monkeypatch
     assert packages.find_one({"id": package}) == package_before
 
 
+@pytest.mark.parametrize("after_winner", ["authorized", "withdrawn", "different_rider"])
+def test_group_late_cancel_replay_checks_current_family_authority(ctx, monkeypatch, after_winner):
+    from core import lesson_client_cancel, lesson_openings
+
+    _, lessons = _book_group_lessons(ctx, monkeypatch, 2)
+    lesson = lessons[0]
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+    original = lesson_client_cancel._counted_cancel
+    committed = []
+
+    async def interleaved_winner(db, user, row, op, request, *, group=False):
+        assert group is True
+        await original(db, user, row, op, request, group=group)
+        committed.extend(await db[USES].find({"lesson_id": lesson}, {"_id": 0}).to_list(length=2))
+        if after_winner == "withdrawn":
+            rider = await db.riders.find_one({"id": ctx.rider})
+            await db.riders.update_one({"id": ctx.rider}, {"$unset": {"account_user_id": ""}})
+            await db.student_profiles.update_one({"id": rider["student_profile_id"]}, {"$unset": {"linked_user_id": ""}})
+        elif after_winner == "different_rider":
+            await db.lessons.update_one({"id": lesson}, {"$set": {"rider_id": ctx.key + "-different-rider"}})
+        return await original(db, user, row, op, request, group=group)
+
+    monkeypatch.setattr(lesson_client_cancel, "_counted_cancel", interleaved_winner)
+    response = _family_cancel(ctx, lesson)
+    if after_winner == "authorized":
+        assert ok(response)["late"] is True
+    elif after_winner == "withdrawn":
+        assert response.status_code == 404, response.text
+    else:
+        refused(response, "lesson_changed")
+    use, = committed
+    assert (use["kind"], use["unit_quarters"]) == ("late_cancel", 2)
+    assert ctx.uses(lesson_id=lesson) == committed
+
+
 def test_a_group_late_cancel_uses_neither_private_allowance_nor_ordinary_package(ctx, monkeypatch):
     from core import lesson_openings
 
