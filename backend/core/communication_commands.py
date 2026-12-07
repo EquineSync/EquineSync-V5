@@ -75,7 +75,8 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
         sent = await db.messages.find_one({'send_command_key': key, 'from_user_id': user['id'], 'barn_id': resolve_barn_id(user)}, {'_id': 0})
         if sent:
             from core.minor_communication import message_response_projection
-            return message_response_projection(sent, viewer_id=user.get('id'))
+            from core import attachment_scan
+            return message_response_projection(await attachment_scan.clean_attachments_of(db, sent), viewer_id=user.get('id'))
         raise HTTPException(409, {'code': 'command_pending', 'message': 'This send has already been attempted. Check its receipt; it will not be sent again.'})
     try:
         # Internal command identity is stamped only after the current guardian
