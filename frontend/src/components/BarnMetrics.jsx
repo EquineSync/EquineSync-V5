@@ -166,19 +166,22 @@ function Capacity({ result }) {
       </p>
       {!ids.length && <p className="mt-3">No places are set up yet. Add them on Stalls &amp; Locations.</p>}
       {ids.length > 0 && <Rows testId="metric-capacity" ids={ids} label={label} result={result} columns={[
-        ["usable_capacity", "Usable places", plain, usable],
+        ["usable_capacity", "Usable capacity", plain, usable],
         ["occupancy_rate", "Taken", plain, rate],
         ["occupied", "Horses in", plain],
         ["held", "Held", plain],
-        ["restricted_capacity", "Restricted or quarantined places", plain],
+        ["restricted_capacity", "Restricted or quarantined capacity", plain],
         ["in_restricted_places", "Horses in restricted places", plain],
       ]} />}
       <Notes notes={[
         result.unplaced_assignments > 0 && `${count(result.unplaced_assignments, "stay names", "stays name")} a place that isn't set up and ${result.unplaced_assignments === 1 ? "is" : "are"} not counted.`,
         result.unidentified_assignments > 0 && `${count(result.unidentified_assignments, "stay names", "stays name")} no horse, so ${result.unidentified_assignments === 1 ? "it is" : "each is"} counted as one horse.`,
-        result.assignments_on_unavailable_places > 0 && `${count(result.assignments_on_unavailable_places, "stay is", "stays are")} on a place marked unavailable and ${result.assignments_on_unavailable_places === 1 ? "is" : "are"} not counted.`,
+        result.assignments_on_unavailable_places > 0 && (result.assignments_on_unavailable_places === 1
+          ? "1 stay is on a place marked unavailable and is not counted."
+          : `${result.assignments_on_unavailable_places} stays are on places marked unavailable and are not counted.`),
         result.unavailable_places > 0 && `${count(result.unavailable_places, "place is", "places are")} unavailable and not counted as capacity.`,
-        over > 0 && `${count(over, "stay is", "stays are")} beyond ${over === 1 ? "its place's" : "their places'"} capacity; that place counts as full, never more.`,
+        // Only the total is known, not how many places hold them, so the words never count places.
+        over > 0 && `${count(over, "stay is", "stays are")} over capacity and not counted in Taken: a place counts as full, never more.`,
       ]} />
     </>
   );

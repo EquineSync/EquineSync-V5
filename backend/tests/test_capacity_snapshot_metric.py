@@ -197,6 +197,7 @@ def test_the_contract_names_its_denominator_and_answers_now_only():
     assert "past date is not answered" in c.date_basis
     assert {s.collection for s in c.sources} == {"facility_locations", "stall_assignments"}   # never pasture_schedules
     assert all(kind == "recorded" for _, kind in c.series)
+    assert [name for name, _ in c.series] == list(SERIES)                   # over_capacity included
 
 
 # Review 1: the rate counts each place as the stall map's full-place check does, one place at a time.
@@ -243,6 +244,32 @@ def test_a_stay_with_no_horse_on_a_usable_place_makes_the_answer_incomplete(on_m
     async def check(db, r):
         assert r["unidentified_assignments"] == 1 and r["unplaced_assignments"] == 0 and r["complete"] is False
     on_mongo([place("S1", capacity=1)], [stay("S1")], check)
+
+
+def test_the_place_bound_refuses_rather_than_read_part(on_mongo):
+    """Up to the bound everything is read; one more and the read is refused, never a partial answer."""
+    from fastapi import HTTPException
+    at_bound = [place(f"P{i}") for i in range(mc.CAPACITY_MAX_PLACES)]
+
+    async def check(db, r):
+        assert r["usable_capacity"]["stall"] == rec(mc.CAPACITY_MAX_PLACES)
+        await db.facility_locations.insert_one(place("one-more"))
+        with pytest.raises(HTTPException) as refused:
+            await mc.capacity_snapshot(db, BARN)
+        assert refused.value.status_code == 409
+    on_mongo(at_bound, [], check)
+
+
+def test_a_barn_clock_that_cannot_be_read_never_withholds_the_counts(on_mongo, monkeypatch):
+    import core.barn_clock as barn_clock
+
+    async def broken(db, barn_id):
+        raise RuntimeError("no clock")
+    monkeypatch.setattr(barn_clock, "barn_zone", broken)
+
+    async def check(db, r):
+        assert r["time_zone"] is None and r["usable_capacity"]["stall"] == rec(1)
+    on_mongo([place("S1")], [], check)
 
 
 # End to end: places and stays written by their own routes, read through the analytics route.

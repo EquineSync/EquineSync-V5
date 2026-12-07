@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: v => String(v || "").slice(0, 10) }));
 import { api } from "../lib/api";
@@ -225,11 +225,11 @@ test("capacity shows each kind of place, and a total it can't make says why inst
   await show();
   const box = screen.getByTestId("metric-capacity");
   const stalls = row(box, "Stalls"), paddocks = row(box, "Paddocks");
-  expect(cell(stalls, "Usable places")).toBe("2");
+  expect(cell(stalls, "Usable capacity")).toBe("2");
   expect(cell(stalls, "Taken")).toBe("100%");
   expect(cell(stalls, "Horses in")).toBe("1");
   expect(cell(stalls, "Held")).toBe("1");
-  expect(cell(paddocks, "Usable places")).toBe("Unknown: 1 place has no capacity set");
+  expect(cell(paddocks, "Usable capacity")).toBe("Unknown: 1 place has no capacity set");
   expect(cell(paddocks, "Taken")).toBe("Not shown: capacity unknown");
   expect(cell(paddocks, "Horses in")).toBe("0");
   expect(screen.getByTestId(`metric-${CAPACITY}`)).toHaveTextContent("Where horses live, not turnout.");
@@ -264,7 +264,7 @@ test("a kind with no usable place says so, not unknown", async () => {
   wire({ [`/analytics/metrics/${CAPACITY}`]: none });
   await show();
   const paddocks = row(screen.getByTestId("metric-capacity"), "Paddocks");
-  expect(cell(paddocks, "Usable places")).toBe("No usable places");
+  expect(cell(paddocks, "Usable capacity")).toBe("No usable places");
   expect(cell(paddocks, "Taken")).toBe("No usable places");          // not "capacity unknown" beside it
 });
 
@@ -283,7 +283,13 @@ test("stays beyond a place's capacity are said apart, and that place counts as f
   wire({ [`/analytics/metrics/${CAPACITY}`]: over });
   await show();
   const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
-  expect(notes).toHaveTextContent("1 stay is beyond its place's capacity; that place counts as full, never more.");
+  expect(notes).toHaveTextContent("1 stay is over capacity and not counted in Taken: a place counts as full, never more.");
+  over.over_capacity.paddock.value = 1;                                // one more, in another kind: the total, said once
+  wire({ [`/analytics/metrics/${CAPACITY}`]: over });
+  cleanup();
+  await show();
+  expect(within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes"))
+    .toHaveTextContent("2 stays are over capacity and not counted in Taken: a place counts as full, never more.");
 });
 
 test("the date is the barn's date, in the barn's zone, whatever the viewer's clock says", async () => {
@@ -293,6 +299,12 @@ test("the date is the barn's date, in the barn's zone, whatever the viewer's clo
   await show();
   const card = screen.getByTestId(`metric-${CAPACITY}`);
   expect(card).toHaveTextContent("as of Nov 15, 2026 (America/Chicago)");
+  const ahead = clone(routes.capacity);   // Nov 16 on Kiritimati, Nov 15 in UTC and in Chicago: only the barn's zone gives it
+  Object.assign(ahead, { as_of: "2026-11-15T12:00:00+00:00", time_zone: "Pacific/Kiritimati" });
+  wire({ [`/analytics/metrics/${CAPACITY}`]: ahead });
+  cleanup();
+  await show();
+  expect(screen.getByTestId(`metric-${CAPACITY}`)).toHaveTextContent("as of Nov 16, 2026 (Pacific/Kiritimati)");
 });
 
 test("a share taken is rounded down, never up", async () => {
@@ -301,4 +313,36 @@ test("a share taken is rounded down, never up", async () => {
   wire({ [`/analytics/metrics/${CAPACITY}`]: share });
   await show();
   expect(cell(row(screen.getByTestId("metric-capacity"), "Stalls"), "Taken")).toBe("29%");
+});
+
+// Review 2 (FF-37-R003): the words for counts and places.
+test("capacity columns say capacity, and the notes count places and stays in the plural too", async () => {
+  const many = clone(routes.capacity);
+  Object.assign(many, { complete: false, unplaced_assignments: 1, unidentified_assignments: 2,
+    assignments_on_unavailable_places: 2, unavailable_places: 1 });
+  many.places_without_capacity.paddock.value = 2;
+  wire({ [`/analytics/metrics/${CAPACITY}`]: many });
+  await show();
+  const card = screen.getByTestId(`metric-${CAPACITY}`);
+  const paddocks = row(screen.getByTestId("metric-capacity"), "Paddocks");
+  expect(cell(paddocks, "Usable capacity")).toBe("Unknown: 2 places have no capacity set");
+  expect(within(paddocks).getByText("Restricted or quarantined capacity")).toBeInTheDocument();
+  expect(within(card).queryByText("Usable places")).toBeNull();
+  const notes = within(card).getByTestId("metric-notes");
+  expect(notes).toHaveTextContent("1 stay names a place that isn't set up and is not counted.");
+  expect(notes).toHaveTextContent("2 stays name no horse, so each is counted as one horse.");
+  expect(notes).toHaveTextContent("2 stays are on places marked unavailable and are not counted.");
+  expect(notes).toHaveTextContent("1 place is unavailable and not counted as capacity.");
+  expect(card).toHaveTextContent("A place held for a horse counts as taken, as the stall map counts it.");
+});
+
+test("each kind of place is named and listed in name order", async () => {
+  const kinds = clone(routes.capacity);
+  for (const series of Object.keys(kinds)) {
+    if (kinds[series] && typeof kinds[series] === "object" && kinds[series].stall) kinds[series].pasture = clone(kinds[series].stall);
+  }
+  wire({ [`/analytics/metrics/${CAPACITY}`]: kinds });
+  await show();
+  const names = within(screen.getByTestId("metric-capacity")).getAllByRole("listitem").map(li => li.querySelector("div").textContent);
+  expect(names).toEqual(["Paddocks", "Pastures", "Stalls"]);
 });
