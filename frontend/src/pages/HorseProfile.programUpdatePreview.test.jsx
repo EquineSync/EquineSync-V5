@@ -1,5 +1,6 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import HorseProfile from "./HorseProfile";
 import { api } from "../lib/api";
@@ -736,4 +737,187 @@ test("R006 a returning Training visit reports an excluded exact retry after its 
     expect.objectContaining({ _expectedUser: "viewer", _expectedBarn: "barn" }));
   expect(loads()).toHaveLength(3);
   expect(api.post.mock.calls).toEqual([original, original]);
+});
+
+
+test("R006 the horse profile loads eligible session 1001 and previews only that exact work", async () => {
+  const firstPage = Array.from({ length: 1000 }, (_, i) => ({
+    id: `tpw_page_${i + 1}`, enrollment_id: `enr-page-${i + 1}`, date: day, slot: 2,
+  }));
+  const target = { id: "tpw_page_1001", enrollment_id: "enr-page-1001", date: day, slot: 2 };
+  const cursor = "opaque-chooser-continuation";
+  const targetPath = `/training-work/${target.id}/owner-update/preview`;
+  const targetText = "The accepted brief for session 1001.";
+  const ordinary = api.get.getMockImplementation();
+
+  api.get.mockImplementation((url, config) => {
+    if (url === optionsPath) {
+      if (!config.params) {
+        const first = scopedOptions(horse.id, day, firstPage, true);
+        return Promise.resolve({ data: { ...first.data, next_cursor: cursor } });
+      }
+      if (config.params.date === day && config.params.cursor === cursor) {
+        return Promise.resolve(scopedOptions(horse.id, day, [target]));
+      }
+      return Promise.reject(denied(422));
+    }
+    if (url === targetPath) {
+      return Promise.resolve({ data: { ...shown, work_id: target.id, text: targetText, preview_version: "page-1001-digest" } });
+    }
+    return ordinary(url, config);
+  });
+
+  page();
+  const chooser = await screen.findByRole("region", { name: "Owner update previews" });
+  const list = within(chooser).getByRole("list");
+  expect(within(list).getAllByRole("button")).toHaveLength(1000);
+  expect(list).not.toHaveTextContent("Enrollment enr-page-1001");
+
+  const more = within(chooser).getByText("Load more sessions", { selector: "button" });
+  expect(more).toHaveAccessibleName("Load more sessions");
+  expect(more).toBeVisible();
+  await act(async () => { fireEvent.click(more); });
+  expect(list.children).toHaveLength(1001);
+  const choice = within(list.lastElementChild).getByRole("button", {
+    name: `Preview update for session 2 · ${day} · Enrollment enr-page-1001`,
+  });
+  expect(within(list.children[999]).getByRole("button", {
+    name: `Preview update for session 2 · ${day} · Enrollment enr-page-1000`,
+  })).toBeVisible();
+  expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params))
+    .toEqual([undefined, { date: day, cursor }]);
+
+  fireEvent.click(choice);
+  const panel = await screen.findByRole("region", { name: "Selected update preview" });
+  expect(await within(panel).findByText(targetText)).toBeVisible();
+  expect(panel).toHaveTextContent(target.enrollment_id);
+  expect(api.get.mock.calls.filter(([url]) => url.endsWith("/owner-update/preview")).map(([url]) => url))
+    .toEqual([targetPath]);
+  expect(api.post).not.toHaveBeenCalled();
+}, 60_000); // Allow the real 1,001-choice render and DOM assertions on slower runners.
+
+test("a failed continuation keeps its choices and a late retry cannot replace a different day", async () => {
+  const otherDay = "2026-10-09";
+  const cursor = "second-page";
+  const first = scopedOptions(horse.id, day, [firstWork], true);
+  const other = { ...firstWork, id: "other-day", date: otherDay, slot: 3 };
+  let finish;
+  const continuation = jest.fn().mockRejectedValueOnce(denied(503)).mockImplementationOnce(
+    () => new Promise(resolve => { finish = resolve; }));
+  const ordinary = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url !== optionsPath) return ordinary(url, config);
+    if (!config.params) return Promise.resolve({ data: { ...first.data, next_cursor: cursor } });
+    if (config.params.cursor) return continuation(config.params);
+    return Promise.resolve(scopedOptions(horse.id, otherDay, [other]));
+  });
+
+  page();
+  fireEvent.click(await screen.findByRole("button", { name: /^Load more/i }));
+  const retry = await screen.findByRole("button", { name: /retry loading more sessions/i });
+  expect(await viewButton()).toBeEnabled();
+  fireEvent.click(retry);
+  expect(continuation.mock.calls).toEqual([[{ date: day, cursor }], [{ date: day, cursor }]]);
+  fireEvent.change(screen.getByLabelText("Session date"), { target: { value: otherDay } });
+  const current = await screen.findByRole("button", { name: /Preview update for session 3/ });
+  await act(async () => finish(scopedOptions(horse.id, day, [secondWork])));
+  expect(current).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Preview update for session 2/ })).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a refused continuation clears the loaded choices and the selected preview", async () => {
+  const first = scopedOptions(horse.id, day, [firstWork], true);
+  const ordinary = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url !== optionsPath) return ordinary(url, config);
+    return config.params?.cursor ? Promise.reject(denied(403)) :
+      Promise.resolve({ data: { ...first.data, next_cursor: "next" } });
+  });
+  page();
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText(shown.text)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /^Load more/i }));
+  expect(await screen.findByText("These previews are unavailable.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Preview update for session/ })).toBeNull();
+  expect(screen.queryByText(shown.text)).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+function deferredPage() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function pagedChoices(continuation, reload) {
+  const first = scopedOptions(horse.id, day, [firstWork], true);
+  readySessions(() => []);
+  const ordinary = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => {
+    if (url !== optionsPath) return ordinary(url, config);
+    if (config.params?.cursor) return continuation();
+    if (config.params?.date) return reload();
+    return Promise.resolve({ data: { ...first.data, next_cursor: "next" } });
+  });
+}
+
+test("an invalid continuation clears the old preview and rereads the same day under current publisher authority", async () => {
+  const fresh = deferredPage();
+  const reload = jest.fn(() => fresh.promise);
+  pagedChoices(() => Promise.reject({ response: { status: 422, data: { detail: "Invalid update options cursor." } } }), reload);
+  page("barn_manager");
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText(shown.text)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Load more sessions" }));
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(shown.text)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Preview update for session/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry loading more sessions" })).toBeNull();
+  await act(async () => fresh.resolve(scopedOptions(horse.id, day, [secondWork])));
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText("Jumping session.")).toBeVisible();
+  expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params))
+    .toEqual([undefined, { date: day, cursor: "next" }, { date: day }]);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("keyboard paging retains focus on retry, appends the next choice and opens and closes its preview", async () => {
+  const user = userEvent.setup();
+  const failed = deferredPage(), next = deferredPage();
+  const continuation = jest.fn().mockReturnValueOnce(failed.promise).mockReturnValueOnce(next.promise);
+  pagedChoices(continuation);
+  page();
+  const more = await screen.findByRole("button", { name: "Load more sessions" });
+  more.focus();
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("button", { name: "Loading more sessions…" })).toHaveFocus();
+  await act(async () => failed.reject(denied(503)));
+  expect(screen.getByRole("button", { name: "Retry loading more sessions" })).toHaveFocus();
+  await user.keyboard("{Enter}");
+  await act(async () => next.resolve(scopedOptions(horse.id, day, [secondWork])));
+  const appended = screen.getByRole("button", { name: /Enrollment enr-jumping/ });
+  expect(screen.getByRole("button", { name: /Enrollment enr-foundation/ })).toBeVisible();
+  expect(appended).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("heading", { name: "Update preview" })).toHaveFocus();
+  expect(screen.getByText("Jumping session.")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Close preview" }));
+  expect(appended).toHaveFocus();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("an appended page keeps focus on the field the operator moved to", async () => {
+  const user = userEvent.setup();
+  const next = deferredPage();
+  pagedChoices(() => next.promise);
+  page();
+  const more = await screen.findByRole("button", { name: "Load more sessions" });
+  more.focus();
+  await user.keyboard("{Enter}");
+  const date = screen.getByLabelText("Session date");
+  date.focus();
+  await act(async () => next.resolve(scopedOptions(horse.id, day, [secondWork])));
+  expect(screen.getByRole("button", { name: /Enrollment enr-jumping/ })).toBeVisible();
+  expect(date).toHaveFocus();
 });
