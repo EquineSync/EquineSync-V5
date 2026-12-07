@@ -1134,6 +1134,37 @@ def _family_cancel(c, lesson):
     return c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider")
 
 
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_a_covered_group_late_cancel_uses_the_accepted_fraction(ctx, monkeypatch, quarters):
+    from core import lesson_openings
+
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    late, early = lessons[:2]
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+
+    assert ok(_family_cancel(ctx, early))["late"] is False
+    assert not ctx.uses(lesson_id=early)
+
+    path = f"/my-lessons/{late}/cancel"
+    request = {"request_id": f"{ctx.key}-group-late-cancel"}
+    assert ok(ctx.call("POST", path, request, role="rider"))["late"] is True
+    assert state(ctx, late) == "used"
+    use = one_use(ctx, late)
+    assert (use["agreement_id"], use["version"], use["kind"], use["unit_quarters"]) == (
+        agreement, 1, "late_cancel", quarters)
+    assert ok(ctx.call("POST", path, request, role="rider"))["late"] is True
+    assert ctx.uses(lesson_id=late) == [use]
+
+    return_path = f"/lessons/{late}/allowance-return"
+    return_request = {"request_id": f"{ctx.key}-group-late-return"}
+    assert ok(ctx.call("POST", return_path, return_request))["allowance_state"] == "returned"
+    returned, = ctx.uses(lesson_id=late)
+    assert (returned["id"], returned["state"], returned["unit_quarters"]) == (use["id"], "returned", quarters)
+    assert ok(ctx.call("POST", return_path, return_request))["allowance_state"] == "returned"
+    assert ctx.uses(lesson_id=late) == [returned]
+
+
 def test_a_late_cancel_uses_a_unit_and_the_trainer_can_return_it(ctx, monkeypatch):
     c = ctx
     monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
