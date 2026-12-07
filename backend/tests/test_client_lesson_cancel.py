@@ -66,6 +66,25 @@ def test_an_adult_rider_cancels_at_once_and_it_isn_t_late(client, db, monkeypatc
     assert titles(db, "trainer_br") == ["Lesson cancelled"]
 
 
+@pytest.mark.parametrize("changed_rider", [{"rider_id": "r_b"}, {"substitute_rider_id": "r_b"}])
+def test_cancellation_receipt_refuses_changed_rider(client, db, monkeypatch, changed_rider):
+    from core import lesson_client_cancel
+
+    authorize = lesson_client_cancel._family_lesson
+
+    async def authorized_snapshot(database, user, lesson_id):
+        row = await authorize(database, user, lesson_id)
+        return {**row, **changed_rider} if row["status"] == "cancelled" else row
+
+    monkeypatch.setattr(lesson_client_cancel, "_family_lesson", authorized_snapshot)
+    lesson(db, hours=72)
+    response = cancel(client)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Lesson not found"}
+    assert stored(db)["status"] == "cancelled"
+    assert titles(db, "trainer_br") == ["Lesson cancelled"]
+
+
 def test_under_24_hours_is_a_late_cancel_and_the_trainer_is_told_so(client, db):  # noqa: F811
     lesson(db, hours=23.9)
     view = ok(cancel(client))
