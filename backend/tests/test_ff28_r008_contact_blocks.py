@@ -442,6 +442,17 @@ LESSON_RIDER = {"users": [{"id": "rider-2", "role": "rider", "barn_id": "barn-a"
                 "lessons": [{"id": "l-3", "barn_id": "barn-a", "rider_id": "r-2", "trainer_id": "trainer-1"}]}
 
 
+def test_a_program_broadcast_leaves_out_an_adult_client_who_blocked_the_trainer(on_mongo, monkeypatch):
+    from test_broadcast_audiences import ids, review
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+
+    async def scenario(db, as_):
+        assert "rider-2" in ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json())
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="rider-2", blocked_user_id="trainer-1")
+        assert "rider-2" not in ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json())
+    on_mongo(scenario, extra=LESSON_RIDER)
+
+
 def test_a_named_broadcast_reports_the_blocker_as_not_eligible(on_mongo, monkeypatch):
     from test_broadcast_audiences import ids, review
     monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
