@@ -35,9 +35,9 @@ The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
   - the horse record's trainer (``community_help.assigned_trainer_id``: ``trainer_id``, or a legacy
     ``trainer_user_id`` when none is recorded, while that person is a current trainer here);
   - an accepted training enrollment covering today (``trainer_authority.is_enrolled``);
-  - a live care grant from the horse's owner side (``trainer_authority._granted``, care changes or recommend, which
-    reads horses by its own rule: ``archived_at`` absent);
-  - an in-force secondary training grant (``training_secondary_grants._in_force``);
+  - a live care grant from the horse's owner side (``trainer_authority._granted``'s rule, care changes or recommend,
+    on a horse whose ``archived_at`` is absent), read only;
+  - an in-force secondary training grant (``training_secondary_grants._in_force``'s rule), read only;
   - an agreement as above whose beneficiary is that horse, whoever pays.
   Care staff assigned through tasks give no ground. A guardian of a minor owner is not read as the owner here.
 * **Group Messaging** (the feature-module records any staff member may edit) is not wired in PR 1: who sends an
@@ -64,11 +64,14 @@ def enabled() -> bool:
 
 
 def _id(value: Any) -> Optional[str]:
-    return value if isinstance(value, str) and value and len(value) <= _ID_LIMIT else None
+    """An id as stored: a non-empty string of at most 100 characters, with no surrounding spaces (one that has them is
+    no id, so recording and checking a block apply the same rule)."""
+    ok = isinstance(value, str) and value and value == value.strip() and len(value) <= _ID_LIMIT
+    return value if ok else None
 
 
 def _ids(values: Iterable[Any]) -> List[str]:
-    return sorted({v for v in (x.strip() for x in (values or []) if isinstance(x, str)) if _id(v)})
+    return sorted({v for v in (values or []) if _id(v)})
 
 
 async def record_block(db, *, barn_id: str, blocker_user_id: str, blocked_user_id: str,
@@ -118,7 +121,7 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str, 
         named.append({"beneficiary.kind": "horse", "beneficiary.id": {"$in": horse_ids}})
     rows = await db[billing.AGREEMENTS].find(
         {"barn_id": barn_id, "status": "active", "trainer_user_id": trainer_id, "versions": {"$elemMatch": {"$or": named}}},
-        {"_id": 0}).to_list(100)
+        {"_id": 0}).to_list(None)   # no cap: superseded agreements must never hide the one in force
     if not rows:
         return False
     today = await _barn_today(db, barn_id)
@@ -195,20 +198,56 @@ async def _assigned(db, barn_id: str, trainer_id: str, horses: List[Dict[str, An
     for horse_id in ids:
         if await trainer_authority.is_enrolled(db, barn_id, trainer_id, horse_id):
             return True
-    if set(ids) & await trainer_authority._granted(db, barn_id, trainer_id,
-                                                   (trainer_authority.CARE_CHANGES, trainer_authority.RECOMMEND)):
+    by_id = {h["id"]: h for h in horses}
+    if await _care_granted(db, barn_id, trainer_id, by_id):
         return True
     rows = await db[secondary.GRANTS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "horse_id": {"$in": ids}, "state": secondary.ACTIVE},
-        {"_id": 0}).to_list(100)
+        {"_id": 0}).to_list(None)
     if rows:
-        by_id = {h["id"]: h for h in horses}
         today = await _barn_today(db, barn_id)
         for row in rows:
             horse = by_id.get(row.get("horse_id"))
-            if horse and await secondary._in_force(db, row, horse, today):
+            if horse and await _secondary_in_force(db, row, horse, today):
                 return True
     return False
+
+
+async def _care_granted(db, barn_id: str, trainer_id: str, horses: Dict[str, Dict[str, Any]]) -> bool:
+    """trainer_authority._granted's rule (a live care-changes or recommend grant whose granter's account hasn't ended
+    and who still speaks for the horse, on a horse not archived), read only: a grant whose granter's account ended
+    gives no ground here, and is left for trainer_authority's own reads to end."""
+    from core import care_item_instructions as ci
+    from core import trainer_authority as ta
+    from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                          membership_status_for_user)
+    rows = await db[ta.GRANTS].find(
+        {"barn_id": barn_id, "trainer_user_id": trainer_id, "kind": {"$in": [ta.CARE_CHANGES, ta.RECOMMEND]},
+         "active": True, "horse_id": {"$in": sorted(horses)}},
+        {"_id": 0, "horse_id": 1, "granted_by_user_id": 1}).to_list(None)
+    granter_ids = sorted({r["granted_by_user_id"] for r in rows if r.get("granted_by_user_id")})
+    granters = {u["id"]: u for u in await db.users.find({"id": {"$in": granter_ids}},
+                                                         PRINCIPAL_STATUS_PROJECTION).to_list(None)} if granter_ids else {}
+    for row in rows:
+        granter, horse = granters.get(row.get("granted_by_user_id")), horses.get(row.get("horse_id"))
+        if not granter or membership_status_for_user(granter) == MEMBERSHIP_STATUS_ENDED:
+            continue
+        if horse and "archived_at" not in horse and await ci.speaks_for_horse(db, {"id": granter["id"]}, horse,
+                                                                               barn_id):
+            return True
+    return False
+
+
+async def _secondary_in_force(db, row: Dict[str, Any], horse: Dict[str, Any], today: str) -> bool:
+    """training_secondary_grants._in_force's rule, read only: a grant that can never count again (its sessions used
+    or its window passed) gives no ground here, and is left for that module's own reads to retire."""
+    from core import training_secondary_grants as secondary
+    if row.get("state") != secondary.ACTIVE or secondary._spent(row, today):
+        return False
+    trainer = row.get("trainer_user_id")
+    return (await secondary._grantee_here(db, horse["barn_id"], trainer)
+            and trainer not in await secondary.lead_trainers(db, horse, today)
+            and await secondary._granter_stands(db, row, horse, today))
 
 
 async def unblockable(db, *, barn_id: str, sender_id: str, recipient_id: str) -> bool:
@@ -260,7 +299,6 @@ def refusal() -> HTTPException:
 
 
 async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any]) -> None:
-    """Refuse a send that would reach anyone who has blocked the sender. Nothing about the block is written. (Reading
-    a grant may end one that has lapsed, as every read of grants does: trainer_authority, training_secondary_grants.)"""
+    """Refuse a send that would reach anyone who has blocked the sender. The check only reads."""
     if await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=recipient_ids):
         raise refusal()

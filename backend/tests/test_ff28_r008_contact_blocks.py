@@ -238,7 +238,8 @@ def _agreement(db, *, payer="owner_o", trainer="trainer_x", beneficiary=None, st
 def test_a_trainer_the_blocker_pays_under_an_agreement_in_force_cannot_be_blocked(isolated_app_database, switched_on):
     """Proposed fact 2(a): an active billing agreement with a version in force today, the blocker its payer."""
     db = _seed(isolated_app_database)
-    _agreement(db)
+    db.horses.insert_one({"id": "h9", "barn_id": BARN, "name": "Nova", "owner_id": "groom_g"})
+    _agreement(db, beneficiary={"kind": "horse", "id": "h9"})              # not the blocker's horse: the payer rule alone
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is True
     db.trainer_billing_agreements.update_one({"id": "tba-r8"}, {"$set": {"status": "revoked"}})
@@ -1102,3 +1103,151 @@ def test_a_guardian_copy_on_a_composer_message_is_checked(client, isolated_app_d
     assert sent.status_code == 422, sent.text
     assert sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT"
     assert db.messages.count_documents({"body": "Wednesday"}) == 0
+
+
+# ---------------- CodeRabbit review of 21e8fa52 ----------------
+
+def test_a_blocking_minor_leaving_the_audience_keeps_a_withheld_guardian_withheld(on_mongo, monkeypatch):
+    """mom-1 is under an open protected report about teen-1, and is also kid-1's guardian. While teen-1 is on the
+    list mom-1 is withheld for everyone on it; teen-1 leaving the audience by a block must not copy mom-1 back in."""
+    from test_broadcast_audiences import ids, review
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+    extra = {"guardian_links": [{"id": "gl-3", "barn_id": "barn-a", "student_profile_id": "sp-teen",
+                                 "guardian_user_id": "mom-1", "status": "active",
+                                 "authority_scopes": ["COMMUNICATION"], "version": 1}],
+             "lessons": [{"id": "l-4", "barn_id": "barn-a", "rider_id": "r-kid", "trainer_id": "trainer-1"}],
+             "safeguarding_reports": [{"id": "sr-r8", "barn_id": "barn-a", "student_profile_id": "sp-teen",
+                                       "guardian_notice_exception": True, "about_user_id": "mom-1",
+                                       "status": "open"}]}
+
+    async def scenario(db, as_):
+        before = ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json())
+        assert "mom-1" not in before and "teen-1" in before
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="teen-1", blocked_user_id="trainer-1")
+        after = ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json())
+        assert "teen-1" not in after and "mom-1" not in after
+    on_mongo(scenario, extra=extra)
+
+
+def test_a_blocking_minor_under_a_restriction_reads_as_out_of_the_audience(on_mongo, monkeypatch):
+    """teen-1's guardian asked that trainer-1 stop contacting her, and teen-1 has also blocked trainer-1. The review
+    reads her as someone outside the audience: no recipient, and not counted as held by the guardian's request."""
+    from test_broadcast_audiences import ids, review
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,contact_blocks")
+    restriction = {"id": "rx-r8", "student_profile_id": "sp-teen", "guardian_user_id": "aunt-1", "scope": "adult",
+                   "adult_user_id": "trainer-1", "barn_id": "barn-a", "status": "active"}
+
+    async def scenario(db, as_):
+        held = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        assert "teen-1" not in ids(held) and held["held_by_guardian_restriction"] == 1
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="teen-1", blocked_user_id="trainer-1")
+        body = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        assert "teen-1" not in ids(body) and body["held_by_guardian_restriction"] == 0
+    on_mongo(scenario, extra={"minor_contact_restrictions": [restriction]})
+
+
+def test_a_care_grant_counts_only_from_someone_who_speaks_for_a_live_horse(isolated_app_database, switched_on):
+    """A care grant gives ground only while its granter speaks for the horse, and only on a horse whose archived_at
+    is absent (trainer_authority's own rule; null is not absent there)."""
+    db = _seed(isolated_app_database)
+    db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
+                                        "kind": "care_changes", "active": True, "granted_by_user_id": "groom_g"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False                 # the groom doesn't speak for h1
+    db.trainer_horse_grants.update_one({"id": "thg-r8"}, {"$set": {"granted_by_user_id": "owner_o"}})
+    assert _allowed(db, "trainer_x", "owner_o") is True
+    db.horses.update_one({"id": "h1"}, {"$set": {"archived_at": None}})
+    assert _allowed(db, "trainer_x", "owner_o") is False
+
+
+def test_a_secondary_grant_whose_granter_no_longer_stands_gives_no_ground(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.training_secondary_grants.insert_one({
+        "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
+        "label": "Driving", "session_limit": 2, "sessions_used": 0, "recurring": None, "period_used": {},
+        "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "groom_g",
+        "state": "active"})
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False                 # the groom isn't on h1's owner side
+    db.training_secondary_grants.update_one({"id": "tsg-r8"}, {"$set": {"granted_by_user_id": "owner_o"}})
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+@pytest.mark.parametrize("blocker,blocked", [(" owner_o", "groom_g"), ("owner_o", "groom_g ")])
+def test_an_id_with_surrounding_spaces_is_refused_when_recording(isolated_app_database, switched_on, blocker, blocked):
+    db = _seed(isolated_app_database)
+    with pytest.raises(Exception) as raised:
+        _block(db, blocker, blocked)
+    assert getattr(raised.value, "status_code", None) == 422
+    assert db.contact_blocks.count_documents({}) == 0
+
+
+def test_the_check_never_writes_a_grant(isolated_app_database, switched_on):
+    """A spent secondary grant and a care grant whose granter's account ended give no ground, and reading them for a
+    block leaves both rows exactly as they were."""
+    db = _seed(isolated_app_database)
+    db.training_secondary_grants.insert_one({
+        "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
+        "label": "Driving", "session_limit": 2, "sessions_used": 2, "recurring": None, "period_used": {},
+        "date_from": "2026-01-01", "date_to": None, "granted_as": "owner", "granted_by_user_id": "owner_o",
+        "state": "active"})
+    db.users.insert_one({"id": "gone_u", "email": "gone_u@example.test", "full_name": "gone_u", "role": "horse_owner",
+                         "barn_id": BARN, "account_status": "deleted"})
+    db.trainer_horse_grants.insert_one({"id": "thg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x",
+                                        "kind": "care_changes", "active": True, "granted_by_user_id": "gone_u"})
+    before = (db.training_secondary_grants.find_one({"id": "tsg-r8"}, {"_id": 0}),
+              db.trainer_horse_grants.find_one({"id": "thg-r8"}, {"_id": 0}))
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is False
+    after = (db.training_secondary_grants.find_one({"id": "tsg-r8"}, {"_id": 0}),
+             db.trainer_horse_grants.find_one({"id": "thg-r8"}, {"_id": 0}))
+    assert after == before
+
+
+def test_many_superseded_agreements_never_hide_the_one_in_force(isolated_app_database, switched_on):
+    db = _seed(isolated_app_database)
+    db.users.update_one({"id": "groom_g"}, {"$set": {"minor_status": "adult"}})
+    db.horses.insert_one({"id": "h9", "barn_id": BARN, "name": "Nova", "owner_id": "groom_g"})
+    _agreement(db, beneficiary={"kind": "horse", "id": "h9"})              # the template row, owner_o paying
+    template = db.trainer_billing_agreements.find_one({"id": "tba-r8"}, {"_id": 0})
+    db.trainer_billing_agreements.delete_many({})
+    later = {"version": 2, "status": "accepted", "effective_from": "2026-06-01", "effective_through": None,
+             "beneficiary": {"kind": "horse", "id": "h9"}, "payer_user_id": "groom_g", "accepted_by": "groom_g",
+             "source_hash": "terms-2", "accepted_source_hash": "terms-2"}
+    db.trainer_billing_agreements.insert_many([{**template, "id": f"tba-old-{i}", "versions": [*template["versions"], later]}
+                                               for i in range(100)])          # owner_o paid once; no longer
+    db.trainer_billing_agreements.insert_one({**template, "id": "tba-now"})    # owner_o pays now
+    _block(db, "owner_o", "trainer_x")
+    assert _allowed(db, "trainer_x", "owner_o") is True
+
+
+def test_an_interrupted_broadcast_keeps_what_it_delivered_and_skips_a_new_blocker(on_mongo, monkeypatch):
+    from test_broadcast_audiences import review
+    from test_broadcasts import expire_lease, send
+    from core import broadcasts
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+
+    async def scenario(db, as_):
+        first = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        real, calls = broadcasts._notify, {"n": 0}
+
+        async def dies_on_the_second(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("delivery died")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(broadcasts, "_notify", dies_on_the_second)
+        try:
+            await send(as_("trainer-1"), first["criteria"], first["review_token"])
+        except RuntimeError:
+            pass
+        monkeypatch.setattr(broadcasts, "_notify", real)
+        delivered = sorted(r["user_id"] for r in await db.broadcast_receipts.find({}).to_list(20))
+        assert delivered[:1] == ["aunt-1"] and "rider-2" not in delivered
+        await expire_lease(db)
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="rider-2", blocked_user_id="trainer-1")
+        await send(as_("trainer-1"), first["criteria"], first["review_token"])
+        got = sorted(r["user_id"] for r in await db.broadcast_receipts.find({}).to_list(20))
+        assert set(delivered) <= set(got)                                      # what was delivered stays
+        assert "rider-2" not in got and "teen-1" in got
+    on_mongo(scenario, extra=LESSON_RIDER)
