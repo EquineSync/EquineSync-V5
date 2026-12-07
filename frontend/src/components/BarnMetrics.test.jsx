@@ -263,7 +263,9 @@ test("a kind with no usable place says so, not unknown", async () => {
   none.places_without_capacity.paddock.value = 0;
   wire({ [`/analytics/metrics/${CAPACITY}`]: none });
   await show();
-  expect(cell(row(screen.getByTestId("metric-capacity"), "Paddocks"), "Usable places")).toBe("No usable places");
+  const paddocks = row(screen.getByTestId("metric-capacity"), "Paddocks");
+  expect(cell(paddocks, "Usable places")).toBe("No usable places");
+  expect(cell(paddocks, "Taken")).toBe("No usable places");          // not "capacity unknown" beside it
 });
 
 test("a nearly full kind never reads as 100%", async () => {
@@ -272,4 +274,31 @@ test("a nearly full kind never reads as 100%", async () => {
   wire({ [`/analytics/metrics/${CAPACITY}`]: nearly });
   await show();
   expect(cell(row(screen.getByTestId("metric-capacity"), "Stalls"), "Taken")).toBe("99%");
+});
+
+// Review 1 (FF-37-R003).
+test("stays beyond a place's capacity are said apart, and that place counts as full", async () => {
+  const over = clone(routes.capacity);
+  over.over_capacity = { stall: { value: 1, fact_kind: "recorded" }, paddock: { value: 0, fact_kind: "recorded" } };
+  wire({ [`/analytics/metrics/${CAPACITY}`]: over });
+  await show();
+  const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
+  expect(notes).toHaveTextContent("1 stay is beyond its place's capacity; that place counts as full, never more.");
+});
+
+test("the date is the barn's date, in the barn's zone, whatever the viewer's clock says", async () => {
+  const late = clone(routes.capacity);
+  Object.assign(late, { as_of: "2026-11-16T03:30:00+00:00", time_zone: "America/Chicago" });   // Nov 15 in Chicago
+  wire({ [`/analytics/metrics/${CAPACITY}`]: late });
+  await show();
+  const card = screen.getByTestId(`metric-${CAPACITY}`);
+  expect(card).toHaveTextContent("as of Nov 15, 2026 (America/Chicago)");
+});
+
+test("a share taken is rounded down, never up", async () => {
+  const share = clone(routes.capacity);
+  share.occupancy_rate.stall.value = 0.29;
+  wire({ [`/analytics/metrics/${CAPACITY}`]: share });
+  await show();
+  expect(cell(row(screen.getByTestId("metric-capacity"), "Stalls"), "Taken")).toBe("29%");
 });

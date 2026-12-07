@@ -21,7 +21,7 @@ EMPTY = {"value": None, "missing": "no_telemetry"}
 METRIC = "facility.capacity_snapshot"
 BARN = "barn_cap"
 SERIES = ("usable_capacity", "places_without_capacity", "occupied", "held", "occupancy_rate",
-          "restricted_capacity", "in_restricted_places")
+          "restricted_capacity", "in_restricted_places", "over_capacity")
 
 
 def rec(value):
@@ -197,6 +197,52 @@ def test_the_contract_names_its_denominator_and_answers_now_only():
     assert "past date is not answered" in c.date_basis
     assert {s.collection for s in c.sources} == {"facility_locations", "stall_assignments"}   # never pasture_schedules
     assert all(kind == "recorded" for _, kind in c.series)
+
+
+# Review 1: the rate counts each place as the stall map's full-place check does, one place at a time.
+
+
+def test_an_over_full_place_never_cancels_out_a_free_one(on_mongo):
+    """A place can hold more stays than its capacity (its capacity was lowered later, or rows from before the location
+    dictionary): it counts as full, never more, and the stays beyond it are said apart. A free place stays free."""
+    async def check(db, r):
+        assert r["occupancy_rate"]["stall"] == rec(0.5)                 # S1 full, S2 free: half taken, not 100%
+        assert r["over_capacity"]["stall"] == rec(1)                    # the second horse in S1, said apart
+        assert r["occupied"]["stall"] == rec(2)
+    on_mongo([place("S1", capacity=1), place("S2", capacity=1)], [stay("S1", "Comet"), stay("S1", "Dash")], check)
+
+
+def test_the_rate_counts_stays_place_by_place_as_the_full_place_check_does(on_mongo):
+    """One horse with a stay in each of two places: the stall map refuses a new horse into either, so both are taken."""
+    async def check(db, r):
+        assert r["occupancy_rate"]["stall"] == rec(1.0)
+        assert r["occupied"]["stall"] == rec(1)                         # still one horse in
+        assert r["over_capacity"]["stall"] == rec(0)
+    on_mongo([place("S1", capacity=1), place("S2", capacity=1)], [stay("S1", "Comet"), stay("S2", "Comet")], check)
+
+
+def test_a_horse_in_one_place_and_held_in_another_is_counted_once(on_mongo):
+    """Horses in and held are kept apart: a horse that is in counts as in, even with another place held for it."""
+    async def check(db, r):
+        assert r["occupied"]["stall"] == rec(1) and r["held"]["stall"] == rec(0)
+        assert r["occupancy_rate"]["stall"] == rec(1.0)                 # the held place is still taken
+    on_mongo([place("S1", capacity=1), place("S2", capacity=1)],
+             [stay("S1", "Comet"), stay("S2", "Comet", status="hold")], check)
+
+
+def test_a_stay_with_no_horse_on_an_unavailable_place_gets_one_note(on_mongo):
+    """It's left out as a stay on an unavailable place; it isn't also counted as a horse, and it doesn't make the
+    answer incomplete."""
+    async def check(db, r):
+        assert r["assignments_on_unavailable_places"] == 1 and r["unidentified_assignments"] == 0
+        assert r["complete"] is True
+    on_mongo([place("S1", capacity=1), place("U1", capacity=1, status="unavailable")], [stay("U1")], check)
+
+
+def test_a_stay_with_no_horse_on_a_usable_place_makes_the_answer_incomplete(on_mongo):
+    async def check(db, r):
+        assert r["unidentified_assignments"] == 1 and r["unplaced_assignments"] == 0 and r["complete"] is False
+    on_mongo([place("S1", capacity=1)], [stay("S1")], check)
 
 
 # End to end: places and stays written by their own routes, read through the analytics route.

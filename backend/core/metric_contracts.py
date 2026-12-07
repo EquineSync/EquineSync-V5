@@ -788,9 +788,12 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     reads occupied), it is on a place by location id or by name, and one horse is one horse by id, else by name.
 
     Unknown denominators: usable capacity is given only when every usable place of the kind has a capacity, and
-    the rate (occupied plus held, as the full-place check counts them, over usable capacity) only then. A place
-    with no capacity is counted, never read as zero. Only the request time is answered: a stay's hold or occupied
-    status is edited in place, so a past date cannot be told apart."""
+    the rate only then. The rate counts the occupied and hold stays on each place as the full-place check counts
+    them, each place up to its capacity and never more, over usable capacity; stays beyond a place's capacity are
+    said apart (over_capacity), so an over-full place never cancels out a free one. Horses in and held are kept
+    apart: a horse that is in counts as in, not also as held. A place with no capacity is counted, never read as
+    zero. A stay on an unavailable place is said once, as that. Only the request time is answered: a stay's hold or
+    occupied status is edited in place, so a past date cannot be told apart."""
     from core import facility_locations as fl
     as_of = as_of or datetime.now(timezone.utc)
     places = await db[fl.COLLECTION].find(
@@ -815,6 +818,9 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
             restricted[kind].append(place.get("capacity"))
         else:
             unavailable += 1
+    # Review 1: the stall map's full-place check counts every occupying stay on a place against that place's
+    # capacity (core/facility_locations.check_assignment). The rate counts the same way, one place at a time.
+    stays_on: Dict[str, int] = {}
     occupied: Dict[str, set] = {k: set() for k in kinds}
     held: Dict[str, set] = {k: set() for k in kinds}
     in_restricted: Dict[str, set] = {k: set() for k in kinds}
@@ -827,19 +833,21 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
         if place is None:
             unplaced += 1   # no live place by that id or name: the dictionary does not hold it
             continue
+        kind, status = str(place.get("kind") or "area"), place.get("status")
+        if status != "active" and status not in _RESTRICTED:
+            on_unavailable += 1   # left out, and said once: not also counted as a stay with no horse
+            continue
         horse = fl._horse_key(fl._compared(row))
         if horse is None:
             # The full-place check counts this stay, so it takes a place here too: one each, as it can't be matched.
             unidentified += 1
             horse = "row:" + str(row.get("id"))
-        kind, status = str(place.get("kind") or "area"), place.get("status")
         if status == "active":
+            stays_on[place["id"]] = stays_on.get(place["id"], 0) + 1
             hold = str(data.get("status") or "occupied").lower() == "hold"
             (held if hold else occupied)[kind].add(horse)
-        elif status in _RESTRICTED:
-            in_restricted[kind].add(horse)
         else:
-            on_unavailable += 1
+            in_restricted[kind].add(horse)
     try:
         from core.barn_clock import barn_zone
         zone = str(await barn_zone(db, barn_id))
@@ -854,7 +862,7 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
         "assignments_on_unavailable_places": on_unavailable, "unavailable_places": unavailable,
     }
     series = ("usable_capacity", "places_without_capacity", "occupied", "held", "occupancy_rate",
-              "restricted_capacity", "in_restricted_places")
+              "restricted_capacity", "in_restricted_places", "over_capacity")
     if not places:
         return {**result, **{name: dict(empty) for name in series}}
 
@@ -866,14 +874,20 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
         return sum(capacities) if capacities and all(c for c in capacities) else (0 if not capacities else None)
 
     out = {name: {} for name in series}
+    active_places = [p for p in places if p.get("status") == "active"]
     for kind in kinds:
         total = whole(usable[kind])
-        taken = len(occupied[kind]) + len(held[kind])
+        here = [p for p in active_places if str(p.get("kind") or "area") == kind and p.get("capacity")]
+        # Each place counts up to its capacity, never more, so an over-full place can't cancel out a free one; the
+        # stays beyond a place's capacity are said apart.
+        taken = sum(min(stays_on.get(p["id"], 0), p["capacity"]) for p in here)
+        over = sum(max(0, stays_on.get(p["id"], 0) - p["capacity"]) for p in here)
         out["usable_capacity"][kind] = cell(total if usable[kind] else None)
         out["places_without_capacity"][kind] = cell(sum(1 for c in usable[kind] if not c))
         out["occupied"][kind] = cell(len(occupied[kind]))
-        out["held"][kind] = cell(len(held[kind]))
+        out["held"][kind] = cell(len(held[kind] - occupied[kind]))   # a horse that is in counts as in, not also held
         out["occupancy_rate"][kind] = cell(round(taken / total, 4) if total else None)
+        out["over_capacity"][kind] = cell(over)
         out["restricted_capacity"][kind] = cell(whole(restricted[kind]))
         out["in_restricted_places"][kind] = cell(len(in_restricted[kind]))
     return {**result, **out}
@@ -905,12 +919,13 @@ CAPACITY_SNAPSHOT = register(MetricContract(
     ),
     series=(("usable_capacity", "recorded"), ("places_without_capacity", "recorded"), ("occupied", "recorded"),
             ("held", "recorded"), ("occupancy_rate", "recorded"), ("restricted_capacity", "recorded"),
-            ("in_restricted_places", "recorded")),
+            ("in_restricted_places", "recorded"), ("over_capacity", "recorded")),
     unit="places (capacity), horses (occupied, held) and a fraction (rate)",
     grain="barn x place kind, at the request time",
     cohort="setup roles (barn management), own active barn only",
     aggregation="ratio",
-    numerator="distinct horses in live occupied or hold assignments on active places of the kind",
+    numerator=("live occupied or hold assignments on each active place of the kind, each place counted up to its "
+               "capacity, as the stall map's full-place check counts them (stays beyond a capacity are over_capacity)"),
     denominator="summed capacity of the kind's active places, only when every one of them has a capacity",
     dedupe_key=("horse_id", "horse name key when there is no id"),
     date_basis="live records at the request time; a past date is not answered (hold and occupied are edited in place)",

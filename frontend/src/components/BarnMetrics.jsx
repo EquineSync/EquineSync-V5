@@ -134,8 +134,18 @@ function Setup({ result }) {
 // FF-37-R003. Kinds as core/facility_locations.KINDS names them.
 const KIND_LABELS = { barn: "Barns", wing: "Wings", stall: "Stalls", paddock: "Paddocks", pasture: "Pastures", arena: "Arenas",
   wash_rack: "Wash racks", area: "Other areas" };
-// Rounded down, so a place still free never reads as 100%.
+// Rounded down, so a place still free never reads as 100% (each place counts up to its capacity, never more).
 const percent = value => `${Math.floor(value * 100 + 1e-9)}%`;
+// The barn's calendar date for a moment, in the barn's zone (the viewer's own clock may be a day apart).
+const barnDay = (value, zone) => {
+  if (!value || !zone) return fmtDate(value);
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: "numeric" })
+      .format(new Date(value));
+  } catch {
+    return fmtDate(value);
+  }
+};
 
 function Capacity({ result }) {
   const ids = keyed(result.usable_capacity) ? Object.keys(result.usable_capacity) : [];
@@ -147,11 +157,12 @@ function Capacity({ result }) {
     ? plain(result.usable_capacity[id].value)
     : missing(id) ? `Unknown: ${count(missing(id), "place has", "places have")} no capacity set` : "No usable places");
   const rate = id => (result.occupancy_rate?.[id]?.value !== null && result.occupancy_rate?.[id]?.value !== undefined
-    ? percent(result.occupancy_rate[id].value) : "Not shown: capacity unknown");
+    ? percent(result.occupancy_rate[id].value) : missing(id) ? "Not shown: capacity unknown" : "No usable places");
+  const over = ids.reduce((n, id) => n + (result.over_capacity?.[id]?.value || 0), 0);
   return (
     <>
       <p className="text-sm mt-1">
-        Now{result.as_of ? `, as of ${fmtDate(result.as_of)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A place held for a horse counts as taken, as the stall map counts it.
+        Now{result.as_of ? `, as of ${barnDay(result.as_of, result.time_zone)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A place held for a horse counts as taken, as the stall map counts it.
       </p>
       {!ids.length && <p className="mt-3">No places are set up yet. Add them on Stalls &amp; Locations.</p>}
       {ids.length > 0 && <Rows testId="metric-capacity" ids={ids} label={label} result={result} columns={[
@@ -167,6 +178,7 @@ function Capacity({ result }) {
         result.unidentified_assignments > 0 && `${count(result.unidentified_assignments, "stay names", "stays name")} no horse, so ${result.unidentified_assignments === 1 ? "it is" : "each is"} counted as one horse.`,
         result.assignments_on_unavailable_places > 0 && `${count(result.assignments_on_unavailable_places, "stay is", "stays are")} on a place marked unavailable and ${result.assignments_on_unavailable_places === 1 ? "is" : "are"} not counted.`,
         result.unavailable_places > 0 && `${count(result.unavailable_places, "place is", "places are")} unavailable and not counted as capacity.`,
+        over > 0 && `${count(over, "stay is", "stays are")} beyond ${over === 1 ? "its place's" : "their places'"} capacity; that place counts as full, never more.`,
       ]} />
     </>
   );

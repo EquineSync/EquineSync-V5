@@ -1,6 +1,6 @@
 {
  "capacity": {
-  "as_of": "2026-11-15T23:50:26.969833+00:00",
+  "as_of": "2026-12-07T01:27:38.802427+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -45,6 +45,16 @@
     "value": 1
    }
   },
+  "over_capacity": {
+   "paddock": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 0
+   }
+  },
   "places_without_capacity": {
    "paddock": {
     "fact_kind": "recorded",
@@ -82,7 +92,7 @@
   "version": 1
  },
  "capacity_empty": {
-  "as_of": "2026-11-15T23:50:27.223784+00:00",
+  "as_of": "2026-12-07T01:27:38.904412+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -100,6 +110,10 @@
    "value": null
   },
   "occupied": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "over_capacity": {
    "missing": "no_telemetry",
    "value": null
   },
@@ -122,7 +136,7 @@
   "version": 1
  },
  "coaching": {
-  "as_of": "2026-11-15T23:50:26.953141+00:00",
+  "as_of": "2026-12-07T01:27:38.780614+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "gone-1": {
@@ -160,14 +174,14 @@
     "value": 2
    }
   },
-  "since": "2026-10-16T23:50:26.953141+00:00",
+  "since": "2026-11-07T01:27:38.780614+00:00",
   "skipped_records": 0,
   "timezone": "America/Chicago",
   "unattributed_sessions": 0,
   "version": 1
  },
  "coaching_empty": {
-  "as_of": "2026-11-15T23:50:27.212208+00:00",
+  "as_of": "2026-12-07T01:27:38.892921+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "missing": "no_telemetry",
@@ -185,7 +199,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-10-16T23:50:27.212208+00:00",
+  "since": "2026-11-07T01:27:38.892921+00:00",
   "skipped_records": 0,
   "timezone": "America/New_York",
   "unattributed_sessions": 0,
@@ -407,7 +421,7 @@
     "grain": "barn x place kind, at the request time",
     "id": "facility.capacity_snapshot",
     "missingness": "no_telemetry_is_null",
-    "numerator": "distinct horses in live occupied or hold assignments on active places of the kind",
+    "numerator": "live occupied or hold assignments on each active place of the kind, each place counted up to its capacity, as the stall map's full-place check counts them (stays beyond a capacity are over_capacity)",
     "observational_only": false,
     "owner_group": "Communications",
     "release_evidence": [],
@@ -440,6 +454,10 @@
      {
       "fact_kind": "recorded",
       "name": "in_restricted_places"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "over_capacity"
      }
     ],
     "sources": [
@@ -466,7 +484,7 @@
  },
  "setup": {
   "accounts_with_progress": 1,
-  "as_of": "2026-11-15T23:50:26.963655+00:00",
+  "as_of": "2026-12-07T01:27:38.794271+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "fact_kind": "confirmed",
@@ -617,7 +635,7 @@
  },
  "setup_empty": {
   "accounts_with_progress": 0,
-  "as_of": "2026-11-15T23:50:27.219238+00:00",
+  "as_of": "2026-12-07T01:27:38.899297+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "missing": "no_telemetry",
@@ -689,7 +707,7 @@
   "without_progress_record": 0
  },
  "turnout": {
-  "as_of": "2026-11-15T23:50:26.959572+00:00",
+  "as_of": "2026-12-07T01:27:38.790038+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -718,7 +736,7 @@
     "value": 1
    }
   },
-  "since": "2026-10-16T23:50:26.959572+00:00",
+  "since": "2026-11-07T01:27:38.790038+00:00",
   "turnout_minutes": {
    "h1": {
     "fact_kind": "recorded",
@@ -745,7 +763,7 @@
   "version": 1
  },
  "turnout_empty": {
-  "as_of": "2026-11-15T23:50:27.216523+00:00",
+  "as_of": "2026-12-07T01:27:38.896575+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -759,7 +777,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-10-16T23:50:27.216523+00:00",
+  "since": "2026-11-07T01:27:38.896575+00:00",
   "turnout_minutes": {
    "missing": "no_telemetry",
    "value": null
