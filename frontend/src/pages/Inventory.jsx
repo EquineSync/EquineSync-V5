@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Plus, Archive, AlertTriangle, Package } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtQuantity } from "../lib/api";
@@ -80,6 +80,11 @@ export default function Inventory() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const addOpener = useRef(null);
+  const openAdd = (event) => {
+    addOpener.current = event.currentTarget;
+    setAddOpen(true);
+  };
   const [caps, setCaps] = useState({ counts: false, unavailable: {} });
   const [counting, setCounting] = useState(null);
 
@@ -167,7 +172,7 @@ export default function Inventory() {
               </div>
             )}
             <button
-              onClick={() => setAddOpen(true)}
+              onClick={openAdd}
               data-testid="inventory-add-btn"
               className="btn-primary inline-flex items-center gap-2"
             >
@@ -193,7 +198,7 @@ export default function Inventory() {
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No inventory yet</div>
           <div className="text-[13px] text-equine-inkMuted mb-4">Add your first item to start tracking stock + reorder alerts.</div>
-          <button onClick={() => setAddOpen(true)} data-testid="inventory-empty-add" className="btn-primary inline-flex items-center gap-2">
+          <button onClick={openAdd} data-testid="inventory-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first item
           </button>
         </Empty>
@@ -274,6 +279,7 @@ export default function Inventory() {
 
       <QuickAddSheet
         open={addOpen}
+        returnFocusRef={addOpener}
         onClose={() => setAddOpen(false)}
         title="Add inventory item"
         eyebrow="Operations"
@@ -288,7 +294,7 @@ export default function Inventory() {
       {/* Mobile FAB — aisle-side quick add */}
       <button
         type="button"
-        onClick={() => setAddOpen(true)}
+        onClick={openAdd}
         className="fab lg:hidden"
         data-testid="inventory-fab"
         aria-label="Add inventory item"

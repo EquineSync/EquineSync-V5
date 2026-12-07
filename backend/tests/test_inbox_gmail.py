@@ -110,6 +110,9 @@ class FakeStorage:
     def configured(self):
         return True
 
+    def presigned_put(self, *, key, mime_type):
+        return "https://storage.invalid/" + key
+
     def put_bytes(self, *, key, data, mime_type):
         if self.fail:
             raise RuntimeError("storage refused " + data[:8].decode("latin-1"))
@@ -134,7 +137,7 @@ USERS = {
 }
 
 
-def _run(callback, monkeypatch, *, env=ENV):
+def _run(callback, monkeypatch, *, env=ENV, include_ai=False):
     url = os.getenv("HLC_TEST_MONGO_URL") or os.getenv("PAYER_TEST_MONGO_URL")
     if not url:
         pytest.skip("Set HLC_TEST_MONGO_URL to an isolated loopback Mongo")
@@ -168,6 +171,11 @@ def _run(callback, monkeypatch, *, env=ENV):
 
         app = FastAPI()
         app.include_router(routes.build_router(db=db, get_current_user=current, storage_client=storage), prefix="/api")
+        if include_ai:
+            from routes.ai_assistant import build_router as ai_router
+            from test_ai_draft_pipeline import FakeExtractor
+            app.include_router(ai_router(db=db, get_current_user=current, extractor=FakeExtractor(),
+                                         storage_client=storage, audit_record=AsyncMock()), prefix="/api")
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
                 def as_user(uid):

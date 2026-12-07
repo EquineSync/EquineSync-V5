@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { UNSAFE_NavigationContext } from "react-router-dom";
 import { setRecoveryLeaveHandler } from "../lib/recoveryLifecycle";
 import { useAuth } from "./AuthContext";
@@ -46,6 +47,11 @@ export function InputRecoveryProvider({ children }) {
   const actor = useRef(actorId);
   const generation = useRef(0);
   const [dialog, setDialog] = useState(null);
+  const [leaveDialogContainer, setLeaveDialogContainer] = useState(null);
+  const registerLeaveDialogContainer = useCallback((container) => {
+    setLeaveDialogContainer(container);
+    return () => setLeaveDialogContainer((current) => current === container ? null : current);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const dialogRef = useRef(null);
@@ -185,10 +191,10 @@ export function InputRecoveryProvider({ children }) {
       if (isCurrent()) setError(failure?.message || "Your draft needs attention. Stay here to keep your input.");
     } finally { if (generation.current === currentGeneration) setBusy(false); }
   };
-  const value = useMemo(() => ({ register, requestLeave }), [register, requestLeave]);
-  return <InputRecoveryContext.Provider value={value}>
-    {children}
-    {dialog && <div className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4">
+  const leaveDialogOpen = Boolean(dialog);
+  const value = useMemo(() => ({ register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer }),
+    [register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer]);
+  const leaveDialog = dialog && <div className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4">
       <div ref={dialogRef} role="alertdialog" aria-modal="true" aria-labelledby="leave-draft-title" aria-describedby="leave-draft-description" className="w-full max-w-lg rounded-xl bg-white text-equine-ink p-5 shadow-xl" onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); stay(); }
         if (event.key === "Tab") {
@@ -209,6 +215,9 @@ export function InputRecoveryProvider({ children }) {
           <button disabled={busy} className="btn-secondary" onClick={stay}>Stay</button>
         </div>
       </div>
-    </div>}
+    </div>;
+  return <InputRecoveryContext.Provider value={value}>
+    {children}
+    {leaveDialog && (leaveDialogContainer ? createPortal(leaveDialog, leaveDialogContainer) : leaveDialog)}
   </InputRecoveryContext.Provider>;
 }

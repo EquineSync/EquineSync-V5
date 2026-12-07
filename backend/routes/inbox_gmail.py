@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
+from routes.receipt_intake import receipt_source
 from core import audit
 from core import inbox_gmail as inbox
 from core.tenancy import resolve_barn_id
@@ -198,7 +199,7 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
             if row and row.get("status") == "imported":
                 source = await db[AI_SOURCE_COLLECTION].find_one({"id": row["source_id"]}, {"_id": 0})
                 if source and not source.get("deleted_at"):
-                    return {"source": _source_projection(source), "already_imported": True}
+                    return {"source": {**_source_projection(source), "receipt_review_required": receipt_source(source)}, "already_imported": True}
                 # The source it named is gone: release the row so the part can be imported again.
                 await db[inbox.IMPORTS].delete_one({**key, "status": "imported", "source_id": row["source_id"]})
                 return None
@@ -263,7 +264,7 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
             {"$set": {"status": "imported"}})
         await _audit("inbox.gmail.imported", user, request, conn["id"], source_id=source_id,
                      source_type=source_type, mime_type=mime_type, byte_size=len(data), part_kind=meta["kind"])
-        return {"source": _source_projection(source), "already_imported": False}
+        return {"source": {**_source_projection(source), "receipt_review_required": receipt_source(source)}, "already_imported": False}
 
     @router.get("/imports/{source_id}/original")
     async def open_imported_original(source_id: str, user=Depends(get_current_user)):

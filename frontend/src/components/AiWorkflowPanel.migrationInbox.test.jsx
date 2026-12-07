@@ -550,3 +550,41 @@ test("a sign-in finished on Setup and later refused no longer reads as connected
   expect(note).not.toHaveTextContent("Gmail is connected");
   expect(within(note).getByRole("status")).toBeEmptyDOMElement();
 });
+
+test.each(["receipt_review_required", "receipt_budget_exhausted"])("a restored Gmail receipt needs fresh destination review and %s reopens it", async errorCode => {
+  current = workflow({ sources: [source({ source_type: "invoice" }),
+    source({ id: "source2", client_id: "client2", source_type: "invoice", label: "Second receipt" })] });
+  serve(CONNECTED);
+  const get = api.get.getMockImplementation();
+  const path = "/ai/receipt-intake/ai_src_mail";
+  const choice = { barn_id: "barn-a", candidate_type: "invoice", destination_id: "draft_extraction", version: "a".repeat(64), manual_source_id: "ai_src_manual" };
+  api.get.mockImplementation((url, config) => url === path ? Promise.resolve({ data: {
+    barn_name: "Test Barn", choice, comparison: "exact_bytes", sources: [{ id: "ai_src_mail", origin: "gmail" }, { id: "ai_src_manual", origin: "manual" }],
+  } }) : get(url, config));
+  api.post.mockImplementation(async (url, body) => {
+    if (url === path + "/confirm") return { data: choice };
+    if (url === "/ai/workflows/w1/commands") return { data: { workflow: current, command: {
+      action: body.action, request_id: body.request_id, state: "rejected", error_code: errorCode,
+    } } };
+    throw new Error(url);
+  });
+  render(<AiWorkflowPanel guidedMigration />);
+  await screen.findByTestId("migration-inbox"); await openWorkflow();
+  const attachment = { source_id: "ai_src_mail", origin: "gmail", manualSourceId: "ai_src_manual",
+    name: "receipt.pdf", type: "application/pdf", status: "confirmed" };
+  await act(async () => mockRecovery.onRestore({ workflowId: "w1", title: current.title,
+    sources: [{ client_id: "client1", label: "Feed board", source_type: "invoice", attachment },
+      { client_id: "client2", label: "Second receipt", source_type: "invoice", attachment }], edits: {}, selectedUnitIds: [], attempts: {} }));
+  const first = within(screen.getByRole("region", { name: "Source Feed board" }));
+  const second = within(screen.getByRole("region", { name: "Source Second receipt" }));
+  expect(first.getByText("Request extraction")).toBeDisabled();
+  fireEvent.click(first.getByText("Review receipt destination"));
+  fireEvent.click(await first.findByText("Confirm receipt destination"));
+  await waitFor(() => expect(first.getByText("Request extraction")).toBeEnabled());
+  expect(second.getByText("Request extraction")).toBeDisabled();
+  expect(mockRecovery.value.sources[0].attachment).toEqual(attachment);
+  fireEvent.click(first.getByText("Request extraction"));
+  expect(await first.findByText("Review receipt destination")).toBeVisible();
+  expect(posts("/ai/workflows/w1/commands")[0][1].payload.receipt_review_version).toEqual(choice.version);
+  expect(first.getByText("Request extraction")).toBeDisabled();
+});
