@@ -664,6 +664,7 @@ def test_with_the_switch_off_nothing_is_read(switched_off):
     run = asyncio.run
     assert run(contact_blocks.blocked_among(no, barn_id=BARN, sender_id="a", recipient_ids=["b"])) == []
     assert run(contact_blocks.contact_allowed(no, barn_id=BARN, sender_id="a", recipient_id="b")) is True
+    assert run(contact_blocks.contact_allowed(no, barn_id=BARN, sender_id="a", recipient_id=" b")) is True
     run(contact_blocks.refuse_if_blocked(no, barn_id=BARN, sender_id="a", recipient_ids=["b"]))
     run(broadcasts._refuse_if_blocked(no, {"barn_id": BARN}, "t1", "a", "req-1", readers=["b"]))
     from core import practice_assignments
@@ -1107,26 +1108,80 @@ def test_a_guardian_copy_on_a_composer_message_is_checked(client, isolated_app_d
 
 # ---------------- CodeRabbit review of 21e8fa52 ----------------
 
-def test_a_blocking_minor_leaving_the_audience_keeps_a_withheld_guardian_withheld(on_mongo, monkeypatch):
-    """mom-1 is under an open protected report about teen-1, and is also kid-1's guardian. While teen-1 is on the
-    list mom-1 is withheld for everyone on it; teen-1 leaving the audience by a block must not copy mom-1 back in."""
+# mom-1 is kid-1's guardian and teen-1's, and is under an open protected report about teen-1 (HLF-115). kid-1 (under
+# 13) rides with trainer-1, so both minors are trainer-1's program clients.
+WITHHELD_MOM = {
+    "guardian_links": [{"id": "gl-3", "barn_id": "barn-a", "student_profile_id": "sp-teen", "guardian_user_id": "mom-1",
+                        "status": "active", "authority_scopes": ["COMMUNICATION"], "version": 1}],
+    "lessons": [{"id": "l-4", "barn_id": "barn-a", "rider_id": "r-kid", "trainer_id": "trainer-1"}],
+    "safeguarding_reports": [{"id": "sr-r8", "barn_id": "barn-a", "student_profile_id": "sp-teen",
+                              "guardian_notice_exception": True, "about_user_id": "mom-1", "status": "open"}],
+}
+
+
+def test_a_blocking_minor_reads_like_a_minor_who_is_not_a_client(on_mongo, monkeypatch):
+    """HLF-115 withholds mom-1 for a list teen-1 is on. teen-1 blocking takes her off it exactly as her no longer
+    being a client would: mom-1 is reached as kid-1's guardian, with the same counts and review token."""
     from test_broadcast_audiences import ids, review
     monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
-    extra = {"guardian_links": [{"id": "gl-3", "barn_id": "barn-a", "student_profile_id": "sp-teen",
-                                 "guardian_user_id": "mom-1", "status": "active",
-                                 "authority_scopes": ["COMMUNICATION"], "version": 1}],
-             "lessons": [{"id": "l-4", "barn_id": "barn-a", "rider_id": "r-kid", "trainer_id": "trainer-1"}],
-             "safeguarding_reports": [{"id": "sr-r8", "barn_id": "barn-a", "student_profile_id": "sp-teen",
-                                       "guardian_notice_exception": True, "about_user_id": "mom-1",
-                                       "status": "open"}]}
+
+    async def scenario(db, as_):
+        on_list = ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json())
+        assert "teen-1" in on_list and "mom-1" not in on_list
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="teen-1", blocked_user_id="trainer-1")
+        blocked = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        await db.contact_blocks.delete_many({})
+        await db.lessons.delete_one({"id": "l-1"})                        # teen-1 no longer trainer-1's client
+        left = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        assert "mom-1" in ids(left)
+        assert (ids(blocked), blocked["minor_rule"], blocked["review_token"]) == (
+            ids(left), left["minor_rule"], left["review_token"])
+    on_mongo(scenario, extra=WITHHELD_MOM)
+
+
+def test_a_named_blocker_changes_no_one_else_in_the_audience(on_mongo, monkeypatch):
+    """Named, a blocker is reported not eligible like any other name that isn't a client, and like it changes nothing
+    for the rest of the audience."""
+    from test_broadcast_audiences import ids, review
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+
+    async def scenario(db, as_):
+        await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="teen-1", blocked_user_id="trainer-1")
+        with_blocker = (await review(as_("trainer-1"), {"kind": "named", "user_ids": ["kid-1", "teen-1"]})).json()
+        with_stranger = (await review(as_("trainer-1"), {"kind": "named", "user_ids": ["ghost-9", "kid-1"]})).json()
+        assert (with_blocker["not_eligible_user_ids"], with_stranger["not_eligible_user_ids"]) == (["teen-1"], ["ghost-9"])
+        assert "mom-1" in ids(with_stranger)
+        assert (ids(with_blocker), with_blocker["minor_rule"]) == (ids(with_stranger), with_stranger["minor_rule"])
+    on_mongo(scenario, extra=WITHHELD_MOM)
+
+
+def test_a_restricted_minor_blocking_changes_no_one_else_in_the_audience(on_mongo, monkeypatch):
+    """teen-1 is already held by a guardian's stop-contact request against trainer-1, which drops her entry, so mom-1
+    is reached as kid-1's guardian. teen-1 then blocking trainer-1 changes nothing for kid-1 or mom-1."""
+    from test_broadcast_audiences import ids, review
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy,contact_blocks")
+    restriction = {"id": "rx-p", "student_profile_id": "sp-teen", "guardian_user_id": "aunt-1", "scope": "adult",
+                   "adult_user_id": "trainer-1", "barn_id": "barn-a", "status": "active"}
 
     async def scenario(db, as_):
         before = ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json())
-        assert "mom-1" not in before and "teen-1" in before
         await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="teen-1", blocked_user_id="trainer-1")
         after = ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json())
-        assert "teen-1" not in after and "mom-1" not in after
-    on_mongo(scenario, extra=extra)
+        assert "mom-1" in before and after == before
+    on_mongo(scenario, extra={**WITHHELD_MOM, "minor_contact_restrictions": [restriction]})
+
+
+def test_a_check_never_allows_contact_with_an_id_it_cannot_read(isolated_app_database, switched_on):
+    """An id with surrounding spaces is no id: Cedar's check answers no, so a caller that trims the id afterwards
+    can never reach a blocker through it."""
+    db = _seed(isolated_app_database)
+    _block(db, "owner_o", "groom_g")
+    assert _allowed(db, "groom_g", "owner_o") is False
+    assert _allowed(db, "groom_g", " owner_o") is False
+    assert _allowed(db, "groom_g ", "owner_o") is False
+    assert _allowed(db, "groom_g", "manager_m") is True
+    assert _allowed(db, "groom_g", "manager_m ") is False
+    assert _allowed(db, "groom_g", "owner_o", barn=BARN + " ") is False
 
 
 def test_a_blocking_minor_under_a_restriction_reads_as_out_of_the_audience(on_mongo, monkeypatch):
@@ -1160,7 +1215,7 @@ def test_a_care_grant_counts_only_from_someone_who_speaks_for_a_live_horse(isola
     assert _allowed(db, "trainer_x", "owner_o") is False
 
 
-def test_a_secondary_grant_whose_granter_no_longer_stands_gives_no_ground(isolated_app_database, switched_on):
+def test_a_secondary_grant_counts_only_from_someone_who_stands_for_the_horse(isolated_app_database, switched_on):
     db = _seed(isolated_app_database)
     db.training_secondary_grants.insert_one({
         "id": "tsg-r8", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "trainer_x", "kind": "specialty",
@@ -1229,6 +1284,7 @@ def test_an_interrupted_broadcast_keeps_what_it_delivered_and_skips_a_new_blocke
 
     async def scenario(db, as_):
         first = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        assert "rider-2" in {r["user_id"] for r in first["recipients"]}
         real, calls = broadcasts._notify, {"n": 0}
 
         async def dies_on_the_second(*args, **kwargs):
@@ -1244,6 +1300,7 @@ def test_an_interrupted_broadcast_keeps_what_it_delivered_and_skips_a_new_blocke
         monkeypatch.setattr(broadcasts, "_notify", real)
         delivered = sorted(r["user_id"] for r in await db.broadcast_receipts.find({}).to_list(20))
         assert delivered[:1] == ["aunt-1"] and "rider-2" not in delivered
+        assert "rider-2" in (await db.broadcasts.find_one({}, {"_id": 0, "recipient_ids": 1}))["recipient_ids"]
         await expire_lease(db)
         await contact_blocks.record_block(db, barn_id="barn-a", blocker_user_id="rider-2", blocked_user_id="trainer-1")
         await send(as_("trainer-1"), first["criteria"], first["review_token"])

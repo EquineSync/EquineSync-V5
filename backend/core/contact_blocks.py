@@ -288,7 +288,11 @@ async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iter
 
 
 async def contact_allowed(db, *, barn_id: str, sender_id: str, recipient_id: str) -> bool:
-    """Cedar interface A: may this sender start new conversational contact with this recipient in this barn now?"""
+    """Cedar interface A: may this sender start new conversational contact with this recipient in this barn now?
+    While the switch is on, an id this can't read (see ``_id``) is never allowed, so a caller that trims an id after
+    asking can't reach a blocker through it."""
+    if enabled() and not (_id(barn_id) and _id(sender_id) and _id(recipient_id)):
+        return False
     return not await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=[recipient_id])
 
 

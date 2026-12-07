@@ -274,13 +274,12 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
         if criteria["kind"] == KIND_NAMED:
             not_eligible = [uid for uid in criteria["user_ids"] if uid in blocked or uid in set(not_eligible)]
         chosen = [uid for uid in chosen if uid not in blocked]
-        # A minor who blocked leaves the audience, but a guardian withheld for them (HLF-115) stays withheld for
-        # everyone on the list and is never copied back in through another minor: their entry keeps only that.
-        resolved = [{"user_id": r.get("user_id"), "guardian_user_ids": [],
-                     "withheld_guardian_user_ids": r.get("withheld_guardian_user_ids") or []}
-                    if str(r.get("user_id")) in blocked else
-                    {**r, "guardian_user_ids": [g for g in (r.get("guardian_user_ids") or []) if g not in blocked]}
-                    for r in resolved]
+        # A minor who blocked leaves the list whole, as one who isn't a client would (and as a minor a guardian's
+        # stop-contact request holds out does, below): HLF-115 withholds a guardian for the minors on the list, so
+        # one withheld only for this minor is reached again for another ward. Keeping it withheld would drop that
+        # ward too, and tell the sender a blocker from someone who isn't a client.
+        resolved = [{**r, "guardian_user_ids": [g for g in (r.get("guardian_user_ids") or []) if g not in blocked]}
+                    for r in resolved if str(r.get("user_id")) not in blocked]
     violations = await restrictions.find_violations(db, actor_user=user, resolved=resolved)
     restricted_students = {str(v.get("student_profile_id")) for v in violations}
     restricted_ids = {str(r.get("user_id")) for r in resolved
