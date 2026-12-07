@@ -85,20 +85,30 @@ async def _barn_today(db, barn_id: str) -> str:
     return await lesson_openings._barn_today(db, barn_id)
 
 
-async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str) -> bool:
-    """An agreement of this trainer's in force today that names this person as its payer or as the person behind its
-    beneficiary (a student profile linked to them, or a rider record of that profile)."""
+async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str, horse_ids: List[str]) -> bool:
+    """An agreement of this trainer's in force today that names this person as its payer, as the person behind its
+    beneficiary (their student profile, linked to them or named on their user row; a rider record of that profile;
+    a rider record of their own login), or one of their horses as its beneficiary (whoever pays: the trainer is then
+    assigned to that horse's training)."""
     from core import trainer_billing_authority as billing
-    profiles = [p["id"] for p in await db.student_profiles.find(
-        {"barn_id": barn_id, "linked_user_id": person_id}, {"_id": 0, "id": 1}).to_list(50) if _id(p.get("id"))]
-    riders = [r["id"] for r in await db.riders.find(
-        {"barn_id": barn_id, "student_profile_id": {"$in": profiles}}, {"_id": 0, "id": 1}).to_list(50)
-        if _id(r.get("id"))] if profiles else []
+    own = await db.users.find_one({"id": person_id}, {"_id": 0, "student_profile_id": 1}, sort=[("_id", 1)]) or {}
+    linked: List[Dict[str, Any]] = [{"linked_user_id": person_id}]
+    if _id(own.get("student_profile_id")):
+        linked.append({"id": own["student_profile_id"]})
+    profiles = sorted({p["id"] for p in await db.student_profiles.find(
+        {"barn_id": barn_id, "$or": linked}, {"_id": 0, "id": 1}).to_list(50) if _id(p.get("id"))})
+    by_rider: List[Dict[str, Any]] = [{"user_id": person_id}]
+    if profiles:
+        by_rider.append({"student_profile_id": {"$in": profiles}})
+    riders = sorted({r["id"] for r in await db.riders.find(
+        {"barn_id": barn_id, "$or": by_rider}, {"_id": 0, "id": 1}).to_list(50) if _id(r.get("id"))})
     named: List[Dict[str, Any]] = [{"payer_user_id": person_id}]
     if profiles:
         named.append({"beneficiary.kind": "student", "beneficiary.id": {"$in": profiles}})
     if riders:
         named.append({"beneficiary.kind": "rider", "beneficiary.id": {"$in": riders}})
+    if horse_ids:
+        named.append({"beneficiary.kind": "horse", "beneficiary.id": {"$in": horse_ids}})
     rows = await db[billing.AGREEMENTS].find(
         {"barn_id": barn_id, "status": "active", "trainer_user_id": trainer_id, "versions": {"$elemMatch": {"$or": named}}},
         {"_id": 0}).to_list(100)
@@ -122,7 +132,7 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str) 
             continue
         kind, subject_id = beneficiary.get("kind"), beneficiary["id"]
         if not (payer == person_id or (kind == "student" and subject_id in profiles)
-                or (kind == "rider" and subject_id in riders)):
+                or (kind == "rider" and subject_id in riders) or (kind == "horse" and subject_id in horse_ids)):
             continue                                                 # the version in force names someone else
         program = await db[billing.PROGRAMS].find_one(
             {"id": row.get("program_id"), "barn_id": barn_id, "status": "active", "trainer_user_id": trainer_id},
@@ -137,21 +147,28 @@ async def _billing_agreement(db, barn_id: str, trainer_id: str, person_id: str) 
     return False
 
 
-async def _agreement(db, barn_id: str, trainer_id: str, person_id: str) -> bool:
+async def _agreement(db, barn_id: str, trainer_id: str, person_id: str, horse_ids: List[str]) -> bool:
     from core import trainer_authority
     if await trainer_authority.active_link(db, barn_id=barn_id, trainer_user_id=trainer_id, client_user_id=person_id):
         return True
-    return await _billing_agreement(db, barn_id, trainer_id, person_id)
+    return await _billing_agreement(db, barn_id, trainer_id, person_id, horse_ids)
+
+
+# A horse that still stands, as the other messaging reads count it (core/message_recipients.py, broadcast audiences).
+_LIVE_HORSE = {"deleted_at": {"$in": [None, ""]}, "archived_at": {"$in": [None, ""]}}
 
 
 async def _horses_of(db, barn_id: str, person_id: str) -> List[Dict[str, Any]]:
-    """The horses in this barn this person owns, is on the owner record of, or leases under an active lease."""
+    """The horses in this barn this person owns, is on the owner record of, or leases under an active lease (read
+    with the role they hold in this barn, which a second-barn membership may give)."""
     from core import leasee_grants as owners
+    from core.facility_maintenance import barn_principal
     clauses = [*owners.owner_clause(person_id)["$or"], *await owners.owner_record_clauses(db, person_id)]
-    live = {"barn_id": barn_id, "archived_at": {"$exists": False}}
+    live = {"barn_id": barn_id, **_LIVE_HORSE}
     found = {h["id"]: h for h in await db.horses.find({**live, "$or": clauses}, {"_id": 0}).to_list(_HORSE_LIMIT)
              if _id(h.get("id"))}
-    person = await db.users.find_one({"id": person_id}, {"_id": 0, "id": 1, "role": 1}, sort=[("_id", 1)])
+    here = await barn_principal(db, barn_id, person_id)
+    person = {"id": person_id, "role": here.get("role")} if here else None
     leased = [h for h in (await owners.leased_horse_ids(db, person) if person else []) if h not in found]
     if leased:
         for horse in await db.horses.find({**live, "id": {"$in": leased}}, {"_id": 0}).to_list(_HORSE_LIMIT):
@@ -159,8 +176,7 @@ async def _horses_of(db, barn_id: str, person_id: str) -> List[Dict[str, Any]]:
     return [found[k] for k in sorted(found)]
 
 
-async def _assigned(db, barn_id: str, trainer_id: str, person_id: str) -> bool:
-    horses = await _horses_of(db, barn_id, person_id)
+async def _assigned(db, barn_id: str, trainer_id: str, horses: List[Dict[str, Any]]) -> bool:
     if not horses:
         return False
     from core import community_help, trainer_authority
@@ -198,12 +214,14 @@ async def unblockable(db, *, barn_id: str, sender_id: str, recipient_id: str) ->
     person = await barn_principal(db, barn, sender)
     if not person:
         return False                                                 # not a current member here: nothing protects them
-    if (person.get("role") or "") in BARN_MANAGEMENT_ROLES:
+    if str(person.get("role") or "").strip().lower() in BARN_MANAGEMENT_ROLES:
         return True
     from core import trainer_authority
     if not await trainer_authority.current_here(db, barn, sender):
         return False
-    return await _agreement(db, barn, sender, recipient) or await _assigned(db, barn, sender, recipient)
+    horses = await _horses_of(db, barn, recipient)
+    return (await _agreement(db, barn, sender, recipient, [h["id"] for h in horses])
+            or await _assigned(db, barn, sender, horses))
 
 
 # ---------------------------------------------------------------- the check at send
@@ -235,22 +253,31 @@ def refusal() -> HTTPException:
 
 
 async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any]) -> None:
-    """Refuse a send that would reach anyone who has blocked the sender. Writes nothing."""
+    """Refuse a send that would reach anyone who has blocked the sender. Nothing about the block is written. (Reading
+    a grant may end one that has lapsed, as every read of grants does: trainer_authority, training_secondary_grants.)"""
     if await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=recipient_ids):
         raise refusal()
 
 
-async def leave_out_blockers(db, *, barn_id: Any, sender_id: Any, recipient_ids: List[str],
-                             resolved: Optional[List[Dict[str, Any]]] = None) -> List[str]:
-    """A one-to-many audience without the people who have blocked the sender. A minor whose every guardian copy was
-    left out is left out too, so a block never leaves a minor reached without a guardian. Order is kept."""
-    blocked = set(await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=recipient_ids))
-    if not blocked:
-        return list(recipient_ids)
-    left = {uid for uid in recipient_ids if uid not in blocked}
-    for item in resolved or []:
-        minor = str(item.get("user_id") or "")
-        guardians = {str(g) for g in (item.get("guardian_user_ids") or []) if g}
-        if minor in left and guardians & blocked and not guardians & left:
-            left.discard(minor)
-    return [uid for uid in recipient_ids if uid in left]
+async def visible_to_reader(db, *, barn_id: Any, reader_id: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Records whose last writer (``updated_by``, else ``created_by``) this reader had blocked when it was written, and
+    whose block still applies, are left out. What was written before the block stays. Unchanged, with nothing read,
+    while the switch is off."""
+    if not enabled() or not rows:
+        return rows
+    barn, reader = _id(barn_id), _id(reader_id)
+    if not (barn and reader):
+        return rows
+
+    def author(row: Dict[str, Any]) -> Optional[str]:
+        return _id(row.get("updated_by") or row.get("created_by"))
+
+    authors = sorted({a for a in (author(r) for r in rows) if a and a != reader})
+    if not authors:
+        return rows
+    since = {b["blocked_user_id"]: str(b.get("created_at") or "") for b in await db[BLOCKS].find(
+        {"barn_id": barn, "blocker_user_id": reader, "blocked_user_id": {"$in": authors}},
+        {"_id": 0, "blocked_user_id": 1, "created_at": 1}).to_list(None)}
+    applying = {a for a in since if not await unblockable(db, barn_id=barn, sender_id=a, recipient_id=reader)}
+    return [r for r in rows if not (author(r) in applying
+                                    and str(r.get("updated_at") or r.get("created_at") or "") >= since[author(r)])]
