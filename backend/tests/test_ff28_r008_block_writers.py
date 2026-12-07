@@ -206,6 +206,17 @@ def test_a_drop_after_the_index_check_waits_for_the_writers_transaction(isolated
         {}).get("unique") is True
 
 
+def test_touch_refuses_a_gate_index_that_is_not_unique(isolated_app_database):
+    """Mutant G11: an index of the gate's name that isn't unique (made by hand, say) is no gate: two first gates for
+    one person would not conflict. Preparing can't fix it (the options differ), so touch refuses."""
+    db = _seed(isolated_app_database)
+    db.contact_gates.create_index([("barn_id", 1), ("user_id", 1)], name=contact_gates.INDEX_NAME)
+    with pytest.raises(contact_gates.GateUnavailable):
+        _run(db, lambda c, m: _in_txn(c, lambda s: contact_gates.touch(m, BARN, ["groom_g"], session=s)),
+             prepared=False)
+    assert db.contact_gates.count_documents({}) == 0
+
+
 def test_the_first_block_on_a_fresh_store_commits_first_time(isolated_app_database):
     """Review 1: the writers' own transaction prepares the store before it starts."""
     db = _seed(isolated_app_database)

@@ -131,7 +131,7 @@ async def block(db, *, barn_id: Any, blocker_user_id: Any, blocked_user_id: Any,
     contact_gates.require_transaction(session)
     barn, blocker, blocked = _who(barn_id, blocker_user_id, blocked_user_id)
     key = {"barn_id": barn, "blocker_user_id": blocker, "blocked_user_id": blocked}
-    await db[BLOCKS].find_one(key, {"_id": 1}, session=session)      # the snapshot first, as in touch (review 3)
+    await db[BLOCKS].find_one(key, {"_id": 1}, session=session)      # hold the collection first, as touch does
     if not await contact_gates.has_unique_index(db[BLOCKS], INDEX_NAME):
         raise contact_gates.GateUnavailable("Prepare the store (ensure_indexes) before starting the transaction.")
     await contact_gates.touch(db, barn, [blocker, blocked], session=session)
