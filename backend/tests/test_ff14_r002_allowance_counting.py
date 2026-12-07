@@ -1234,7 +1234,7 @@ def test_family_balance_and_trainer_trace_follow_a_returned_group_allowance_use(
     command = {"request_id": f"{ctx.key}-readback-return"}
     assert ok(ctx.call("POST", return_path, command))["allowance_state"] == "returned"
     assert ok(ctx.call("POST", return_path, command))["allowance_state"] == "returned"
-    returned_use = one_use(ctx, lesson)
+    returned_use, = ctx.uses(lesson_id=lesson)
     assert (returned_use["id"], returned_use["state"]) == (use["id"], "returned")
     current = datetime(2026, 4, 1, 1, tzinfo=timezone.utc)  # Still March on the barn clock.
     periods.append(family_period())
