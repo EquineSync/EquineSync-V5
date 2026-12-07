@@ -341,3 +341,40 @@ def test_a_hold_on_a_restricted_place_is_counted_there_and_each_horse_once(on_mo
         assert r["restricted_capacity"] == {"stall": rec(5)}
         assert r["occupied"] == {"stall": rec(0)} and r["held"] == {"stall": rec(0)}   # never counted as usable
     on_mongo([q1, r1], stays, check)
+
+
+# Review 6: the docstring's claims, each pinned.
+
+
+def test_in_and_held_are_kept_apart_within_each_kind_only(on_mongo):
+    """A horse in a stall and held on a paddock is in among stalls and held among paddocks."""
+    s1, p1 = place("S1"), place("P1", kind="paddock", capacity=2)
+
+    async def check(db, r):
+        assert r["occupied"] == {"paddock": rec(0), "stall": rec(1)}
+        assert r["held"] == {"paddock": rec(1), "stall": rec(0)}
+    on_mongo([s1, p1], [stay("S1", "Comet"), stay("P1", "Comet", status="hold")], check)
+
+
+def test_only_usable_places_count_as_missing_a_capacity(on_mongo):
+    """A restricted place with no capacity isn't counted there: a kind with no usable place reads as having none."""
+    r1 = place("R1", capacity=None, status="restricted")
+
+    async def check(db, r):
+        assert r["places_without_capacity"] == {"stall": rec(0)}            # so the card says "No usable places"
+    on_mongo([r1], [], check)
+
+
+@pytest.mark.parametrize("flags,expected", [("locations", 2), ("locations,location_ids", 1)])
+def test_the_server_stamped_horse_id_is_read_under_location_ids(on_mongo, monkeypatch, flags, expected):
+    """A row whose data names the horse only by name carries the horse id the server stored on the row, under
+    FACILITY_FEATURES=location_ids, as the stall map compares it (fl._compared)."""
+    monkeypatch.setenv("FACILITY_FEATURES", flags)
+    s1, s2 = place("S1", capacity=2), place("S2", capacity=2)
+    by_name = stay("S1", "Comet")
+    by_name["horse_id"] = "h1"                                         # stamped by the server on the row
+    by_id = stay("S2", "Comet II", horse_id="h1")
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(expected)}
+    on_mongo([s1, s2], [by_name, by_id], check)
