@@ -202,6 +202,64 @@ test.each([
   expect(screen.getByText('Each Monday–Sunday week in a partial month counts for one quarter of the monthly allowance. The total rounds up to a whole number, up to the monthly allowance.')).toBeInTheDocument();
 });
 
+test.each([
+  [2, 'half'],
+  [1, 'quarter'],
+])('the payer sees the accepted %s-quarter group lesson rate', async (quarters, fraction) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const version = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer',
+    beneficiary: { kind: 'rider', id: 'rider' }, allowance_period: 'monthly', allowance_count: 8,
+    allowance_unit: 'lesson units', group_lesson_quarters: quarters, reviewed_terms: 'Eight lesson units per month.',
+    source_hash: 'accepted-terms', accepted_source_hash: 'accepted-terms', accepted_by: 'payer' };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [version] },
+  ] } });
+  render(page());
+  expect(await screen.findByText('8 lesson units (monthly)', { exact: false })).toBeInTheDocument();
+  expect(screen.getByText(`Each covered group lesson uses one ${fraction} of a lesson unit.`)).toBeInTheDocument();
+});
+
+test('the payer sees no accepted group rate on a historical private-only agreement or pending amendment', async () => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const historical = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer',
+    allowance_count: 8, allowance_period: 'monthly', allowance_unit: 'lesson units',
+    source_hash: 'accepted-terms', accepted_source_hash: 'accepted-terms', accepted_by: 'payer',
+    reviewed_terms: 'Eight lesson units per month.' };
+  const pending = { ...historical, version: 2, status: 'pending', allowance_count: 6,
+    group_lesson_quarters: 1, source_hash: 'proposed-terms', accepted_source_hash: undefined, accepted_by: undefined,
+    reviewed_terms: 'Six lesson units per month.' };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [historical, pending] },
+  ] } });
+  render(page());
+  expect(await screen.findByText('8 lesson units (monthly)', { exact: false })).toBeInTheDocument();
+  expect(screen.getByText('6 lesson units (monthly)', { exact: false })).toBeInTheDocument();
+  expect(screen.queryByText(/Each covered group lesson uses/)).not.toBeInTheDocument();
+});
+
+test.each([
+  ['missing source hash', { source_hash: undefined }],
+  ['missing acceptance hash', { accepted_source_hash: undefined }],
+  ['conflicting acceptance hash', { accepted_source_hash: 'different-terms' }],
+  ['different accepter', { accepted_by: 'another-adult' }],
+  ['unsupported beneficiary', { beneficiary: { kind: 'horse', id: 'horse' } }],
+])('unverified group rate stays hidden for %s while a verified sibling remains readable', async (_reason, changes) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const verified = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer',
+    beneficiary: { kind: 'student', id: 'student' }, allowance_count: 8, allowance_period: 'monthly',
+    allowance_unit: 'lesson units', group_lesson_quarters: 1, source_hash: 'accepted-terms',
+    accepted_source_hash: 'accepted-terms', accepted_by: 'payer' };
+  const unverified = { ...verified, version: 2, group_lesson_quarters: 2,
+    reviewed_terms: 'The second version keeps its regular terms readable.', ...changes };
+  api.get.mockResolvedValue({ data: { ...workspace, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [verified, unverified] },
+  ] } });
+  render(page());
+  expect(await screen.findByText(unverified.reviewed_terms)).toBeInTheDocument();
+  expect(screen.getByText('Each covered group lesson uses one quarter of a lesson unit.')).toBeInTheDocument();
+  expect(screen.queryByText('Each covered group lesson uses one half of a lesson unit.')).not.toBeInTheDocument();
+});
+
 test('minor account has no agreement fetch or authoring surface', () => {
   mockUser = { ...mockUser, minor_status: 'minor_13_to_17' };
   render(page()); expect(screen.getByText('Billing is not available on this account.')).toBeInTheDocument();
