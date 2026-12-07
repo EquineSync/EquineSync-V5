@@ -33,9 +33,11 @@ import CareEditorStatus from "./CareEditorStatus";
 // other is sent. Clicks read whether an answer is on its way, and whether the list is unconfirmed, from a ref, as
 // they are when the click lands; an answered offer is turned off by the render of the click that sent its answer.
 // Limit 13 of #1778: the server applies an accepted capability at once, but screens gated on the signed-in user's
-// delegated_capabilities read it from /auth/me. So once an accept is saved, or may have been (its response lost, or a
-// 5xx), the card has AuthContext read the signed-in user again (refreshMe, which keeps nothing read for a session that
-// has since changed). A decline, a refused accept, an offer and a withdrawal change nothing that user holds.
+// delegated_capabilities read it from /auth/me. So once an accept is saved, or may have been (no response came back,
+// or a 5xx), or is answered 409 because the offer is no longer awaiting an answer (it may have been accepted on
+// another tab or device), the card has AuthContext read the signed-in user again (refreshMe, which keeps nothing read
+// for a session that has since changed). A decline, an accept refused otherwise, an offer and a withdrawal change
+// nothing that user holds.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -116,7 +118,8 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     if (a.sending || a.failed) return;  // as it is now: a click can land before the render that shows it
     a.sending = true; a.sent.set(d.id, Infinity); setSent([...a.sent.keys()]); setAnswering(d.id);
     const back = () => { a.sent.set(d.id, listRead.current); load(); };  // a read asked for from here on shows the answer
-    // An accept saved, or perhaps saved: read the signed-in user again (limit 13); a failure there changes nothing here.
+    // An accept saved, perhaps saved, or already answered: read the signed-in user again (limit 13); a failure there
+    // changes nothing here.
     const readMe = () => { if (decision === "accept") Promise.resolve(auth?.refreshMe?.()).catch(() => {}); };
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
@@ -127,6 +130,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
       toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
       back();  // the answer may have been saved though its response was lost: show what was saved, never send it again
       if (!err?.response || err.response.status >= 500) { editor.reviewSource({ acceptIf: nothingToLose }); readMe(); }  // and read the record
+      else if (err.response.status === 409) readMe();  // no longer awaiting an answer: perhaps accepted elsewhere
     } finally { a.sending = false; setAnswering(""); }
   };
   const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer
