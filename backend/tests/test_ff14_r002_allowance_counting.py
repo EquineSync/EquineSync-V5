@@ -1140,6 +1140,9 @@ def test_a_covered_group_late_cancel_uses_the_accepted_fraction(ctx, monkeypatch
 
     agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
     late, early = lessons[:2]
+    package = ctx.package()
+    packages = ctx.db.trainer_package_purchases
+    package_before = packages.find_one({"id": package})
     monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
     monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
 
@@ -1163,6 +1166,29 @@ def test_a_covered_group_late_cancel_uses_the_accepted_fraction(ctx, monkeypatch
     assert (returned["id"], returned["state"], returned["unit_quarters"]) == (use["id"], "returned", quarters)
     assert ok(ctx.call("POST", return_path, return_request))["allowance_state"] == "returned"
     assert ctx.uses(lesson_id=late) == [returned]
+    assert packages.find_one({"id": package}) == package_before
+
+
+def test_a_group_late_cancel_uses_neither_private_allowance_nor_ordinary_package(ctx, monkeypatch):
+    from core import lesson_openings
+
+    agreement = ctx.agreement(count=1, period="monthly")
+    lesson, = _join_group_lessons(ctx, monkeypatch, 1)
+    package = ctx.package()
+    packages = ctx.db.trainer_package_purchases
+    package_before = packages.find_one({"id": package})
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+
+    assert ok(_family_cancel(ctx, lesson))["late"] is True
+    assert state(ctx, lesson) is None
+    assert not ctx.uses(lesson_id=lesson)
+    assert packages.find_one({"id": package}) == package_before
+    private = ctx.lesson("2026-03-03T10:00:00-06:00")
+    ok(ctx.complete(private))
+    use = one_use(ctx, private)
+    assert (use["agreement_id"], use["unit_quarters"]) == (agreement, 4)
+    assert packages.find_one({"id": package}) == package_before
 
 
 def test_a_late_cancel_uses_a_unit_and_the_trainer_can_return_it(ctx, monkeypatch):
