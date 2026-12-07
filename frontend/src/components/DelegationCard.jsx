@@ -44,16 +44,18 @@ import CareEditorStatus from "./CareEditorStatus";
 // done no other answer can be sent, so no two of these reads overlap, and a second accept is not lost to the first.
 // The client has no timeout, so the card waits for that read ME_WAIT_MS at most, then reads the list anyway. A read of
 // the signed-in user that answers later than that can still have the list read refused (the card then offers Check
-// again), or, with a second accept sent meanwhile, have that accept's read dropped (it shows on the next read).
+// again), or, with a second accept sent meanwhile, have that accept's read dropped: the card then shows that offer
+// live, but gated screens show its capability only at the next read of the signed-in user (another accept, or a
+// reload, for example).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
-
-const ME_WAIT_MS = 5000;  // the longest an accept waits for the signed-in user's read before the card reads the list
 import { api, fmtDate } from "../lib/api";
 import { normalizeStaffDirectory, staffLabel } from "../lib/staffDirectory";
 import { Card, StatusPill } from "./Primitives";
+
+const ME_WAIT_MS = 5000;  // the longest an accept waits for the signed-in user's read before the card reads the list
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
