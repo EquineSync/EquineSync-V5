@@ -1575,7 +1575,7 @@ def test_what_the_check_could_not_read_leaves_no_log_line(isolated_app_database,
     _block(db, "owner_o", "trainer_x")
     with caplog.at_level("DEBUG"):
         assert _allowed(db, "trainer_x", "owner_o") is False
-    assert [r for r in caplog.records if not r.name.startswith("asyncio")] == []          # no module on the path logs
+    assert [r for r in caplog.records if not (r.name == "asyncio" and r.levelno < 30)] == []   # no module on the path logs
 
 
 def test_a_misshapen_enrollment_never_hides_a_well_formed_one(isolated_app_database, switched_on):
@@ -1602,14 +1602,16 @@ def test_a_rider_whose_profile_pointer_is_not_an_id_gives_no_ground(isolated_app
     assert _allowed(db, "trainer_x", "owner_o") is False
 
 
+@pytest.mark.parametrize("pointer", ["", 0, False, [], {}], ids=["empty", "zero", "false", "list", "dict"])
 @pytest.mark.parametrize("rider_of,payer", [("owner_o", "groom_g"), ("groom_g", "owner_o")],
                          ids=["blockers-rider", "blocker-pays"])
-def test_an_adult_rider_with_an_empty_profile_pointer_still_counts(isolated_app_database, switched_on, rider_of, payer):
+def test_an_adult_rider_with_an_empty_profile_pointer_still_counts(isolated_app_database, switched_on, rider_of, payer,
+                                                                  pointer):
     """An empty student_profile_id means no profile, as billing reads it: the agreement is in force."""
     db = _seed(isolated_app_database)
     db.users.update_one({"id": "groom_g"}, {"$set": {"minor_status": "adult"}})
     db.riders.insert_one({"id": "r-e", "barn_id": BARN, "user_id": rider_of, "minor_status": "adult",
-                          "student_profile_id": ""})
+                          "student_profile_id": pointer})
     _agreement(db, payer=payer, beneficiary={"kind": "rider", "id": "r-e"})
     _block(db, "owner_o", "trainer_x")
     assert _allowed(db, "trainer_x", "owner_o") is True
@@ -1625,12 +1627,18 @@ def test_the_enrollment_rule_is_trainer_authoritys_for_the_blockers_horses(isola
                        "effective_to": "2099-01-01"},
              "h-gone": {"state": "ended", "ended_from_state": "accepted", "effective_from": "2026-01-01",
                         "effective_to": "2026-01-02"},
-             "h-asked": {"state": "requested", "effective_from": "2026-01-01", "effective_to": None},
+             "h-proposed": {"state": "proposed", "effective_from": "2026-01-01", "effective_to": None},
+             "h-declined": {"state": "declined", "effective_from": "2026-01-01", "effective_to": None},
+             "h-stale": {"state": "ended", "ended_from_state": "proposed", "effective_from": "2026-01-01",
+                         "effective_to": None},                     # a stale hand-over proposal, ended
+             "h-elsewhere": {"state": "accepted", "effective_from": "2026-01-01", "effective_to": None,
+                             "barn_id": "barn_other"},
              "h-later": {"state": "accepted", "effective_from": "2099-01-01", "effective_to": None},
              "h-today": {"state": "accepted", "effective_from": today, "effective_to": today}}
     db.training_enrollments.insert_many([{"id": f"te-{h}", "barn_id": BARN, "trainer_user_id": "trainer_x",
                                           "horse_id": h, **row} for h, row in cases.items()])
     enrolled = _motor(db, lambda m: trainer_authority._enrolled(m, BARN, "trainer_x"))
+    assert enrolled == {"h-acc", "h-end", "h-today"}                  # each kind lands where trainer_authority says
     for horse in cases:
         assert _motor(db, lambda m: contact_blocks._enrolled_among(m, BARN, "trainer_x", [horse])) is (
             horse in enrolled), horse
