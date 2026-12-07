@@ -204,7 +204,8 @@ test.each([
   expectInitialWeekRequest();
   if (isOwner) expectReadOnlyWeek(priorPostCount);
   else {
-    expect(screen.queryByText("This view is unavailable.")).toBeVisible();
+    // A refused first read leaves the Training tab without a week card, as on the owner ledger.
+    expect(screen.queryByText("This view is unavailable.")).not.toBeInTheDocument();
     expectNoWeek(priorPostCount);
   }
 });

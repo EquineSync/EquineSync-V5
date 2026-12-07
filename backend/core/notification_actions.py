@@ -144,6 +144,14 @@ async def _provider_succession_requested(db, items, user, *, naming: bool = Fals
     return out
 
 
+async def _delegation_offered(db, items, user) -> Dict[str, bool]:
+    """A delegation was offered to the reader: while it waits for their answer, which only they can give (core/delegation,
+    FF-04-R004 PR 2), so a guardian's copy never waits. One read."""
+    from core import delegation
+    waiting = await delegation.awaiting_answer(db, _event_ids(items), user.get("id"))
+    return {n["id"]: n.get("event_id") in waiting for n in items}
+
+
 RESOLVERS: Dict[str, BatchResolver] = {
     "document.requested": _document_requested,
     "care.help_requested": _care_help_requested,
@@ -151,6 +159,7 @@ RESOLVERS: Dict[str, BatchResolver] = {
     "break_glass_review_overdue": _break_glass_review_overdue,
     "provider_succession.requested": _provider_succession_requested,
     "provider_succession.name_requested": lambda db, items, user: _provider_succession_requested(db, items, user, naming=True),
+    "delegation.offered": _delegation_offered,
 }
 TRACKED = frozenset(RESOLVERS)
 

@@ -12,6 +12,7 @@ variables from this module and the HTTP client.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -637,6 +638,70 @@ async def fetch_part(db, cfg: InboxConfig, conn: Dict[str, Any], message_id: str
     if not data or len(data) > MAX_PART_BYTES:
         raise HTTPException(422, "This part is empty or too large to import")
     return message_summary(structure), meta, data
+
+
+# --- opening an imported PDF (FF-40-R002) ----------------------------------------
+
+SOURCES = "ai_draft_sources"   # routes.ai_assistant.AI_SOURCE_COLLECTION, where import_part writes the source
+ORIGINAL_UNAVAILABLE = {"code": "inbox_gmail_original_unavailable",
+                        "message": "This imported file isn't available to you here."}
+
+
+def _original_unavailable(status: int = 404):
+    from core.ai_original_sources import PRIVATE_HEADERS
+    raise HTTPException(status, dict(ORIGINAL_UNAVAILABLE), headers=dict(PRIVATE_HEADERS))
+
+
+def _retained_pdf(source: Optional[Dict[str, Any]]) -> bool:
+    """A PDF that came from a Gmail import, whose private copy was stored and is still kept."""
+    if not source or source.get("deleted_at") or source.get("discarded_at") or source.get("status") != "uploaded":
+        return False
+    size, digest, key = source.get("byte_size"), source.get("sha256"), source.get("storage_key")
+    return ((source.get("origin") or {}).get("kind") == "gmail" and source.get("mime_type") == "application/pdf"
+            and isinstance(key, str) and bool(key) and isinstance(size, int) and 0 < size <= MAX_PART_BYTES
+            and isinstance(digest, str) and len(digest) == 64)
+
+
+async def _stored_copy(storage, source: Dict[str, Any]) -> Optional[bytes]:
+    """Return the stored bytes if they have a PDF header and match the import's recorded size and digest."""
+    try:
+        data = (await asyncio.to_thread(storage.read_bytes, key=source["storage_key"],
+                                        mime_type=source["mime_type"], max_bytes=source["byte_size"])).bytes_value
+    except Exception:   # an unreachable store, or an object longer than recorded; the error goes no further
+        return None
+    if (not isinstance(data, bytes) or len(data) != source["byte_size"] or not data.startswith(b"%PDF-")
+            or hashlib.sha256(data).hexdigest() != source["sha256"]):
+        return None
+    return data
+
+
+async def imported_original(db, storage, actor: Dict[str, Any], source_id: str) -> bytes:
+    """FF-40-R002: the exact PDF a Gmail import kept, for the person who imported it, in the barn it was imported
+    into, with or without a draft (docs/INBOX_GMAIL_IMPORT.md, "Opening an imported PDF"). A read of the stored
+    private copy: it writes nothing and contacts neither Google nor an AI provider.
+
+    Authority is the current one, read fresh as the original-source reader reads it (core.ai_workflows.current_actor):
+    account and session, membership and AI-draft role in the active barn, and that barn's facility. The lookup is
+    scoped to that person and that barn, so anyone else, and the importer working in another barn, finds nothing.
+    The source row and the authority are read again after the fetch: access withdrawn, or the source removed,
+    replaced or drafted from, while the file was being fetched releases nothing. As there, the rechecks cannot lock
+    every account writer against the HTTP delivery itself. A refusal says nothing about the file.
+    """
+    from core.ai_workflows import current_actor
+    user = await current_actor(db, actor)
+    query = {"id": source_id, "barn_id": resolve_barn_id(user), "user_id": user["id"]}
+    source = await db[SOURCES].find_one(query, {"_id": 0})
+    if not _retained_pdf(source):
+        _original_unavailable()
+    if not storage.configured():
+        _original_unavailable(503)
+    data = await _stored_copy(storage, source)
+    if data is None:
+        _original_unavailable(503)
+    if await db[SOURCES].find_one(query, {"_id": 0}) != source:
+        _original_unavailable(409)
+    await current_actor(db, actor)
+    return data
 
 
 # --- recurrence ----------------------------------------------------------------
