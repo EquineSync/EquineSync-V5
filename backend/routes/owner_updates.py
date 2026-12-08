@@ -87,8 +87,8 @@ _LIST_PAGES = 10
 def _after(row: dict):
     """The query clause for the updates after ``row`` in the owner list's order: newest publication time first, then the
     highest id; an update with no publication time comes last. None when ``row`` cannot be placed (the list then ends).
-    Ids are ``new_id()`` text and publication times ISO text; a row stored with another type of either is passed over or
-    ends the list, never shown out of turn."""
+    Ids are ``new_id()`` text and publication times ISO text, and only those are placed here: a row stored with another
+    type of either ends the list when it is the last of a page, and a later page passes it over."""
     at, rid = row.get("published_at"), row.get("id")
     if not isinstance(rid, str):
         return None

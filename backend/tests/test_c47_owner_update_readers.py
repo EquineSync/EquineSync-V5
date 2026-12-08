@@ -630,3 +630,17 @@ def test_an_unreadable_value_on_a_list_owner_field_does_not_fail_a_guardians_rea
         assert listed.status_code == 200, listed.text
         assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
     _scenario(check)
+
+
+@pytest.mark.parametrize("field, value", [("primary_owner_id", {"not": "an id"}), ("owner_id", ["kid"])],
+                         ids=["not_an_id", "a_list"])
+def test_every_owner_field_is_read_the_same_way_for_a_guardian(field, value):
+    """A single owner field is read as the list fields are, and as the ownership period reads it: a value that is not an
+    id names nobody and never fails the read, and a list names its ids."""
+    async def check(db, as_):
+        update = await _publish(as_, "tr")
+        await db.horses.update_one({"id": "h1"}, {"$set": {field: value}})
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+    _scenario(check)
