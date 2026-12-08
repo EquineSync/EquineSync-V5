@@ -47,11 +47,12 @@ import CareEditorStatus from "./CareEditorStatus";
 // (the lead's B04 on #1870). refreshMe returns the user when it applies a read, and null when it drops one or the read
 // fails. Once the newest read the card started is applied, the accepts go on at once: an older read landing after it
 // is dropped and can refuse nothing. Otherwise, once every read the card started is done, if one was started while
-// another was out, the card reads the signed-in user once more, alone, so that no other read of this card's can drop
-// it (another refreshMe caller, or a new card, still can): only for the account and barn the newest was started in
-// (refreshMe drops a stale read, and none is asked for a session that has changed since), and only while the card is
-// mounted. An accept reads the list once all of that is done, still ME_WAIT_MS at most after its own read began; a
-// read that answers later than that can still have the list read refused (the card offers Check again).
+// another was out, the card reads the signed-in user once more, alone, so that no read the card had out can drop it (a
+// later accept's read can, and is then the newest; another refreshMe caller, or a new card, still can): only for the
+// account and barn the newest was started in (refreshMe drops a stale read, and none is asked for a session that has
+// changed since), and only while the card is mounted. An accept reads the list once all of that is done, still
+// ME_WAIT_MS at most after its own read began; a read that answers later than that can still have the list read
+// refused (the card offers Check again).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -129,10 +130,10 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     const m = me.current;
     if (m.out > 0) m.overlapped = true;
     m.out += 1; m.context = sessionContext();
-    const read = ++m.newest;
+    const nth = ++m.newest;
     Promise.resolve(auth?.refreshMe?.()).catch(() => null).then((applied) => {
       m.out -= 1;
-      if (applied && read === m.newest) { m.overlapped = false; for (const done of [...m.waiting]) done(); return; }
+      if (applied && nth === m.newest) { m.overlapped = false; for (const done of [...m.waiting]) done(); return; }
       if (m.out > 0) return;
       const again = m.overlapped && mounted.current && m.context !== "" && m.context === sessionContext();
       m.overlapped = false;
