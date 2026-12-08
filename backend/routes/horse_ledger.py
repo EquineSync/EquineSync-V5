@@ -1186,22 +1186,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # On a change whose telling the owner was refused when it was committed (#1888): it stays a change the owner was not
     # told about, and its claimed editor command completes as one.
     OWNER_UPDATE_REFUSED = "owner_update_refused_at"
-    # The claimed editor command a change carries out, stamped for its recovery (#1888, carried): internal, so no answer
-    # or history returns it.
-    STAFF_HIDDEN = {"editor_command_id": 0}
+    # On a change, once every step that follows its history row has run (#1888, the consolidated corrections on
+    # a4f1cd79, item 1): the owners' turnout notices, the material-change instruction review (whether it was recorded)
+    # and the sections' audit rows. A save that does not tell the owner is proven complete only by it; a told save's
+    # publication or recorded refusal comes after those steps, so either proves them too.
+    FOLLOWED_UP = "follow_ups_recorded"
+    # The claimed editor command a change carries out, stamped for its recovery (#1888, carried), and the mark above:
+    # internal, so no answer or history returns them.
+    STAFF_HIDDEN = {"editor_command_id": 0, FOLLOWED_UP: 0}
+    _EMAIL_NOT_QUEUED = {"code": "owner_update_email_not_queued", "message":
+                         "The owner update is saved, but its email could not be queued yet. Send the same save again."}
     _UNFINISHED = {"code": "care_plan_change_unfinished", "message":
                    "Your earlier save of this change is still being recorded, or stopped before the owner was told. "
                    "Check the care-plan history and the owner updates before saving it again."}
 
     async def _finish_told(horse: Dict[str, Any], change: Dict[str, Any], update: Dict[str, Any],
-                           user) -> Dict[str, Any]:
+                           user, *, strict: bool = False) -> Dict[str, Any]:
         """Care-plan replay (#1888, r4841719299): the answer to a save that told the owner, sent again, from what the
         first one committed. Only while the person retrying may still tell the owner, read as the commit reads them
         (replay authority, #1888): refused, nothing is written, queued or returned. Then the change's link to the update
         it published is restored if recording it was lost (only where none is recorded), and the update's email event
         is queued in case the first save's never was: from the update as it is stored and keyed by it, so nothing is
         delivered twice, and none for an update archived since or that no one it was published to reads now. Returns
-        the change as it is stored now."""
+        the change as it is stored now. ``strict`` (the saved editor's repair, #1888 item 2): an event that still cannot
+        be queued is answered (503, send the same command again), not only logged."""
         from core import owner_update_publication as publication
         await publication.confirm_publisher(db, user, horse["id"], may=publication.may_tell_the_owner)
         query = {"id": change["id"], "horse_id": horse["id"]}
@@ -1215,9 +1223,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if oue.enabled():
             try:
                 await oue.emit_care_update(db, update, user.get("id"))
-            except Exception:
+            except Exception as error:
                 import logging
                 logging.getLogger(__name__).exception("owner update email event failed for update=%s", update["id"])
+                if strict:
+                    raise HTTPException(503, dict(_EMAIL_NOT_QUEUED)) from error
         return fresh
 
     async def _told_already(horse: Dict[str, Any], body: Dict[str, Any], user) -> Optional[Dict[str, Any]]:
@@ -1404,6 +1414,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
                               field_paths=[p for p in changed_paths if p.startswith(section + ".")],
                               sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+        # #1888 item 1: every step after the history row has run; recorded on the change, for its recovery to read.
+        review = change.get("instruction_review")
+        await db.care_plan_changes.update_one({"id": change["id"]}, {"$set": {FOLLOWED_UP: {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "instruction_review_recorded": None if review is None else bool(review.get("recorded"))}}})
         if change["notify_owner"] and told:
             update_doc = {
                 "id": update_id, "horse_id": horse_id, "barn_id": horse["barn_id"],
@@ -3580,27 +3595,72 @@ def build_router(*, db, get_current_user) -> APIRouter:
         told = change.get("owner_update_id")
         return {"id": change["id"], "owner_told": bool(told), **({"owner_update_id": told} if told else {})}
 
+    async def _claimed_change(row):
+        """The horse and the change a claimed save made (found by its command, or for an older completed claim by the
+        change its result names), each of the claim's own barn; (horse, None) or (None, None) when there is none."""
+        horse = await db.horses.find_one({"id": (row.get("context") or {}).get("subject_id"),
+                                          "barn_id": row.get("barn_id")}, {"_id": 0})
+        if not horse:
+            return None, None
+        scope = {"horse_id": horse["id"], "barn_id": horse["barn_id"]}
+        change = await db.care_plan_changes.find_one({**scope, "editor_command_id": row["_id"]}, {"_id": 0})
+        named = (row.get("result") or {}).get("id") if isinstance(row.get("result"), dict) else None
+        if change is None and row.get("state") == "completed" and isinstance(named, str) and named:
+            change = await db.care_plan_changes.find_one({**scope, "id": named}, {"_id": 0})
+        return horse, change
+
+    async def _published_for(horse, change):
+        return await db.owner_updates.find_one(
+            {"horse_id": horse["id"], "barn_id": horse["barn_id"], "publication.care_plan_change_id": change["id"]},
+            {"_id": 0})
+
     async def reconcile_plan_change(user, context, row):
-        """#1888 (carried): a claimed save left pending, by a refusal or an answer lost after the claim, completes from
-        what it durably did and never by running again. The change it saved (found by its command) completes it: as
-        told when the update it published is found (its link restored and its email queued once, by ``_finish_told``),
-        and as not told when the saver did not ask to tell the owner or telling was refused. Nothing found, or a told
-        change with neither its update nor a refusal, proves nothing: it stays pending."""
-        horse = await db.horses.find_one({"id": context.get("subject_id"), "barn_id": row.get("barn_id")}, {"_id": 0})
-        change = await db.care_plan_changes.find_one(
-            {"editor_command_id": row["_id"], "horse_id": horse["id"], "barn_id": horse["barn_id"]}, {"_id": 0}) \
-            if horse else None
+        """#1888: a claimed save left pending, by a refusal or an answer lost after the claim, completes from what it
+        durably did, never by running again, and reading only (the receipt read writes nothing; the identical command
+        repairs first, ``repair_plan_change``). The change it saved (found by its command) completes it: as told when
+        the update it published is found (the publication, whether or not its link on the change was recorded), as not
+        told when telling was refused, and, for a save that did not ask to tell the owner, only once every step after its
+        history row is recorded (item 1). Nothing found, or a change without that proof, proves nothing: it stays
+        pending."""
+        horse, change = await _claimed_change(row)
         if not change:
             return None
         if change.get("notify_owner"):
-            update = await db.owner_updates.find_one(
-                {"horse_id": horse["id"], "barn_id": horse["barn_id"], "publication.care_plan_change_id": change["id"]},
-                {"_id": 0})
+            update = await _published_for(horse, change)
             if update:
-                change = await _finish_told(horse, change, update, user)
+                change = {**change, "owner_update_id": update["id"]}
             elif not change.get(OWNER_UPDATE_REFUSED):
                 return None
+        elif not change.get(FOLLOWED_UP):
+            return None
         return {"state": "completed", "result": _plan_change_ack(change)}
+
+    async def repair_plan_change(user, row):
+        """#1888 item 2: the identical saved-editor command, sent again by someone recovery_authorize lets recover it,
+        finishes what a save that told the owner may have left undone: the change's link to the update it published
+        (only where none is recorded) and the update's one email event, keyed by the update (``_finish_told``, strict:
+        an event that still cannot be queued is answered 503). Never a second change or publication; nothing for a save
+        that did not tell the owner, or whose publication is not found."""
+        horse, change = await _claimed_change(row)
+        if not change or not change.get("notify_owner"):
+            return
+        update = await _published_for(horse, change)
+        if update:
+            await _finish_told(horse, change, update, user, strict=True)
+
+    async def _legacy_tells(row) -> Optional[bool]:
+        """A claim stored before the operation was recorded on it (#1888 item 3): True when its stored result or the
+        change it made shows it told the owner (or asked to), False only when that change is found and shows it did
+        not (no ask, no update linked or published for it), and None when nothing durable classifies it."""
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        if result.get("owner_told") or result.get("owner_update_id"):
+            return True
+        horse, change = await _claimed_change(row)
+        if not change:
+            return None
+        if change.get("notify_owner") or change.get("owner_update_id") or await _published_for(horse, change):
+            return True
+        return False
 
     async def authorize_plan_change_recovery(db_, user, row):
         """Replay authority (#1888): recovering a saved editor command, by its receipt read or the identical command sent
@@ -3608,16 +3668,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         who may tell the owner now, read as the commit reads them (so a former manager who now holds only turnout-plan
         authority is refused plan_fields_only, as a new command telling the owner is); one that does not, by the
         editor's own check alone, as before. A claim stored before the operation was recorded on it is read from what
-        it completed with."""
+        it durably shows (``_legacy_tells``); one nothing classifies may have told the owner, so it too is recovered
+        only by someone who may tell the owner now (item 3), its receipt withheld from anyone else."""
         tells = (row.get("operation") or {}).get("tells_owner")
         if tells is None:
-            result = row.get("result") if isinstance(row.get("result"), dict) else {}
-            tells = bool(result.get("owner_told") or result.get("owner_update_id"))
-            if not tells and result.get("id"):
-                done = await db.care_plan_changes.find_one({"id": result["id"], "barn_id": row.get("barn_id")},
-                                                           {"_id": 0, "notify_owner": 1, "owner_update_id": 1}) or {}
-                tells = bool(done.get("notify_owner") or done.get("owner_update_id"))
-        if tells:
+            tells = await _legacy_tells(row)
+        if tells is not False:
             from core import owner_update_publication as publication
             await publication.confirm_publisher(db, user, (row.get("context") or {}).get("subject_id"),
                                                 may=publication.may_tell_the_owner)
@@ -3625,7 +3681,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor,
                  project_result=_plan_change_ack, reconcile=reconcile_plan_change,
                  claim_record=lambda parsed, user, context: {"tells_owner": bool((parsed or {}).get("notify_owner"))},
-                 recovery_authorize=authorize_plan_change_recovery)
+                 recovery_authorize=authorize_plan_change_recovery, repair=repair_plan_change)
     editors.bind(router, db, get_current_user, "profile", "save", patch_care_profile, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)
     editors.bind(router, db, get_current_user, "equipment", "create", add_equipment, arguments={"horse_id": "subject_id"})
     editors.bind(router, db, get_current_user, "equipment", "update", patch_equipment, arguments={"horse_id": "subject_id", "equipment_id": "record_id"})

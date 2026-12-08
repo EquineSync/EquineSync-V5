@@ -121,7 +121,8 @@ async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author
     guardians = set()
     for gid in candidates:
         guardian = await db.users.find_one({"id": gid}, {"_id": 0})
-        wards = (await guardian_horses(db, guardian, care=care)).get(doc.get("horse_id"), []) if guardian else []
+        wards = (await guardian_horses(db, guardian, care=care, horse_ids=[doc.get("horse_id")])).get(
+            doc.get("horse_id"), []) if guardian else []
         if any(uid in hidden for uid, _name in wards):   # the app shows it to them for one of the hidden minors
             guardians.add(gid)
     return sorted((set(audience) - hidden) | guardians)
@@ -190,11 +191,15 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
-async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> Dict[str, List[Tuple[str, str]]]:
+async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True,
+                          horse_ids: Optional[List[str]] = None) -> Dict[str, List[Tuple[str, str]]]:
     """Horses in the reader's barn whose owner (or, for care, lessee) is a minor they stand for: horse id ->
     [(minor id, first name)], every such minor. A guardian never reads more than the child could: for care updates,
     whose owner view is a horse_owner's, only a minor whose own role is horse_owner counts; training updates go to
-    owners only (core.training_programs.owner_ids_of), so leases do not count there. Empty with C47 off."""
+    owners only (core.training_programs.owner_ids_of), so leases do not count there. Empty with C47 off.
+
+    Every owner record and horse that matches is read (#1888 item 4: one past any count still counts), before any
+    caller's limit. ``horse_ids``: only those horses (a read of one update, by its exact subject)."""
     if not in_effect():
         return {}
     minors = await guardian_minors(db, reader)
@@ -221,7 +226,7 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
         from core.tenancy import resolve_barn_id
         for record in await db.owners.find(
                 {"barn_id": resolve_barn_id(reader), "$or": [{f: {"$in": ids}} for f in fd08.RECORD_PEOPLE_FIELDS]},
-                {"_id": 0, "id": 1, **{f: 1 for f in fd08.RECORD_PEOPLE_FIELDS}}).to_list(200):
+                {"_id": 0, "id": 1, **{f: 1 for f in fd08.RECORD_PEOPLE_FIELDS}}).to_list(None):
             linked = {v for f in fd08.RECORD_PEOPLE_FIELDS for value in [record.get(f)]
                       for v in (value if isinstance(value, list) else [value]) if v in ids}
             if isinstance(record.get("id"), str) and record["id"] and linked:
@@ -231,7 +236,8 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
     every_leased = sorted({h for hs in leased.values() for h in hs})
     if every_leased:
         clauses.append(fd08.lessee_ids_clause(every_leased))
-    horses = await db.horses.find(barn_filter(reader, {"$or": clauses}), {"_id": 0}).to_list(500)
+    only = {"id": {"$in": list(horse_ids)}} if horse_ids is not None else {}
+    horses = await db.horses.find(barn_filter(reader, {**only, "$or": clauses}), {"_id": 0}).to_list(None)
     out: Dict[str, List[Tuple[str, str]]] = {}
     for horse in horses:
         # Every owner field read as ownership_period reads it: a list, or one id alone; anything else names nobody.

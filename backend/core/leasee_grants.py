@@ -371,14 +371,15 @@ async def people_named_here(db, owner_ids: List[Any], barn_id: Optional[str]) ->
 
 async def owner_record_horse_clauses(db, uid: Optional[str], barn_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """#1888: horse query clauses for the owner records linked to ``uid`` now (``people_named_here`` read the other
-    way), on every owner field, each matching only a horse of the record's own barn; ``barn_id`` narrows them to one."""
+    way), on every owner field, each matching only a horse of the record's own barn; ``barn_id`` narrows them to one.
+    Every linked record is read (#1888 item 4: a record past any count is still theirs), before any caller's limit."""
     if not isinstance(uid, str) or not uid:
         return []
     query: Dict[str, Any] = {"$or": [{f: uid} for f in RECORD_PEOPLE_FIELDS]}
     if barn_id is not None:
         query["barn_id"] = barn_id
     by_barn: Dict[str, set] = {}
-    for record in await db.owners.find(query, {"_id": 0, "id": 1, "barn_id": 1}).to_list(200):
+    for record in await db.owners.find(query, {"_id": 0, "id": 1, "barn_id": 1}).to_list(None):
         rid, barn = record.get("id"), record.get("barn_id")
         if isinstance(rid, str) and rid and isinstance(barn, str) and barn:
             by_barn.setdefault(barn, set()).add(rid)

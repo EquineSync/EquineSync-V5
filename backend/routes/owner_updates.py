@@ -291,12 +291,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await _email_readers(published, user)
         return published
 
-    async def _owner_horse_ids(user) -> list[str]:
+    async def _owner_horse_ids(user, only: Optional[str] = None) -> list[str]:
+        """The horses of this barn the reader owns now, directly, through an owner record linked to them or through a
+        lease: every one (#1888 item 4: a horse past any count is still theirs), the list's own limit applied to the
+        updates it returns, never here. ``only``: that one horse, if it is one of them (the single read, by its exact
+        subject)."""
         uid = user["id"]
         horses = await db.horses.find(
             barn_filter(
                 user,
                 {
+                    **({"id": only} if only is not None else {}),
                     "$or": [
                         {"owner_id": uid},
                         {"primary_owner_id": uid},
@@ -310,7 +315,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 },
             ),
             {"_id": 0, "id": 1},
-        ).to_list(500)
+        ).to_list(None)
         return [h["id"] for h in horses]
 
     # ---------------- Create (staff) ----------------
@@ -543,13 +548,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # The B12 correction (#1864), FD-27: someone the horse's owner removed reads the horse's own 404, here as on
             # every other read of it, so neither the update nor its receipt. Round D: unless they independently qualify
             # as a guardian of its minor owner or lessee; then they read it only as any guardian does, below.
-            guarded = await readers.guardian_horses(db, user)
+            guarded = await readers.guardian_horses(db, user, horse_ids=[doc["horse_id"]])
             if doc["horse_id"] not in guarded:
                 raise HTTPException(404, horse_scope.HORSE_NOT_FOUND)
         hid = doc.get("horse_id")
-        owned = await _owner_horse_ids(user) if owner else []
+        # #1888 item 4: the reader's standing on this update's horse alone (its exact subject), read now.
+        owned = await _owner_horse_ids(user, only=hid) if owner else []
         if guarded is None:
-            guarded = await readers.guardian_horses(db, user)   # empty with C47 off
+            guarded = await readers.guardian_horses(db, user, horse_ids=[hid])   # empty with C47 off
         if not owner and hid not in guarded:
             raise HTTPException(403, "Insufficient role to view owner updates")
         if ((hid not in owned and hid not in guarded)

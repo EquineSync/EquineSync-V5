@@ -286,7 +286,8 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
     # #1888: a horse owned through an owner record linked to this reader, in the record's own barn, as each email reads
     # it (care_update_audience decides every update below).
     named = {"$or": [{field: user_id} for field in OWNER_FIELDS] + await fd08.owner_record_horse_clauses(db, user_id)}
-    horses = await db.horses.find(named, {"_id": 0, "id": 1}).to_list(200)
+    # #1888 item 4: every horse they own and every update of the window is read; the audiences below decide.
+    horses = await db.horses.find(named, {"_id": 0, "id": 1}).to_list(None)
     leased = await db.horse_access_grants.find(
         {"grantee_user_id": user_id, "grant_type": "lessee", "status": "active"}, {"_id": 0, "horse_id": 1}).to_list(200)
     horse_ids = sorted({h["id"] for h in horses} | {g["horse_id"] for g in leased if g.get("horse_id")})
@@ -303,7 +304,7 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
     if horse_ids:
         for doc in await db.owner_updates.find(
                 {"horse_id": {"$in": horse_ids}, "status": "published", "visibility": "owner_facing", "published_at": window},
-                {"_id": 0}).sort("published_at", 1).to_list(200):
+                {"_id": 0}).sort("published_at", 1).to_list(None):
             candidates.append(("care", doc))
     if TRAINING_UPDATES_AVAILABLE:
         # Published to this reader, current revision, and emailed by its record.
