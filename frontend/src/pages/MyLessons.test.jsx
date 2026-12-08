@@ -203,3 +203,13 @@ test("the practice list shows only where the server says practice is on, for eac
     on.unmount();
   }
 });
+
+test("shows the current contract balance in lesson units and dates on the barn clock", async () => {
+  api.get.mockResolvedValue({ data: { ...data, allowances: [{
+    ...data.allowances[1], current_period: { start: "2026-03-01", end: "2026-03-31",
+      zone: "America/Chicago", total_quarters: 8, used_quarters: 2, remaining_quarters: 6 },
+  }] } });
+  render(view());
+  expect(await screen.findByText("0.5 used · 1.5 remaining of 2 private lessons")).toBeVisible();
+  expect(screen.getByText("2026-03-01 through 2026-03-31 (America/Chicago)")).toBeVisible();
+});

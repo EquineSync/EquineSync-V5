@@ -132,7 +132,10 @@ function MyLessonsWorkspace() {
                   {row.kind === "package_credits" ? <><p>Package credits: {row.remaining} remaining of {row.total}.</p>
                     {expiry(row) && <p className={expiry(row).expired ? "text-sm text-equine-clay" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{expiry(row).text}</p>}</>
                     : <><p>Contract allowance: {row.count} {row.unit} {row.period === "weekly" ? "per week" : row.period === "monthly" ? "per month" : "for the contract term"}.</p>
-                      <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p></>}
+                      {row.current_period ? <>
+                        <p>{row.current_period.used_quarters / 4} used · {row.current_period.remaining_quarters / 4} remaining of {row.current_period.total_quarters / 4} {row.unit}</p>
+                        <p className="text-sm text-equine-inkMuted">{row.current_period.start} through {row.current_period.end || "open end"} ({row.current_period.zone})</p>
+                      </> : <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p>}</>}
                 </li>)}
               </ul>}
             </section>;

@@ -796,6 +796,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             condition = await coverage.status(db, user, row)
             if condition:
                 row["completion_review"] = condition
+        from core import lesson_allowance
+        if _is_trainer(user) and lesson_allowance.on():
+            await lesson_allowance.attach_trainer_uses(db, user, rows)
         return rows
 
     @router.get("/horses/{horse_id}/lesson-impact", dependencies=[Depends(require_capability("training:write", get_current_user))])
