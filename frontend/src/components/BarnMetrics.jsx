@@ -162,7 +162,7 @@ function Capacity({ result }) {
   return (
     <>
       <p className="text-sm mt-1">
-        Now{result.as_of ? `, as of ${barnDay(result.as_of, result.time_zone)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A hold counts as taken, as the stall map counts it.
+        Now{result.as_of ? `, as of ${barnDay(result.as_of, result.time_zone)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A hold counts as taken; planned placements don't.
       </p>
       {!ids.length && <p className="mt-3">No places are set up yet. Add them on Stalls &amp; Locations.</p>}
       {ids.length > 0 && <Rows testId="metric-capacity" ids={ids} label={label} result={result} columns={[

@@ -1,6 +1,6 @@
 {
  "capacity": {
-  "as_of": "2026-12-07T03:04:44.415153+00:00",
+  "as_of": "2026-12-08T15:01:49.293457+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -92,7 +92,7 @@
   "version": 1
  },
  "capacity_empty": {
-  "as_of": "2026-12-07T03:04:44.459824+00:00",
+  "as_of": "2026-12-08T15:01:49.392747+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -136,7 +136,7 @@
   "version": 1
  },
  "coaching": {
-  "as_of": "2026-12-07T03:04:44.398957+00:00",
+  "as_of": "2026-12-08T15:01:49.282443+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "gone-1": {
@@ -174,14 +174,14 @@
     "value": 2
    }
   },
-  "since": "2026-11-07T03:04:44.398957+00:00",
+  "since": "2026-11-08T15:01:49.282443+00:00",
   "skipped_records": 0,
   "timezone": "America/Chicago",
   "unattributed_sessions": 0,
   "version": 1
  },
  "coaching_empty": {
-  "as_of": "2026-12-07T03:04:44.448146+00:00",
+  "as_of": "2026-12-08T15:01:49.382826+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "missing": "no_telemetry",
@@ -199,7 +199,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-11-07T03:04:44.448146+00:00",
+  "since": "2026-11-08T15:01:49.382826+00:00",
   "skipped_records": 0,
   "timezone": "America/New_York",
   "unattributed_sessions": 0,
@@ -413,15 +413,15 @@
     "contains_personal_data": false,
     "date_basis": "live records at the request time; a past date is not answered (hold and occupied are edited in place)",
     "dedupe_key": [
-     "horse_id",
-     "horse name key when there is no id"
+     "current horse id, merges followed (row id, else data id, else the one current horse by name)",
+     "the row's own id, else its horse name key, when no current horse is named"
     ],
     "denominator": "summed capacity of the kind's active places, only when every one of them has a capacity",
     "domain": "facility",
     "grain": "barn x place kind, at the request time",
     "id": "facility.capacity_snapshot",
     "missingness": "no_telemetry_is_null",
-    "numerator": "live occupied or hold assignments on each active place of the kind, each place counted up to its capacity, as the stall map's full-place check counts them (stays beyond a capacity are over_capacity)",
+    "numerator": "live occupied or hold assignments on each active place of the kind, each place counted up to its capacity (stays beyond a capacity are over_capacity); approved placement plans are not counted",
     "observational_only": false,
     "owner_group": "Communications",
     "release_evidence": [],
@@ -474,6 +474,13 @@
       "field": "data.status, data.location_id, data.stall_id, data.horse_id, data.horse_name, horse_id, archived_at",
       "producer": "routes/backlog.py",
       "version": "stall-assignment-occupancy-v1"
+     },
+     {
+      "collection": "horses",
+      "fact_kind": "recorded",
+      "field": "id, name, barn_name, archived_at, lifecycle_state, merged_into_horse_id",
+      "producer": "routes/horses.py",
+      "version": "horse-identity-v1"
      }
     ],
     "title": "Barn and pasture capacity: usable capacity, occupied and held, restricted kept apart",
@@ -484,7 +491,7 @@
  },
  "setup": {
   "accounts_with_progress": 1,
-  "as_of": "2026-12-07T03:04:44.409354+00:00",
+  "as_of": "2026-12-08T15:01:49.289419+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "fact_kind": "confirmed",
@@ -635,7 +642,7 @@
  },
  "setup_empty": {
   "accounts_with_progress": 0,
-  "as_of": "2026-12-07T03:04:44.454292+00:00",
+  "as_of": "2026-12-08T15:01:49.387888+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "missing": "no_telemetry",
@@ -707,7 +714,7 @@
   "without_progress_record": 0
  },
  "turnout": {
-  "as_of": "2026-12-07T03:04:44.405487+00:00",
+  "as_of": "2026-12-08T15:01:49.286818+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -736,7 +743,7 @@
     "value": 1
    }
   },
-  "since": "2026-11-07T03:04:44.405487+00:00",
+  "since": "2026-11-08T15:01:49.286818+00:00",
   "turnout_minutes": {
    "h1": {
     "fact_kind": "recorded",
@@ -763,7 +770,7 @@
   "version": 1
  },
  "turnout_empty": {
-  "as_of": "2026-12-07T03:04:44.451757+00:00",
+  "as_of": "2026-12-08T15:01:49.385871+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -777,7 +784,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-11-07T03:04:44.451757+00:00",
+  "since": "2026-11-08T15:01:49.385871+00:00",
   "turnout_minutes": {
    "missing": "no_telemetry",
    "value": null
