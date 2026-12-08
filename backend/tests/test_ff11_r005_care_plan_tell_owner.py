@@ -1652,12 +1652,14 @@ def test_the_repair_queues_nothing_for_an_archived_update_or_a_manager_who_may_n
 # recovery. The reviewed evidence established exposure of status and possibly an identifier."
 
 async def _as_a_legacy_claim(db, request_id, **result):
-    """The claim as one stored before the operation was recorded on claims: no ``operation``; with ``result``, the stored
-    result replaced by that one (an older projection)."""
+    """The claim as one stored before the operation was recorded on claims: no ``operation``, and its change (if any)
+    carries no stamp of the command; with ``result``, the stored result replaced by that one (an older projection)."""
     change = {"$unset": {"operation": ""}}
     if result:
         change["$set"] = {"result": result}
     await db.registered_editor_command_receipts.update_one({"request_id": request_id}, change)
+    # Changes saved then carried no stamp of their command either.
+    await db.care_plan_changes.update_many({}, {"$unset": {"editor_command_id": ""}})
     stored = await _stored_receipt(db, request_id)
     assert "operation" not in stored, stored
     return stored
