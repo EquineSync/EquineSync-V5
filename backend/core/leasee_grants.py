@@ -1051,16 +1051,33 @@ def lessee_ids_clause(horse_ids: List[str]) -> Dict[str, Any]:
     return {"id": {"$in": list(horse_ids)}}
 
 
-async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] = None) -> List[str]:
+async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] = None, *,
+                            as_of: Optional[datetime] = None) -> List[str]:
     """The lessees of this horse right now, by the same rule as
-    ``leased_horse_ids`` (FF-07-R004): the grantor-side list shows no lapsed lease."""
+    ``leased_horse_ids`` (FF-07-R004): the grantor-side list shows no lapsed lease.
+
+    With ``as_of`` (FF-11-R005, an owner update's publication time, read a moment after it), a lease is judged at that
+    time: one that began after it did not make them a lessee then, and one that ends after it did. A lease begins at its
+    activation (``activated_at``) or, held for a new owner's review, again when that owner keeps it
+    (``kept_by_new_owner_at``, core/transfer_grant_review.confirm): the later of the two counts. One with no activation
+    date was activated before dates were written, and is not shown to be later."""
     rows = await db[COLLECTION].find(
         {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id"), "grant_type": GRANT_TYPE,
-         "status": STATUS_ACTIVE}, {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1}).to_list(200)
-    current = now or now_utc()
+         "status": STATUS_ACTIVE},
+        {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1, "activated_at": 1,
+         "kept_by_new_owner_at": 1}).to_list(200)
+    current = as_of if as_of is not None else (now or now_utc())
     listed = set(horse.get(HORSE_FIELD) or [])
+
+    def began_later(row: Dict[str, Any]) -> bool:
+        if as_of is None:
+            return False
+        began = (parse_iso(row.get(field)) for field in ("activated_at", "kept_by_new_owner_at"))
+        return any(at is not None and at > as_of for at in began)
+
     ids = {r["grantee_user_id"] for r in rows
-           if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE}
+           if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE
+           and not began_later(r)}
     if not ids:
         return []
     # The same account rule as is_active_lessee: a lessee role on a current account.

@@ -110,8 +110,9 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-08 care plans and instructions ----------------
     Action("care_plan_change", "FF-08", ("FF-08-R002", "FF-08-R003"), "Record a care plan change", CURRENT,
            _r("POST /api/horse-ledger/{horse_id}/care-plan-changes",
-              "POST /api/editor-commands/care_editor_plan_change/save"),
-           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026)",
+              "POST /api/editor-commands/care_editor_plan_change/save",
+              "POST /api/horse-ledger/{horse_id}/care-plan-changes/owner-preview"),
+           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026); telling the owner (FF-11-R005) needs the owner preview's copy, version and readers, unchanged, and only a full writer may (the owner preview writes nothing and refuses a plan-only writer)",
            ("care_plan_changes", "horse_care_profiles", "owner_updates", "horse_ledger_audit")),
     Action("care_profile_edit", "FF-08", ("FF-08-R001", "FF-08-R002"), "Edit the horse care profile", CURRENT,
            _r("PATCH /api/horse-ledger/{horse_id}/care-profile",

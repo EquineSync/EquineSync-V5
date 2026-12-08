@@ -3,7 +3,11 @@ import React from "react";
 const mockCareExecute = jest.fn();
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
   read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
-  guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
+  // As the real hook does, a refused or held save resolves to null rather than throwing (useRegisteredEditor.execute).
+  guardLeave: action => action(), execute: async (action, data) => {
+    let result;
+    try { result = await mockCareExecute(action, data); } catch { return null; }
+    if (result) await options.onSuccess?.(result.data, action); return result; }
 }) }));
 beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
 
@@ -14,7 +18,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDa
 import { api } from "../lib/api";
 import CarePlanChangesPanel from "./CarePlanChangesPanel";
 
-test("staff see the prior value and record a change with a reason, telling the owner", async () => {
+test("staff see the prior value and record a change with a reason, the owner not told unless they choose", async () => {
   api.get.mockResolvedValue({ data: { owner_view: false, changes: [{ id: "c1", sections: { feeding: { grain_feed_type: "Senior low-starch" } }, previous: { feeding: { grain_feed_type: "Senior" } }, reason: "Vet advised", effective_date: "2026-09-24", created_by_name: "Ada", owner_update_id: "ou1" }] } });
   api.post.mockResolvedValue({ data: {} });
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
@@ -27,7 +31,85 @@ test("staff see the prior value and record a change with a reason, telling the o
   expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
   await userEvent.type(screen.getByTestId("care-plan-reason"), "Bullied in the big group");
   await userEvent.click(screen.getByTestId("care-plan-submit"));
-  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", { sections: { turnout: { turnout_group: "Quiet paddock" } }, reason: "Bullied in the big group", effective_date: null, notify_owner: true }));
+  // FF-11-R005: "Tell the owner" starts off; saving without it sends no owner copy and asks for none.
+  expect(screen.getByTestId("care-plan-notify")).not.toBeChecked();
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", { sections: { turnout: { turnout_group: "Quiet paddock" } }, reason: "Bullied in the big group", effective_date: null, notify_owner: false }));
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+// FF-11-R005 (#1615; lead CQ10, #1700): the text and who reads it are shown before the owner is told, and the save
+// sends exactly what was shown.
+const SHOWN = { body: "Care plan updated (turnout) from 2026-12-10: Bullied in the big group", reviewed_version: "v7",
+  audience_user_ids: ["own", "les"], audience: [{ id: "own", name: "Olive Owner" }, { id: "les", name: "Lee Lessee" }] };
+
+async function fillChange() {
+  api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await screen.findByTestId("care-plan-changes-empty");
+  await userEvent.selectOptions(screen.getByTestId("care-plan-section"), "turnout");
+  await userEvent.selectOptions(screen.getByTestId("care-plan-field"), "turnout_group");
+  await userEvent.type(screen.getByTestId("care-plan-value"), "Quiet paddock");
+  await userEvent.type(screen.getByTestId("care-plan-reason"), "Bullied in the big group");
+  await userEvent.type(screen.getByTestId("care-plan-effective"), "2026-12-10");
+}
+
+test("telling the owner shows the exact text and who reads it first, and the save sends exactly that", async () => {
+  api.post.mockResolvedValue({ data: SHOWN });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  expect(screen.getByTestId("care-plan-submit")).toBeDisabled();   // not before the owner's copy is shown
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-ledger/h1/care-plan-changes/owner-preview",
+    { sections: { turnout: { turnout_group: "Quiet paddock" } }, reason: "Bullied in the big group", effective_date: "2026-12-10" }, {}));
+  expect(await screen.findByTestId("care-plan-owner-copy")).toHaveTextContent(SHOWN.body);
+  expect(screen.getByTestId("care-plan-owner-audience")).toHaveTextContent("Olive Owner, Lee Lessee");
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", {
+    sections: { turnout: { turnout_group: "Quiet paddock" } }, reason: "Bullied in the big group", effective_date: "2026-12-10",
+    notify_owner: true, owner_copy: SHOWN.body, owner_reviewed_version: "v7", owner_audience_user_ids: ["own", "les"] }));
+});
+
+test("an edit after the owner's copy is shown clears it, and the save waits for it to be shown again", async () => {
+  api.post.mockResolvedValue({ data: SHOWN });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  await userEvent.type(screen.getByTestId("care-plan-reason"), "; owner to pay");
+  expect(screen.queryByTestId("care-plan-owner-copy")).not.toBeInTheDocument();
+  expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
+  expect(mockCareExecute).not.toHaveBeenCalled();
+});
+
+test("a horse no one reads updates for says so before the owner is told", async () => {
+  api.post.mockResolvedValue({ data: { ...SHOWN, audience_user_ids: [], audience: [] } });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  expect(await screen.findByTestId("care-plan-owner-audience")).toHaveTextContent("No one reads this horse's updates yet");
+});
+
+// FF-11-R005 review: the success message does not claim an owner was told when the preview showed no one reads it.
+test("saving with no readers says no one was told, and with readers says the owner was", async () => {
+  const { toast } = require("sonner");
+  api.post.mockResolvedValue({ data: { ...SHOWN, audience_user_ids: [], audience: [] } });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  toast.success.mockClear();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; no one reads this horse's updates yet, so no one was told"));
+  expect(toast.success).not.toHaveBeenCalledWith("Care plan changed; the owner has been told");
+  cleanup();
+  api.post.mockResolvedValue({ data: SHOWN });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  toast.success.mockClear();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; the owner has been told"));
 });
 
 test("the owner sees which fields changed, when and why, and no form", async () => {
@@ -117,4 +199,18 @@ test("without the hash the panel does not scroll", async () => {
     window.history.replaceState(null, "", "/");
     delete Element.prototype.scrollIntoView;
   }
+});
+
+
+test("a save refused as changed since the owner's copy was shown asks for it to be shown again", async () => {
+  api.post.mockResolvedValue({ data: SHOWN });
+  mockCareExecute.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Who reads this update changed since you reviewed it." } } });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(screen.queryByTestId("care-plan-owner-copy")).not.toBeInTheDocument());
+  expect(screen.getByTestId("care-plan-owner-preview")).toBeInTheDocument();
+  expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
 });

@@ -48,6 +48,8 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from pymongo.errors import DuplicateKeyError
+
 from core import comms_features
 
 FEATURE = "owner_update_email"
@@ -178,6 +180,9 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     for uid in await fd08.active_lessee_ids(db, horse):
         if uid not in named:
             named.append(uid)
+    from core import owner_update_publication as publication   # FF-11-R005, FF11-1: never beyond who it was sent to
+    proof: dict = {}
+    named = [uid for uid in named if await publication.reaches(db, doc, [uid], proof)]
     if not named:
         return []
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
@@ -351,12 +356,19 @@ def update_title(horse_name: Optional[str], corrected: bool) -> str:
 async def emit_care_update(db, doc: Dict[str, Any], actor_user_id: Optional[str]) -> Optional[str]:
     """One dispatcher event per published update, keyed by the update, so a
     repeated publish adds nothing. Returns the event id, or None when no one
-    can read it."""
+    can read it.
+
+    The event id is also its ``_id`` (as task_engine.emit_event keys a caller-chosen id), so two emits of one
+    publication at once (a racing identical retry replaying the publication written, #1864 round D) write one event:
+    ``id`` alone has no unique index, and two upserts on it could each insert. An event queued before this, under its
+    ``id`` alone, is found by it and not queued again."""
     audience = await care_update_audience(db, doc)
     if not audience:
         return None
-    horse = await db.horses.find_one({"id": doc.get("horse_id")}, {"_id": 0, "name": 1}) or {}
     eid = event_id(doc["id"])
+    if await db.task_events.find_one({"id": eid}, {"_id": 1}):
+        return eid
+    horse = await db.horses.find_one({"id": doc.get("horse_id")}, {"_id": 0, "name": 1}) or {}
     event = {
         "id": eid, "tenant_id": TENANT, "barn_id": doc.get("barn_id"), "event_type": EVENT_TYPE, "category": CATEGORY,
         "occurred_at": doc.get("published_at") or datetime.now(timezone.utc).isoformat(),
@@ -365,7 +377,10 @@ async def emit_care_update(db, doc: Dict[str, Any], actor_user_id: Optional[str]
         "payload_snapshot": {"title": f"New update about {horse.get('name') or 'your horse'}", "owner_update_id": doc["id"],
                              "priority": "routine"},
     }
-    await db.task_events.update_one({"id": eid}, {"$setOnInsert": event}, upsert=True)
+    try:
+        await db.task_events.update_one({"_id": eid}, {"$setOnInsert": event}, upsert=True)
+    except DuplicateKeyError:
+        pass   # an emit of the same publication at once wrote it first
     return eid
 
 

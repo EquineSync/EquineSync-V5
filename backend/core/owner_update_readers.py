@@ -219,7 +219,10 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
     horses = await db.horses.find(barn_filter(reader, {"$or": clauses}), {"_id": 0}).to_list(500)
     out: Dict[str, List[Tuple[str, str]]] = {}
     for horse in horses:
-        owners = {horse.get(f) for f in fd08.OWNER_FIELDS} | {v for f in fd08.OWNER_LIST_FIELDS for v in horse.get(f) or []}
+        # Every owner field read as ownership_period reads it: a list, or one id alone; anything else names nobody.
+        values = [horse.get(f) for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS]
+        owners = {v for value in values
+                  for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v}
         wards = [(uid, minors[uid]) for uid in ids if uid in owners or horse["id"] in leased[uid]]
         if wards:
             out[horse["id"]] = wards
