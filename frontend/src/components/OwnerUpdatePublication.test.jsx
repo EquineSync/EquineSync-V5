@@ -297,6 +297,10 @@ test.each(["a publication", "an approval"])("B12 E: %s on its way keeps its own 
 // will read", and the success says what happened. An owner-facing update keeps its heading and success (controls).
 const INTERNAL = { ...SHOWN, visibility: "internal", audience_user_ids: [], audience: [] };
 const OWNER_FACING = { ...SHOWN, visibility: "owner_facing" };
+// #1888, the independent review of the successor: the packet's wording finding also names an empty audience. An
+// owner-facing update no one reads yet is not headed "The owner will read", nor reported as published to the owner.
+const NO_READERS = { ...SHOWN, visibility: "owner_facing", audience_user_ids: [], audience: [] };
+const NONE_TOLD = "No one reads this horse's updates yet, so no one was told.";
 function serveShown(shown, status) {
   api.get.mockImplementation((url) => {
     if (url.startsWith("/owner-updates/u1/publication-preview")) return Promise.resolve({ data: shown });
@@ -308,6 +312,7 @@ function serveShown(shown, status) {
 test.each([
   ["an internal note", INTERNAL, "Internal note", "The owner will read", "Published as an internal note. No owner reads it.", "Published to the owner."],
   ["an owner-facing update (control)", OWNER_FACING, "The owner will read", "Internal note", "Published to the owner.", "Published as an internal note. No owner reads it."],
+  ["an owner-facing update no one reads yet", NO_READERS, "No owner reads this yet", "The owner will read", `Published. ${NONE_TOLD}`, "Published to the owner."],
 ])("B12 F: publishing %s is headed and reported as what it is", async (_label, shown, heading, notHeading, success, notSuccess) => {
   const { toast } = require("sonner");
   serveShown(shown, "draft");
@@ -323,6 +328,7 @@ test.each([
 test.each([
   ["an internal note", INTERNAL, "Internal note", "The owner will read", "Approved as an internal note. No owner reads it.", "Approved & published to the owner."],
   ["an owner-facing update (control)", OWNER_FACING, "The owner will read", "Internal note", "Approved & published to the owner.", "Approved as an internal note. No owner reads it."],
+  ["an owner-facing update no one reads yet", NO_READERS, "No owner reads this yet", "The owner will read", `Approved & published. ${NONE_TOLD}`, "Approved & published to the owner."],
 ])("B12 F: approving %s is headed and reported as what it is", async (_label, shown, heading, notHeading, success, notSuccess) => {
   const { toast } = require("sonner");
   serveShown(shown, "pending_review");
@@ -334,4 +340,33 @@ test.each([
   await userEvent.click(screen.getByTestId("review-approve-confirm-u1-confirm"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(success));
   expect(toast.success).not.toHaveBeenCalledWith(notSuccess);
+});
+
+// #1888, the independent review of the successor (B12 review D, its ordering): two reloads of one screen's list can
+// answer out of order. Only the latest reload's answer is applied, so an older one answering last never puts back a
+// row a newer one refreshed, and the confirmation that row allowed stays shown.
+test.each(["draft", "pending_review"])("B12 D: an older %s list reload answering last keeps the current confirmation", async (status) => {
+  const rows = (u1, u2) => [{ ...DRAFT, status, author_user_id: "tr", updated_at: u1 },
+    { ...OTHER, status, author_user_id: "tr", updated_at: u2 }];
+  let held;
+  let lists = 0;
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/owner-updates/u1/publication-preview")) return Promise.resolve({ data: { ...SHOWN, reviewed_version: "v4" } });
+    if (url.startsWith("/owner-updates/u2/publication-preview")) return Promise.resolve({ data: SHOWN_OTHER });   // v9
+    if (url.startsWith("/owner-updates")) {
+      lists += 1;
+      if (lists === 2) return new Promise((resolve) => { held = () => resolve({ data: rows("v3", "v9") }); });
+      return Promise.resolve({ data: lists === 1 ? rows("v3", "v8") : rows("v4", "v9") });
+    }
+    return Promise.resolve({ data: [] });
+  });
+  const open = status === "draft" ? "update-publish" : "review-approve";
+  const confirm = status === "draft" ? "update-publish-confirm" : "review-approve-confirm";
+  render(status === "draft" ? <HorseOwnerUpdates horseId="h1" /> : <MemoryRouter><ReviewQueue /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId(`${open}-u2`));   // u2 is v8 on screen, its preview v9: a reload, held back
+  await waitFor(() => expect(held).toBeDefined());
+  await userEvent.click(screen.getByTestId(`${open}-u1`));          // u1 is v3 on screen, its preview v4: a newer reload
+  expect(await screen.findByTestId(`${confirm}-u1-copy`)).toHaveTextContent(SHOWN.body);
+  await act(async () => held());                                     // the older reload answers last, with u1 still v3
+  expect(screen.getByTestId(`${confirm}-u1-copy`)).toHaveTextContent(SHOWN.body);
 });

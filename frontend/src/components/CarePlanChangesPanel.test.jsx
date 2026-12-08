@@ -262,3 +262,30 @@ test("B12 B: an earlier preview answering after the latest one does not replace 
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({
     reason: "moved for the winter", notify_owner: true, owner_copy: LATEST.body, owner_reviewed_version: "v8" })));
 });
+
+// #1888, the independent review of the successor: a save sent while an earlier one is still held is answered by the
+// earlier one's receipt (useRegisteredEditor.execute checks it instead of saving again). When that receipt says the
+// owner was not told (telling them was refused when it was committed), the message says so, whatever the form asks.
+test("a receipt saying the owner was not told is reported as such, and a told receipt still says the owner was", async () => {
+  const { toast } = require("sonner");
+  api.post.mockResolvedValue({ data: SHOWN });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  mockCareExecute.mockResolvedValue({ data: { id: "c1", owner_told: false } });
+  toast.success.mockClear();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; the owner was not told"));
+  expect(toast.success).not.toHaveBeenCalledWith("Care plan changed; the owner has been told");
+  cleanup();
+  // The control: the receipt says the owner was told.
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  mockCareExecute.mockResolvedValue({ data: { id: "c2", owner_told: true, owner_update_id: "ou2" } });
+  toast.success.mockClear();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; the owner has been told"));
+});
