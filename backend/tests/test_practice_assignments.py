@@ -914,3 +914,50 @@ def test_committed_photo_report_recovers_after_lost_ack(client, db, media_case, 
     recovered = ok(send())
     assert committed == [recovered] and db.practice_reports.count_documents({}) == 1
     assert client.get(f"/api/practice-reports/{recovered['id']}/file", headers=h("trainer_pa")).content == content
+
+
+@pytest.fixture
+def primary_owner_photo(request, monkeypatch):
+    """Seed the ordinary signed journey in the barn used by the legacy tenancy fallback."""
+    from core.tenancy import PRIMARY_BARN_ID
+
+    monkeypatch.setattr(request.module, "BARN", PRIMARY_BARN_ID)
+    monkeypatch.setitem(ROLES, "guardian_pa", "horse_owner")
+    db = request.getfixturevalue("db")
+    item, content, terms = request.getfixturevalue("media_case")
+    return db, item, content, terms
+
+
+@pytest.mark.parametrize("mirror_role", [None, "horse_owner", "parent"], ids=["no-mirror", "old-owner-mirror", "stale-parent-mirror"])
+def test_primary_photo_requires_stored_facility_standing(primary_owner_photo, client, mirror_role):
+    db, item, content, terms = primary_owner_photo
+    guardian = {"id": "guardian_pa"}
+    if mirror_role:
+        db.account_memberships.insert_one({"user_id": "guardian_pa", "barn_id": BARN, "source": "users_mirror",
+            "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
+    # The same owner really belongs to primary first. Establish a valid consent
+    # and report so a reviewer's later read must also recheck the guardian.
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    def submit():
+        return report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant)
+    saved = ok(submit())
+    path = f"/api/practice-reports/{saved['id']}/file"
+    assert client.get(path, headers=h("trainer_pa")).content == content
+
+    db.users.update_one(guardian, {"$unset": {"barn_id": "", "workspace": ""}})
+    if mirror_role:
+        db.account_memberships.update_one({"user_id": "guardian_pa"}, {"$set": {"role": mirror_role}})
+    for reply in (client.get(f"/api/practice-items/{item['id']}/media-reviewer", headers=h("guardian_pa")),
+                  _grant(client, item, {**terms, "report_request_id": "standalone-grant"}),
+                  _upload(client, grant["consent_id"], content), submit(),
+                  client.get(path, headers=h("guardian_pa")), client.get(path, headers=h("trainer_pa"))):
+        assert reply.status_code == 404 and reply.json() == {"detail": "Not found"}
+
+    # An independently recorded facility role still controls this particular barn.
+    row = db.account_memberships.insert_one({"user_id": "guardian_pa", "barn_id": BARN, "source": "invite",
+        "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
+    assert ok(_grant(client, item, terms)) == grant
+    assert client.get(path, headers=h("trainer_pa")).content == content
+    db.account_memberships.update_one({"_id": row.inserted_id}, {"$set": {"role": "groom"}})
+    assert client.get(path, headers=h("trainer_pa")).status_code == 404
