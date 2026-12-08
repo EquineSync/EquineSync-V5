@@ -277,20 +277,20 @@ test("a nearly full kind never reads as 100%", async () => {
 });
 
 // Review 1 (FF-37-R003).
-test("stays beyond a place's capacity are said apart, and that place counts as full", async () => {
+test("horses beyond a place's capacity are said apart, and that place counts as full", async () => {
   const over = clone(routes.capacity);
   over.over_capacity = { stall: { value: 1, fact_kind: "recorded" }, paddock: { value: 0, fact_kind: "recorded" } };
   wire({ [`/analytics/metrics/${CAPACITY}`]: over });
   await show();
   const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
-  expect(notes).toHaveTextContent("1 stay is over capacity. A place counts as full, never more.");
+  expect(notes).toHaveTextContent("1 horse is over capacity. A place counts as full, never more.");
   over.over_capacity.stall.value = 2;                                  // two in one kind, one in another: the total of
-  over.over_capacity.paddock.value = 1;                                // stays (3), never the count of kinds (2)
+  over.over_capacity.paddock.value = 1;                                // horses (3), never the count of kinds (2)
   wire({ [`/analytics/metrics/${CAPACITY}`]: over });
   cleanup();
   await show();
   const total = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
-  expect(total).toHaveTextContent("3 stays are over capacity. A place counts as full, never more.");
+  expect(total).toHaveTextContent("3 horses are over capacity. A place counts as full, never more.");
   expect(total).not.toHaveTextContent("Taken");                       // a kind's Taken may itself be "Not shown"
 });
 
@@ -377,4 +377,15 @@ test("each column shows its own series", async () => {
   expect(cell(stalls, "Held")).toBe("7");
   expect(cell(stalls, "Restricted or quarantined capacity")).toBe("6");
   expect(cell(stalls, "Horses in or held in restricted or quarantined places")).toBe("3");
+});
+
+// Review 10 (FF-37-R003): when the horse index couldn't be read, the counts may count a horse twice, and say so.
+test("a horse index that couldn't be read is said", async () => {
+  const unread = clone(routes.capacity);
+  unread.horse_index_unreadable = true;
+  unread.complete = false;
+  wire({ [`/analytics/metrics/${CAPACITY}`]: unread });
+  await show();
+  const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
+  expect(notes).toHaveTextContent("Horses couldn't all be told apart just now, so one may be counted twice.");
 });

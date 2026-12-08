@@ -522,3 +522,62 @@ def test_a_shared_name_never_picks_one_of_the_horses(on_mongo):
         assert r["occupied"] == {"stall": rec(2)}
     on_mongo([a1, a2], [stay("A1", "Comet", horse_id="h1"), stay("A2", "Comet")], check,
              horses=[horse("h1", "Comet"), horse("h2", "Comet")])
+
+
+# ---------------- Review 10: over capacity counts as #1887's edit does; what the index can't read is said ----------
+
+def _no_horse(stall, with_id=True):
+    row = stay(stall)
+    if not with_id:
+        row.pop("id")
+    return row
+
+
+@pytest.mark.parametrize("case", ["shared-name", "archived-id", "no-horse-no-row-id", "no-horse"])
+def test_over_capacity_counts_each_unresolved_row_once(on_mongo, case):
+    """#1887's location edit counts a resolved horse once per place and each row it can't resolve once; so does
+    over_capacity. Two rows on a one-horse place that the index can't tie to one current horse are one over."""
+    a1 = place("A1", capacity=1)
+    rows, horses = {
+        "shared-name": ([stay("A1", "Comet"), stay("A1", "COMET")], [horse("h1", "Comet"), horse("h2", "Comet")]),
+        "archived-id": ([stay("A1", "Old", horse_id="h_gone"), stay("A1", "Old", horse_id="h_gone")],
+                        [{**horse("h_gone", "Old"), "archived_at": "2026-10-01T00:00:00+00:00"}]),
+        "no-horse-no-row-id": ([_no_horse("A1", False), _no_horse("A1", False)], []),
+        "no-horse": ([_no_horse("A1"), _no_horse("A1")], []),
+    }[case]
+
+    async def check(db, r):
+        assert r["occupancy_rate"] == {"stall": rec(1.0)} and r["over_capacity"] == {"stall": rec(1)}
+        if case.startswith("no-horse"):
+            assert r["unidentified_assignments"] == 2 and r["occupied"] == {"stall": rec(2)}   # one horse each
+    on_mongo([a1], rows, check, horses=horses)
+
+
+def test_an_unreadable_horse_index_is_said_and_the_answer_incomplete(on_mongo):
+    a1 = place("A1", capacity=1)
+
+    async def check(db, r):
+        assert r["horse_index_unreadable"] is True and r["complete"] is False
+        assert r["occupied"] == {"stall": rec(1)}
+    on_mongo([a1], [stay("A1", "Comet", horse_id="h1")], check,
+             horses=[horse("h1", "Comet"), {"barn_id": BARN, "name": "No id"}])
+
+
+def test_a_readable_horse_index_is_said_as_read(on_mongo):
+    async def check(db, r):
+        assert r["horse_index_unreadable"] is False and r["complete"] is True
+    on_mongo([place("A1")], [stay("A1", "Comet", horse_id="h1")], check, horses=[horse("h1", "Comet")])
+
+
+def test_a_horse_id_stored_as_a_number_is_read(on_mongo):
+    a1, a2 = place("A1", capacity=1), place("A2", capacity=1)
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)}
+    on_mongo([a1, a2], [stay("A1", "Comet")], check, horses=[{"id": 7, "barn_id": BARN, "name": "Comet"}])
+
+
+def test_the_contract_counts_horses_over_capacity():
+    c = mc.CAPACITY_SNAPSHOT
+    assert "horses (over capacity" in c.unit and "stays (over capacity)" not in c.unit
+    assert "horses beyond a capacity are over_capacity" in c.numerator
