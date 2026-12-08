@@ -816,6 +816,8 @@ def test_grantor_finds_and_withdraws_bound_and_unbound_photos_while_off(client, 
     assert ok(client.get(discover, headers=h("guardian_pa"))) == []
     monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
     db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    db.account_memberships.delete_one({"id": "other-facility"})
+    assert _grant(client, item, {**terms, "report_request_id": "new-after-reenable"}).status_code == 200
     assert client.get(file_path, headers=h("trainer_pa")).status_code == 404
     assert _upload(client, issued[1], content).status_code == 404
     assert db.private_practice_media.count_documents({"content": {"$exists": True}}) == 0
@@ -861,6 +863,33 @@ def test_photo_secondary_barn_reviewer_uses_first_current_local_role(client, db,
     db.account_memberships.update_one({"id": "first-local"}, {"$set": {"role": "groom"}})
     assert client.get(path, headers=here).status_code == 404
     assert client.get(path, headers=h("guardian_pa")).status_code == 404
+
+
+def test_grantor_can_withdraw_at_home_after_losing_access_to_issuing_barn(client, db, media_case, monkeypatch):
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    consent = grant["consent_id"]
+    assert _upload(client, consent, content).status_code == 204
+    # Home changes. While the issuing barn remains selectable, withdrawal belongs there.
+    db.users.update_one({"id": "guardian_pa"}, {"$set": {"barn_id": "barn_pa_other"}})
+    db.account_memberships.insert_one({"id": "previous-home", "user_id": "guardian_pa", "account_type": "facility",
+        "barn_id": BARN, "source": "invite", "membership_status": "active", "role": "parent"})
+    home = h("guardian_pa")
+    listing = "/api/my-practice-photo-consents"
+    withdrawal = "/api/practice-media/" + consent
+    monkeypatch.setenv("TRAINING_FEATURES", "")
+    assert ok(client.get(listing, headers=home)) == []
+    assert client.delete(withdrawal, headers=home).status_code == 404
+    db.account_memberships.update_one({"id": "previous-home"}, {"$set": {"membership_status": "ended"}})
+    assert client.get(listing, headers={**home, "X-Active-Barn": BARN}).status_code == 403
+    assert ok(client.get(listing, headers=h("other_bm"))) == []
+    assert client.delete(withdrawal, headers=h("other_bm")).status_code == 404
+    [entry] = ok(client.get(listing, headers=home))
+    assert set(entry) == {"consent_id", "granted_at", "former_barn"} and entry["former_barn"] is True
+    assert entry["consent_id"] == consent
+    assert client.delete(withdrawal, headers=home).status_code == 204
+    assert ok(client.get(listing, headers=home)) == []
+    assert "content" not in db.private_practice_media.find_one({"_id": consent})
 
 
 def test_committed_photo_report_recovers_after_lost_ack(client, db, media_case, monkeypatch):

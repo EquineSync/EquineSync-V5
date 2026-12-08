@@ -55,7 +55,10 @@ function ReportForm({ item, media, zone, requestConfig, attempts, saving, setSav
     setSaving(true);
     setMessage("");
     try {
-      const evidence = selection ? await uploadPracticeFile(item.id, selection, attempt, requestConfig) : null;
+      if (selection && !attempt.evidence) {
+        attempt.evidence = await uploadPracticeFile(item.id, selection, attempt, requestConfig);
+      }
+      const evidence = attempt.evidence;
       await api.post(`/practice-items/${encodeURIComponent(item.id)}/reports`,
         { request_id: attempt.id, item_version: attempt.version, practiced_on: day, note: text || null, ...(evidence && { evidence }) }, requestConfig);
       delete attempts.current[item.id]; // saved: the next report is a new one, even with the same words

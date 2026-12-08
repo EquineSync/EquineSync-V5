@@ -1,6 +1,7 @@
 """Rider practice checklists, self-reports and trainer responses (FF-16). See core/practice_assignments.py.
 
-Every route answers 404 unless ``TRAINING_FEATURES`` names ``practice``.
+Practice reads and writes require the practice switch. The grantor can find and
+withdraw existing photo consent independently of the practice and media switches.
 """
 from __future__ import annotations
 
@@ -126,10 +127,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         response.headers.update(private)
         return await practice_media.grant(db, user, item_id, body)
 
+    @router.get("/my-practice-photo-consents")
+    async def own_photo_consents(response: Response, user=Depends(get_current_user)):
+        response.headers.update(private)
+        return await practice_media.outstanding(db, user)
+
     @router.delete("/practice-media/{consent_id}")
     async def revoke_media(consent_id: str, user=Depends(get_current_user)):
-        media_on()
-        await practice_media.revoke(db, user, consent_id)
+        await practice_media.revoke(db, user, consent_id, personal=True)
         return Response(status_code=204, headers=private)
 
     @router.put("/practice-media/{consent_id}/file")
@@ -147,7 +152,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.delete("/practice-reports/{report_id}/file")
     async def revoke_report_media(report_id: str, user=Depends(get_current_user)):
-        media_on()
         # The original grantor may withdraw even after their reviewer's role changes.
         from core.tenancy import barn_filter
         row = await db[pa.REPORTS].find_one(barn_filter(user, {"id": report_id, "reported_by_user_id": user["id"]}),

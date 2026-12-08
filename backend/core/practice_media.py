@@ -17,6 +17,9 @@ from pymongo.errors import DuplicateKeyError
 
 from core import barn_members, billing_responsibility, minor_safety as ms
 from core import own_lessons, practice_assignments as pa, training_events as te, training_features
+from core.account_context import fallback_membership_for_user
+from core.account_memberships import SOURCE_USERS_MIRROR
+from core.active_barn import barns_for
 from core.tenancy import resolve_barn_id
 
 COLLECTION = "private_practice_media"
@@ -50,21 +53,49 @@ def _active_member(person):
             and (person.get("role_status") or "active") == "active" and person.get("status") != "inactive")
 
 
+async def _photo_member(db, actor, user_id, roles):
+    person = await billing_responsibility.member_in_context(db, actor, user_id)
+    if not _active_member(person) or person.get("role") not in roles:
+        deny()
+    barn = resolve_barn_id(actor)
+    # An explicit local facility row owns standing even after withdrawal; a
+    # still-active compatibility mirror must not resurrect it. Within the
+    # explicit rows use the same oldest-current-role rule as the barn switcher.
+    query = {"user_id": user_id, "account_type": "facility", **barn_members.placed_at(barn)}
+    fields = {"role": 1, "role_status": 1, "membership_status": 1, "source": 1}
+    local = await db.account_memberships.find(query, fields).sort("_id", 1).to_list(None)
+    explicit = [row for row in local if row.get("source") != SOURCE_USERS_MIRROR]
+    if not explicit:
+        if person.get("home_barn_id") != barn:
+            deny()
+        if not local:
+            # account_context synthesizes a home membership only for an
+            # account with no durable membership rows at all.
+            if await db.account_memberships.find_one({"user_id": user_id}, {"_id": 1}):
+                deny()
+            fallback = fallback_membership_for_user(person)
+            if fallback.get("account_type") != "facility":
+                deny()
+            local = [fallback]
+    current = next((row for row in explicit or local if row.get("membership_status") == "active"
+                    and str(row.get("role_status") or "active").strip().lower() == "active"), {})
+    role = current.get("role")
+    if not isinstance(role, str) or role.strip() not in roles:
+        deny()
+    return person
+
+
 async def _parties(db, actor, item, guardian_id):
     """Rebuild both current principals in this barn, even on the reviewer's read."""
     barn = resolve_barn_id(actor)
     try:
-        guardian = await billing_responsibility.member_in_context(db, actor, guardian_id)
-        if not _active_member(guardian):
-            deny()
+        guardian = await _photo_member(db, actor, guardian_id, own_lessons.ROLES)
         rider = await pa._family_rider(db, guardian, item["rider_id"])
         student_id = rider.get("student_profile_id")
         reviewer = rider.get("trainer_id")
         if not reviewer or reviewer == guardian_id or item["barn_id"] != barn or item["status"] != "active":
             deny()
-        trainer = await billing_responsibility.member_in_context(db, actor, reviewer)
-        if not _active_member(trainer) or trainer.get("role") != "trainer":
-            deny()
+        trainer = await _photo_member(db, actor, reviewer, {"trainer"})
         await pa._require_author(db, trainer, rider)
         await pa._guard_minor_contact(db, trainer, rider)
         pairs = await ms.load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=guardian_id,
@@ -257,11 +288,46 @@ async def open_file(db, user, report_id):
     return bytes(saved["content"])
 
 
-async def revoke(db, user, consent):
-    # Withdrawal remains available to the grantor if their reviewer or assignment changed.
-    owned = {"_id": consent, "barn_id": resolve_barn_id(user), "guardian_id": user["id"]}
-    result = await db[COLLECTION].update_one(
-        {**owned, "revoked_at": None},
+def _grantor(user):
+    return {"barn_id": resolve_barn_id(user), "guardian_id": user["id"]}
+
+
+async def _withdrawal_scope(db, user):
+    scope = _grantor(user)
+    if scope["barn_id"] != user.get("home_barn_id"):
+        return scope
+    # In the authenticated home context the original grantor can also reach
+    # consents whose issuing barn they can no longer select. Other selectable
+    # barns are managed in their own context. This scope never serves a file.
+    selectable = await barns_for(db, user, strict=True)
+    other = [entry["barn_id"] for entry in selectable if not entry["home"]]
+    return {**scope, "barn_id": {"$type": "string", "$nin": ["", *other]}}
+
+
+async def outstanding(db, user):
+    # This personal withdrawal surface serves no rider, reviewer or file details.
+    query = {**await _withdrawal_scope(db, user), "revoked_at": None, "expires_at": {"$gt": datetime.now(timezone.utc)}}
+    rows = db[COLLECTION].find(query, {"effective_at": 1, "barn_id": 1}).sort([("effective_at", -1), ("_id", 1)])
+    return [{"consent_id": row["_id"], "granted_at": row["effective_at"].replace(tzinfo=timezone.utc),
+             **({"former_barn": True} if row["barn_id"] != resolve_barn_id(user) else {})}
+            async for row in rows]
+
+
+async def _withdraw(db, query):
+    return await db[COLLECTION].update_one(
+        {**query, "revoked_at": None},
         {"$set": {"revoked_at": datetime.now(timezone.utc)}, "$unset": {"content": "", "uploaded": ""}})
+
+
+async def release_unbound(db, user, consent):
+    # A conflicting submission or lost reply must never erase a committed
+    # attachment. Binding and this conditional withdrawal compete on one row.
+    await _withdraw(db, {**_grantor(user), "_id": consent, "bound_body_hash": None})
+
+
+async def revoke(db, user, consent, *, personal=False):
+    scope = await _withdrawal_scope(db, user) if personal else _grantor(user)
+    owned = {"_id": consent, **scope}
+    result = await _withdraw(db, owned)
     if not result.matched_count and not await db[COLLECTION].find_one(owned, {"_id": 1}):
         deny()

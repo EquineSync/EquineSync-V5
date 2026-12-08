@@ -24,7 +24,7 @@ export function PracticeFileChoice({ item, requestConfig, disabled, selection, o
     {selection && <label className="block"><input type="checkbox" checked={selection.accepted}
       onChange={(event) => onChange({ ...selection, accepted: event.target.checked })} />
       {" "}I agree to share this photo with {reviewer.reviewer_name || reviewer.reviewer_id} for private review of this
-      practice report for seven days. I can withdraw access from the report.
+      practice report for seven days. I can withdraw consent in My lessons or Settings → Your data.
     </label>}
   </fieldset>;
 }

@@ -259,9 +259,11 @@ test("lost photo report acknowledgment retries the original binding without uplo
   Object.defineProperty(crypto, "subtle", { configurable: true, value: { digest: async () => new Uint8Array(32).buffer } });
   try {
     const consent = "b".repeat(64);
+    const withMedia = { ...practice, private_media_enabled: true,
+      items: practice.items.map(item => ({ ...item, version: item.text_version })) };
     api.get.mockImplementation(async path => ({ data: path.endsWith("/media-reviewer") ?
       { reviewer_id: "trainer-1", reviewer_name: "Dana", policy_version: "practice-media-v1", purpose: "private_practice_review" } :
-      { ...practice, private_media_enabled: true } }));
+      withMedia }));
     api.put.mockResolvedValue({ status: 204 });
     const reports = [];
     api.post.mockImplementation(async (path, body) => {
