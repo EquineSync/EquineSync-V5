@@ -23,6 +23,7 @@ FORMS = {
     "stall_start": {"reason", "review_date", "turnout", "hand_walk_minutes", "restrictions_notes"},
     "stall_end": {"endReason", "outcome"},
     "task_evidence": {"files"},
+    "task_completion_queue": set(),
     "provider": {"category", "name", "company", "phone", "email"},
     "assignment": {"provider_id", "category", "interval_days", "is_primary_for_horse", "notes", "status"},
     "visibility": {"allow"},
@@ -96,6 +97,9 @@ PROFILE_FIELDS = {'feeding': {'amount_unit',
              'weather_rules'}}
 FORMS["profile"] = set().union(*PROFILE_FIELDS.values())
 FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged", "submittedAction"} for name in FORMS}
+# This binding lends its per-task key to the local completion queue. It never
+# accepts a command body as an account recovery snapshot.
+FIELDS["care_editor_task_completion_queue"] = set()
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
 
@@ -136,6 +140,13 @@ async def authorize(db, user, context):
         if name == "community_alert":
             if not ch.scope_is_active(await ch.resolve_alert_scope(db, barn, user)): deny()
         if record is not None: deny(status=422)
+        return
+    if name == "task_completion_queue":
+        from core import barn_scope
+        barn_scope.require_barn_staff(user)
+        if record is not None: deny(status=422)
+        if not await db.tasks.find_one({"id": subject, "barn_id": barn, "tenant_id": "default"}, {"id": 1}):
+            deny(status=404)
         return
     if name in {"community_task", "task_evidence"}:
         task = await db.tasks.find_one({"id": subject, "barn_id": barn}, {"_id": 0})

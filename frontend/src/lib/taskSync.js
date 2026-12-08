@@ -55,9 +55,17 @@ export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = 
     // Each turnout gets its existing exact-receipt reconciliation surface.
     // Non-turnout selections retain the existing bulk command and retries.
     const otherIds = task_ids.filter(id => !turnoutIds.has(id));
-    const commands = otherIds.length ? [enqueueBulkComplete(otherIds, { shared_note })] : [];
-    for (const id of turnoutIds) commands.push(enqueueComplete(id, { notes: shared_note, turnout: true }));
-    return commands[0];
+    return wq.withCompletionKeys([...turnoutIds], async () => {
+      const commands = otherIds.length ? [enqueueBulkComplete(otherIds, { shared_note })] : [];
+      for (const id of turnoutIds) commands.push(enqueueComplete(id, { notes: shared_note, turnout: true }));
+      const results = await Promise.allSettled(commands);
+      const accepted = results.filter(result => result.status === "fulfilled");
+      if (accepted.length === results.length) return accepted[0].value;
+      if (!accepted.length) throw results[0].reason;
+      const error = new Error(`${accepted.length} of ${results.length} submissions were queued. Review their status before submitting the remaining tasks.`);
+      error.partialQueueSave = true;
+      throw error;
+    });
   }
   const items = task_ids.map((tid) => ({
     task_id: tid, client_completion_id: newClientCompletionId(), outcome: "done", completed_at: new Date().toISOString(),
