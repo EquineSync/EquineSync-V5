@@ -2,7 +2,7 @@ import {webcrypto} from "crypto";
 import {TextEncoder, TextDecoder} from "util";
 import {api} from "./api";
 import * as queue from "./writeQueue";
-import {enqueueComplete, enqueueBulkComplete} from "./taskSync";
+import {enqueueComplete, enqueueSkip, enqueueBulkComplete} from "./taskSync";
 jest.mock("./api", () => ({api: {post: jest.fn()}}));
 Object.defineProperty(globalThis, "crypto", {value: webcrypto, configurable: true});
 globalThis.TextEncoder = TextEncoder;
@@ -190,4 +190,115 @@ test("a missing turnout key prevents a mixed selection from submitting its other
   await expect(enqueueBulkComplete(["feed", task], {turnout_task_ids: [task]})).rejects.toThrow(/keep.*open|unsaved/i);
   expect(queue.load()).toEqual([]);
   expect(api.post.mock.calls.map(([path]) => path)).toEqual(["/recovery-drafts/open"]);
+});
+
+const skipOptions = {client_completion_id: "fixture-skip", completed_at: "2026-10-16T15:05:00.000Z",
+  reason: "Fictional reason", notes: "Fictional worker note", refused: true};
+
+test("one protected skip recovers its committed receipt after a lost response, with exact original time, reason and route", async () => {
+  const open = api.post.getMockImplementation();
+  const stored = new Map();
+  const sent = [];
+  const serve = async (path, body, config) => {
+    if (path === "/recovery-drafts/open") return open(path, body, config);
+    expect(path).toBe("/tasks/fixture-task/skip");
+    expect([config._expectedUser, config._expectedBarn]).toEqual([user.id, user.barn_id]);
+    sent.push(JSON.parse(JSON.stringify(body)));
+    if (!stored.has(body.client_completion_id)) {
+      stored.set(body.client_completion_id, {id: "skip-receipt", client_completion_id: body.client_completion_id});
+      throw new Error("Fictional lost acknowledgement");
+    }
+    return {status: 200, data: {completion: stored.get(body.client_completion_id), deduped: true}};
+  };
+  api.post.mockImplementation(serve);
+  await enqueueSkip(task, {...skipOptions, unused: "unregistered-field"});
+  await tick();
+  expect(sent).toEqual([skipOptions]);
+  expect(JSON.stringify(localStorage)).not.toMatch(/Fictional reason|Fictional worker note|unregistered-field/);
+  const due = queue.load()[0].nextAttemptAt;
+  queue.setWriteQueueContext(null);
+  let fresh;
+  jest.isolateModules(() => {
+    require("./api").api.post.mockImplementation(serve);
+    fresh = require("./writeQueue");
+  });
+  try {
+    for (const other of [{...user, barn_id: "elsewhere"}, {...user, id: "someone-else"}]) {
+      fresh.setWriteQueueContext(other);
+      await fresh.processQueue();
+      expect(fresh.load()).toEqual([]);
+    }
+    jest.spyOn(Date, "now").mockReturnValue(due + 1);
+    fresh.setWriteQueueContext(user);
+    await fresh.processQueue();
+    expect(sent).toEqual([skipOptions, skipOptions]);
+    expect(stored.size).toBe(1);
+    expect(fresh.load()[0]).toMatchObject({id: skipOptions.client_completion_id, kind: "task_skip", state: "synced",
+      result: {id: "skip-receipt", duplicate: true}});
+  } finally { fresh.setWriteQueueContext(null); }
+});
+
+test("only explicit confirmation sends a retained skip after 14 elapsed days", async () => {
+  await enqueueSkip(task, skipOptions);
+  await tick();
+  const boundary = Date.parse(queue.load()[0].enqueuedAt) + 14 * 86400000;
+  const clock = jest.spyOn(Date, "now").mockReturnValue(boundary);
+  const submitted = () => api.post.mock.calls.filter(([path]) => path === "/tasks/fixture-task/skip");
+  await queue.processQueue();
+  expect(submitted()).toHaveLength(2);
+  clock.mockReturnValue(boundary + 1);
+  await queue.processQueue();
+  expect(queue.load()[0]).toMatchObject({kind: "task_skip", tooOld: true, state: "failed"});
+  queue.retryFailed();
+  await tick();
+  expect(submitted()).toHaveLength(2);
+  expect(queue.confirmAgedCompletion(skipOptions.client_completion_id)).toBe(true);
+  await tick();
+  expect(submitted().map(([, body]) => body)).toEqual([skipOptions, skipOptions, skipOptions]);
+});
+
+test("a formerly plaintext scoped skip migrates without changing the accepted command", async () => {
+  const body = {...skipOptions, refused: false};
+  const item = {id: body.client_completion_id, kind: "task_skip", path: "/tasks/fixture-task/skip", method: "post",
+    body, meta: {task_id: task}, enqueuedAt: new Date().toISOString(), state: "queued", attempts: 0};
+  localStorage.setItem(queue.__queueStorageKeyForTests() + "old-skip", JSON.stringify({
+    type: "command", id: item.id, item, eventId: "old-skip", order: 1}));
+  await queue.processQueue();
+  expect(JSON.stringify(localStorage)).not.toContain(body.reason);
+  expect(api.post.mock.calls.find(([path]) => path === item.path)[1]).toEqual(body);
+});
+
+test("a completion captured first stays ahead of a skip while its key is being prepared", async () => {
+  let release;
+  const delay = new Promise(resolve => { release = resolve; });
+  const open = api.post.getMockImplementation();
+  const sent = [];
+  api.post.mockImplementation(async (path, body, config) => {
+    if (path === "/recovery-drafts/open") {
+      await delay;
+      return open(path, body, config);
+    }
+    sent.push([path, body.client_completion_id]);
+    return {status: 200, data: {completion: {id: body.client_completion_id}}};
+  });
+  const first = enqueueComplete(task, options);
+  const second = enqueueSkip(task, skipOptions);
+  release();
+  await Promise.all([first, second]);
+  await tick();
+  expect(sent).toEqual([["/tasks/fixture-task/complete", id], ["/tasks/fixture-task/skip", skipOptions.client_completion_id]]);
+});
+
+test("a source-bound turnout skip remains held until its own skip receipt is checked", async () => {
+  await enqueueSkip(task, {...skipOptions, turnout: true, turnout_source_version: "a".repeat(64)});
+  await tick();
+  const item = queue.load()[0];
+  expect(item).toMatchObject({id: skipOptions.client_completion_id, state: "held", kind: "task_skip"});
+  expect(JSON.stringify(localStorage)).not.toContain(skipOptions.notes);
+  api.get = jest.fn(async () => ({data: {state: "recorded", completion: {
+    id: "turnout-skip-receipt", client_completion_id: item.id, voided: false}}}));
+  expect(await queue.reconcileTurnout(item.id)).toBe(true);
+  expect(queue.load()[0]).toMatchObject({state: "synced", result: {id: "turnout-skip-receipt"}});
+  expect(api.get.mock.calls[0][0]).toBe("/tasks/fixture-task/completion-receipts/fixture-skip");
+  expect(api.post.mock.calls.filter(([path]) => path.endsWith("/skip"))).toHaveLength(1);
 });

@@ -73,6 +73,28 @@ test.each(["key", "storage"])("the mounted dose form retains its entered outcome
   expect(sends()).toHaveLength(0);
 });
 
+test.each(["key", "storage"])("the mounted refused-dose form keeps its reason when skip %s is unavailable", async failure => {
+  keyAvailable = failure !== "key";
+  if (failure === "storage") {
+    const original = Storage.prototype.setItem;
+    jest.spyOn(Storage.prototype, "setItem").mockImplementation(function(key, value) {
+      if (key.startsWith(queue.QUEUE_KEY)) throw new Error("fixture quota");
+      original.call(this, key, value);
+    });
+  }
+  render(<MemoryRouter><Medications /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("med-record-dose"));
+  const form = within(screen.getByTestId("med-record-form-dose"));
+  fireEvent.click(form.getByRole("radio", {name: "Refused"}));
+  fireEvent.change(form.getByLabelText("Why"), {target: {value: "Fictional refusal reason"}});
+  fireEvent.click(form.getByRole("button", {name: "Save dose"}));
+  expect(await form.findByRole("alert")).toHaveTextContent(/not saved|unsaved/i);
+  expect(form.getByRole("radio", {name: "Refused"})).toBeChecked();
+  expect(form.getByLabelText("Why")).toHaveValue("Fictional refusal reason");
+  expect(queue.load()).toEqual([]);
+  expect(api.post.mock.calls.filter(([path]) => path.endsWith("/skip"))).toHaveLength(0);
+});
+
 test("the sync header allows a due retry at day 14 and requires an individual confirmation one millisecond later", async () => {
   await enqueueComplete(task.id, {client_completion_id: id, notes: "retained UI command"});
   await waitFor(() => expect(queue.load()[0]?.state).toBe("queued"));
