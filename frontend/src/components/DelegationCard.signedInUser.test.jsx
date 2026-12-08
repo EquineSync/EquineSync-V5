@@ -130,7 +130,7 @@ describe("through the real API client", () => {
   beforeEach(() => {
     jest.restoreAllMocks();  // no spies here: every request goes through the client to the adapter
     adapter = api.defaults.adapter;
-    server = { held: new Set(), posts: [], answered: false, listDelay: 0, holdMe: false, holdNext: 0, meQueue: [], meReads: 0, answer: "saved" };
+    server = { held: new Set(), posts: [], answered: false, listDelay: 0, holdMe: false, holdNext: 0, meQueue: [], meReads: 0, listReads: 0, answer: "saved" };
     api.defaults.adapter = async (config) => {
       const url = config.url;
       if (url === "/auth/me") {
@@ -145,6 +145,7 @@ describe("through the real API client", () => {
         return reply(config, snapshot);
       }
       if (url === "/delegations") {
+        server.listReads += 1;
         const list = { acceptance_required: true, can_delegate: false, active_for_me: [...server.held], delegable_capabilities: [], delegations: offers() };
         if (server.answered && server.listDelay) await later(server.listDelay);  // the list answers after the user read does
         return reply(config, list);
@@ -185,14 +186,13 @@ describe("through the real API client", () => {
     await waitFor(() => expect(server.meQueue.length).toBe(1));
     fireEvent.click(screen.getByTestId("delegation-accept-d3"));  // as soon as the first answer is back
     await act(async () => { await later(5); });
+    expect(server.posts).toEqual(["d2"]);  // that click sent nothing: no answer is sent while the first's read is out
     await releaseAll();
-    const second = screen.queryByTestId("delegation-accept-d3");  // still offered only if the click above did nothing
-    if (second && !server.posts.includes("d3")) {
-      await waitFor(() => expect(second).not.toBeDisabled());
-      fireEvent.click(second);
-      await waitFor(() => expect(server.meQueue.length).toBe(1));
-      await releaseAll();
-    }
+    const second = await screen.findByTestId("delegation-accept-d3");
+    await waitFor(() => expect(second).not.toBeDisabled());
+    fireEvent.click(second);
+    await waitFor(() => expect(server.meQueue.length).toBe(1));
+    await releaseAll();
     await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
     await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
     expect(server.posts).toEqual(["d2", "d3"]);
@@ -221,7 +221,13 @@ describe("through the real API client", () => {
     try {
       mountSignedIn();
       await acceptBothPastTheWait();
+      const lists = server.listReads;
+      server.holdNext = 1;  // the read once more, alone
       await releaseInOrder();
+      await waitFor(() => expect(server.meQueue).toHaveLength(1));
+      expect(server.listReads).toBe(lists);  // the second accept's list read waits for the read once more too
+      await releaseInOrder();
+      await waitFor(() => expect(server.listReads).toBe(lists + 1));
       await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
       await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
       await waitFor(() => expect(screen.getByTestId("delegation-d3")).toHaveTextContent("live"));
