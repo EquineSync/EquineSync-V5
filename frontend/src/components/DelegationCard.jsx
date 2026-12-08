@@ -41,21 +41,28 @@ import CareEditorStatus from "./CareEditorStatus";
 // offer and a withdrawal change nothing that user holds. That read comes first, and the card's own reads (the list,
 // and the record when the answer may have been saved) only once it is done: the client refuses the response to any
 // request sent before the session's identity version moves, and a read of the signed-in user moves it. Until it is
-// done no other answer can be sent, so no two of these reads overlap, and a second accept is not lost to the first.
-// The client has no timeout, so the card waits for that read ME_WAIT_MS at most, then reads the list anyway. A read of
-// the signed-in user that answers later than that can still have the list read refused (the card then offers Check
-// again), or, with a second accept sent meanwhile, have that accept's read dropped: the card then shows that offer
-// live, but gated screens show its capability only at the next read of the signed-in user (another accept, or a
-// reload, for example).
+// done no other answer can be sent. The client has no timeout, so the card waits for that read ME_WAIT_MS at most,
+// then reads the list anyway, and answers come back on. A second accept then starts its own read while the first is
+// still out, and refreshMe drops the one of the two that lands second, as read under an identity version since moved
+// (the lead's B04 on #1870). So once every read the card started is done, if one was started while another was out,
+// the card reads the signed-in user once more, alone, so nothing can drop it: only for the account and barn the newest
+// was started in (refreshMe drops a stale read, and none is asked for a session that has changed since), and only
+// while the card is shown. An accept reads the list once all of that is done, still ME_WAIT_MS at most after its own
+// read began; a read that answers later than that can still have the list read refused (the card offers Check again).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
-import { api, fmtDate } from "../lib/api";
+import { activeBarn, api, fmtDate, sessionIdentity } from "../lib/api";
 import { normalizeStaffDirectory, staffLabel } from "../lib/staffDirectory";
 import { Card, StatusPill } from "./Primitives";
 
-const ME_WAIT_MS = 5000;  // the longest an accept waits for the signed-in user's read before the card reads the list
+const ME_WAIT_MS = 5000;  // the longest an accept waits for the reads of the signed-in user before the card reads the list
+// The account and barn the client's session is in now, or "" while it has none confirmed (lib/api.js).
+const sessionContext = () => {
+  const userId = sessionIdentity?.get?.()?.userId;
+  return userId ? JSON.stringify([userId, activeBarn?.get?.() || null]) : "";
+};
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
@@ -107,6 +114,27 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     });
   }, [read]);
   useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
+  // The card's reads of the signed-in user (the lead's B04 on #1870): how many are out, whether one was started while
+  // another was out, the session the newest was started in, and the accepts waiting until all of them are done.
+  const me = useRef({ out: 0, overlapped: false, context: "", waiting: new Set() });
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
+  // Has AuthContext read the signed-in user again. When the last read out is done, one that overlapped another is
+  // followed by one more, started alone, for the same account and barn and while the card is shown; then the accepts
+  // waiting go on.
+  const askMe = () => {
+    const m = me.current;
+    if (m.out > 0) m.overlapped = true;
+    m.out += 1; m.context = sessionContext();
+    Promise.resolve(auth?.refreshMe?.()).catch(() => {}).then(() => {
+      m.out -= 1;
+      if (m.out > 0) return;
+      const again = m.overlapped && shown.current && m.context !== "" && m.context === sessionContext();
+      m.overlapped = false;
+      if (again) { askMe(); return; }
+      for (const done of [...m.waiting]) done();
+    });
+  };
   if (!data) return null;
   const offers = data.acceptance_required === true;
   if (offersOnly && !(offers && data.delegations.length > 0)) return null;
@@ -130,11 +158,14 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     a.sending = true; a.sent.set(d.id, Infinity); setSent([...a.sent.keys()]); setAnswering(d.id);
     const back = () => { a.sent.set(d.id, listRead.current); load(); };  // a read asked for from here on shows the answer
     // An accept saved, perhaps saved, or already answered: read the signed-in user again (limit 13), before the card's
-    // own reads, for ME_WAIT_MS at most; it never fails, and a failure there changes nothing here. A decline reads
-    // nothing and waits for nothing.
-    const readMe = () => new Promise((done) => {
-      const waited = setTimeout(done, ME_WAIT_MS);
-      Promise.resolve(auth?.refreshMe?.()).catch(() => {}).then(() => { clearTimeout(waited); done(); });
+    // own reads, waiting until every read of it is done, for ME_WAIT_MS at most; it never fails, and a failure there
+    // changes nothing here. A decline reads nothing and waits for nothing.
+    const readMe = () => new Promise((resolve) => {
+      const m = me.current; let waited = null;
+      const done = () => { clearTimeout(waited); m.waiting.delete(done); resolve(); };
+      waited = setTimeout(done, ME_WAIT_MS);
+      m.waiting.add(done);
+      askMe();
     });
     const accept = decision === "accept";
     try {
