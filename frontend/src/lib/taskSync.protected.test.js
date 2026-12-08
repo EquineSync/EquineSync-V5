@@ -110,3 +110,53 @@ test("a legacy scoped completion is protected in place without losing its origin
   expect(commands()[0][1]).toEqual(item.body);
   expect(queue.load()[0].id).toBe(id);
 });
+
+test("a lost completion response is recovered from one committed row after a same-scope module reload", async () => {
+  const store = new Map();
+  const received = [];
+  const openDraft = api.post.getMockImplementation();
+  const serve = async (path, body, config) => {
+    if (path === "/recovery-drafts/open") return openDraft(path, body, config);
+    if (path !== "/tasks/fixture-task/complete") throw new Error("Unexpected test route");
+    expect([config._expectedUser, config._expectedBarn]).toEqual([user.id, user.barn_id]);
+    received.push(JSON.parse(JSON.stringify(body)));
+    const existing = store.get(body.client_completion_id);
+    if (existing) return {status: 200, data: {
+      task: {id: task, status: "completed"}, completion: {...existing}, deduped: true}};
+    store.set(body.client_completion_id, {
+      id: "fixture-committed-row", task_id: task, client_completion_id: body.client_completion_id,
+      completed_by_user_id: user.id, notes: body.notes, completed_at: body.completed_at
+    });
+    throw new Error("Fixture response lost after commit");
+  };
+  api.post.mockImplementation(serve);
+  await enqueueComplete(task, options);
+  await tick();
+  expect(received).toHaveLength(1);
+  const committed = {...store.get(id)};
+  expect(committed).toMatchObject({id: "fixture-committed-row", client_completion_id: id, notes: options.notes});
+  expect(queue.load()[0]).toMatchObject({id, state: "queued", unconfirmedAttempt: true});
+  const due = queue.load()[0].nextAttemptAt;
+  queue.setWriteQueueContext(null);
+  let freshQueue;
+  jest.isolateModules(() => {
+    require("./api").api.post.mockImplementation(serve);
+    freshQueue = require("./writeQueue");
+  });
+  try {
+    jest.spyOn(Date, "now").mockReturnValue(due + 1);
+    freshQueue.setWriteQueueContext(user);
+    await freshQueue.processQueue();
+    await flush();
+    expect(received).toEqual([received[0], received[0]]);
+    expect(received[1].client_completion_id).toBe(id);
+    expect([...store.values()]).toEqual([committed]);
+    expect(freshQueue.load()).toEqual([expect.objectContaining({
+      id, state: "synced", result: expect.objectContaining({id: committed.id, duplicate: true})
+    })]);
+    await freshQueue.processQueue();
+    expect(received).toHaveLength(2);
+  } finally {
+    freshQueue.setWriteQueueContext(null);
+  }
+});
