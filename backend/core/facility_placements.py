@@ -47,10 +47,14 @@ def command(body):
     }
 
 
-async def save_state(db, user, horse_id):
+async def save_state(db, user, horse_id, session):
     barn = user["barn_id"]
     if user["role"] in ta.OPERATORS:
-        return "approved" if await ta.has_authority(db, barn, horse_id) else "pending"
+        return (
+            "approved"
+            if await ta.lock_authority(db, barn, horse_id, session)
+            else "pending"
+        )
     if user["role"] == "trainer" and await ta._trainer_grounds(
         db, user, barn, {horse_id}
     ):
@@ -76,7 +80,13 @@ async def save(db, user, body, placement_id=None):
     target = {"_id": identity, "barn_id": barn}
 
     async def apply(session):
-        state = await save_state(db, user, cmd["horse_id"])
+        authorities = {}
+
+        async def decision(horse_id):
+            if horse_id not in authorities:
+                authorities[horse_id] = await save_state(db, user, horse_id, session)
+            return authorities[horse_id]
+
         prior = await db.placement_save_receipts.find_one(
             {"_id": receipt_key}, session=session
         )
@@ -85,7 +95,10 @@ async def save(db, user, body, placement_id=None):
                 raise HTTPException(
                     409, "This request ID was used for another placement save."
                 )
+            if user["role"] == "trainer":
+                await decision(cmd["horse_id"])
             return prior["result"]
+        state = await decision(cmd["horse_id"])
         old = await db.facility_placements.find_one(target, session=session)
         if placement_id and (not old or old["revision"] != cmd["revision"]):
             raise HTTPException(409, "The placement changed. Refresh it before saving.")
@@ -94,12 +107,11 @@ async def save(db, user, body, placement_id=None):
         if old and old["state"] not in {"approved", "pending"}:
             raise HTTPException(409, "This placement is no longer current.")
         if old:
-            previous_state = await save_state(db, user, old["horse_id"])
-            if old["state"] == "approved" and (
-                previous_state != "approved" or state != "approved"
-            ):
-                # Preserve the approved revision until someone with both authorities acts.
+            previous_state = await decision(old["horse_id"])
+            if previous_state != "approved":
                 state = "pending"
+            if old["state"] == "approved" and state != "approved":
+                # Preserve the approved revision until someone with both authorities acts.
                 basis = {
                     "placement_id": identity,
                     "revision": old["revision"],
@@ -119,11 +131,11 @@ async def save(db, user, body, placement_id=None):
                 "archived_at": {"$exists": False},
                 "lifecycle_state": {"$ne": "merged"},
             },
-            {"_id": 1},
+            {"name": 1},
             session=session,
         )
         place = await db.facility_locations.find_one(
-            {"id": cmd["location_id"], "barn_id": barn}, {"status": 1}, session=session
+            {"id": cmd["location_id"], "barn_id": barn}, session=session
         )
         if not horse or not place:
             raise HTTPException(404, "Horse or location unavailable.")
@@ -142,13 +154,27 @@ async def save(db, user, body, placement_id=None):
                 raise HTTPException(
                     409, "The original placement changed. Review the current placement."
                 )
-            prior_authority = await save_state(db, user, basis["horse_id"])
+            prior_authority = await decision(basis["horse_id"])
             if prior_authority != "approved":
                 state = "pending"
             if state == "approved":
                 await db.facility_placements.update_one(
                     source, {"$set": {"state": "superseded"}}, session=session
                 )
+        if state == "approved":
+            from core import facility_admission
+
+            await facility_admission.check(
+                db,
+                barn,
+                {"horse_id": cmd["horse_id"], "horse_name": horse.get("name")},
+                place,
+                _date(cmd["start"]),
+                _date(cmd["end"]),
+                await fl._live_assignments(db, barn, session),
+                session,
+                placement_id=proposal_id,
+            )
         snapshot = {
             key: cmd[key] for key in ("horse_id", "location_id", "start", "end")
         }
@@ -196,6 +222,7 @@ async def save(db, user, body, placement_id=None):
         )
         return result
 
+    await ta.ensure_authority_index(db)
     return await fl.transaction(db, barn, apply)
 
 
@@ -211,6 +238,26 @@ def _placement(row):
     )
 
 
+async def board_horse_ids(db, user, barn, current_ids):
+    """The same authority set feeds the stall, pasture, plan and observation panels."""
+    from core.care_item_instructions import owner_side_basis
+    from core.provider_lessee_reads import is_active_lessee
+
+    uid = user["id"]
+    allowed = set()
+    async for horse in db.horses.find(
+        {"barn_id": barn, "id": {"$in": list(current_ids)}}
+    ):
+        if (
+            horse.get("rider_user_id") == uid
+            or uid in (horse.get("rider_user_ids") or [])
+            or await owner_side_basis(db, user, horse, barn)
+            or await is_active_lessee(db, user, horse)
+        ):
+            allowed.add(horse["id"])
+    return allowed
+
+
 async def board(db, user, barn, visible_ids, legacy_present):
     """All current placement revisions for this board audience, independently of display pagination."""
 
@@ -218,33 +265,6 @@ async def board(db, user, barn, visible_ids, legacy_present):
     invalid = set()
     editable = user.get("role") in ta.OPERATORS
     entries = []
-    if user.get("role") in {"parent", "horse_owner"}:
-        # Bulk lease and guardian lists are bounded. Resolve any remaining placed
-        # horses through the existing per-horse access rules before counting.
-        from core.care_item_instructions import guardian_of_minor_owner
-        from core.provider_lessee_reads import is_active_lessee
-
-        visible_ids = set(visible_ids)
-        # The scoped board includes movement-only and placement-only horses.
-        # Check candidates through the per-horse predicates when their bulk
-        # relationship lists did not return them.
-        query = {
-            "barn_id": barn,
-            "id": {"$nin": sorted(visible_ids)},
-            "archived_at": {"$exists": False},
-            "lifecycle_state": {"$ne": "merged"},
-        }
-        if user["role"] != "parent":
-            query["lessee_user_ids"] = user["id"]
-        async for horse in db.horses.find(query):
-            if horse and (
-                await is_active_lessee(db, user, horse)
-                or (
-                    user["role"] == "parent"
-                    and await guardian_of_minor_owner(db, user, horse, barn)
-                )
-            ):
-                visible_ids.add(horse["id"])
     query = {"barn_id": barn, "horse_id": {"$in": sorted(visible_ids)}}
     async for row in db.facility_placements.find(query, {"_id": 0}):
         if row.get("state") in {"rejected", "withdrawn", "superseded"}:

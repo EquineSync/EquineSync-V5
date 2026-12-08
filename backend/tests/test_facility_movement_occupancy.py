@@ -100,7 +100,14 @@ def test_real_board_guardian_link_limits_observed_locations(
     db.barns.insert_one(
         {"id": barn, "name": "Synthetic movement barn", "status": "active"}
     )
-    for uid, role in (("kid", "rider"), ("parent", "parent"), ("unlinked", "parent")):
+    for uid, role in (
+        ("kid", "rider"),
+        ("parent", "parent"),
+        ("unlinked", "parent"),
+        ("lease", "horse_owner"),
+        ("riding", "horse_owner"),
+        ("owner", "horse_owner"),
+    ):
         db.users.insert_one(
             {
                 "id": uid,
@@ -126,6 +133,14 @@ def test_real_board_guardian_link_limits_observed_locations(
             "minor_status": "minor_13_to_17",
         }
     )
+    db.owners.insert_one(
+        {
+            "id": "kid-record",
+            "barn_id": barn,
+            "user_id": "kid",
+            "account_user_id": "unlinked",
+        }
+    )
     db.guardian_links.insert_one(
         {
             "id": "g",
@@ -141,7 +156,10 @@ def test_real_board_guardian_link_limits_observed_locations(
             {
                 "id": "mine",
                 "barn_id": barn,
-                "primary_owner_id": "kid",
+                "primary_owner_id": "kid-record",
+                "owner_user_id": "owner",
+                "rider_user_id": "riding",
+                "lessee_user_ids": ["lease"],
                 "name": "Star",
                 "status": "active",
             },
@@ -154,27 +172,78 @@ def test_real_board_guardian_link_limits_observed_locations(
             },
         ]
     )
+    db.horse_access_grants.insert_one(
+        {
+            "horse_id": "mine",
+            "barn_id": barn,
+            "grantee_user_id": "lease",
+            "grant_type": "lessee",
+            "status": "active",
+        }
+    )
+    db.facility_locations.insert_one({"barn_id": barn, "id": "hill", "name": "Hill"})
+    snapshot = {
+        "barn_id": barn,
+        "placement_id": "p",
+        "revision": 1,
+        "horse_id": "mine",
+        "location_id": "hill",
+        "start": "2026-12-01T00:00:00Z",
+        "end": "2026-12-20T00:00:00Z",
+    }
+    db.facility_placements.insert_one(
+        {
+            **snapshot,
+            "state": "approved",
+            "approval": {"actor_id": "manager", "placement": snapshot},
+        }
+    )
+    db.stall_assignments.insert_one(
+        {
+            "id": "stall",
+            "barn_id": barn,
+            "horse_id": "mine",
+            "data": {"stall_id": "A", "horse_name": "Star", "status": "occupied"},
+        }
+    )
     db.barn_location_share_settings.insert_one({"barn_id": barn, "enabled": True})
     for horse, place in (("mine", "Hill"), ("hidden", "Hidden field")):
         row = block(horse, place, "2026-12-08T15:00:00Z")
         row.update(id=horse, barn_id=barn)
+        row["data"].update(pasture=place, horse_names="Star")
         db.pasture_schedules.insert_one(row)
     monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans")
 
-    def read(uid):
+    def read(uid, allowed):
+        role = db.users.find_one({"id": uid})["role"]
         response = client.get(
             "/api/barn-location-share",
-            headers={"Authorization": f"Bearer {create_token(uid,'parent',barn)}"},
+            headers={"Authorization": f"Bearer {create_token(uid,role,barn)}"},
         )
         assert response.status_code == 200, response.text
-        return response.json()["planned_occupancy"]["actual"]
+        payload = response.json()
+        assert bool(payload["pastures"]) == allowed
+        assert [r["approved"] for r in payload["planned_occupancy"]["locations"]] == (
+            [1] if allowed else []
+        )
+        assert bool(payload["stalls"]) == allowed
+        assert bool(payload["horse_locations"]) == allowed
+        return payload["planned_occupancy"]["actual"]
 
     with patch.object(facility_placements, "datetime", wraps=datetime) as clock:
         clock.now.return_value = NOW
-        assert read("parent")["locations"] == [{"location": "Hill", "horses": 1}]
-        assert read("unlinked")["locations"] == []
+        for uid in ("parent", "owner", "riding", "lease"):
+            assert read(uid, True)["locations"] == [{"location": "Hill", "horses": 1}]
+        db.horse_access_grants.update_one(
+            {"grantee_user_id": "lease"}, {"$set": {"status": "revoked"}}
+        )
+        assert read("lease", False)["locations"] == []
+        assert read("unlinked", False)["locations"] == []
+        db.owners.update_one(
+            {"id": "kid-record"}, {"$set": {"account_user_id": "parent"}}
+        )
         db.guardian_links.update_one({"id": "g"}, {"$set": {"disputed": True}})
-        assert read("parent")["locations"] == []
+        assert read("parent", False)["locations"] == []
 
 
 def test_repeated_location_agrees_but_two_open_places_conflict():

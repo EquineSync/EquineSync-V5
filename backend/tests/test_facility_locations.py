@@ -199,3 +199,142 @@ def test_places_nest_at_most_four_levels(client, db, on):
     assert too_deep.status_code == 422 and "4 levels" in too_deep.text
     fits = client.patch(f"/api/facility-locations/{branch['id']}", headers=h(), json={"version": 1, "parent_id": wing["id"]})
     assert fits.status_code == 200, fits.text  # wing > annex > annex stall under the barn: four levels
+
+
+def placement_request(horse, where, key, start=8, end=10, revision=0):
+    return {"horse_id": horse, "location_id": where["id"], "revision": revision,
+            "request_id": key, "start": f"2090-01-01T{start:02}:00:00Z",
+            "end": f"2090-01-01T{end:02}:00:00Z"}
+
+
+def setup_horses(db, *horses):
+    db.horses.insert_many([{"id": horse, "name": horse, "barn_id": BARN,
+                            "owner_user_id": "own_loc"} for horse in horses])
+
+
+def test_concurrent_dated_admissions_replacement_and_peak_load(client, db, on):
+    from concurrent.futures import ThreadPoolExecutor
+
+    setup_horses(db, "Ada", "Bea", "Cy", "Dee")
+    one, two = place(client, "One", capacity=1), place(client, "Two", capacity=2)
+    root = "/api/facility-locations/placements"
+
+    def save(body):
+        return client.post(root, headers=h(), json=body)
+
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(save, [placement_request(k, one, k) for k in ("Ada", "Bea")]))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    winner = next(r.json() for r in responses if r.status_code == 200)
+    horse = winner["horse_id"]
+    assert save(placement_request(horse, two, "elsewhere")).json()["detail"]["code"] == "horse_already_housed"
+    assert save(placement_request("Cy", one, "adjacent", 10, 12)).status_code == 200
+    url = root + "/" + winner["placement_id"]
+    assert client.put(url, headers=h(), json=placement_request(horse, one, "extend", 8, 11, 1)).status_code == 409
+    assert db.facility_placements.find_one({"_id": winner["placement_id"]})["revision"] == 1
+    assert client.put(url, headers=h(), json=placement_request(horse, two, "replace", 8, 10, 1)).status_code == 200
+    assert save(placement_request("Cy", two, "neighbor", 7, 8)).status_code == 200
+    assert save(placement_request("Dee", two, "span", 7, 10)).status_code == 200
+
+
+def test_concurrent_one_horse_two_locations_and_pending_capacity(client, db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans,trainer_authority")
+    setup_horses(db, "Ada", "Bea")
+    first, second = place(client, "One", capacity=1), place(client, "Two", capacity=1)
+    root = "/api/facility-locations/placements"
+    authority = "/api/trainer-authority/horses/Bea/facility-care"
+    assert client.put(authority, headers=h("own_loc", "horse_owner"),
+                      json={"version": 0, "granted": False}).status_code == 200
+    def save(body):
+        return client.post(root, headers=h(), json=body)
+
+    pending = save(placement_request("Bea", first, "pending")).json()
+    assert pending["state"] == "pending"
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(save, [placement_request("Ada", where, where["id"])
+                                       for where in (first, second)]))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    where = next(r.json()["location_id"] for r in results if r.status_code == 200)
+    assert client.put(authority, headers=h("own_loc", "horse_owner"),
+                      json={"version": 1, "granted": True}).status_code == 200
+    approval = client.put(root + "/" + pending["placement_id"], headers=h(),
+                          json=placement_request("Bea", {"id": where}, "approve", revision=1))
+    assert approval.status_code == 409
+    assert db.facility_placements.find_one({"_id": pending["placement_id"]})["state"] == "pending"
+
+
+def test_undated_and_dated_admissions_in_both_orders(client, db, on):
+    setup_horses(db, "Ada", "Bea", "Cy")
+    one, two = place(client, "One", capacity=1), place(client, "Two", capacity=1)
+    root = "/api/facility-locations/placements"
+
+    def save(horse, where, key):
+        return client.post(root, headers=h(), json=placement_request(horse, where, key))
+
+    assert assign(client, "One", "Ada").status_code == 200
+    assert save("Bea", one, "full").json()["detail"]["code"] == "location_full"
+    assert save("Ada", two, "elsewhere").json()["detail"]["code"] == "horse_already_housed"
+    assert save("Cy", two, "book").status_code == 200
+    assert assign(client, "Two", "Bea").json()["detail"]["code"] == "location_full"
+    assert assign(client, "Spare", "Cy").json()["detail"]["code"] == "horse_already_housed"
+
+
+@pytest.mark.parametrize("withdraw_first,withdraw_horse", [(True, "Ada"), (True, "Bea"), (False, "Ada"), (False, "Bea")])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_replacement_and_authority_withdrawal_commit_order(client, db, monkeypatch, withdraw_first, withdraw_horse, explicit):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from core import turnout_approvals as ta
+
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans,trainer_authority")
+    setup_horses(db, "Ada", "Bea")
+    where = place(client, "One", capacity=1)
+    root = "/api/facility-locations/placements"
+    authority_url = f"/api/trainer-authority/horses/{withdraw_horse}/facility-care"
+    owner = h("own_loc", "horse_owner")
+    if explicit:
+        assert client.put(authority_url, headers=owner, json={"granted": True, "version": 0}).status_code == 200
+    version = int(explicit)
+    original = client.post(root, headers=h(), json=placement_request("Ada", where, "first")).json()
+    assert client.get(authority_url, headers=owner).json()["by_default"] is (not explicit)
+    assert db.horse_facility_care_authority.count_documents({"barn_id": BARN}) == version
+    started, resume, owner_ready = Event(), Event(), Event()
+    real_lock, real_set = ta.lock_authority, ta.set_authority
+
+    async def at_write(db, barn, horse, session):
+        if horse != withdraw_horse or started.is_set():
+            return await real_lock(db, barn, horse, session)
+        if not withdraw_first:
+            granted = await real_lock(db, barn, horse, session)
+        started.set()
+        assert await asyncio.to_thread(resume.wait, 15)
+        return await real_lock(db, barn, horse, session) if withdraw_first else granted
+
+    async def owner_request(*args):
+        owner_ready.set()
+        return await real_set(*args)
+
+    monkeypatch.setattr(ta, "lock_authority", at_write)
+    monkeypatch.setattr(ta, "set_authority", owner_request)
+    with ThreadPoolExecutor(2) as pool:
+        saving = pool.submit(client.put, root + "/" + original["placement_id"], headers=h(),
+                             json=placement_request("Bea", where, "replace", revision=1))
+        try:
+            assert started.wait(15)
+            withdrawal = pool.submit(client.put, authority_url, headers=owner, json={"granted": False, "version": version})
+            assert owner_ready.wait(15)
+            if withdraw_first:
+                assert withdrawal.result(15).status_code == 200
+        finally:
+            resume.set()
+        assert withdrawal.result(15).status_code == 200
+        response = saving.result(15)
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == ("pending" if withdraw_first else "approved")
+    current = db.facility_placements.find_one({"_id": original["placement_id"]})
+    assert current["horse_id"] == ("Ada" if withdraw_first else "Bea")
+    assert client.put(authority_url, headers=owner, json={"granted": True, "version": version}).status_code == 409
+    assert client.get(authority_url, headers=owner).json()["granted"] is False

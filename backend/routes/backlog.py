@@ -1714,7 +1714,7 @@ def _normalize_digital_form_data(module_key: str, data: Dict[str, Any]) -> Dict[
     return normalized
 
 
-async def _owner_link_ids_for_user(db, user: Dict[str, Any], barn_id: str, *, unbounded: bool = False) -> List[str]:
+async def _owner_link_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     user_id = user.get("id")
     if not user_id:
         return []
@@ -1730,13 +1730,13 @@ async def _owner_link_ids_for_user(db, user: Dict[str, Any], barn_id: str, *, un
             ],
         },
         {"_id": 0, "id": 1},
-    ).to_list(None if unbounded else 50)
+    ).to_list(50)
     return _dedupe([user_id] + [o.get("id") for o in owner_docs])
 
 
-async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str, *, unbounded: bool = False) -> List[str]:
+async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     user_id = user.get("id")
-    owner_ids = await _owner_link_ids_for_user(db, user, barn_id, unbounded=True) if unbounded else await _owner_link_ids_for_user(db, user, barn_id)
+    owner_ids = await _owner_link_ids_for_user(db, user, barn_id)
     if not user_id and not owner_ids:
         return []
     clauses: List[Dict[str, Any]] = []
@@ -1764,7 +1764,7 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str, *, u
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
         {"_id": 0, "id": 1},
-    ).to_list(None if unbounded else 500)
+    ).to_list(500)
     return _dedupe([h.get("id") for h in horse_docs])
 
 
@@ -2335,6 +2335,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
             fields["horse_ids"] = horse_ids
+            from core.facility_movement_occupancy import roster_evidence
+            fields["roster_changes"] = roster_evidence(existing, data, horse_ids, now)
             move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
@@ -2578,23 +2580,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         stalls = await db.stall_assignments.find(q, {"_id": 0}).sort("data.stall_id", 1).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).sort("data.start_time", 1).to_list(500)
         owner_view = role in ("horse_owner", "parent")
-        # FD-2026-09-09-24 and FF-18-R003: an owner or guardian sees their own horses on the board, not every
-        # horse in the barn. Rows are matched to horses by id (core.location_ids: a stored id, else a typed name or
-        # barn nickname exactly one current horse goes by), so a row that can't be tied to one horse goes to no
-        # owner rather than to two. Same rule as the owner portal for "their own": horses linked to the reader as
-        # owner, guardian, rider or lessee. A guardian known only through a guardian-student link is not resolved
-        # here (nor in the portal). Staff see every row; location_ids also shows them same-named horses apart.
-        from core import location_ids
+        from core import facility_placements, location_ids
         placements_on = facility_locations.enabled()
-        ids = await location_ids.index(db, barn_id, unbounded=True) if placements_on else await location_ids.index(db, barn_id)
+        ids = await location_ids.index(db, barn_id, unbounded=True)
         visible_ids = None
         if owner_view:
-            owned = await _owned_horse_ids_for_user(db, user, barn_id, unbounded=True) if placements_on else await _owned_horse_ids_for_user(db, user, barn_id)
-            visible_ids = set(owned) & ids.ids
+            visible_ids = await facility_placements.board_horse_ids(db, user, barn_id, ids.ids)
         payload = _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
                                           ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
         if placements_on:
-            from core import facility_placements
             payload["planned_occupancy"] = await facility_placements.board(
                 db, user, barn_id, visible_ids if owner_view else ids.ids,
                 bool(payload["stalls"] or payload["pastures"]))

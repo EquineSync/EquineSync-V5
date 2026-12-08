@@ -348,7 +348,7 @@ def _occupying(row: Dict[str, Any]) -> bool:
 
 def _on_location(row: Dict[str, Any], location: Dict[str, Any]) -> bool:
     data = row.get("data") or {}
-    return data.get("location_id") == location["id"] or name_key(data.get("stall_id")) == location["name_key"]
+    return data.get("location_id") == location["id"] or name_key(data.get("stall_id")) == (location.get("name_key") or name_key(location.get("name")))
 
 
 def _horse_key(data: Dict[str, Any]) -> Optional[str]:
@@ -389,7 +389,7 @@ async def _live_assignments(db, barn_id: str, session=None) -> List[Dict[str, An
 
 
 async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: Optional[Dict[str, Any]] = None,
-                           session=None) -> Dict[str, Any]:
+                           session=None, confirmed_horse_id=None) -> Dict[str, Any]:
     """R006: the checks before a stall-map assignment is saved. Returns the
     data with the location linked, or raises 409/422 with what is wrong."""
     out = dict(data)
@@ -442,6 +442,12 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
             raise HTTPException(409, {"code": "horse_already_housed",
                                       "message": f"This horse is already in {(elsewhere.get('data') or {}).get('stall_id') or 'another place'}. "
                                                  "End that assignment first.", "assignment_id": elsewhere.get("id")})
+    if session is not None:
+        from core import facility_admission
+        subject = dict(_compared(existing or {}, data))
+        if confirmed_horse_id:
+            subject["horse_id"] = confirmed_horse_id
+        await facility_admission.check_undated(db, barn_id, subject, location, rows, session)
     return out
 
 
@@ -456,7 +462,8 @@ def end_reason(request) -> str:
 async def save_assignment(db, barn_id: str, collection, doc: Dict[str, Any]) -> Dict[str, Any]:
     """Create an assignment after its checks, inside the fence."""
     async def apply(session):
-        doc["data"] = await check_assignment(db, barn_id, doc["data"], session=session)
+        doc["data"] = await check_assignment(db, barn_id, doc["data"], session=session,
+                                             confirmed_horse_id=doc.get("horse_id"))
         await collection.insert_one(doc, session=session)
         return doc
     return await transaction(db, barn_id, apply)
@@ -469,7 +476,8 @@ async def update_assignment(db, barn_id: str, collection, existing: Dict[str, An
             raise HTTPException(409, "The record changed while this action was being submitted.")
         saved = dict(fields)
         if "data" in saved:
-            saved["data"] = await check_assignment(db, barn_id, saved["data"], existing=existing, session=session)
+            saved["data"] = await check_assignment(db, barn_id, saved["data"], existing=existing, session=session,
+                                                   confirmed_horse_id=saved.get("horse_id", existing.get("horse_id")))
         changed = await collection.update_one({"id": existing["id"], "barn_id": barn_id, "updated_at": existing.get("updated_at")},
                                               {"$set": saved}, session=session)
         if changed.matched_count != 1:

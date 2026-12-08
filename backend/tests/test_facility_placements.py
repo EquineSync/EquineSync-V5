@@ -33,14 +33,16 @@ class PlacementSaveTests(unittest.IsolatedAsyncioTestCase):
     async def test_decision_checks_horse_specific_time_grant(self):
         from unittest.mock import patch
 
-        with patch.object(fp.ta, "has_authority", new=AsyncMock(return_value=True)):
-            self.assertEqual(await fp.save_state(None, self.user, "h"), "approved")
-        with patch.object(fp.ta, "has_authority", new=AsyncMock(return_value=False)):
-            self.assertEqual(await fp.save_state(None, self.user, "h"), "pending")
+        with patch.object(fp.ta, "lock_authority", new=AsyncMock(return_value=True)):
+            self.assertEqual(
+                await fp.save_state(None, self.user, "h", None), "approved"
+            )
+        with patch.object(fp.ta, "lock_authority", new=AsyncMock(return_value=False)):
+            self.assertEqual(await fp.save_state(None, self.user, "h", None), "pending")
 
     async def test_unrelated_actor_refused(self):
         with self.assertRaises(HTTPException) as caught:
-            await fp.save_state(None, {**self.user, "role": "groom"}, "h")
+            await fp.save_state(None, {**self.user, "role": "groom"}, "h", None)
         self.assertEqual(caught.exception.status_code, 403)
 
 
@@ -134,8 +136,10 @@ class PlacementRoutes(unittest.IsolatedAsyncioTestCase):
                     409,
                 )
                 self.assertEqual((await http.post(root, json=body)).json(), row)
-                await db.horse_facility_care_authority.insert_one(
-                    {"barn_id": "b", "horse_id": "h", "granted": False}
+                await db.horse_facility_care_authority.update_one(
+                    {"barn_id": "b", "horse_id": "h"},
+                    {"$set": {"granted": False}},
+                    upsert=True,
                 )
                 pending = (
                     await http.post(root, json={**body, "request_id": "needs-owner"})
@@ -251,7 +255,12 @@ class PlacementRoutes(unittest.IsolatedAsyncioTestCase):
 
                 import asyncio
 
-                concurrent = {**body, "request_id": "duplicate-click"}
+                concurrent = {
+                    **body,
+                    "request_id": "duplicate-click",
+                    "start": body["end"],
+                    "end": "2099-01-02T00:00:00Z",
+                }
                 left, right = await asyncio.gather(
                     http.post(root, json=concurrent), http.post(root, json=concurrent)
                 )

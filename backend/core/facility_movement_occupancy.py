@@ -18,6 +18,43 @@ def _instant(value):
         return None
 
 
+def _roster_change(before, after):
+    def members(roster):
+        return (
+            {h for h in roster if isinstance(h, str) and h}
+            if isinstance(roster, list)
+            else set()
+        )
+
+    old, new = members(before), members(after)
+    if any(
+        not isinstance(r, list) or not all(isinstance(h, str) and h for h in r)
+        for r in (before, after)
+    ):
+        return old | new
+    return old ^ new
+
+
+def roster_evidence(existing, data, members, now):
+    """Preserve when a roster change lost an observation, even if the horse rejoins."""
+    if (
+        data.get("status") != "active"
+        or (existing.get("data") or {}).get("status") != "active"
+    ):
+        return []
+    prior = existing.get("horse_ids")
+    stamps = {v["horse_id"]: v.get("at") for v in existing.get("roster_changes", [])}
+    if "roster_changes" not in existing:
+        history = existing.get("move_history") or []
+        if history and history[-1].get("to") == "active":
+            for horse in _roster_change(history[-1].get("horse_ids"), prior):
+                stamps[horse] = existing.get("updated_at")
+    if prior != members:
+        for horse in _roster_change(prior, members):
+            stamps[horse] = now
+    return [{"horse_id": horse, "at": at} for horse, at in sorted(stamps.items())]
+
+
 def recorded_occupancy(blocks, stays, visible_ids, now, zone):
     latest = {}
     undated = set()
@@ -97,8 +134,17 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
                 observe(move.get("horse_ids"), move.get("at"), "unknown")
                 if status == "complete":
                     seen_out = False
-        if seen_out and active_place and data.get("status") == "active":
-            for horse in last_ids & visible_ids:
+        if seen_out and data.get("status") == "active":
+            changes = block.get("roster_changes") or []
+            uncertain = _roster_change(list(last_ids), block.get("horse_ids"))
+            stamps = {v["horse_id"]: v.get("at") for v in changes}
+            for horse in uncertain:
+                stamps.setdefault(horse, block.get("updated_at"))
+            for horse, stamp in stamps.items():
+                observe([horse], stamp, "unknown")
+            if not active_place:
+                continue
+            for horse in (last_ids - stamps.keys()) & visible_ids:
                 open_blocks[horse].add(active_place)
 
     for stay in stays:
@@ -149,6 +195,7 @@ async def read(db, user, barn, visible_ids, now):
                 "$or": [
                     {"move_history.horse_ids": {"$in": ids}},
                     {"horse_ids": {"$in": ids}},
+                    {"roster_changes.horse_id": {"$in": ids}},
                 ],
             },
             {
@@ -159,6 +206,8 @@ async def read(db, user, barn, visible_ids, now):
                 "data.end_time": 1,
                 "horse_ids": 1,
                 "archived_at": 1,
+                "updated_at": 1,
+                "roster_changes": 1,
             },
         ).to_list(None)
     stays = []

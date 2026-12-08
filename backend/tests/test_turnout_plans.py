@@ -236,3 +236,38 @@ def test_a_current_lesson_or_enrollment_grants_plan_authority(client, db, on, cu
     else:
         _enrollment(db, "e_ending", "ended", _day(-10), _day(3), ended_from_state="accepted")
     assert block(client, "trainer_tp", horse_names="Duke").status_code == 200
+
+
+def test_active_roster_edits_preserve_history_and_the_time_whereabouts_became_unknown(client, db, on):
+    from datetime import datetime, timedelta, timezone
+    from core.facility_movement_occupancy import recorded_occupancy
+
+    made = block(client, "mgr_tp", status="active", start_time="00:00", end_time="23:59").json()
+    url = f"{PASTURE}/records/{made['id']}"
+    history = db.pasture_schedules.find_one({"id": made["id"]})["move_history"]
+
+    def change(**data):
+        response = client.patch(url, headers=h("mgr_tp"), json={"data": data})
+        assert response.status_code == 200, response.text
+        row = db.pasture_schedules.find_one({"id": made["id"]})
+        assert row["move_history"] == history
+        return row
+
+    row = change(horse_names="Duke")
+    lost = row["roster_changes"]
+    assert {v["horse_id"] for v in lost} == {"h_duke", "h_comet"}
+    assert change(notes="Gate checked")["roster_changes"] == lost
+    now = datetime.now(timezone.utc) + timedelta(seconds=2)
+    visible = {"h_comet", "h_duke"}
+    def observed(row, stays=()):
+        return recorded_occupancy([row], stays, visible, now, timezone.utc)
+
+    assert observed(row)["unknown"] == 2
+    rejoined = change(horse_names="Comet, Duke")
+    assert observed(rejoined)["unknown"] == 2
+    unresolved = change(horse_names="Comet, unknown horse")
+    assert unresolved["horse_ids"] is None
+    assert observed(unresolved)["unknown"] == 2
+    arrival = {"kind": "arrival", "horse_id": "h_comet",
+               "arrival": {"location": "Barn A", "actual_at": now.isoformat()}}
+    assert observed(change(notes="Late note"), [arrival])["locations"] == [{"location": "Barn A", "horses": 1}]
