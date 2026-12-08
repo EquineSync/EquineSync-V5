@@ -381,15 +381,25 @@ def test_a_store_that_cannot_answer_refuses_the_route_and_the_editor_with_503_an
 
 # ---------------- the shared check ----------------
 
+ENDS_WITHIN = 30   # seconds: a search that never ends fails the test, rather than hanging the run
+
+
 def _holds(db, person, capability, horse_id):
+    import asyncio
     from core import delegation
     from test_provider_recommendations_orders import _core
 
     async def call(mdb):
         horse = await mdb.horses.find_one({"id": horse_id}, {"_id": 0})
         role = (await mdb.users.find_one({"id": person}, {"_id": 0, "role": 1}))["role"]   # their role now
-        return await delegation.holds_for_horse(mdb, {"id": person, "role": role, "barn_id": BARN}, capability, horse)
+        return await asyncio.wait_for(delegation.holds_for_horse(
+            mdb, {"id": person, "role": role, "barn_id": BARN}, capability, horse), ENDS_WITHIN)
     return _core(db, call)
+
+
+def test_a_person_the_owner_removed_holds_nothing_for_that_horse_even_by_role(db):
+    assert _holds(db, "mgr_removed", "stall_rest:manage", "h_fenced") is False
+    assert _holds(db, "mgr_removed", "stall_rest:manage", "h_open") is True
 
 
 def test_each_capability_is_judged_on_its_own(db):
@@ -449,10 +459,11 @@ def test_a_mesh_of_delegations_is_read_once_per_person_however_many_ways_lead_th
                 delegate(db, frm, to)
 
     async def call(mdb):
+        import asyncio
         counted = _Counting(mdb)
         horse = await mdb.horses.find_one({"id": "h_open"}, {"_id": 0})
-        held = await delegation.holds_for_horse(counted, {"id": "rider_d", "role": "rider", "barn_id": BARN},
-                                                "stall_rest:manage", horse)
+        held = await asyncio.wait_for(delegation.holds_for_horse(
+            counted, {"id": "rider_d", "role": "rider", "barn_id": BARN}, "stall_rest:manage", horse), ENDS_WITHIN)
         return held, counted.reads
     held, reads = _core(db, call)
     assert held is False and reads <= len(mesh) + 1, reads
