@@ -2436,3 +2436,79 @@ def test_two_emits_of_one_publication_at_once_queue_one_delivery_event():
         await as_.drain()
         assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
     _scenario(check, email=True)
+
+
+# ---------------- The independent review of round D: the delegator's standing, and an older membership row ----------------
+
+async def _delegated_by(db, delegator):
+    await db.delegations.insert_one({
+        "id": "dlg-bo", "from_user_id": delegator, "to_user_id": "bo", "barn_id": BARN, "status": "active",
+        "starts_at": _ago(days=1), "ends_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
+        "capabilities": ["owner_update:publish"]})
+
+
+async def _guest_manager(db, uid="mgr_b", *, role="barn_manager", role_status="active", row_id=None):
+    """The person works in this barn by a facility membership (core/active_barn); their home barn is another."""
+    await db.account_memberships.insert_one({
+        "id": row_id or f"am-{uid}", "user_id": uid, "barn_id": BARN, "account_id": BARN, "account_type": "facility",
+        "membership_status": "active", "role": role, "role_status": role_status})
+
+
+@pytest.mark.parametrize("window", ["after_the_authority_check", "inside_the_commit"])
+@pytest.mark.parametrize("loss", ["withdrawn", "suspended", "guest_membership_ended"])
+def test_a_delegated_publication_publishes_nothing_once_its_delegator_no_longer_stands(monkeypatch, loss, window):
+    """A delegation works only while its delegator is a current member of the barn (core/delegation, FF-04-R009). The
+    barn owner publishes by a capability their manager delegated; before the publication is committed the delegator
+    leaves the barn (their account moves to a workspace of its own), their account is suspended, or, for a delegator
+    working here by membership, that membership ends: before the commit reads it, or after. Nothing is published or
+    sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        delegator = "mgr_b" if loss == "guest_membership_ended" else "mgr"
+        if delegator == "mgr_b":
+            await _guest_manager(db)
+        await _delegated_by(db, delegator)
+
+        async def lose(db_):
+            if loss == "withdrawn":
+                await _withdraw(db_, "mgr")
+            elif loss == "suspended":
+                await db_.users.update_one({"id": "mgr"}, {"$set": {"account_status": "suspended"}})
+            else:
+                await db_.account_memberships.update_one({"id": "am-mgr_b"}, {"$set": {"membership_status": "ended"}})
+        armed = []
+        out, update_id, unpublished = await _publish_on(as_, "publish", "bo", lambda: armed.append(
+            _WINDOWS[window](monkeypatch, lose)))
+        assert len(armed[0]) == 1, "the window was never entered"
+        assert out.status_code == 403, out.text
+        assert out.json()["detail"] == DEMOTED["publish"]
+        await _nothing_published(db, as_, update_id, unpublished)
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("window", [None, "inside_the_commit"])
+def test_an_older_membership_row_that_becomes_current_inside_the_commit_decides(monkeypatch, window):
+    """The oldest current membership row in a barn decides for the person there (core/active_barn). The guest manager
+    has an older row here, as a groom, not yet active, and a later one as a manager, which decides. Inside the commit,
+    after it read them, the older row becomes active: it decides now, a groom publishes nothing, and nothing is sent.
+    The control: it stays as it was, and the update is published as reviewed."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await _guest_manager(db, role="groom", role_status="pending", row_id="am-mgr_b-older")
+        await _guest_manager(db)
+
+        async def activate(db_):
+            await db_.account_memberships.update_one({"id": "am-mgr_b-older"}, {"$set": {"role_status": "active"}})
+        here = {"barn_id": BARN, "home_barn_id": "barn-other", "active_membership_id": "am-mgr_b", "workspace": "barn"}
+        armed = []
+        out, update_id, unpublished = await _publish_on(as_, "publish", "mgr_b", lambda: armed.append(
+            _inside_the_commit(monkeypatch, activate) if window else [None]), **here)
+        assert len(armed[0]) == 1, "the window was never entered"
+        if window is None:
+            assert out.status_code == 200, out.text
+            await _told_as_shown(db, as_, update_id, publisher="mgr_b")
+        else:
+            assert out.status_code == 403, out.text
+            assert out.json()["detail"] == DEMOTED["publish"]
+            await _nothing_published(db, as_, update_id, unpublished)
+    _scenario(check, email=True)
