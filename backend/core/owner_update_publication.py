@@ -10,12 +10,12 @@ dated evidence that they qualified when it was published (the lead, 6 Dec 2026: 
 the update from an unverified reader. Do not infer the old audience from today's membership."). The evidence read:
 
 - ownership: by the recorded changes of hands (``ownership_period.cut_for``), their present ownership began at or
-  before the publication, and the changes name them. Every change of hands leaves its new owner the horse's sole
-  owner, so a change dates its new owner only: they must be the new owner of the last change and, when their ownership
-  is dated from an earlier change (a co-owner who bought the other out owned the horse before the last one too), the
-  new owner of that change as well. Anyone else on the owner fields now got there by an edit with no date, and a
-  change recorded without its new owner names nobody. A horse never transferred has no such date, and a horse merged
-  from two profiles has no history that speaks for both, so neither proves anything;
+  before the publication, and the change of hands in effect at the publication names them as its new owner. Every
+  change of hands leaves its new owner the horse's sole owner, so the owners at any moment are the new owner of the
+  change then in effect and whoever was added since, with no date. The change in effect is the last one (stamped on
+  the horse) for an update published since it, and otherwise the newest change dated at or before the publication.
+  A change recorded without its new owner names nobody. A horse never transferred has no such date, and a horse
+  merged from two profiles has no history that speaks for both, so neither proves anything;
 - a lease: a lessee grant for the horse, issued in the update's barn (a lease reads the horse only there), activated
   at or before the publication, that had not ended or been revoked by then, nor was held for a new owner's review
   then (a hold the new owner lifted, by keeping the lease, before the publication no longer counts).
@@ -145,8 +145,8 @@ async def _horse(db, doc: Dict[str, Any], cache: Cache) -> Optional[Dict[str, An
 
 
 async def _owner_since(db, doc: Dict[str, Any], uid: str, published: datetime, cache: Cache) -> bool:
-    """Their present ownership began, by the recorded changes of hands, at or before the publication, and those changes
-    name them as their new owner (``_named_as_new_owner``)."""
+    """Their present ownership began, by the recorded changes of hands, at or before the publication, and the change of
+    hands in effect at the publication names them as its new owner (``_new_owner_then``)."""
     from core import ownership_period   # read when used: harnesses stub core modules
     horse = await _horse(db, doc, cache)
     if horse is None or horse.get(ownership_period.MERGE_FENCE):
@@ -164,7 +164,7 @@ async def _owner_since(db, doc: Dict[str, Any], uid: str, published: datetime, c
     began = fd08.parse_iso(cut)
     if began is None or began > published:
         return False
-    return await _named_as_new_owner(db, doc, horse, uid, began, cache)
+    return await _new_owner_then(db, doc, horse, uid, published, cache)
 
 
 def _new_owner(change: Dict[str, Any]) -> Optional[str]:
@@ -177,30 +177,42 @@ def _new_owner(change: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-async def _named_as_new_owner(db, doc: Dict[str, Any], horse: Dict[str, Any], uid: str, began: datetime,
-                              cache: Cache) -> bool:
-    """The B12 ruling: dated evidence for this reader. Every change of hands leaves its new owner the horse's sole owner,
-    so it dates its new owner only. They must be the new owner of the last change (the one stamped on the horse) and,
-    when their ownership is dated from an earlier change, the new owner of that one too. A change that cannot be found
-    or read names nobody."""
+async def _new_owner_then(db, doc: Dict[str, Any], horse: Dict[str, Any], uid: str, published: datetime,
+                          cache: Cache) -> bool:
+    """The B12 ruling: dated evidence that they owned the horse when the update was published. Every change of hands
+    leaves its new owner the horse's sole owner, so they must be the new owner of the change in effect then: the last
+    change (the one stamped on the horse) for an update published since it, and otherwise the newest change dated at or
+    before the publication (each of them, if several share that date). A change that cannot be found, read or dated
+    names nobody."""
+    stamp = fd08.parse_iso(horse.get("ownership_transfer_last_at"))
+    if stamp is None:
+        return False
+    if published >= stamp:
+        last = await _last_change(db, horse, cache)
+        return last is not None and _new_owner(last) == uid
+    then = [(at, change) for at, change in await _changes(db, doc["horse_id"], cache) if at is None or at <= published]
+    if not then or any(at is None for at, _change in then):
+        return False   # no change in effect then, or one whose date cannot be read
+    latest = max(at for at, _change in then)
+    return all(_new_owner(change) == uid for at, change in then if at == latest)
+
+
+async def _last_change(db, horse: Dict[str, Any], cache: Cache) -> Optional[Dict[str, Any]]:
+    """The change of hands stamped on the horse (``ownership_transfer_last_id``), or None. Remembered for the request
+    only once read: a read that fails is tried again for the next reader."""
     from core import ownership_period   # read when used: harnesses stub core modules
     last_id = horse.get("ownership_transfer_last_id")
     if not isinstance(last_id, str) or not last_id:
-        return False
+        return None
     key = ("change", last_id)
     if key not in cache:
-        cache[key] = None
+        found = None
         for collection in ownership_period.TRANSFER_COLLECTIONS:
-            row = await db[collection].find_one({"id": last_id}, {"_id": 0, "to_owner_user_id": 1, "to_owner_id": 1})
-            if row is not None:
-                cache[key] = row
+            found = await db[collection].find_one({"id": last_id}, {"_id": 0, "to_owner_user_id": 1, "to_owner_id": 1})
+            if found is not None:
                 break
-    if cache[key] is None or _new_owner(cache[key]) != uid:
-        return False
-    stamp = fd08.parse_iso(horse.get("ownership_transfer_last_at"))
-    if stamp is not None and began >= stamp:
-        return True   # dated from the last change itself
-    return any(at == began and _new_owner(change) == uid for at, change in await _changes(db, doc["horse_id"], cache))
+        cache[key] = found
+    return cache[key]
 
 
 async def _changes(db, horse_id: str, cache: Cache) -> List[Any]:
