@@ -903,8 +903,7 @@ def build_router(
         try:
             verify_ttl = email_verify_ttl_hours()
             raw_verify = await issue_token(db, new_user_id, PURPOSE_EMAIL_VERIFY, verify_ttl)
-            await _send_verification_email(new_user, raw_verify, verify_ttl)
-            resp["verification_email_sent"] = True
+            resp["verification_email_sent"] = await _send_verification_email(new_user, raw_verify, verify_ttl)
         except Exception:  # pragma: no cover - logged, the login still exists
             import logging
             logging.getLogger(__name__).exception("issue-login verification email failed for user=%s", new_user_id)

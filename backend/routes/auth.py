@@ -1428,24 +1428,24 @@ def build_router(db) -> APIRouter:
         }
         if uniform:   # the same words whether mail went out now or a recent link still holds
             resp.update(message=auth_abuse.sent_message("reset", ttl), link_lasts_hours=ttl)
-        email_dispatched = False
-        if user and send:
-            if source_epoch is not None:
-                if uniform and is_production():
-                    background.add_task(_issue_and_send, "reset", user, ttl, source_epoch, body.email, allowance.claim)
+        delivery = {"email_dispatched": False}
+        if user and send and source_epoch is not None:
+            if uniform and is_production():
+                background.add_task(_issue_and_send, "reset", user, ttl, source_epoch, body.email, allowance.claim)
+            else:
+                raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
+                if uniform:
+                    background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
                 else:
-                    raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
-                    if uniform:
-                        background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
-                    else:
-                        await _send_reset_email(user, raw, ttl)
-                email_dispatched = True
+                    delivery["email_dispatched"] = await _send_reset_email(user, raw, ttl)
+            if uniform:
+                delivery = {"email_queued": True}
         who = _attempt_identity(body.email.lower(), user)
         await audit.record(
             action="auth.password_reset.requested", request=request,
             user=(user or None), actor_email=who["actor_email"],
             resource_type="user", resource_id=(user["id"] if user else None),
-            metadata={"email_dispatched": email_dispatched, **({"held": True} if held else {}), **who["metadata"]},
+            metadata={**delivery, **({"held": True} if held else {}), **who["metadata"]},
         )
         return resp
 

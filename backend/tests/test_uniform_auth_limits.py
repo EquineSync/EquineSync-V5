@@ -185,7 +185,9 @@ def test_past_the_address_cap_a_request_is_answered_as_usual_and_nothing_is_sent
     rows = list(db.audit_log.find({"action": "auth.password_reset.requested"}, {"_id": 0}).sort("_id", 1))
     held = db.audit_log.find_one({"action": "auth.verification_resend.held"}, {"_id": 0})
     if address == KNOWN:
-        assert [r["metadata"].get("held") for r in rows] == [None, None, True]
+        assert [r["metadata"] for r in rows] == [
+            {"email_queued": True}, {"email_queued": True}, {"email_dispatched": False, "held": True},
+        ]
         assert held and held["metadata"]["held"] is True
     else:   # nothing would be mailed, so nothing is counted against the address and nothing is held
         assert [r["metadata"].get("held") for r in rows] == [None, None, None] and held is None
@@ -423,6 +425,18 @@ def test_switched_off_recovery_keeps_todays_behaviour(client, isolated_app_datab
     assert row is not None                                                                # as typed, as before
 
 
+def test_inline_reset_audits_undelivered_email(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    monkeypatch.setenv("APP_BASE_URL", "https://inbox.example.test")
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    _seed(isolated_app_database)
+    known = _forgot(client, KNOWN)
+    assert _public(known) == _public(_forgot(client, UNKNOWN))
+    assert known.status_code == 200
+    row = isolated_app_database.audit_log.find_one({"action": "auth.password_reset.requested", "actor_email": KNOWN})
+    assert row["metadata"] == {"email_dispatched": False}
+
+
 def test_every_sign_in_makes_exactly_one_password_check_and_an_unknown_address_is_never_kept(
         client, isolated_app_database, switched_on, monkeypatch):
     import core.auth
@@ -488,6 +502,8 @@ def test_in_production_the_token_and_the_mail_come_after_the_answer(client, isol
     answers = [_forgot(client, KNOWN), _resend(client, KNOWN)]
     assert [r.status_code for r in answers] == [200, 200]
     assert all("dev_token" not in r.json() for r in answers)
+    row = isolated_app_database.audit_log.find_one({"action": "auth.password_reset.requested"})
+    assert row["metadata"] == {"email_queued": True}
     assert issued == [False, False]                         # neither token was made while the request was answered
     assert [m[:2] for m in mail] == [("reset", KNOWN), ("verify", KNOWN)]
 
