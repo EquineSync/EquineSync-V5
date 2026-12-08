@@ -57,9 +57,9 @@ async def audience_at_publish(db, horse: Dict[str, Any], published_at: Optional[
     (FF-07-R001: a record is its own people) and its lessees (by the lease itself), all as they are at publication:
     someone added to the record or the lease later is never among them.
 
-    ``published_at`` is the publication's time, taken before this read (a preview passes none). A lease is read now, so
-    one that began after that time, in the moment between it and this read, is left out (the B12 correction on #1864):
-    it did not make them a lessee when the update was published. One active from that time still does."""
+    ``published_at`` is the publication's time, taken a moment before this read (a preview passes none). Each lease is
+    judged at that time (the B12 correction on #1864): one that began, or was kept by a new owner, after it did not make
+    them a lessee when the update was published, and one active then still did, even if it has ended since."""
     # Every owner field is read one way, as core/ownership_period reads it: a list names its ids, one id stored alone is
     # that owner, and anything that is not an id names nobody.
     named = {uid for field in (*fd08.OWNER_FIELDS, *fd08.OWNER_LIST_FIELDS) for value in [horse.get(field)]
@@ -70,7 +70,7 @@ async def audience_at_publish(db, horse: Dict[str, Any], published_at: Optional[
     else:
         at = fd08.parse_iso(published_at)
         if at is not None:   # a publication time that cannot be read shows no lessee of that time
-            named.update(await fd08.active_lessee_ids(db, horse, activated_by=at))
+            named.update(await fd08.active_lessee_ids(db, horse, as_of=at))
     return sorted(named)
 
 
