@@ -209,7 +209,7 @@ def test_the_contract_names_its_denominator_and_answers_now_only():
 
 def test_an_over_full_place_never_cancels_out_a_free_one(on_mongo):
     """A place can hold more stays than its capacity (its capacity was lowered later, or rows from before the location
-    dictionary): it counts as full, never more, and the stays beyond it are said apart. A free place stays free."""
+    dictionary): it counts as full, never more, and the horses beyond it are said apart. A free place stays free."""
     async def check(db, r):
         assert r["occupancy_rate"]["stall"] == rec(0.5)                 # S1 full, S2 free: half taken, not 100%
         assert r["over_capacity"]["stall"] == rec(1)                    # the second horse in S1, said apart
