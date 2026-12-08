@@ -14,6 +14,7 @@ from typing import Mapping, Optional
 ENV_VAR = "TRAINING_FEATURES"
 EVENTS = "events"
 PRACTICE = "practice"  # FF-16 rider practice checklists, self-reports, responses
+PRACTICE_MEDIA = "practice_media"  # exact-file private review, also requires practice
 LESSONS = "lessons"  # FF-15 lesson scheduling additions
 # FF-15-R003: group opening definitions only so far; needs lessons too. Keep off until every round is verified.
 GROUP_LESSONS = "group_lessons"

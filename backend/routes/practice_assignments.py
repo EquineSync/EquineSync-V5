@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
-from core import audit, training_features
+from core import audit, practice_media, training_features
 from core import practice_assignments as pa
 
 
@@ -94,5 +94,54 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("practice_report.responded", user, request, "practice_report", report_id,
                      {"shared": (view.get("response") or {}).get("shared")})
         return view
+
+    def media_on():
+        if not practice_media.enabled():
+            practice_media.deny()
+
+    private = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+
+    @router.get("/practice-items/{item_id}/media-reviewer")
+    async def media_reviewer(item_id: str, response: Response, user=Depends(get_current_user)):
+        media_on()
+        response.headers.update(private)
+        return await practice_media.options(db, user, item_id)
+
+    @router.post("/practice-items/{item_id}/media-consents")
+    async def grant_media(item_id: str, response: Response, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        media_on()
+        response.headers.update(private)
+        return await practice_media.grant(db, user, item_id, body)
+
+    @router.delete("/practice-media/{consent_id}")
+    async def revoke_media(consent_id: str, user=Depends(get_current_user)):
+        media_on()
+        await practice_media.revoke(db, user, consent_id)
+        return Response(status_code=204, headers=private)
+
+    @router.put("/practice-media/{consent_id}/file")
+    async def upload_media(consent_id: str, request: Request, user=Depends(get_current_user)):
+        media_on()
+        await practice_media.upload(db, user, consent_id, request)
+        return Response(status_code=204, headers=private)
+
+    @router.get("/practice-reports/{report_id}/file")
+    async def open_media(report_id: str, user=Depends(get_current_user)):
+        media_on()
+        content = await practice_media.open_file(db, user, report_id)
+        return Response(content, media_type=practice_media.MIME, headers={
+            **private, "Content-Disposition": 'attachment; filename="practice.png"', "Referrer-Policy": "no-referrer"})
+
+    @router.delete("/practice-reports/{report_id}/file")
+    async def revoke_report_media(report_id: str, user=Depends(get_current_user)):
+        media_on()
+        # The original grantor may withdraw even after their reviewer's role changes.
+        from core.tenancy import barn_filter
+        row = await db[pa.REPORTS].find_one(barn_filter(user, {"id": report_id, "reported_by_user_id": user["id"]}),
+                                             {"private_consent_id": 1})
+        if not row or not row.get("private_consent_id"):
+            practice_media.deny()
+        await practice_media.revoke(db, user, row["private_consent_id"])
+        return Response(status_code=204, headers=private)
 
     return router

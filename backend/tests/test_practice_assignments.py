@@ -509,3 +509,134 @@ def test_only_someone_who_keeps_the_list_can_reorder_it(client, db):
     assert _order(client, user="rider_pa", item_ids=[a["id"]]).status_code == 403
     assert _order(client, rider="r_nobody", item_ids=[a["id"]]).status_code == 404
 
+
+
+@pytest.fixture
+def media_case(client, db, monkeypatch):
+    import hashlib
+    import io
+    from PIL import Image
+
+    monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"trainer_id": "trainer_pa"}})
+    db.guardian_links.update_one({"id": "gl"}, {"$addToSet": {"authority_scopes": "MEDIA_RELEASE"}})
+    item = ok(add(client, rider="r_minor"))
+    output = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(output, format="PNG")
+    content = output.getvalue()
+    terms = {"report_request_id": "report-with-file", "version": item["version"], "reviewer_id": "trainer_pa",
+             "purpose": "private_practice_review", "policy_version": "practice-media-v1", "accepted": True,
+             "sha256": hashlib.sha256(content).hexdigest(), "mime_type": "image/png", "size": len(content),
+             "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()}
+    return item, content, terms
+
+
+def _grant(client, item, terms):
+    return client.post(f"/api/practice-items/{item['id']}/media-consents", headers=h("guardian_pa"), json=terms)
+
+
+def _upload(client, consent, content):
+    return client.put(f"/api/practice-media/{consent}/file", headers={**h("guardian_pa"), "Content-Type": "image/png"},
+                      content=content)
+
+
+@pytest.mark.parametrize("loss", ["revoked", "expired", "role", "assignment", "media_scope", "lesson_scope", "policy"])
+def test_private_practice_file_journey_and_live_authority(client, db, media_case, loss):
+    item, content, terms = media_case
+    consent = ok(_grant(client, item, terms))["consent_id"]
+    assert ok(_grant(client, item, terms))["consent_id"] == consent
+    wrong_file = content[:-1] + bytes([content[-1] ^ 1])
+    assert _upload(client, consent, wrong_file).status_code == 422
+    assert _upload(client, consent, content + b"x").status_code == 422
+    assert _upload(client, consent, content).status_code == 204
+    def submit(rid=terms["report_request_id"]):
+        return report(client, item, rid, "guardian_pa", evidence={"consent_id": consent})
+
+    assert submit("another-report").status_code == 404
+    saved = ok(submit())
+    assert ok(submit()) == saved
+    url = f"/api/practice-reports/{saved['id']}/file"
+    for actor in ("guardian_pa", "trainer_pa"):
+        opened = client.get(url, headers=h(actor))
+        assert opened.content == content and "no-store" in opened.headers["cache-control"]
+    for actor in ("minor_pa", "stranger_pa", "manager_pa", "trainer_2", "other_bm"):
+        denied = client.get(url, headers=h(actor))
+        assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+    listing = ok(client.get("/api/riders/r_minor/practice", headers=h("manager_pa")))
+    assert consent not in json.dumps(listing) and terms["sha256"] not in json.dumps(listing)
+    if loss == "revoked":
+        url_revoke = f"/api/practice-media/{consent}"
+        assert client.delete(url_revoke, headers=h("stranger_pa")).status_code == 404
+        assert client.delete(url_revoke, headers=h("guardian_pa")).status_code == 204
+        assert _grant(client, item, terms).status_code == 404
+    elif loss == "expired":
+        db.private_practice_media.update_one({"_id": consent}, {"$set": {"expires_at": datetime(2000, 1, 1)}})
+    elif loss == "policy":
+        db.private_practice_media.update_one({"_id": consent}, {"$set": {"policy_version": "retired"}})
+    elif loss == "role":
+        db.users.update_one({"id": "trainer_pa"}, {"$set": {"role": "barn_manager"}})
+    elif loss == "assignment":
+        db.riders.update_one({"id": "r_minor"}, {"$set": {"trainer_id": "trainer_2"}})
+    else:
+        scope = "MEDIA_RELEASE" if loss == "media_scope" else "LESSON_PARTICIPATION"
+        db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": scope}})
+    for actor in ("guardian_pa", "trainer_pa"):
+        denied = client.get(url, headers=h(actor))
+        assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+    assert submit().status_code in (403, 404)
+    assert _upload(client, consent, content).status_code == 404
+
+
+def test_private_practice_consent_terms_and_item_version(client, db, media_case):
+    item, content, terms = media_case
+    for wrong in ({"accepted": False}, {"purpose": "marketing"}, {"audience": "public"}, {"mime_type": "image/svg+xml"}):
+        assert _grant(client, item, {**terms, **wrong}).status_code == 422
+    assert _grant(client, item, {**terms, "reviewer_id": "trainer_2"}).status_code == 404
+    consent = ok(_grant(client, item, terms))["consent_id"]
+    assert _upload(client, consent, content).status_code == 204
+    edited = ok(change(client, item, "edit-media-item", text="New exercise"))
+    for version in (item["text_version"], edited["text_version"]):
+        res = report(client, item, terms["report_request_id"], "guardian_pa", item_version=version,
+                     evidence={"consent_id": consent})
+        assert res.status_code in (404, 409)
+    assert db.practice_reports.count_documents({}) == 0
+
+
+def test_private_practice_refuses_unsigned_and_invalid_bytes(client, db, media_case, monkeypatch):
+    import hashlib
+
+    item, png, terms = media_case
+    for scope in ("workflow:media_release", "student:s_minor:workflow:media_release"):
+        db.guardian_workflow_consents.insert_one({"id": scope, "barn_id": BARN, "student_profile_id": "s_minor",
+            "guardian_user_id": "guardian_pa", "workflow": "media_release", "status": "granted", "scope_reference": scope})
+        assert report(client, item, terms["report_request_id"], "guardian_pa", evidence={"scope_reference": scope}).status_code == 422
+    assert report(client, item, terms["report_request_id"], "guardian_pa", evidence={"url": "https://example.invalid/p"}).status_code == 422
+    invalid_png = png + b"trailing data"
+    grant = ok(_grant(client, item, {**terms, "size": len(invalid_png), "sha256": hashlib.sha256(invalid_png).hexdigest()}))
+    assert _upload(client, grant["consent_id"], invalid_png).status_code == 422
+    assert report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant).status_code == 404
+    monkeypatch.setenv("TRAINING_FEATURES", "practice")
+    assert _grant(client, item, terms).status_code == 404
+    assert report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant).status_code == 422
+    assert db.practice_reports.count_documents({}) == 0
+
+
+def test_private_practice_grant_needs_distinct_guardian_media_authority(client, db, media_case):
+    item, _, terms = media_case
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"account_user_id": "guardian_pa"}})
+    db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": "MEDIA_RELEASE"}})
+    assert report(client, item, user="guardian_pa").status_code == 200
+    assert _grant(client, item, terms).status_code == 404
+    assert client.get(f"/api/practice-items/{item['id']}/media-reviewer", headers=h("guardian_pa")).status_code == 404
+    assert db.private_practice_media.count_documents({}) == 0
+
+
+def test_revoking_an_unbound_upload_prevents_a_first_bind(client, db, media_case):
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    consent = grant["consent_id"]
+    assert _upload(client, consent, content).status_code == 204
+    assert client.delete(f"/api/practice-media/{consent}", headers=h("guardian_pa")).status_code == 204
+    assert report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant).status_code == 404
+    assert db.practice_reports.count_documents({}) == 0
+    assert "content" not in db.private_practice_media.find_one({"_id": consent})

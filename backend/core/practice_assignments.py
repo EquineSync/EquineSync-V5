@@ -15,8 +15,7 @@ Behind ``TRAINING_FEATURES=practice``.
   is refused, and trainer text to a minor honours the guardian's contact
   restrictions. A report is labelled self-reported: it is a progress or
   intention report, never professional attainment or lesson completion.
-  Reports carry text only; photos and files wait for the media-release
-  consent path, so no evidence is collected yet.
+  A separate practice_media gate admits one privately consented file.
 * **Trainer response (R006).** The trainer responds to a report and chooses,
   each time, whether the family sees the response. The rider's timeline keeps
   assigned items, self-reports, trainer responses and lessons the trainer
@@ -315,9 +314,16 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
         prior = await db[REPORTS].find_one({"barn_id": row["barn_id"], "request_id": request_id}, {"_id": 0})
         if prior and (prior.get("body_hash") != body_hash or prior.get("reported_by_user_id") != user.get("id")):
             raise te._changed("request_id_reused", "This request id was already used for a different report.")
+        if prior and evidence is not None:
+            await practice_media.report_consent(db, user, prior["id"])
         return _report_view(prior, {row["id"]: row}, staff=False) if prior else None
 
-    stored = await replay()  # an exact retry returns the stored report, whatever changed since
+    evidence = body.get("evidence")
+    private_ref = {}
+    if evidence is not None:
+        from core import practice_media
+        private_ref["private_consent_id"] = await practice_media.for_report(db, user, row, evidence, request_id)
+    stored = await replay()
     if stored:
         return stored
     if row["status"] != "active":
@@ -335,13 +341,13 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
     if practiced_on.isoformat() < await _barn_day(db, row["barn_id"], row.get("created_at")):
         raise HTTPException(422, "The date you practised can't be before this item was added.")
     note = te._text(body.get("note"), "note", TEXT_LIMIT)
-    if body.get("evidence") is not None:
-        raise HTTPException(422, "Photos and files cannot be attached yet; describe the practice in the note.")
     doc = {"id": te._new("prr"), "barn_id": row["barn_id"], "rider_id": row["rider_id"], "item_id": row["id"],
            "item_version": row["text_version"], "item_text_at_report": row["text"], "practiced_on": practiced_on.isoformat(),
            "note": note, "reported_by_user_id": user.get("id"), "reported_at": _now(), "response": None,
-           "request_id": request_id, "body_hash": body_hash}
+           "request_id": request_id, "body_hash": body_hash, **private_ref}
     from pymongo.errors import DuplicateKeyError
+    if evidence is not None:
+        await practice_media.bind_report(db, user, row, private_ref["private_consent_id"], request_id, body_hash)
     try:
         await db[REPORTS].insert_one(dict(doc))
     except DuplicateKeyError:  # a concurrent identical retry won: return it
@@ -423,7 +429,9 @@ async def _timeline(db, rider: Dict[str, Any], *, staff: bool) -> Dict[str, Any]
     # Only lessons this rider actually rode: a substitute rider takes the rider's place.
     lessons = [l for l in lessons if (l.get("substitute_rider_id") or l.get("rider_id")) == rider["id"]]
     zone = await barn_clock.barn_zone(db, rider["barn_id"])  # a start with no offset is the barn's wall clock
-    return {"rider_id": rider["id"], "barn_timezone": getattr(zone, "key", None),
+    from core import training_features
+    media = {"private_media_enabled": True} if training_features.enabled(training_features.PRACTICE_MEDIA) else {}
+    return {**media, "rider_id": rider["id"], "barn_timezone": getattr(zone, "key", None),
             "items": [_item_view(i, staff=staff) for i in items],
             "self_reports": [_report_view(r, by_id, staff=staff) for r in reports],
             # Observed evidence: lessons the trainer recorded as completed, kept apart from self-reports.
