@@ -44,6 +44,7 @@ PEOPLE = {
     "own2": {"role": "horse_owner", "birthdate": "1981-01-01", "minor_status": "adult"},   # an owner added later
     "les": {"role": "horse_owner", "birthdate": "1982-01-01", "minor_status": "adult"},    # the horse's lessee
     "other_own": {"role": "horse_owner", "birthdate": "1983-01-01", "minor_status": "adult"},   # another horse's owner
+    "own3": {"role": "horse_owner", "birthdate": "1984-01-01", "minor_status": "adult"},   # a co-owner added after publication
 }
 EMAIL_ON = "dispatch_ledger,owner_update_email"
 WALK = "Mercury finished the evening hand-walk."
@@ -60,7 +61,7 @@ def _mongo_for_this_module(_require_mongo):
     """Every scenario here runs on a real MongoDB: the shared gate skips locally without one and fails in CI."""
 
 
-def _scenario(callback, *, email=False):
+def _scenario(callback, *, email=False, ledger=False):
     async def run():
         import notifications as N
         from core import audit
@@ -94,6 +95,9 @@ def _scenario(callback, *, email=False):
             app.include_router(N.build_router(db, lambda: acting["user"], include_sms_webhooks=False), prefix="/api")
             app.include_router(horse_transfers.build_router(db=db, get_current_user=lambda: acting["user"],
                                                             new_id=lambda: uuid.uuid4().hex), prefix="/api")
+            if ledger:   # the care-plan save that tells the owner (routes/horse_ledger)
+                from routes import horse_ledger
+                app.include_router(horse_ledger.build_router(db=db, get_current_user=lambda: acting["user"]), prefix="/api")
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
                 def as_(uid):
                     acting["user"] = _person(uid)
@@ -1506,3 +1510,214 @@ def test_an_identical_retry_after_an_owner_was_added_returns_the_receipt_and_wid
         assert as_.sent == [("own", draft["id"])]
         assert await _single(as_, "own2", draft["id"]) == 404
     _scenario(check, email=True)
+
+
+# ---------------- Part B: the lead's checklist of 8 Dec 2026 (#1864) ----------------
+# "Verify Tell the owner defaults off, exact selected reviewed copy and version, actual authorized recipients on the
+# receipt, and no private notes or raw AI text in owner reads or test delivery. Show an identical retry returns one
+# publication with at most one delivery per recipient, and run separate changed-copy and changed-audience retries with
+# no extra publication or delivery." Each reader below chose an email for each update, so every delivery shows.
+
+READERS = ["les", "own", "own2"]   # the owner, a co-owner and the lessee: everyone allowed to read h1's update
+PRIVATE_CARE_NOTE = "PRIVATE: bites when the farrier is late"
+CARE_CHANGE = {"sections": {"stall_bedding": {"stall_safety_notes": PRIVATE_CARE_NOTE}},
+               "reason": "Changed his bedding routine", "effective_date": "2026-12-10"}
+
+
+async def _ended_lease(db, uid, horse="h1"):
+    """A lease that has ended, before the expiry pass has run: still on the horse's lessee list, its grant still marked
+    active, its end in the past. Not a reader (core/leasee_grants.active_lessee_ids)."""
+    began = _ago(days=90)
+    await db.horses.update_one({"id": horse}, {"$addToSet": {"lessee_user_ids": uid}})
+    await db.horse_access_grants.insert_one({
+        "id": f"lease-{uid}", "horse_id": horse, "barn_id": BARN, "grant_type": "lessee", "status": "active",
+        "grantee_user_id": uid, "starts_at": began, "activated_at": began, "revoked_at": None, "ends_at": _ago(days=1),
+        "history": [{"at": began, "event": "granted", "actor_user_id": "own", "status": "active"}]})
+
+
+async def _everyone_on_the_horse(db, as_):
+    """h1 with its owner, a co-owner and an active lessee, who read its updates, and a lessee whose lease has ended, who
+    does not. All four chose an email for each update."""
+    await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+    await _lease(db, "les")
+    await _ended_lease(db, "other_own")
+    for uid in ("own", "own2", "les", "other_own"):
+        await _choose(as_, uid)
+
+
+async def _events(db, update_id):
+    return await db.task_events.find({"payload_snapshot.owner_update_id": update_id}, {"_id": 0}).to_list(None)
+
+
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_the_receipt_names_exactly_the_readers_allowed_and_only_they_are_sent_it(verb):
+    """"Actual authorized recipients on the receipt": the publication's receipt names the owner, the co-owner and the
+    lessee, as the preview showed them, and no one else: not the lessee whose lease has ended (still on the horse's list),
+    the trainer who wrote it, the manager who published it, or another horse's owner. Exactly those people are sent it,
+    once each, and the response carries that receipt."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        draft = await _draft(as_) if verb == "publish" else await _submitted(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert shown["audience_user_ids"] == READERS
+        assert [person["id"] for person in shown["audience"]] == READERS
+        done = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/{verb}", json=_reviewed(shown, "req-0001"))
+        assert done.status_code == 200, done.text
+        receipt = (await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0}))["publication"]
+        assert done.json()["publication"] == receipt
+        assert receipt["audience_user_ids"] == READERS and receipt["audience_shown"] == READERS
+        assert receipt["body_sha256"] == hashlib.sha256(WALK.encode()).hexdigest()
+        assert receipt["reviewed_version"] == shown["reviewed_version"]
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]   # each reader once, no one else
+        assert [event["recipient_user_ids"] for event in await _events(db, draft["id"])] == [READERS]
+        for uid in READERS:
+            assert await _single(as_, uid, draft["id"]) == 200
+        assert await _single(as_, "other_own", draft["id"]) == 404
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("how", ["after_the_first", "racing_the_first"])
+def test_an_identical_retry_returns_one_publication_and_delivers_at_most_once_to_each_reader(how):
+    """An identical retry, after the first answered or racing it, returns the original receipt: one publication, one
+    delivery event, and each of the three readers sent it once."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        api, url = as_("mgr"), f"/api/owner-updates/{draft['id']}/publish"
+        if how == "after_the_first":
+            answers = [await api.post(url, json=_reviewed(shown, "pub-0001"))]
+            await as_.drain()
+            answers.append(await api.post(url, json=_reviewed(shown, "pub-0001")))
+        else:
+            answers = list(await asyncio.gather(*(api.post(url, json=_reviewed(shown, "pub-0001")) for _ in range(2))))
+        await as_.drain()
+        answers.append(await api.post(url, json=_reviewed(shown, "pub-0001")))   # and once more, after delivery
+        await as_.drain()
+        assert [a.status_code for a in answers] == [200, 200, 200], [a.text for a in answers]
+        stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        assert all(a.json()["publication"] == stored["publication"] for a in answers)
+        assert stored["publication"]["audience_user_ids"] == READERS
+        assert await db.owner_updates.count_documents({"horse_id": "h1"}) == 1
+        assert len(await _events(db, draft["id"])) == 1
+        assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("changed", ["copy", "audience"])
+def test_a_changed_retry_publishes_nothing_more_and_delivers_nothing_more(changed):
+    """Separate changed-copy and changed-audience retries of a publication already made, under its request id: each is
+    refused with no receipt; the publication, its delivery event and what each reader was sent stay as the first left
+    them, and a co-owner added since reads nothing."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await _choose(as_, "own3")   # a co-owner only after publication
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        first = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-0001"))
+        assert first.status_code == 200, first.text
+        await as_.drain()
+        before = (await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0}), await _events(db, draft["id"]),
+                  sorted(as_.sent))
+        if changed == "copy":
+            retry = _reviewed(shown, "pub-0001", body="Mercury is ready to be sold.")
+        else:   # someone added to the horse since, and named on the retry
+            await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2", "own3"]}})
+            retry = _reviewed(shown, "pub-0001", audience_user_ids=[*READERS, "own3"])
+        refused = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=retry)
+        assert refused.status_code == 409, refused.text
+        assert "publication" not in refused.text and "request_key" not in refused.text
+        await as_.drain()
+        after = (await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0}), await _events(db, draft["id"]),
+                 sorted(as_.sent))
+        assert after == before
+        assert before[2] == [(uid, draft["id"]) for uid in READERS]
+        assert await db.owner_updates.count_documents({"horse_id": "h1"}) == 1
+        assert await _single(as_, "own3", draft["id"]) == 404
+    _scenario(check, email=True)
+
+
+async def _care_preview(as_, change=None):
+    shown = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes/owner-preview", json=change or CARE_CHANGE)
+    assert shown.status_code == 200, shown.text
+    return shown.json()
+
+
+def _care_told(shown, change=None, **changed):
+    return {**(change or CARE_CHANGE), "notify_owner": True, "owner_copy": shown["body"],
+            "owner_reviewed_version": shown["reviewed_version"], "owner_audience_user_ids": shown["audience_user_ids"],
+            **changed}
+
+
+def test_a_care_plan_change_tells_the_owner_only_when_chosen_and_only_its_reviewed_copy():
+    """The care-plan save, through the same harness and test delivery. "Tell the owner" is off unless chosen: a save
+    without it publishes and sends nothing. Chosen, the owner's copy is exactly the one previewed (labels, date and
+    reason, never the private value saved), its receipt names the three readers, and each is sent it once. No owner
+    read (the owner updates, the update itself, the care-plan history) and no delivery event carries the private note's
+    value or what it replaced, the receipt, the reviewed version or the staff's told mark."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        quiet = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=CARE_CHANGE)
+        assert quiet.status_code == 200, quiet.text
+        assert quiet.json()["notify_owner"] is False and not quiet.json().get("owner_update_id")
+        await as_.drain()
+        assert await db.owner_updates.count_documents({}) == 0 and as_.sent == []
+        change = {**CARE_CHANGE, "sections": {"stall_bedding": {"stall_safety_notes": PRIVATE_CARE_NOTE + " again"}}}
+        shown = await _care_preview(as_, change)
+        assert PRIVATE_CARE_NOTE not in shown["body"] and shown["audience_user_ids"] == READERS
+        saved = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown, change))
+        assert saved.status_code == 200, saved.text
+        update_id = saved.json()["owner_update_id"]
+        stored = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+        assert stored["body"] == shown["body"] and stored["audience_user_ids"] == READERS
+        assert stored["publication"]["audience_user_ids"] == READERS and stored["publication"]["audience_shown"] == READERS
+        assert stored["publication"]["reviewed_version"] == shown["reviewed_version"]
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+        for uid in READERS:
+            reads = [(await as_(uid).get("/api/owner-updates")).json(), (await as_(uid).get(f"/api/owner-updates/{update_id}")).json(),
+                     (await as_(uid).get("/api/horse-ledger/h1/care-plan-changes")).json()]
+            assert reads[1]["body"] == shown["body"]
+            # The history names each field a change touched (the founder, 31 Oct 2026), never its value.
+            for private in (PRIVATE_CARE_NOTE, "publication", "audience_user_ids", "audience_shown",
+                            "reviewed_version", "request_sha256", "body_sha256", "_owner_told", "previous"):
+                assert private not in str(reads), (uid, private)
+        events = await _events(db, update_id)
+        assert len(events) == 1 and PRIVATE_CARE_NOTE not in str(events) and shown["body"] not in str(events)
+    _scenario(check, email=True, ledger=True)
+
+
+@pytest.mark.parametrize("retry", ["identical", "changed_copy", "changed_audience"])
+def test_a_care_plan_save_retried_publishes_once_and_delivers_at_most_once_to_each_reader(retry):
+    """The care-plan save sent again after the owner was told. An identical retry returns the first change and its
+    update; a changed copy or a changed audience (a co-owner added since, named on the retry) is refused. Either way
+    there is one publication, one delivery event, and each reader is sent it once; the co-owner added since reads
+    nothing."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await _choose(as_, "own3")   # a co-owner only after the owner was told
+        shown = await _care_preview(as_)
+        body = _care_told(shown)
+        first = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
+        assert first.status_code == 200, first.text
+        update_id = first.json()["owner_update_id"]
+        await as_.drain()
+        if retry == "changed_copy":
+            body = {**body, "owner_copy": body["owner_copy"] + " Owner to pay the difference."}
+        elif retry == "changed_audience":
+            await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2", "own3"]}})
+            body = {**body, "owner_audience_user_ids": [*READERS, "own3"]}
+        again = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
+        if retry == "identical":
+            assert again.status_code == 200, again.text
+            assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == update_id
+        else:
+            assert again.status_code == 409, again.text
+            assert update_id not in again.text
+        await as_.drain()
+        assert await db.owner_updates.count_documents({}) == 1 and await db.care_plan_changes.count_documents({}) == 1
+        assert len(await _events(db, update_id)) == 1
+        assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+        assert await _single(as_, "own3", update_id) == 404
+    _scenario(check, email=True, ledger=True)
