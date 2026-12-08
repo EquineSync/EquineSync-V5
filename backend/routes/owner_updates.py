@@ -149,7 +149,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if horse is None:
             raise HTTPException(409, "The horse is no longer in this barn. Review the update before publishing.")
         if publication.changed_hands_after(horse, published_at):
-            raise HTTPException(409, "The horse changed hands while this was being published. Open it again first.")
+            raise HTTPException(409, "The horse's last change of hands is dated after this publication. Check who owns "
+                                     "it before publishing.")
         return await publication.audience_at_publish(db, horse)
 
     async def _owner_horse_ids(user) -> list[str]:

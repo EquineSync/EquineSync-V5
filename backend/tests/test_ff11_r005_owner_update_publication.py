@@ -831,6 +831,8 @@ def test_an_update_is_not_published_to_owners_from_after_its_publication_time(pa
             "ownership_transfer_last_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}})
         out = await (_publish(as_, "mgr", draft["id"]) if path == "publish" else _approve(as_, "mgr", draft["id"]))
         assert out.status_code == 409, out.text
+        assert out.json()["detail"] == ("The horse's last change of hands is dated after this publication. Check who "
+                                        "owns it before publishing.")
         stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
         assert stored["status"] == ("draft" if path == "publish" else "pending_review")
         assert stored.get("published_at") is None and "audience_user_ids" not in stored

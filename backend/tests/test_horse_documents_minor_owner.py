@@ -479,9 +479,9 @@ def test_a_guardian_reads_a_reason_told_to_their_ward_who_leases_the_horse(clien
 
 
 def test_a_failed_lessee_lookup_does_not_withhold_the_reason_a_guardian_reads_for_their_ward(client, world, monkeypatch):
-    # FF-11-R005, FF11-1: each way a reader may have been told is found on its own. The guardian is admitted to the
-    # history (the first lessee lookup); when the lookup of whether they lease the horse themselves then fails, they
-    # still read the reason told to their ward.
+    # FF-11-R005, FF11-1: each way a reader may have been told is found on its own. The first lessee lookup is the
+    # history's access check, where the guardian link admits them; when the next, of whether they lease the horse
+    # themselves, fails, they still read the reason told to their ward.
     headers, _ = guardian(client, world)
     _tell_the_minor_owner(client, world)
     from routes import horse_ledger
