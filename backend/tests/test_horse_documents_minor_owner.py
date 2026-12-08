@@ -387,7 +387,8 @@ def test_the_guardian_reads_an_older_told_reason_only_with_proof_their_ward_was_
     assert _reason_read_by(client, world, headers) is None   # the record alone proves nothing
     bought = (datetime.fromisoformat(update["published_at"]) - timedelta(days=1)).isoformat()
     db.horse_transfer_requests.insert_one({"id": "tr-dated", "horse_id": world["hid"], "status": "accepted",
-                                           "accepted_at": bought, "from_owner_people": ["earlier-owner"]})
+                                           "accepted_at": bought, "from_owner_people": ["earlier-owner"],
+                                           "to_owner_user_id": world["owner_id"]})
     db.horses.update_one({"id": world["hid"]}, {"$set": {"ownership_transfer_last_id": "tr-dated",
                                                          "ownership_transfer_last_at": bought}})
     assert _reason_read_by(client, world, headers) == "Kicks the wall at night"   # the ward's dated ownership proves it

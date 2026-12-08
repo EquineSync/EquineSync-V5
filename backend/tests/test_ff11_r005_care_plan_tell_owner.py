@@ -84,8 +84,9 @@ def test_a_later_owner_reads_no_reason_told_only_to_the_owner_before_them(_requi
 def test_an_older_told_reason_reaches_only_a_reader_shown_to_have_been_told(_require_mongo):
     """Told before audiences were recorded, on a horse never transferred: with no record of who was told, the reason
     is withheld from everyone, its owner included. The update's delivery record naming the owner, or a co-owner added
-    since, proves nothing on its own (the B12 ruling, 8 Dec 2026). A recorded change of hands dating the owner's
-    ownership before the update proves it for them; once the update itself is gone, nothing does."""
+    since, proves nothing on its own (the B12 ruling, 8 Dec 2026). A recorded change of hands naming the owner as its new
+    owner, dated before the update, proves it for them, never for the co-owner it does not name; once the update itself
+    is gone, nothing does."""
     async def check(db):
         from core import owner_update_email as oue
         await seed(db)
@@ -104,10 +105,12 @@ def test_an_older_told_reason_reaches_only_a_reader_shown_to_have_been_told(_req
         assert await _reason(db, "owner") is None and await _reason(db, "owner2") is None   # the record alone proves no one
         bought = (datetime.fromisoformat(update["published_at"]) - timedelta(days=1)).isoformat()
         await db.horse_transfer_requests.insert_one({"id": "tr-dated", "horse_id": "horse", "status": "accepted",
-                                                     "accepted_at": bought, "from_owner_people": ["earlier-owner"]})
-        await db.horses.update_one({"id": "horse"}, {"$set": {   # a change of hands leaves its buyer the sole owner
-            "secondary_owner_ids": [], "ownership_transfer_last_id": "tr-dated", "ownership_transfer_last_at": bought}})
+                                                     "accepted_at": bought, "from_owner_people": ["earlier-owner"],
+                                                     "to_owner_user_id": "owner"})
+        await db.horses.update_one({"id": "horse"}, {"$set": {"ownership_transfer_last_id": "tr-dated",
+                                                              "ownership_transfer_last_at": bought}})
         assert await _reason(db, "owner") == "Kicks the wall at night"
+        assert await _reason(db, "owner2") is None   # on the horse with no dated record: the change names only its buyer
         await db.owner_updates.delete_one({"id": update_id})   # the update itself gone: nothing shows who was told
         assert await _reason(db, "owner") is None
     run_db(check)

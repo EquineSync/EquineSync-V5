@@ -86,8 +86,10 @@ async def _owner_since(db, horse_id, at="2026-09-01T00:00:00+00:00"):
     ``at`` (core/ownership_period), the evidence that they read an update published since then, before audiences
     were recorded. The rows these tests insert directly are such older updates."""
     tid = f"tr-{horse_id}"
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, "owner_id": 1})
     await db.horse_transfer_requests.insert_one({"id": tid, "horse_id": horse_id, "status": "accepted", "accepted_at": at,
-                                                 "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner"})
+                                                 "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner",
+                                                 "to_owner_user_id": (horse or {}).get("owner_id")})   # its new owner
     await db.horses.update_one({"id": horse_id}, {"$set": {"ownership_transfer_last_id": tid, "ownership_transfer_last_at": at}})
 
 
@@ -291,7 +293,7 @@ def test_a_guardian_reads_an_older_update_only_with_proof_their_child_was_sent_i
             "category": oue.CATEGORY, "occurred_at": at, "recipient_user_ids": ["kid"],
             "payload_snapshot": {"owner_update_id": "older-a", "priority": "routine"}, "dispatched_at": at})
         assert [u["id"] for u in (await as_("mom").get("/api/owner-updates")).json()] == ["older-b"]
-        assert (await as_("mom").get("/api/owner-updates/older-a")).status_code == 404   # its record alone proves nothing
+        assert (await as_("mom").get("/api/owner-updates/older-a")).status_code == 404   # named, but dated after it
         assert (await as_("mom").get("/api/owner-updates/older-b")).status_code == 200
     _scenario(check)
 
@@ -661,20 +663,22 @@ def test_every_owner_field_is_read_the_same_way_for_a_guardian(field, value):
 def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks():
     """A guardian's copy names each ward who may read the update on their own: it was published to that ward, and the
     previous owner's fence lets that ward read it. One ward passing one check and another ward the other is not enough.
-    Tia bought Halo on 20 Jul and owned it through the last change of hands (1 Sep), so the fence lets her read what
-    was billed before it, but nothing dated shows she was sent the bill of 15 Jul (its delivery record names her, which
-    alone proves nothing). Sam leased Halo from 1 Jul and bought into it at that change, so the fence hides what was
-    billed before it from him."""
+    Tia owned Halo through the last change of hands (1 Sep), so the fence lets her read what was billed before it; her
+    lease from 20 Jul is what dates her, so nothing dated shows she was sent the bill of 15 Jul (its delivery record
+    names her, which alone proves nothing). Sam leased Halo from 1 Jul and bought it at that change, so the fence hides
+    what was billed before it from him."""
     sold, before, since = "2026-09-01T00:00:00+00:00", "2026-08-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"
     earlier = "2026-07-15T00:00:00+00:00"
 
     async def seed(db):
         await _ward(db, "sib", "sp-sib")
-        await db.horse_transfer_requests.insert_one({"id": "tr-h1-jul", "horse_id": "h1", "status": "accepted",
-                                                     "accepted_at": "2026-07-20T00:00:00+00:00",
-                                                     "from_owner_people": ["adult"]})   # Tia bought Halo
         await db.horse_transfer_requests.insert_one({"id": "tr-h1", "horse_id": "h1", "status": "accepted",
-                                                     "accepted_at": sold, "from_owner_people": ["kid"]})
+                                                     "accepted_at": sold, "from_owner_people": ["kid"],
+                                                     "to_owner_user_id": "sib"})   # Sam bought Halo
+        await db.horse_access_grants.insert_one({   # Tia's lease, from 20 Jul
+            "id": "lease-kid", "horse_id": "h1", "barn_id": BARN, "grant_type": "lessee", "grantee_user_id": "kid",
+            "status": "active", "activated_at": "2026-07-20T00:00:00+00:00", "ends_at": None,
+            "history": [{"at": "2026-07-20T00:00:00+00:00", "event": "granted"}]})
         await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["sib"],
                                                            "ownership_transfer_last_id": "tr-h1",
                                                            "ownership_transfer_last_at": sold}})

@@ -124,7 +124,8 @@ def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
     migration can run again, keeping a row's own date, so a pre-sale row can land in a digest window after the
     sale. care_update_audience therefore applies the same rule."""
     from core import owner_update_email as oue
-    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}), barn_id="b")
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"], "to_owner_user_id": "buyer"}),
+             barn_id="b")   # the sale names its buyer, as every writer records it
     db.seed("users", [{"id": "buyer", "role": "horse_owner", "barn_id": "b", "account_status": "active"}])
     base = {"horse_id": "h", "barn_id": "b", "status": "published", "visibility": "owner_facing"}
     media_before = {**base, "id": "m1", "kind": "routine", "legacy_source": "owner_media_updates",

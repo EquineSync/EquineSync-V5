@@ -177,7 +177,8 @@ async def _bought(db, uid, at, horse="h1"):
     stamped on the horse with them as its owner: dated evidence that they owned it from then on (core/ownership_period)."""
     tid = f"tr-{horse}-{uid}"
     await db.horse_transfer_requests.insert_one({"id": tid, "horse_id": horse, "status": "accepted", "accepted_at": at,
-                                                 "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner"})
+                                                 "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner",
+                                                 "to_owner_user_id": uid})
     await db.horses.update_one({"id": horse}, {"$set": {"owner_id": uid, "ownership_transfer_last_id": tid,
                                                         "ownership_transfer_last_at": at}})
 
@@ -529,7 +530,7 @@ def test_a_lessee_is_never_taken_for_an_owner_on_a_horse_that_changed_hands():
     async def check(db, as_):
         await db.horse_transfer_requests.insert_one({
             "id": "tr-oct", "horse_id": "h1", "status": "accepted", "accepted_at": "2026-10-01T09:00:00+00:00",
-            "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner"})
+            "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner", "to_owner_user_id": "own"})
         await db.horses.update_one({"id": "h1"}, {"$set": {"ownership_transfer_last_id": "tr-oct",
                                                            "ownership_transfer_last_at": "2026-10-01T09:00:00+00:00"}})
         await db.owner_updates.insert_one(_older("older", NOV_1))
@@ -755,18 +756,22 @@ def test_an_owner_dated_before_the_update_still_reads_it_while_holding_a_lease_t
         assert await _listed(as_, "own2") == ["older"] and await _single(as_, "own2", "older") == 200
     _scenario(check)
 
-def test_an_unreadable_delivery_record_does_not_hide_the_lease_that_proves_the_reader():
-    """Each source of evidence is read on its own: a delivery record that cannot be read proves nothing, and the lease
-    active at publication still proves the lessee. With no source that proves them, the update stays withheld."""
+def test_an_unreadable_ownership_record_does_not_hide_the_lease_that_proves_the_reader(monkeypatch):
+    """Each source of evidence is read on its own: an ownership record that cannot be read proves nothing, and the lease
+    active at publication still proves the lessee. The owner it alone proved no longer reads the update."""
     async def check(db, as_):
-        from core import owner_update_email as oue
+        from core import owner_update_publication as publication
         at = _ago(hours=2)
+        await _bought(db, "own", _ago(days=30))
         await db.owner_updates.insert_one(_older("older", at))
         await _lease(db, "les", activated_at=_ago(days=90))
-        await db.task_events.insert_one({"id": oue.event_id("older"), "barn_id": BARN, "recipient_user_ids": ["les", "own"],
-                                         "payload_snapshot": "unreadable"})
+        assert await _listed(as_, "own") == ["older"]   # the dated change of hands proves them while it can be read
+
+        async def unreadable(*_args, **_kwargs):
+            raise RuntimeError("the ownership read failed")
+        monkeypatch.setattr(publication, "_owner_since", unreadable)
         assert await _listed(as_, "les") == ["older"] and await _single(as_, "les", "older") == 200
-        assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404   # nothing proves the owner
+        assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404
     _scenario(check)
 
 
@@ -852,7 +857,7 @@ def test_an_update_is_not_published_to_owners_from_after_its_publication_time(pa
     _scenario(check)
 
 
-def test_a_delivery_record_does_not_prove_a_buyer_who_owns_through_an_owner_record_bought_after_the_update():
+def test_a_delivery_record_does_not_prove_a_buyer_who_owns_through_an_owner_record():
     """The buyer the event names may own the horse through an owner record (FF-07-R001) rather than in their own name.
     Their ownership is dated by the same recorded change of hands, so an event from before it proves nothing for them.
     Since the B12 ruling, nor does one from after it: the event alone proves no one, and nothing dated shows they stood
@@ -961,9 +966,9 @@ def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it
 @pytest.mark.parametrize("through", ["owner_field", "owner_record"])
 def test_a_delivery_record_alone_does_not_prove_a_reader_an_undated_ownership_edit_could_have_added(through):
     """The B12 ruling: where an ownership edit with no date could have landed between the update's publication and its
-    delivery record, the record alone cannot show who owned the horse at publication. Here the edit lands inside the
-    publishing request, after the update is saved and before the record is written, so the record names the owner it
-    added, and nothing dates them after the update. With no dated evidence (a recorded change of hands at or before the
+    delivery record, the record alone cannot show who owned the horse at publication. The rows here are as such an edit
+    inside the publishing request would leave them, after the update is saved and before the record is written: the
+    record names the owner it added, and nothing dates them after the update. With no dated evidence (a recorded change of hands at or before the
     update, or a lease active then), the older update is withheld: from the owner the edit added, and, since the record
     cannot tell them apart, from the owner it was published to."""
     async def check(db, as_):
@@ -981,6 +986,7 @@ def test_a_delivery_record_alone_does_not_prove_a_reader_an_undated_ownership_ed
         older = await db.owner_updates.find_one({"id": "older"}, {"_id": 0})
         for who in ("own2", "own"):
             assert await publication.reaches(db, older, [who], {}) is False, who
+        # The owner list serves no one behind an owner record (as on main), so only the decision itself is asked there.
         if through == "owner_field":    # every path an owner reads it by
             for who in ("own2", "own"):
                 await _choose(as_, who, "daily")
@@ -1017,3 +1023,66 @@ def test_dated_evidence_still_proves_the_readers_of_an_older_update_with_or_with
             assert sorted(await _email_audience(db, "older")) == ["les", "own2"], with_record
             assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404
     _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("added", ["co_owner", "seller"])
+def test_an_owner_added_without_a_dated_record_after_the_last_change_of_hands_is_not_dated_from_it(added):
+    """The B12 ruling asks for dated evidence for that reader. Every change of hands leaves its new owner the horse's sole
+    owner, so the change dates its buyer only. Someone on the owner fields now whom it does not name as its new owner (a
+    co-owner added since, or the seller added back) got there by an edit with no date, for all the record shows after
+    the update: the change dates nothing for them, and the older update is withheld. The buyer still reads it."""
+    async def check(db, as_):
+        from core import owner_update_publication as publication
+        stamp = await _sell(as_, db)                                     # own2 bought the horse, dated
+        await db.owner_updates.insert_one(_older("older", _after(stamp, seconds=1)))
+        who = "other_own" if added == "co_owner" else "own"
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": [who]}})   # the edit with no date
+        older = await db.owner_updates.find_one({"id": "older"}, {"_id": 0})
+        assert await publication.reaches(db, older, [who], {}) is False
+        assert await _listed(as_, who) == [] and await _single(as_, who, "older") == 404
+        assert await _listed(as_, "own2") == ["older"] and await _single(as_, "own2", "older") == 200
+        assert await _email_audience(db, "older") == ["own2"]
+    _scenario(check)
+
+
+@pytest.mark.parametrize("earlier_names_them", [True, False])
+def test_an_owner_dated_from_an_earlier_change_of_hands_is_proven_only_when_that_change_names_them(earlier_names_them):
+    """A co-owner who bought the other out is dated from where their ownership began, before the last change. That earlier
+    change dates them only if it names them as its new owner. If it names someone else, it left that person the sole
+    owner, so the co-owner was added afterwards with no date: an update published between the two changes is withheld
+    from them."""
+    first, second = "2026-09-01T00:00:00+00:00", "2026-11-15T00:00:00+00:00"
+
+    async def check(db, as_):
+        from core import owner_update_publication as publication
+        await db.horse_transfer_requests.insert_many([
+            {"id": "tr-first", "horse_id": "h1", "status": "accepted", "accepted_at": first,
+             "from_owner_people": ["earlier-owner"], "to_owner_user_id": "own2" if earlier_names_them else "own"},
+            {"id": "tr-second", "horse_id": "h1", "status": "accepted", "accepted_at": second,
+             "from_owner_people": ["own", "own2"], "to_owner_user_id": "own2"}])   # own2 bought own out
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "own2", "ownership_transfer_last_id": "tr-second",
+                                                           "ownership_transfer_last_at": second}})
+        await db.owner_updates.insert_one(_older("older", NOV_1))   # between the two changes
+        older = await db.owner_updates.find_one({"id": "older"}, {"_id": 0})
+        assert await publication.reaches(db, older, ["own2"], {}) is earlier_names_them
+        assert await _listed(as_, "own2") == (["older"] if earlier_names_them else [])
+    _scenario(check)
+
+
+def test_a_management_change_of_hands_dates_the_new_owner_it_names():
+    """A completed management note names its new owner as ``to_owner_id`` (routes/horses.py), and dates them from it as
+    a transfer request dates its buyer: an older update published since reads for them, and not for the earlier owner
+    it lists, added back with no date."""
+    async def check(db, as_):
+        changed = _ago(days=10)
+        await db.horse_transfers.insert_one({"id": "tr-mgmt", "horse_id": "h1", "barn_id": BARN, "status": "completed",
+                                             "created_at": changed, "from_owner_id": "own", "from_owner_people": ["own"],
+                                             "to_owner_id": "own2"})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "own2", "ownership_transfer_last_id": "tr-mgmt",
+                                                           "ownership_transfer_last_at": changed}})
+        await db.owner_updates.insert_one(_older("older", _ago(days=1)))
+        assert await _listed(as_, "own2") == ["older"] and await _single(as_, "own2", "older") == 200
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own"]}})   # added back, no date
+        assert await _listed(as_, "own") == [] and await _single(as_, "own", "older") == 404
+        assert await _listed(as_, "own2") == ["older"]
+    _scenario(check)
