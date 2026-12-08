@@ -3314,3 +3314,38 @@ def test_the_daily_digest_reads_an_owner_record_as_its_linked_adult_as_each_emai
         assert sorted(emailed) == sorted(expected)   # the same updates as each email reaches them
         assert await _digest(db, "own") == [earlier["id"], later["id"]]
     _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("loss", [None, "demoted", "withdrawn", "account_suspended"])
+def test_an_identical_care_plan_retry_answers_with_the_told_change_only_while_its_manager_still_may(monkeypatch, loss):
+    """The same rule on the care-plan save's own replay, which (#1888, r4841719299) now restores the update's link and
+    queues its email when the first save's never was: the manager told the owner, the email event failed to queue, and
+    the manager then loses the authority to tell the owner (a groom now, their staff membership ended, or their account
+    suspended). The identical save is refused as telling the owner is refused to them now: no change, no update id,
+    nothing queued or sent. The control: authority unchanged, it answers with the change and its update and queues the
+    event once."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        await _everyone_on_the_horse(db, as_)
+        failed = _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        body, first = await _care_told_once(as_)
+        assert failed and first.status_code == 200, first.text
+        change_id, update_id = first.json()["id"], first.json()["owner_update_id"]
+        if loss is not None:
+            await _lose_authority(db, loss, "mgr")
+        again = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
+        if loss is None:
+            assert again.status_code == 200, again.text
+            assert again.json()["id"] == change_id and again.json()["owner_update_id"] == update_id, again.text
+            assert len(await _events(db, update_id)) == 1
+            await as_.drain()
+            assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+            return
+        assert again.status_code == 403, again.text
+        assert again.json()["detail"] == (DEMOTED["care_plan"] if loss == "demoted" else NOT_A_MEMBER), again.text
+        for private in (change_id, update_id, "owner_update_id", PRIVATE_CARE_NOTE):
+            assert private not in again.text, (private, again.text)
+        assert await db.care_plan_changes.count_documents({}) == 1 and await db.owner_updates.count_documents({}) == 1
+        await as_.drain()
+        assert await _events(db, update_id) == [] and as_.sent == []
+    _scenario(check, email=True, ledger=True)
