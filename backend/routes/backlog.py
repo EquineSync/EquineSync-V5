@@ -2336,7 +2336,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
             fields["horse_ids"] = horse_ids
             from core.facility_movement_occupancy import roster_evidence
-            fields["roster_changes"] = roster_evidence(existing, data, horse_ids, now)
+            fields["roster_changes"] = roster_evidence(existing, horse_ids, now)
             move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]

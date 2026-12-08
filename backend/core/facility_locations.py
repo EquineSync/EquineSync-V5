@@ -288,8 +288,12 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
         if "name_key" in fields and fields["name_key"] != current["name_key"] and using:
             # Assignments name their stall by text; a rename would split them from this place.
             raise HTTPException(409, {"code": "location_in_use", "message": "Assignments use this name. End them or add a new location."})
-        if fields.get("status") == "retired" and any(_occupying(r) for r in using):
-            raise HTTPException(409, {"code": "location_occupied", "message": "End the assignments here before retiring it."})
+        retiring = fields.get("status") == "retired"
+        capacity = fields.get("capacity")
+        if retiring or (capacity is not None and capacity != current.get("capacity")):
+            from core import facility_admission
+            await facility_admission.check_location_edit(
+                db, current, [row for row in using if _occupying(row)], capacity, retiring, session)
         try:
             return await db[COLLECTION].find_one_and_update(
                 {"id": current["id"], "barn_id": barn_id, "version": version},

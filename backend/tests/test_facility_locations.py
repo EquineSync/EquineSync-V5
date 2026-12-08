@@ -338,3 +338,106 @@ def test_replacement_and_authority_withdrawal_commit_order(client, db, monkeypat
     assert current["horse_id"] == ("Ada" if withdraw_first else "Bea")
     assert client.put(authority_url, headers=owner, json={"granted": True, "version": version}).status_code == 409
     assert client.get(authority_url, headers=owner).json()["granted"] is False
+
+
+@pytest.mark.parametrize("edit_first", [False, True])
+@pytest.mark.parametrize("edit", ["retire", "reduce"])
+@pytest.mark.parametrize("timing", ["active", "future"])
+def test_location_edit_and_approved_placement_commit_in_either_order(
+        client, db, on, monkeypatch, edit_first, edit, timing):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from core import facility_locations as locations
+
+    setup_horses(db, "Ada", "Bea")
+    where = place(client, "One", capacity=2)
+    root = "/api/facility-locations"
+    plan_url = root + "/placements"
+    kind = {"status": "retired", "reason": "Rebuild"} if edit == "retire" else {"capacity": 1}
+    change = {"version": 1, **kind}
+    plan = placement_request("Ada", where, "dated")
+    if timing == "active":
+        plan["start"] = "2000-01-01T00:00:00Z"
+    if edit == "reduce":
+        assert client.post(plan_url, headers=h(),
+                           json={**plan, "horse_id": "Bea", "request_id": "first"}).status_code == 200
+
+    def admit():
+        return client.post(plan_url, headers=h(), json=plan)
+
+    def revise():
+        return client.patch(root + "/" + where["id"], headers=h(), json=change)
+
+    entered, contender, resume = Event(), Event(), Event()
+    real = locations.transaction
+
+    async def transaction(db, barn, callback):
+        if entered.is_set():
+            contender.set()
+            return await real(db, barn, callback)
+
+        async def hold(session):
+            entered.set()  # The first normal operation now owns the barn's write fence.
+            assert await asyncio.to_thread(resume.wait, 15)
+            return await callback(session)
+        return await real(db, barn, hold)
+
+    monkeypatch.setattr(locations, "transaction", transaction)
+    first, second = (revise, admit) if edit_first else (admit, revise)
+    with ThreadPoolExecutor(2) as pool:
+        ahead = pool.submit(first)
+        try:
+            assert entered.wait(15)
+            behind = pool.submit(second)
+            assert contender.wait(15)
+        finally:
+            resume.set()
+        accepted, refused = ahead.result(20), behind.result(20)
+    assert accepted.status_code == 200, accepted.text
+    assert refused.status_code == 409, refused.text
+    if edit_first:
+        assert revise().json()["version"] == accepted.json()["version"]
+        assert db.facility_placements.count_documents({"horse_id": "Ada"}) == 0
+    else:
+        assert admit().json() == accepted.json()
+        assert db.facility_locations.find_one({"id": where["id"]})["version"] == 1
+
+
+def test_capacity_edit_preserves_adjacent_bookings_and_expired_approval_history(client, db, on):
+    setup_horses(db, "Ada", "Bea")
+    where = place(client, "One", capacity=2)
+    root = "/api/facility-locations"
+    url = root + "/" + where["id"]
+    for horse, start, end in [("Ada", 8, 10), ("Bea", 10, 12)]:
+        plan = placement_request(horse, where, horse, start, end)
+        assert client.post(root + "/placements", headers=h(), json=plan).status_code == 200
+    assert client.patch(url, headers=h(), json={"version": 1, "capacity": 1}).status_code == 200
+    assert client.patch(url, headers=h(), json={"version": 2, "status": "retired", "reason": "Rebuild"}).status_code == 409
+
+    old_place = place(client, "Historic", capacity=2)
+    old = {**placement_request("Ada", old_place, "past"), "start": "2000-01-01T08:00:00Z", "end": "2000-01-01T10:00:00Z"}
+    result = client.post(root + "/placements", headers=h(), json=old).json()
+    url = root + "/" + old_place["id"]
+    assert client.patch(url, headers=h(), json={"version": 1, "capacity": 1}).status_code == 200
+    assert client.patch(url, headers=h(), json={"version": 2, "status": "retired", "reason": "Closed"}).status_code == 200
+    assert client.post(root + "/placements", headers=h(), json=old).json() == result
+    assert db.facility_placements.find_one({"_id": result["placement_id"]})["approval"] == result["approval"]
+
+
+def test_capacity_edit_counts_undated_and_dated_horses_together(client, db, on):
+    setup_horses(db, "Ada", "Bea")
+    where = place(client, "One", capacity=2)
+    assert assign(client, "One", "Ada").status_code == 200
+    root = "/api/facility-locations"
+    ada = placement_request("Ada", where, "same-horse")
+    assert client.post(root + "/placements", headers=h(), json=ada).status_code == 200
+    url = root + "/" + where["id"]
+    limited = client.patch(url, headers=h(), json={"version": 1, "capacity": 1})
+    assert limited.status_code == 200, limited.text
+    assert client.patch(url, headers=h(), json={"version": 2, "capacity": 2}).status_code == 200
+    bea = placement_request("Bea", where, "another-horse")
+    assert client.post(root + "/placements", headers=h(), json=bea).status_code == 200
+    full = client.patch(url, headers=h(), json={"version": 3, "capacity": 1})
+    assert full.status_code == 409
+    assert full.json()["detail"]["code"] == "location_full"

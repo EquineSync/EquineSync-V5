@@ -271,3 +271,58 @@ def test_active_roster_edits_preserve_history_and_the_time_whereabouts_became_un
     arrival = {"kind": "arrival", "horse_id": "h_comet",
                "arrival": {"location": "Barn A", "actual_at": now.isoformat()}}
     assert observed(change(notes="Late note"), [arrival])["locations"] == [{"location": "Barn A", "horses": 1}]
+
+
+@pytest.mark.parametrize("closed", ["complete", "weather_hold"])
+def test_join_and_leave_preserves_unknown_across_close_and_restart(client, db, on, closed, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from core.facility_movement_occupancy import recorded_occupancy
+
+    made = block(client, "mgr_tp", status="active", start_time="00:00", end_time="23:59").json()
+    url = f"{PASTURE}/records/{made['id']}"
+
+    def edit(**data):
+        response = client.patch(url, headers=h("mgr_tp"), json={"data": data})
+        assert response.status_code == 200, response.text
+        return db.pasture_schedules.find_one({"id": made["id"]})
+
+    edit(horse_names="Comet, Duke")
+    removed = edit(horse_names="Comet")
+    at = datetime.fromisoformat(next(v["at"] for v in removed["roster_changes"] if v["horse_id"] == "h_duke"))
+    def location(row, instant):
+        arrival = {"horse_id": "h_duke", "kind": "arrival",
+                   "arrival": {"location": "Barn A", "actual_at": instant.isoformat()}}
+        return recorded_occupancy([row], [arrival], {"h_duke"}, max(datetime.now(timezone.utc), instant),
+                                  timezone.utc)
+
+    row = edit(status=closed)
+    for snapshot in (row, edit(notes="Late note"), edit(status="active")):
+        assert snapshot["roster_changes"] == removed["roster_changes"]
+        assert location(snapshot, at - timedelta(seconds=1))["unknown"] == 1
+        assert location(snapshot, at + timedelta(microseconds=1))["locations"] == [{"location": "Barn A", "horses": 1}]
+    assert all("h_duke" not in (m.get("horse_ids") or []) for m in row["move_history"])
+
+    edit(status="complete")
+
+    # Duke no longer appears on this block or on any observed move. Only the
+    # persisted roster-change entry brings this block into his owner's board.
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans")
+    monkeypatch.setenv("HLC_FEATURES", "arrivals")
+    uid = "dukes_owner"
+    db.users.insert_one({"id": uid, "barn_id": BARN, "role": "horse_owner", "account_status": "active",
+                         "role_status": "active", "email_verified": True, "email": uid + "@example.test"})
+    db.horses.update_one({"id": "h_duke"}, {"$set": {"owner_user_id": uid}})
+    db.barn_location_share_settings.insert_one({"barn_id": BARN, "enabled": True})
+    db.horse_stays.insert_one({"id": "arrived", "kind": "arrival", "horse_id": "h_duke", "barn_id": BARN,
+                               "arrival": {"location": "Barn A", "actual_at": (at - timedelta(seconds=1)).isoformat()}})
+    def board():
+        result = client.get("/api/barn-location-share",
+                            headers={"Authorization": f"Bearer {create_token(uid, 'horse_owner', BARN)}"})
+        assert result.status_code == 200, result.text
+        return result.json()["planned_occupancy"]["actual"]
+
+    actual = board()
+    assert actual["unknown"] == 1 and actual["locations"] == []
+    db.horse_stays.update_one({"id": "arrived"},
+                              {"$set": {"arrival.actual_at": (at + timedelta(microseconds=1)).isoformat()}})
+    assert board()["locations"] == [{"location": "Barn A", "horses": 1}]

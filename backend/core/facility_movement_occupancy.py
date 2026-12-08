@@ -35,15 +35,12 @@ def _roster_change(before, after):
     return old ^ new
 
 
-def roster_evidence(existing, data, members, now):
+def roster_evidence(existing, members, now):
     """Preserve when a roster change lost an observation, even if the horse rejoins."""
-    if (
-        data.get("status") != "active"
-        or (existing.get("data") or {}).get("status") != "active"
-    ):
-        return []
+    if (existing.get("data") or {}).get("status") != "active":
+        return existing.get("roster_changes") or []
     prior = existing.get("horse_ids")
-    stamps = {v["horse_id"]: v.get("at") for v in existing.get("roster_changes", [])}
+    stamps = {v["horse_id"]: v.get("at") for v in existing.get("roster_changes") or []}
     if "roster_changes" not in existing:
         history = existing.get("move_history") or []
         if history and history[-1].get("to") == "active":
@@ -80,7 +77,9 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
 
     for block in blocks:
         data = block.get("data") or {}
+        stamps = {v["horse_id"]: v.get("at") for v in block.get("roster_changes") or []}
         seen_out = False
+        last_start = None
         last_ids = set()
         active_place = None
         moves = [m for m in (block.get("move_history") or []) if isinstance(m, dict)]
@@ -98,9 +97,19 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
             )
             if seen_out:
                 # A changed group provides no new location for horses left out.
-                observe(list(last_ids - ids), move.get("at"), "unknown")
+                for horse in last_ids - ids:
+                    changed = _instant(stamps.get(horse))
+                    if (
+                        changed
+                        and last_start
+                        and timestamp
+                        and last_start <= changed <= timestamp
+                    ):
+                        continue  # Already lost at the roster edit, not again at close.
+                    observe([horse], move.get("at"), "unknown")
             if status == "active":
                 last_ids = ids
+                last_start = timestamp
                 seen_out = True
                 instant = timestamp
                 place = move.get("pasture")
@@ -132,20 +141,23 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
             ):
                 # A bring-in does not record a destination stall.
                 observe(move.get("horse_ids"), move.get("at"), "unknown")
-                if status == "complete":
-                    seen_out = False
+                seen_out = False
         if seen_out and data.get("status") == "active":
-            changes = block.get("roster_changes") or []
-            uncertain = _roster_change(list(last_ids), block.get("horse_ids"))
-            stamps = {v["horse_id"]: v.get("at") for v in changes}
-            for horse in uncertain:
-                stamps.setdefault(horse, block.get("updated_at"))
-            for horse, stamp in stamps.items():
-                observe([horse], stamp, "unknown")
-            if not active_place:
-                continue
-            for horse in (last_ids - stamps.keys()) & visible_ids:
-                open_blocks[horse].add(active_place)
+            for horse in _roster_change(list(last_ids), block.get("horse_ids")):
+                prior_change = _instant(stamps.get(horse))
+                if horse not in stamps or (
+                    prior_change and last_start and prior_change < last_start
+                ):
+                    stamps[horse] = block.get("updated_at")
+            if active_place:
+                for horse in last_ids & visible_ids:
+                    changed = _instant(stamps.get(horse))
+                    if horse not in stamps or (
+                        changed and last_start and changed < last_start
+                    ):
+                        open_blocks[horse].add(active_place)
+        for horse, stamp in stamps.items():
+            observe([horse], stamp, "unknown")
 
     for stay in stays:
         kind = stay.get("kind")
