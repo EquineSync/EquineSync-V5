@@ -27,6 +27,8 @@ async def database():
     name = 'communications_receipts_' + uuid.uuid4().hex
     db = client[name]
     await db.horses.insert_one({'id':'horse', 'barn_id':ACTOR['barn_id'], 'name':'Synthetic horse'})
+    # The reviewer's own account: a publication is committed only while it still holds its role here (#1864, round D).
+    await db.users.insert_one({**ACTOR, 'account_status':'active', 'role_status':'active'})
     try:
         yield db
     finally:

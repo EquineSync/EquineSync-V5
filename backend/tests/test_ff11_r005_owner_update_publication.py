@@ -2362,3 +2362,77 @@ def test_a_manager_working_here_by_membership_publishes_only_while_it_stands(mon
             assert out.json()["detail"] == NOT_A_MEMBER
             await _nothing_published(db, as_, update_id, unpublished)
     _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("suspended", ["account", "role"])
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_a_publisher_suspended_before_the_commit_publishes_nothing(monkeypatch, path, suspended):
+    """The same rule for an account the barn suspends while the publication commits, or whose role there it
+    suspends: no longer a current member, so the refusal is the one any request by them in this barn gets, and nothing
+    is published, receipted or sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+
+        async def suspend(db_):
+            await db_.users.update_one({"id": "mgr"}, {"$set": {f"{suspended}_status": "suspended"}})
+        armed = []
+        out, update_id, unpublished = await _publish_on(as_, path, "mgr", lambda: armed.append(
+            _inside_the_commit(monkeypatch, suspend)))
+        assert len(armed[0]) == 1, "the window was never entered"
+        assert out.status_code == 403, out.text
+        assert out.json()["detail"] == NOT_A_MEMBER
+        await _told_no_one(db, as_, path, update_id, unpublished)
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+class _InOpenTransaction:
+    """``db`` whose delivery events are written inside ``session``'s transaction, still open: a concurrent emit cannot
+    see what this one wrote until it commits."""
+
+    def __init__(self, db, session):
+        self._db, self._session = db, session
+
+    def __getattr__(self, name):
+        real = getattr(self._db, name)
+        if name != "task_events":
+            return real
+        session = self._session
+
+        class Events:
+            def __getattr__(self, op):
+                call = getattr(real, op)
+
+                async def in_session(*args, **kwargs):
+                    return await call(*args, session=session, **kwargs)
+                return in_session
+        return Events()
+
+    def __getitem__(self, name):
+        return self.__getattr__(name)
+
+
+def test_two_emits_of_one_publication_at_once_queue_one_delivery_event():
+    """Racing identical publishes each queue the update's delivery event: the one that wins after it commits, and the
+    one that lost when it replays the publication written. The event is keyed by the update, so they queue one event,
+    and each reader is sent the update once. Made deterministic: the first emit is written inside a transaction that is
+    still open when the second runs, so the second cannot see it, and is committed after."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        await _everyone_on_the_horse(db, as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        out = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-race"))
+        assert out.status_code == 200, out.text
+        await db.task_events.delete_many({})   # nothing sent yet; its event is queued again below, twice at once
+        doc = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        async with await db.client.start_session() as session:
+            session.start_transaction()
+            await oue.emit_care_update(_InOpenTransaction(db, session), doc, "mgr")
+            second = asyncio.ensure_future(oue.emit_care_update(db, doc, "mgr"))
+            await asyncio.sleep(1)
+            await session.commit_transaction()
+            await second
+        assert len(await _events(db, draft["id"])) == 1
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
+    _scenario(check, email=True)
