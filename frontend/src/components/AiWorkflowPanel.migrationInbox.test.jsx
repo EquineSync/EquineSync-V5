@@ -197,19 +197,23 @@ test("a source whose kind Gmail import doesn't take offers no inbox search", asy
   expect(screen.queryByRole("button", { name: /Search Gmail/ })).not.toBeInTheDocument();
 });
 
-test("a search with no filter at all shows the server's refusal", async () => {
+test("a person can submit a one-time Gmail search after clearing every filter", async () => {
   serve(CONNECTED);
-  api.post.mockImplementation(async () => { throw { response: { status: 422, data: { detail: "Choose at least one filter" } } }; });
+  api.post.mockImplementation(async path => {
+    if (path === "/inbox/gmail/search") return { data: { messages: [MESSAGE] } };
+    throw new Error(path);
+  });
   render(<AiWorkflowPanel guidedMigration />);
   await screen.findByTestId("migration-inbox");
   await openWorkflow();
   fireEvent.click(screen.getByRole("button", { name: "Search Gmail for Feed board" }));
   const picker = within(screen.getByRole("group", { name: "Search Gmail for Feed board" }));
   fireEvent.click(picker.getByLabelText("Only messages with attachments, for Feed board"));
+  expect(posts("/inbox/gmail/search")).toHaveLength(0);
   fireEvent.click(picker.getByRole("button", { name: "Search Gmail" }));
-  expect(await picker.findByRole("alert")).toHaveTextContent("Choose at least one filter");
+  expect(await picker.findByRole("status")).toHaveTextContent("1 message found");
   expect(posts("/inbox/gmail/search")[0][1]).toEqual({ senders: [], after: null, before: null, has_attachment: false, subject_contains: null });
-  expect(picker.queryByRole("status")).not.toBeInTheDocument();
+  expect(posts("/inbox/gmail/import")).toHaveLength(0);
 });
 
 test("a failed search says so and attaches nothing", async () => {
