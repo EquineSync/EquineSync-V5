@@ -134,11 +134,12 @@ def secret(monkeypatch):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("enabled", [None, "true"], ids=["secret-only", "explicitly-enabled"])
-def test_configured_authorization_accepts_valid_headers_and_validates_payloads(secret, monkeypatch, enabled):
+def test_the_authorization_header_is_compared_with_the_configured_secret(secret, monkeypatch, enabled):
     if enabled:
         monkeypatch.setenv("REVENUECAT_WEBHOOK_ENABLED", enabled)
     client = _client(_DB())
     body = _event("TEST", event_id="e-auth", at=T0)
+    assert _post(client, body, auth="wrong").status_code == 401
     assert _post(client, body, auth=SECRET).status_code == 200
     assert _post(client, body, auth=f"Bearer {SECRET}").status_code == 200
     assert wh.verify_authorization(SECRET, f"Bearer {SECRET}") is True
