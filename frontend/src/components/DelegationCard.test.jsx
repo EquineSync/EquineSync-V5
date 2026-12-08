@@ -1305,8 +1305,9 @@ test.each([
 // The lead's B04 on #1870 (known limit 3): a read of the signed-in user that answers after those five seconds, with a
 // second accept sent meanwhile. refreshMe keeps nothing read under an identity version that has since moved, so when
 // the first read landed first, the second accept's read was dropped, and its capability did not reach the gated
-// screens until some later read. Now, when a read is started while another is still out, the card reads the signed-in
-// user once more when all of them are done, alone, so nothing can drop it; and an accept reads the list only after
+// screens until some later read. Now, once the newest read is applied, the accepts go on at once (an older read landing
+// after it is dropped); otherwise, when a read was started while another was out, the card reads the signed-in user
+// once more when all of them are done, alone, so no read it had out can drop it. An accept reads the list only after
 // that, still five seconds at most after its own read began.
 const twoOffers = () => listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true })] });
 const respondedTo = () => api.post.mock.calls.map(([url]) => url);
@@ -1369,6 +1370,32 @@ test("two accepts, the first read of the signed-in user still out after five sec
     expect(refreshMe()).toHaveBeenCalledTimes(2);
     expect(listed()).toBe(before + 1);
     expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+  } finally { jest.useRealTimers(); }
+});
+
+// The re-check of 587038b8: once the second read is applied, the second accept goes on. A third accept, made while the
+// first read is still out, waits for its own read, not for the first, which lands dropped and releases nothing.
+test("three accepts, the first read of the signed-in user still out: once the second's is applied, the third's list read waits for its own read, and the first, landing dropped, releases nothing", async () => {
+  jest.useFakeTimers();
+  try {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true }), offer({ id: "d4", can_respond: true })] });
+    savedAccepts();
+    const reads = [deferred(), deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
+    const before = await acceptBothPastTheWait();
+    await act(async () => { reads[1].resolve(applied); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d4")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("delegation-accept-d4"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(3));
+    await act(async () => { reads[0].resolve(null); });  // the first, dropped
+    await act(async () => {});
+    expect(listed()).toBe(before + 1);  // the third accept still waits for its own read
+    await act(async () => { reads[2].resolve(applied); });
+    await waitFor(() => expect(listed()).toBe(before + 2));
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(3);
+    expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond", "/delegations/d4/respond"]);
   } finally { jest.useRealTimers(); }
 });
 
