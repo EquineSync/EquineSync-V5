@@ -1076,8 +1076,9 @@ async def leased_horse_ids(db, user: Dict[str, Any], now: Optional[datetime] = N
     uid = user.get("id")
     if not uid or not is_lessee_role(user):
         return []
-    # Most accounts lease nothing: only a horse that lists them sends us to the leases.
-    horses = await db.horses.find({HORSE_FIELD: uid}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(500)
+    # Most accounts lease nothing: only a horse that lists them sends us to the leases. Every such horse and lease is
+    # read (#1888 item 4: one past any count is still theirs), before any caller's limit.
+    horses = await db.horses.find({HORSE_FIELD: uid}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(None)
     if not horses:
         return []
     # The same account rule as is_active_lessee: a suspended or ended account reads nothing.
@@ -1139,6 +1140,6 @@ async def awaiting_grants_for_user(db, user: Dict[str, Any]) -> List[Dict[str, A
 async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find(
         {"grant_type": GRANT_TYPE, "grantee_user_id": user.get("id"), "status": STATUS_ACTIVE}, {"_id": 0},
-    ).to_list(200)
+    ).to_list(None)   # every active lease (#1888 item 4)
     current = now or now_utc()
     return [row for row in rows if effective_status(row, current) == STATUS_ACTIVE]

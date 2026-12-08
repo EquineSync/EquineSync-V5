@@ -4,7 +4,7 @@
 An editor action that failed after its receipt was claimed stays ``pending``. Many adapters register a recovery that
 completes the receipt on the next check if the effect landed, so for them it means "not yet confirmed". The adapters in
 ``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind except the
-care-plan save, which settles from the change it saved (#1888), and the SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
+care-plan save, whose check answers from the change it saved and whose identical command records that answer (#1888), and the SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
 refusals made before a write from doing that on Arena Schedule, Equipment and Add People; receipts held earlier stay. This tells the
 founder how many there are, where and how old, so the lead can decide whether clearing them (option B of the sizing
 note) is worth building. It writes nothing and has no apply step.

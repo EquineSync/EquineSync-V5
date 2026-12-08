@@ -141,7 +141,8 @@ async def _family_audience(db, row, owners, sender_ok):
             all_readers.add(uid)
         if uid in candidates:
             # Use the family GET's standing check, including its legacy profile/link resolution.
-            wards = (await readers.guardian_horses(db, reader, care=False)).get(row["horse_id"], [])
+            wards = (await readers.guardian_horses(db, reader, care=False, horse_ids=[row["horse_id"]])).get(
+                row["horse_id"], [])
             for ward, _ in wards:
                 if ward in guardians:
                     guardians[ward].append(uid)
@@ -455,7 +456,7 @@ async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dic
         horse = await tp._horse(store, user, horse_id)
         if not principal_is_current(user):
             raise HTTPException(404, "Horse not found")
-        wards = (await readers.guardian_horses(store, user, care=False)).get(horse["id"], [])
+        wards = (await readers.guardian_horses(store, user, care=False, horse_ids=[horse["id"]])).get(horse["id"], [])
         # Recheck against the owners on the scoped horse used for this read.
         owner_ids = tp.owner_ids_of(horse)
         wards = [(uid, name) for uid, name in wards if uid in owner_ids]

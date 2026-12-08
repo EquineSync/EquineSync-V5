@@ -21,7 +21,6 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 STAMP = "author_may_reach_minors"
-_LINK_CAP = 200
 
 
 def in_effect() -> bool:
@@ -152,8 +151,9 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
     rid = str(reader.get("id") or "")
     if not rid:
         return {}
+    # Every link, rider row and profile is read (#1888 item 4: a ward past any count is still theirs).
     links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
-        {"guardian_user_id": rid}, {"_id": 0, "student_profile_id": 1}).to_list(_LINK_CAP)
+        {"guardian_user_id": rid}, {"_id": 0, "student_profile_id": 1}).to_list(None)
     sids = sorted({str(link["student_profile_id"]) for link in links if link.get("student_profile_id")})
     if not sids:
         return {}
@@ -166,7 +166,7 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
     riders = getattr(db, "riders", None)
     if riders is not None:   # C47 row 13 follow-up: a minor linked to the profile only through a rider row
         for row in await riders.find({"student_profile_id": {"$in": sids}},
-                                     {"_id": 0, **{f: 1 for f in _RIDER_USER_FIELDS}}).to_list(_LINK_CAP):
+                                     {"_id": 0, **{f: 1 for f in _RIDER_USER_FIELDS}}).to_list(None):
             rider_only.update(str(row[f]) for f in _RIDER_USER_FIELDS if row.get(f))
         rider_only -= candidates
     candidates = (candidates | rider_only) - {rid}
@@ -179,7 +179,7 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
         own = set()
         if rider_only:
             for profile in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find(
-                    {"$or": [{f: {"$in": sorted(rider_only)}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0}).to_list(_LINK_CAP):
+                    {"$or": [{f: {"$in": sorted(rider_only)}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0}).to_list(None):
                 own.update(str(profile[f]) for f in _STUDENT_USER_FIELDS if profile.get(f))
         candidates = {uid for uid, account in accounts.items()
                       if uid not in rider_only or not (account.get("student_profile_id") or uid in own or _recorded_adult(account))}

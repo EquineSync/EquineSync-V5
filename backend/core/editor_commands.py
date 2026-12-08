@@ -873,8 +873,9 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
     """A reconciliation callback may read durable proof, never rerun effects.
 
     claim_record(parsed,user,context) -> dict: what the operation is, stored on its claim as ``operation`` (never
-    the command input itself). recovery_authorize(db,user,row): run after authorize whenever a claimed command is
-    recovered (its receipt read, or the identical command sent again), with the stored claim; it raises to refuse.
+    the command input itself). recovery_authorize(db,user,row,reading=...): run after authorize whenever a claimed
+    command is recovered (its receipt read, ``reading=True``, which must write nothing, or the identical command sent
+    again), with the stored claim; it raises to refuse.
     repair(user,row): only on the identical command sent again, after recovery_authorize and the input check, before
     recovery: it may finish, idempotently, a follow-up of what the claim durably did (never rerun the operation), and
     raises to answer that it could not. An adapter that registers it has a read-only receipt: the receipt read answers
@@ -1080,7 +1081,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             raise HTTPException(404, {"code": "editor_receipt_unknown", "message": "The original action has no available receipt. Keep this input held."})
         await authorize(db, user, row["context"])
         if recovery_authorize is not None:
-            await recovery_authorize(db, user, row)
+            await recovery_authorize(db, user, row, reading=True)
         return await recover(row, user, persist=repair is None)
 
     async def command(body: Command, request: Request, response: Response, user=Depends(get_current_user)):

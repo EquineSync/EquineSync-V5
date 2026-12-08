@@ -289,7 +289,7 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
     # #1888 item 4: every horse they own and every update of the window is read; the audiences below decide.
     horses = await db.horses.find(named, {"_id": 0, "id": 1}).to_list(None)
     leased = await db.horse_access_grants.find(
-        {"grantee_user_id": user_id, "grant_type": "lessee", "status": "active"}, {"_id": 0, "horse_id": 1}).to_list(200)
+        {"grantee_user_id": user_id, "grant_type": "lessee", "status": "active"}, {"_id": 0, "horse_id": 1}).to_list(None)
     horse_ids = sorted({h["id"] for h in horses} | {g["horse_id"] for g in leased if g.get("horse_id")})
     # C47 row 13: a guardian is told of a ward's update hidden from the ward (the audiences decide which).
     from core import owner_update_readers

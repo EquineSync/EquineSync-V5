@@ -203,8 +203,9 @@ async def _publisher_now(db, user: Dict[str, Any], capability: Optional[str], se
     return now, rows
 
 
-async def _as_publisher_now(db, user: Dict[str, Any], horse_id: str, write, *, may, capability):
-    """The one transaction ``commit_as_publisher`` and ``confirm_publisher`` run (see the first)."""
+async def _as_publisher_now(db, user: Dict[str, Any], horse_id: str, write, *, may, capability, hold=True):
+    """The one transaction ``commit_as_publisher`` and ``confirm_publisher`` run (see the first). ``hold=False`` (a
+    receipt read, which writes nothing, #1888): the same reads and refusals, and no row held."""
     from fastapi import HTTPException
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -218,8 +219,9 @@ async def _as_publisher_now(db, user: Dict[str, Any], horse_id: str, write, *, m
         now, rows = await _publisher_now(db, user, capability, session)
         if may is not None:
             may(now, horse)
-        for collection, query in [*rows, ("horses", {"id": horse_id})]:
-            await _hold(db, collection, query, session)
+        if hold:
+            for collection, query in [*rows, ("horses", {"id": horse_id})]:
+                await _hold(db, collection, query, session)
         return await write(session)
 
     async with await db.client.start_session() as session:
@@ -227,15 +229,17 @@ async def _as_publisher_now(db, user: Dict[str, Any], horse_id: str, write, *, m
                                               write_concern=WriteConcern("majority"))
 
 
-async def confirm_publisher(db, user: Dict[str, Any], horse_id: str, *, may=None, capability=None) -> None:
+async def confirm_publisher(db, user: Dict[str, Any], horse_id: str, *, may=None, capability=None,
+                            hold: bool = True) -> None:
     """Replay authority (#1888): before a retry answers with a publication already made, or queues its email, the
     person retrying is read as ``commit_as_publisher`` reads a publisher, in the same transaction and with the same
     refusals: their account, the role their home barn or their membership here gives them now, ``capability`` (the
     original action's) by that role or a delegation standing now, the horse through the FD-27 fence, and ``may``.
-    Nothing is written: the rows are held and left as they were. Raises the refusal any publication by them gets now."""
+    Nothing is written: the rows are held and left as they were, or with ``hold=False`` (a receipt read, #1888) only
+    read. Raises the refusal any publication by them gets now."""
     async def nothing(_session):
         return None
-    await _as_publisher_now(db, user, horse_id, nothing, may=may, capability=capability)
+    await _as_publisher_now(db, user, horse_id, nothing, may=may, capability=capability, hold=hold)
 
 
 async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *, may=None, capability=None):
