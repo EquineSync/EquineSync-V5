@@ -803,9 +803,12 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     admission check also counts those overlapping from now on toward a place being full (review 8; whether they
     count as taken is the lead's decision). What is beyond a place's capacity is said apart (over_capacity), so an
     over-full place never cancels out a free one; it counts, per place, the same horses as Horses in and Held, so a
-    horse's assignments on one place count once (review 11). #1887's location edit counts the same for a horse the
-    index names, but each row it can't name once: for older rows tied to a horse only by a shared name, an archived
-    horse's id or a typed name with no record, the edit can count more than this does. Horses in and held are kept
+    horse's assignments on one place count once, and it is summed place by place: a horse with live stays on two
+    over-full places (rows the stall map's own checks would now refuse) counts on each (reviews 11, 12). #1887's
+    location edit counts the same for a horse the index names, but each row it can't name once: for older rows the
+    index can't tie to a current horse (a shared name, an id of a horse archived, merged into an archived horse or
+    gone, or a typed name with no record), the edit can count more than this does. Where the index can't be read the
+    edit doesn't count at all (it raises). Horses in and held are kept
     apart within each kind: a horse that is in a place of a kind counts as in there, not also as held there.
     in_restricted_places counts each horse in or held on a restricted or quarantined place once per kind. A usable
     place with no capacity is counted (places_without_capacity), never read as zero. A stay on an unavailable place
@@ -841,8 +844,8 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
         else:
             unavailable += 1
     # Review 1: the stall map's row check (core/facility_locations.check_assignment) counts every occupying stay on
-    # a place against its capacity; the rate counts the same way, one place at a time. Beyond capacity, occupants
-    # are counted as #1887's location edit counts them (review 9).
+    # a place against its capacity; the rate counts the same way, one place at a time. Beyond capacity, the horses
+    # the card shows are counted, place by place (review 11).
     stays_on: Dict[str, int] = {}
     occupants_on: Dict[str, set] = {}
     occupied: Dict[str, set] = {k: set() for k in kinds}

@@ -524,7 +524,7 @@ def test_a_shared_name_never_picks_one_of_the_horses(on_mongo):
              horses=[horse("h1", "Comet"), horse("h2", "Comet")])
 
 
-# ---------------- Review 10: over capacity counts as #1887's edit does; what the index can't read is said ----------
+# ---------------- Reviews 10 and 11: over capacity counts the horses shown; what the index can't read is said ----
 
 def _no_horse(stall, with_id=True):
     row = stay(stall)
@@ -590,3 +590,31 @@ def test_the_contract_counts_horses_over_capacity():
     c = mc.CAPACITY_SNAPSHOT
     assert "horses (over capacity" in c.unit and "stays (over capacity)" not in c.unit
     assert "horses beyond a capacity are over_capacity" in c.numerator
+
+
+# ---------------- Review 12: what the unreadable-index flag counts, holds over capacity, horses on two places -----
+
+@pytest.mark.parametrize("rows", ["vacant", "on-an-unavailable-place"])
+def test_an_unreadable_index_with_no_horse_counted_leaves_the_answer_complete(on_mongo, rows):
+    a1, gone = place("A1"), place("Gone", status="unavailable")
+    row = stay("A1", "Comet", status="vacant") if rows == "vacant" else stay("Gone", "Comet")
+
+    async def check(db, r):
+        assert r["horse_index_unreadable"] is True and r["complete"] is True
+    on_mongo([a1, gone], [row], check, horses=[{"barn_id": BARN, "name": "No id"}])
+
+
+def test_holds_beyond_a_places_capacity_are_over_capacity(on_mongo):
+    async def check(db, r):
+        assert r["held"] == {"stall": rec(2)} and r["over_capacity"] == {"stall": rec(1)}
+    on_mongo([place("A1", capacity=1)], [stay("A1", "Ada", status="hold"), stay("A1", "Bea", status="hold")], check)
+
+
+def test_a_horse_on_two_over_full_places_counts_on_each(on_mongo):
+    """Summed place by place: rows the stall map's own checks now refuse (a horse in two places) count on each."""
+    s1, s2 = place("S1", capacity=1), place("S2", capacity=1)
+    rows = [stay(name, horse, horse_id=hid) for name in ("S1", "S2") for horse, hid in (("Ada", "h1"), ("Bea", "h2"))]
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(2)} and r["over_capacity"] == {"stall": rec(2)}
+    on_mongo([s1, s2], rows, check, horses=[horse("h1", "Ada"), horse("h2", "Bea")])

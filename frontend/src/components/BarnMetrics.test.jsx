@@ -402,3 +402,33 @@ test("the unreadable-index note isn't shown where no horse is counted", async ()
   await show();
   expect(within(screen.getByTestId(`metric-${CAPACITY}`)).queryByText(/counted twice/)).toBeNull();
 });
+
+// Review 12 (FF-37-R003): the note counts held and restricted horses too, and reads a route with no places.
+test("the unreadable-index note counts horses held or in restricted places too", async () => {
+  const held = clone(routes.capacity);
+  held.horse_index_unreadable = true;
+  for (const kind of Object.keys(held.occupied)) {
+    held.occupied[kind] = { value: 0, fact_kind: "recorded" };
+    held.in_restricted_places[kind] = { value: 0, fact_kind: "recorded" };
+    held.held[kind] = { value: 0, fact_kind: "recorded" };
+  }
+  const kind = Object.keys(held.held)[0];
+  held.held[kind] = { value: 1, fact_kind: "recorded" };
+  wire({ [`/analytics/metrics/${CAPACITY}`]: held });
+  await show();
+  expect(within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes"))
+    .toHaveTextContent("Some horse records can't be read, so a horse may be counted twice.");
+  held.held[kind] = { value: 0, fact_kind: "recorded" };
+  held.in_restricted_places[kind] = { value: 1, fact_kind: "recorded" };
+  wire({ [`/analytics/metrics/${CAPACITY}`]: held });
+  cleanup();
+  await show();
+  expect(within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes"))
+    .toHaveTextContent("counted twice");
+});
+
+test("a route with no places and an unreadable index shows no note and doesn't fail", async () => {
+  wire({ [`/analytics/metrics/${CAPACITY}`]: { ...clone(routes.capacity_empty), horse_index_unreadable: true } });
+  await show();
+  expect(within(screen.getByTestId(`metric-${CAPACITY}`)).queryByText(/counted twice/)).toBeNull();
+});

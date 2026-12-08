@@ -12,7 +12,7 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // The horses the Capacity card shows anywhere (in, held, or in restricted places): a note about telling horses apart
 // applies only when there is one.
-const counted = (result) => ["occupied", "held", "in_restricted_places"].reduce(
+const horsesShown = (result) => ["occupied", "held", "in_restricted_places"].reduce(
   (n, name) => n + Object.values(result[name] || {}).reduce((m, cell) => m + (Number(cell && cell.value) || 0), 0), 0);
 const minutes = value => {
   const hours = Math.floor(value / 60), rest = value % 60;
@@ -191,7 +191,7 @@ function Capacity({ result }) {
         // Only the total is known, not how many places hold them, so the words never count places; and a kind's
         // Taken may itself be "Not shown", so the note doesn't point at it.
         over > 0 && `${count(over, "horse is", "horses are")} over capacity. A place counts as full, never more.`,
-        result.horse_index_unreadable === true && counted(result) > 0 && "Some horse records can't be read, so a horse may be counted twice.",
+        result.horse_index_unreadable === true && horsesShown(result) > 0 && "Some horse records can't be read, so a horse may be counted twice.",
       ]} />
     </>
   );
