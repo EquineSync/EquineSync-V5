@@ -1382,9 +1382,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "request_sha256": _told_fingerprint(body)}
             async def publish(session):
                 await db.owner_updates.insert_one(update_doc, session=session)
-            # The B12 correction (#1864): published only while this person may still read the horse (FD-27). Refused,
-            # the change stays saved and says no owner was told (no owner_update_id); nothing is sent.
-            await publication.commit_as_publisher(db, user, horse_id, publish)
+            # The B12 correction and round D (#1864): published only while this person may still read the horse (FD-27)
+            # and still tells the owner by a role they hold now, in this barn. Refused, the change stays saved and says
+            # no owner was told (no owner_update_id); nothing is sent.
+            await publication.commit_as_publisher(db, user, horse_id, publish, may=publication.may_tell_the_owner)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
             # an email for each update are told. Never blocks the change.

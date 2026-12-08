@@ -83,29 +83,120 @@ def may_publish(user: Dict[str, Any], horse: Dict[str, Any]) -> None:
         raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
 
 
-HOLD = "_owner_update_publication_hold"   # set and unset inside one commit: never left on the horse
+# The care-plan save's "Tell the owner" (routes/horse_ledger): barn management who may change the whole plan. Anyone
+# else who may save the plan (plan authority for the horse, QR-094) changes only its fields and tells no owner.
+TELL_THE_OWNER_ROLES = frozenset({"admin", "barn_manager"})
+PLAN_FIELDS_ONLY = {"code": "plan_fields_only", "message": "Ask a barn manager to tell the owner about this change."}
 
 
-async def _hold(db, horse_id: str, session) -> None:
-    """Hold the horse for the rest of the commit's transaction: a write that leaves it exactly as it was (the field is set
-    and taken off again), so the horse's record, and an editor's source that includes it, are unchanged afterwards. Any
-    other write to the horse after the commit read it (an owner removing someone, a trainer reassigned, the horse moved)
-    conflicts with this one, and the transaction runs again on the horse as it is then."""
+def may_tell_the_owner(user: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """Whether the person saving a care-plan change may tell the owner about it: raises the plan-only editor's 403
+    otherwise. The horse is read through the FD-27 fence by the caller."""
+    from fastapi import HTTPException
+    if (user.get("role") or "").strip().lower() not in TELL_THE_OWNER_ROLES:
+        raise HTTPException(403, dict(PLAN_FIELDS_ONLY))
+
+
+HOLD = "_owner_update_publication_hold"   # set and unset inside one commit: never left on what it holds
+
+
+async def _hold(db, collection: str, query: Dict[str, Any], session) -> None:
+    """Hold one row the commit read for the rest of its transaction: a write that leaves it exactly as it was (the field
+    is set and taken off again), so the row, and an editor's source that includes it, are unchanged afterwards. Any
+    other write to it after the commit read it (an owner removing someone from the horse, a trainer reassigned, the
+    publisher's role changed or their membership ended, a delegation revoked) conflicts with this one, and the
+    transaction runs again on the rows as they are then."""
     import uuid
     token = uuid.uuid4().hex
-    await db.horses.update_one({"id": horse_id}, {"$set": {HOLD: token}}, session=session)
-    await db.horses.update_one({"id": horse_id, HOLD: token}, {"$unset": {HOLD: ""}}, session=session)
+    await db[collection].update_one(query, {"$set": {HOLD: token}}, session=session)
+    await db[collection].update_one({**query, HOLD: token}, {"$unset": {HOLD: ""}}, session=session)
 
 
-async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *, may=None):
-    """FF-11-R005, the B12 correction (#1864): an owner update is published only while its publisher may publish it.
+async def _membership_here(db, user_id: str, barn_id: str, session) -> Optional[Dict[str, Any]]:
+    """The membership that decides for the person in a barn not their home one, as the request path picks it
+    (core/active_barn, core/barn_members.first_rows): their oldest active facility row placed there that does not mirror
+    the home barn and whose role is active. None when there is none, or when it carries no role (a role-less row is no
+    membership the person can act in)."""
+    from core import barn_members
+    from core.account_memberships import MEMBERSHIP_STATUS_ACTIVE, SOURCE_USERS_MIRROR
+    rows = await db[barn_members.MEMBERSHIPS].find(
+        {"user_id": user_id, "membership_status": MEMBERSHIP_STATUS_ACTIVE, "account_type": "facility",
+         "source": {"$ne": SOURCE_USERS_MIRROR}, **barn_members.placed_at(barn_id)},
+        {"_id": 1, "role": 1, "role_status": 1}, session=session).sort("_id", 1).to_list(None)
+    for row in rows:
+        if str(row.get("role_status") or "active").strip().lower() == "active":
+            role = row.get("role")
+            return {**row, "role": role.strip()} if isinstance(role, str) and role.strip() else None
+    return None
+
+
+async def _delegation_here(db, user_id: str, barn_id: str, capability: str, session) -> Any:
+    """The ``_id`` of a delegation that gives the person ``capability`` in this barn now, as the request path reads
+    delegations (core/delegation.active_delegated_capabilities): active, in its window, and from a delegator who is a
+    current member here. None when there is none."""
+    from core import barn_members, delegation
+    if capability not in delegation.DELEGABLE_CAPABILITIES:
+        return None
+    now = delegation._now().isoformat()
+    rows = await db[delegation.COLLECTION].find(
+        {"to_user_id": user_id, "barn_id": barn_id, "status": "active", "starts_at": {"$lte": now},
+         "ends_at": {"$gt": now}, "capabilities": capability},
+        {"_id": 1, "from_user_id": 1}, session=session).sort("_id", 1).to_list(50)
+    delegators = {r.get("from_user_id") for r in rows if r.get("from_user_id")}
+    current = await barn_members.members(db, barn_id, barn_members.ANY_ROLE, only=delegators,
+                                         session=session) if delegators else {}
+    return next((r["_id"] for r in rows if r.get("from_user_id") in current), None)
+
+
+async def _publisher_now(db, user: Dict[str, Any], capability: Optional[str], session):
+    """Who the publisher is now, read in the commit's transaction as the request path reads them (core/auth,
+    core/active_barn, core/delegation): their account, current; in their home barn, their role there, and in another
+    barn, the role of the membership that decides for them there; and, when ``capability`` is given, holding it now by
+    that role or by a delegation standing now. Raises the refusal any request by them gets now: 403 "You are not a
+    member of that barn", or the capability's own 403. Returns the request's user with the role (and delegated
+    capability) they hold now, and the rows read for it, for the commit to hold."""
+    from fastapi import HTTPException
+    from core import active_barn, barn_members, delegation
+    from core.permissions import has_capability, require
+    from core.tenancy import resolve_barn_id
+    user_id, barn_id = user.get("id"), resolve_barn_id(user)
+    person = await db.users.find_one({"id": user_id}, barn_members.PERSON_PROJECTION, session=session) \
+        if isinstance(user_id, str) and user_id else None
+    if not person or not barn_members.person_is_current(person):
+        raise HTTPException(403, active_barn.NOT_A_MEMBER)
+    rows = [("users", {"id": user_id})]
+    if resolve_barn_id(person) == barn_id:
+        role = person.get("role")
+    else:
+        membership = await _membership_here(db, user_id, barn_id, session)
+        if membership is None:
+            raise HTTPException(403, active_barn.NOT_A_MEMBER)
+        role = membership["role"]
+        rows.append((barn_members.MEMBERSHIPS, {"_id": membership["_id"]}))
+    now = {**user, "role": role, "delegated_capabilities": []}
+    if capability is not None:
+        if not has_capability(now, capability):
+            granted = await _delegation_here(db, user_id, barn_id, capability, session)
+            if granted is not None:
+                now["delegated_capabilities"] = [capability]
+                rows.append((delegation.COLLECTION, {"_id": granted}))
+        require(now, capability)
+    return now, rows
+
+
+async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *, may=None, capability=None):
+    """FF-11-R005, the B12 correction and round D (#1864): an owner update is published only while its publisher may
+    publish it.
 
     In one snapshot transaction the horse is read as the publisher reads it (their barn, and the FD-27 fence: a
-    custodian its owner removed gets the horse's own 404), ``may(user, horse)`` decides what else their authority needs
-    (raising its refusal), the horse is held (``_hold``), and ``write(session)`` commits the publication. Authority lost
-    before that read is refused there; lost after it, the change to the horse conflicts with the hold and the
-    transaction runs again on the horse as it is then, refused the same way. Nothing is published or sent on a refusal:
-    the caller sends only after this returns. Returns what ``write`` returns."""
+    custodian its owner removed gets the horse's own 404); the publisher is read as they are now (``_publisher_now``:
+    their account, the role their home barn or their membership here gives them, and ``capability`` by that role or a
+    delegation standing now); ``may`` decides, with that role, what else their authority needs for this horse (raising
+    its refusal); every row read for it is held (``_hold``: the publisher's account, their membership here, the
+    delegation, the horse); and ``write(session)`` commits the publication. Authority lost before those reads is refused
+    there; lost after them, the change conflicts with a hold and the transaction runs again on the rows as they are
+    then, refused the same way. Nothing is published or sent on a refusal: the caller sends only after this returns.
+    Returns what ``write`` returns."""
     from fastapi import HTTPException
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -116,9 +207,11 @@ async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *,
                                          session=session)
         if horse is None:
             raise HTTPException(404, horse_scope.HORSE_NOT_FOUND)
+        now, rows = await _publisher_now(db, user, capability, session)
         if may is not None:
-            may(user, horse)
-        await _hold(db, horse_id, session)
+            may(now, horse)
+        for collection, query in [*rows, ("horses", {"id": horse_id})]:
+            await _hold(db, collection, query, session)
         return await write(session)
 
     async with await db.client.start_session() as session:
