@@ -617,16 +617,28 @@ def test_stall_first_occupied_after_creation_supports_a_prior_placement(client, 
 
 
 @pytest.mark.parametrize("configured", [True, False])
-def test_two_open_stalls_hold_merge_until_one_is_ended(client, db, on, configured):
+@pytest.mark.parametrize("locations_on", [True, False])
+def test_two_open_stalls_hold_merge_until_one_is_ended(client, db, on, monkeypatch, configured, locations_on):
     setup_horses(db, "Old", "Kept")
     if configured:
         place(client, "One")
         place(client, "Two")
+    if not locations_on:
+        monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
     old = assign(client, "One", "Old").json()
     kept = assign(client, "Two", "Kept").json()
     def merge():
         return client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id": "Old", "reason": "Duplicate"})
+    fence = db.facility_location_revisions.find_one({"_id": BARN})
+    if not locations_on:
+        accepted = merge()
+        assert accepted.status_code == 200, accepted.text
+        assert db.facility_location_revisions.find_one({"_id": BARN}) == fence
+        assert db.stall_assignments.count_documents({"archived_at": {"$exists": False}}) == 2
+        return
     rejected = merge()
+    message = rejected.json()["detail"]["message"]
+    assert all(word in message for word in ("One", "Two", "authorized", "end one", "retrying"))
     assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "horse_already_housed"
     assert db.horse_merges.count_documents({"source_horse_id":"Old"}) == 0
     assert db.stall_assignments.count_documents({"archived_at":{"$exists": False}}) == 2
@@ -640,10 +652,30 @@ def test_two_open_stalls_hold_merge_until_one_is_ended(client, db, on, configure
     assert db.stall_assignments.find_one({"id":kept["id"]})["horse_id"] == "Kept"
 
 
-def test_shared_stall_name_and_configured_id_are_one_place_at_merge(client, db, on):
+@pytest.mark.parametrize("locations_on", [True, False])
+def test_shared_stall_name_and_configured_id_are_one_place_at_merge(client, db, on, monkeypatch, locations_on):
     setup_horses(db, "Old", "Kept")
     assert assign(client, "Spare", "Old").status_code == 200
     place(client, "Spare", capacity=2)
     assert assign(client, "Spare", "Kept").status_code == 200
+    if not locations_on:
+        monkeypatch.delenv("FACILITY_FEATURES")
     merged = client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id":"Old","reason":"Duplicate"})
     assert merged.status_code == 200, merged.text
+
+
+@pytest.mark.parametrize("locations_on", [True, False])
+def test_merge_checks_existing_dated_placements_under_the_placement_switch(client, db, on, monkeypatch, locations_on):
+    setup_horses(db, "Old", "Kept")
+    endpoint = "/api/facility-locations/placements"
+    for horse in ("Old", "Kept"):
+        plan = placement_request(horse, place(client, horse+" stall"), horse)
+        assert client.post(endpoint, headers=h(), json=plan).json()["state"] == "approved"
+    if not locations_on:
+        monkeypatch.setenv("FACILITY_FEATURES", "location_ids")
+        assert client.post(endpoint, headers=h(), json=plan).status_code == 404
+    merged = client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id": "Old", "reason": "Duplicate"})
+    assert merged.status_code == (409 if locations_on else 200), merged.text
+    if locations_on:
+        assert merged.json()["detail"]["code"] == "horse_already_housed"
+    assert db.facility_placements.count_documents({"state":"approved"}) == 2

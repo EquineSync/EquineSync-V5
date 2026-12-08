@@ -221,15 +221,20 @@ async def check_merge(db, barn, source, target, session):
     names = {fl.name_key(stall.get("stall_id")) for rows in stalls.values() for stall in rows}
     configured = {place["name_key"]: place["id"] async for place in db.facility_locations.find(
         {"barn_id": barn, "live": True, "name_key": {"$in": list(names)}}, {"name_key": 1, "id": 1}, session=session)}
-    distinct = set()
+    distinct = {}
     for rows in stalls.values():
         for stall in rows:
             name = fl.name_key(stall.get("stall_id"))
             place_id = stall.get("location_id") or configured.get(name)
             if place_id or name:
-                distinct.add(("id", place_id) if place_id else ("name", name))
+                key = ("id", place_id) if place_id else ("name", name)
+                distinct.setdefault(key, fl.display_name(stall.get("stall_id")) or place_id)
     if len(distinct) > 1:
-        _reject("horse_already_housed")
+        first, second = sorted(distinct.values())[:2]
+        _reject("horse_already_housed", message=(
+            f"These profiles have open stall assignments in {first} and {second}. "
+            "A staff member authorized to end stall assignments must end one before retrying the merge."
+        ))
 
 
 async def check_undated(db, barn, horse, place, assignments, session):

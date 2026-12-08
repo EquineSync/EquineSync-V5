@@ -21,6 +21,11 @@ Behind ``FACILITY_FEATURES=locations``.
   elsewhere. V3.1: "Occupancy is temporal and must not overwrite prior
   assignments", so an occupying assignment is ended (with a reason) and a
   new one started, never edited into a different horse or stall.
+* **Horse merges (R006).** With ``locations`` enabled, a merge shares the
+  admission lock with stall writes and approved dated placements. Conflicting
+  open stalls must be reconciled by ending an assignment before merging.
+  With the switch off, the ordinary horse merge uses its existing ownership
+  and identity checks and skips Facilities admission and its lock.
 * **Versions (R010).** Stall-map and pasture writes name the version they
   read (routes/backlog.py ``_versions_required``).
 """

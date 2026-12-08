@@ -1139,10 +1139,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await _ensure_merge_index()
         from core import facility_admission, facility_locations, horse_identity_requests as identity_requests
 
+        check_locations = facility_locations.enabled()
+
         # FF-06-R005: the merge row, the source marked merged and the event commit together or not at all, and
         # both horses are fenced: the target is the one the editor reviewed, the source still a live profile.
         async def apply(session):
-            await facility_locations.lock_fence(db, merge["barn_id"], session)
+            if check_locations:
+                await facility_locations.lock_fence(db, merge["barn_id"], session)
             current_target = await db.horses.find_one(horse_read_filter(user, {"id": target["id"]}), {"_id": 0},
                                                       session=session)
             if not current_target or current_target.get("lifecycle_state") == "merged":
@@ -1159,7 +1162,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                     db, stays_now, current_source or source, session=session)
                 if horse_merge_preview.urgent_change_key(now_urgent) != horse_merge_preview.urgent_change_key(urgent):
                     raise HTTPException(409, {"code": "horse_merge_preview_stale", "message": "Something changed on these profiles. Check the preview again."})
-            await facility_admission.check_merge(db, merge["barn_id"], source["id"], target["id"], session)
+            if check_locations:
+                await facility_admission.check_merge(db, merge["barn_id"], source["id"], target["id"], session)
             copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
             # F5a-1: with the records moving, the kept horse takes the newer ownership stamp, so rows from before the
             # merged profile's sale stay fenced from its new owner (the lead, 17 Nov 2026).
@@ -1206,7 +1210,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
         try:
-            await facility_locations.ensure_fence(db, merge["barn_id"])
+            if check_locations:
+                await facility_locations.ensure_fence(db, merge["barn_id"])
             await identity_requests.ensure_serial(db, source["id"])   # outside the transaction, so it only updates it
             async with await db.client.start_session() as session:
                 await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
