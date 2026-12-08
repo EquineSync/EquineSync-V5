@@ -93,7 +93,10 @@ function ReviewQueueWorkspace({ user }) {
       load();
     } catch (e) {
       if (version !== generation.current) return;
-      if (e?.response?.status === 409) setConfirm(null);   // changed since the preview: review it again
+      if (e?.response?.status === 409) {   // changed since the preview: reload it, to be reviewed again
+        setConfirm(null);
+        load();
+      }
       toast.error(e?.response?.data?.detail || "Could not approve this update.");
     } finally {
       if (version === generation.current) setBusyId(null);

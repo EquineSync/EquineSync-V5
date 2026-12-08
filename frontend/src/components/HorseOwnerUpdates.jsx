@@ -81,7 +81,10 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
       load();
     } catch (err) {
       if (version !== generation.current) return;
-      if (err?.response?.status === 409) setConfirm(null);   // changed since the preview: review it again
+      if (err?.response?.status === 409) {   // changed since the preview: reload it, to be reviewed again
+        setConfirm(null);
+        load();
+      }
       toast.error(err?.response?.data?.detail || "Action failed.");
     } finally {
       if (version === generation.current) setBusyId(null);
