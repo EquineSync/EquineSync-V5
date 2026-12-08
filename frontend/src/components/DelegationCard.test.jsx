@@ -1330,7 +1330,7 @@ test.each([["in the order they were started", [0, 1]], ["the second first", [1, 
     try {
       twoOffers(); savedAccepts();
       const reads = [deferred(), deferred(), deferred()];
-      let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+      let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? new Promise(() => {}));  // a read more stays out
       const before = await acceptBothPastTheWait();
       await act(async () => { reads[order[0]].resolve(null); });
       await act(async () => {});
@@ -1386,7 +1386,7 @@ test.each([
   try {
     twoOffers(); savedAccepts();
     const reads = [deferred(), deferred()];
-    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
     const before = await acceptBothPastTheWait();
     change();
     await act(async () => { reads[0].resolve(null); });
@@ -1403,7 +1403,7 @@ test("two overlapping reads of the signed-in user sent and landing while the ses
     mockSession.userId = null;  // no account confirmed throughout: refreshMe would keep nothing read
     twoOffers(); savedAccepts();
     const reads = [deferred(), deferred()];
-    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
     const before = await acceptBothPastTheWait();
     await act(async () => { reads[0].resolve(null); });
     await act(async () => { reads[1].resolve(null); });
@@ -1418,7 +1418,7 @@ test("two overlapping reads of the signed-in user that land after the card has g
   try {
     twoOffers(); savedAccepts();
     const reads = [deferred(), deferred()];
-    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
     const { unmount } = render(<DelegationCard />);
     fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
     await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
