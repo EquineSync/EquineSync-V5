@@ -349,7 +349,7 @@ async def current_period(db, user, row, version, day, zone):
 async def attach_trainer_uses(db, user, lessons):
     """Return only the signed-in trainer's recorded uses on their current lesson and rider."""
     owned = {row["id"]: row for row in lessons
-             if (row.get("trainer_id") or row.get("trainer_user_id")) == user["id"]}
+             if (row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")) == user["id"]}
     if not owned:
         return
     fields = ("id", "lesson_id", "agreement_id", "version", "kind", "state", "unit_quarters")
@@ -357,7 +357,7 @@ async def attach_trainer_uses(db, user, lessons):
     projection = {key: 1 for key in (*fields, "rider_id")}
     async for use in db[COLLECTION].find(query, projection).sort([("used_at", 1), ("id", 1)]):
         lesson = owned.get(use["lesson_id"])
-        if not lesson or not use.get("rider_id") or use["rider_id"] != lesson.get("rider_id"):
+        if not lesson or not use.get("rider_id") or use["rider_id"] != (lesson.get("substitute_rider_id") or lesson.get("rider_id")):
             continue
         rate = use.get("unit_quarters", 4)
         if type(rate) is not int or rate not in (1, 2, 4) or use.get("state") not in ("used", "returned"):

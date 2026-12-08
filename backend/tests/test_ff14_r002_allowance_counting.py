@@ -1253,6 +1253,22 @@ def test_family_balance_and_trainer_trace_follow_a_returned_group_allowance_use(
     )
 
 
+@pytest.mark.parametrize("changed_field", ["substitute_rider_id", "substitute_trainer_id"])
+def test_trainer_allowance_trace_follows_current_assignment(ctx, changed_field):
+    agreement = ctx.agreement(count=2, period="monthly")
+    lesson = ctx.lesson("2026-03-02T10:00:00-06:00")
+    ok(ctx.complete(lesson))
+
+    def listed(role):
+        return next(row for row in ok(ctx.call("GET", "/lessons", role=role)) if row["id"] == lesson)
+
+    use, = listed("trainer")["allowance_uses"]
+    assert use["agreement_id"] == agreement
+    assert "allowance_uses" not in listed("rider")
+    ctx.db.lessons.update_one({"id": lesson}, {"$set": {changed_field: ctx.key + "-other"}})
+    assert not listed("trainer").get("allowance_uses")
+
+
 @pytest.mark.parametrize("after_winner", ["authorized", "withdrawn", "different_rider"])
 def test_group_late_cancel_replay_checks_current_family_authority(ctx, monkeypatch, after_winner):
     from core import lesson_client_cancel, lesson_openings
