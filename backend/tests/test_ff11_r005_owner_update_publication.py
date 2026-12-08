@@ -3350,3 +3350,89 @@ def test_an_identical_care_plan_retry_answers_with_the_told_change_only_while_it
         await as_.drain()
         assert await _events(db, update_id) == [] and as_.sent == []
     _scenario(check, email=True, ledger=True)
+
+
+# ---------------- The consolidated B12 corrections on a4f1cd79 (#1888, comment 7522535876), item 4 ----------------
+# "Reconcile current eligibility in preview, publication receipt, exact detail, list and email. Use exact-subject
+# authority where possible or finish pagination before applying response limits. Verify matches beyond 200 reverse links
+# and beyond 500 horses, current active/inactive linked principals, qualifying ward, revoked link, direct and unrelated
+# controls. Keep current authority distinct from evidence of entitlement at publication."
+
+REVERSE_LINKS, HORSES = 250, 550   # past the 200 owner records and the 500 horses one reverse read used to stop at
+
+
+async def _beyond_the_limits(db, beyond):
+    """own2 reads the update's horse only past one of the old limits, the matching row written after every other:
+    ``reverse_links``: own2 is linked to 250 owner records of the barn, and h1's co-owner is the last of them;
+    ``horses_owned``: own2 owns 550 other horses of the barn, and then h3; ``horses_through_a_record``: an owner record
+    linked to own2 owns 550 other horses, and then h3. Returns the horse the update is about."""
+    if beyond == "reverse_links":
+        await db.owners.insert_many([{"id": f"rec_{i:03d}", "barn_id": BARN, "full_name": f"Record {i}",
+                                      "linked_user_id": "own2"} for i in range(REVERSE_LINKS)])
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": [f"rec_{REVERSE_LINKS - 1:03d}"]}})
+        return "h1"
+    owner = "own2" if beyond == "horses_owned" else "rec_own2"
+    if owner == "rec_own2":
+        await _owner_record(db)
+    await db.horses.insert_many([{"id": f"hf_{i:03d}", "barn_id": BARN, "name": f"Filler {i}", "owner_id": owner}
+                                 for i in range(HORSES)])
+    await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Vega", "owner_id": owner, "trainer_id": "tr_own"})
+    return "h3"
+
+
+@pytest.mark.parametrize("beyond", ["reverse_links", "horses_owned", "horses_through_a_record"])
+def test_a_linked_owner_past_the_old_query_limits_reads_and_is_told_of_the_update(beyond):
+    """Item 4: own2 reads the update's horse only past one of the old limits. The preview and the receipt name own2 (the
+    horse's own owners, read for that horse); own2 reads it in the list and alone, and is in its email audience and their
+    daily digest, as those read every link and horse before any response limit. The controls: the horse's direct owner
+    (h1's own) reads it where they own it, and another horse's owner (other_own) reads nothing and is told nothing."""
+    async def check(db, as_):
+        horse = await _beyond_the_limits(db, beyond)
+        await _choose(as_, "own2", "daily")
+        draft = await _draft(as_, horse=horse)
+        assert "own2" in (await _preview(as_, "mgr", draft["id"]))["audience_user_ids"]
+        out = await _publish(as_, "mgr", draft["id"])
+        assert out.status_code == 200, out.text
+        published = out.json()
+        assert "own2" in published["audience_user_ids"] and "own2" in published["publication"]["audience_shown"]
+        assert published["id"] in await _listed(as_, "own2")
+        single = await as_("own2").get(f"/api/owner-updates/{published['id']}")
+        assert single.status_code == 200 and "publication" not in single.json(), single.text
+        assert "own2" in await _email_audience(db, published["id"])
+        assert await _digest(db, "own2") == [published["id"]]
+        if horse == "h1":   # the direct control
+            assert published["id"] in await _listed(as_, "own") and await _single(as_, "own", published["id"]) == 200
+        assert published["id"] not in await _listed(as_, "other_own")   # the unrelated control
+        assert await _single(as_, "other_own", published["id"]) == 404
+        assert "other_own" not in await _email_audience(db, published["id"]) and await _digest(db, "other_own") == []
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("now", ["link_revoked", "account_inactive", "account_active_again"])
+def test_a_linked_owner_past_the_reverse_link_limit_is_read_for_only_while_current(now):
+    """Item 4, current authority kept apart from the publication's evidence: own2, linked past the old reverse-link
+    limit, is on the update's receipt (entitled when it was published). Then the link is revoked: own2 reads nothing and
+    is told nothing more. Or own2's account is suspended: the receipt still names them, and no email or digest tells them
+    while it is (signing in refuses such an account, outside this harness). Or it is active again, with the link
+    standing: own2 reads it and is told of it again."""
+    async def check(db, as_):
+        await _beyond_the_limits(db, "reverse_links")
+        await _choose(as_, "own2", "daily")
+        published = await _published(as_)
+        assert "own2" in published["audience_user_ids"], published
+        if now == "link_revoked":
+            await db.owners.update_one({"id": f"rec_{REVERSE_LINKS - 1:03d}"}, {"$unset": {"linked_user_id": ""}})
+        else:
+            await db.users.update_one({"id": "own2"}, {"$set": {"account_status": "suspended"}})
+            if now == "account_active_again":
+                await db.users.update_one({"id": "own2"}, {"$set": {"account_status": "active"}})
+        stored = await db.owner_updates.find_one({"id": published["id"]}, {"_id": 0})
+        assert "own2" in stored["audience_user_ids"]   # the evidence of the publication is unchanged
+        told = now == "account_active_again"
+        assert ("own2" in await _email_audience(db, published["id"])) is told
+        assert await _digest(db, "own2") == ([published["id"]] if told else [])
+        if now != "account_inactive":
+            assert (published["id"] in await _listed(as_, "own2")) is told
+            assert await _single(as_, "own2", published["id"]) == (200 if told else 404)
+        assert published["id"] in await _listed(as_, "own")   # the direct control
+    _scenario(check, email=True)

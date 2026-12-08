@@ -1148,26 +1148,101 @@ def test_a_claimed_save_that_told_the_owner_and_lost_its_link_completes_from_the
     run_db(check)
 
 
+async def _post_lost(client, body):
+    """The editor command sent once, its answer lost: an error answer, or the request failing outright."""
+    try:
+        sent = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+    except Exception:  # noqa: BLE001 - the step's own error reached the client: the answer was lost
+        return None
+    assert sent.status_code >= 500, sent.text
+    return sent
+
+
+async def _stored_receipt(db, request_id):
+    return await db.registered_editor_command_receipts.find_one({"request_id": request_id}, {"_id": 0})
+
+
+# ---------------- The consolidated B12 corrections on a4f1cd79 (#1888, comment 7522535876), item 1 ----------------
+# "Count an operation as completed only when durable evidence covers its required notification, material-change
+# instruction review and section audit. In horse_ledger.py the initial history insert alone cannot establish completion.
+# Cover partial execution as well as loss of the final acknowledgement after all required effects. An unfinished outcome
+# can remain pending. Recovery must preserve the one original change."
+
 @pytest.mark.requires_mongo
-def test_a_claimed_save_that_did_not_tell_the_owner_completes_as_saved_after_its_answer_was_lost(_require_mongo,
-                                                                                                monkeypatch):
-    """A save that does not tell the owner: the change is saved, and a step after it fails, so the command was left
-    pending. Sent again, it completes as the change saved, with no owner update, as the saver chose. Nothing more is
-    written."""
+@pytest.mark.parametrize("stopped_at", ["notification", "instruction_review", "section_audit"])
+def test_a_plain_save_that_stopped_after_its_history_insert_stays_pending(_require_mongo, monkeypatch, stopped_at):
+    """A save that does not tell the owner: the change's history row is written, then the save stops at one of the steps
+    that must follow it (the owners' turnout notices, the material-change instruction review, the section's audit row),
+    so its command is left pending. The history row alone proves nothing more: the receipt read and the same command sent
+    again both answer that it is still pending, and nothing is run again or written twice: one change, no owner update,
+    no event, no audit row or review the stopped save did not write. (This reverses the earlier expectation on #1888,
+    under which this command completed from the history row alone.)"""
+    monkeypatch.setenv("CARE_INSTRUCTION_REVIEWS_ENABLED", "true" if stopped_at == "instruction_review" else "false")
+
     async def check(db):
-        from core import care_ledger_turnout
+        from core import care_instruction_reviews as cir, care_ledger_turnout
         await seed(db)
         await _owner_chooses_email(db, monkeypatch)
-        failed = _fails_once(monkeypatch, care_ledger_turnout, "send_notices")
+        if stopped_at == "notification":
+            failed = _fails_once(monkeypatch, care_ledger_turnout, "send_notices")
+        elif stopped_at == "instruction_review":
+            failed = _fails_once(monkeypatch, cir, "after_write")
+        else:   # the section's audit row cannot be written: one already holds its place
+            await db.horse_ledger_audit.create_index([("horse_id", 1), ("section", 1), ("action", 1)], unique=True)
+            await db.horse_ledger_audit.insert_one({"id": "hla_earlier", "horse_id": "horse", "section": "feeding",
+                                                    "action": "care_plan_changed"})
+            failed = [True]
         async with _client(db) as client:
-            body = await _editor_body(client, "care-quiet-lost", dict(CHANGE))
-            first = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
-            assert failed and first.status_code == 503, first.text
+            body = await _editor_body(client, "care-quiet-partial", dict(CHANGE))
+            await _post_lost(client, body)
+            assert failed
+            audits_before = await db.horse_ledger_audit.count_documents({})
+            receipt = await client.get(f"/editor-commands/{ADAPTER}/save/care-quiet-partial")
             again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
         changes, updates, events = await _effects(db)
         assert len(changes) == 1 and updates == [] and events == 0, (changes, updates, events)
-        assert again.status_code == 200 and again.json()["state"] == "completed", again.text
-        assert again.json()["result"] == {"id": changes[0]["id"], "owner_told": False}
+        assert receipt.status_code == 200 and receipt.json()["state"] == "pending", receipt.text
+        assert again.status_code == 200 and again.json()["state"] == "pending", again.text
+        for answer in (receipt, again):
+            assert changes[0]["id"] not in answer.text and "owner_told" not in answer.text, answer.text
+        assert (await _stored_receipt(db, "care-quiet-partial"))["state"] == "pending"
+        assert await db.horse_ledger_audit.count_documents({}) == audits_before   # nothing run again
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_plain_save_whose_answer_was_lost_after_every_follow_up_completes_as_saved(_require_mongo, monkeypatch):
+    """The other side of item 1: the save writes its history row and every step that must follow it, and only its final
+    acknowledgement is lost. The receipt read answers with what the save durably did (the change, the owner not told)
+    and writes nothing; the same command sent again completes it with that answer. One change, one audit row, no owner
+    update and nothing queued."""
+    async def check(db):
+        from core import editor_commands
+        await seed(db)
+        await _owner_chooses_email(db, monkeypatch)
+        real, failed = editor_commands.validate_projection, []
+
+        def lost(value):   # the acknowledgement of the save that ran to its end
+            if not failed:
+                failed.append(True)
+                raise RuntimeError("The acknowledgement was lost.")
+            return real(value)
+        monkeypatch.setattr(editor_commands, "validate_projection", lost)
+        async with _client(db) as client:
+            body = await _editor_body(client, "care-quiet-acked", dict(CHANGE))
+            await _post_lost(client, body)
+            assert failed
+            stored = await _stored_receipt(db, "care-quiet-acked")
+            receipt = await client.get(f"/editor-commands/{ADAPTER}/save/care-quiet-acked")
+            assert await _stored_receipt(db, "care-quiet-acked") == stored   # the read wrote nothing
+            again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+        changes, updates, events = await _effects(db)
+        assert len(changes) == 1 and updates == [] and events == 0, (changes, updates, events)
+        expected = {"id": changes[0]["id"], "owner_told": False}
+        assert receipt.status_code == 200 and receipt.json()["state"] == "completed", receipt.text
+        assert receipt.json()["result"] == expected == again.json()["result"], (receipt.text, again.text)
+        assert again.json()["state"] == "completed" and (await _stored_receipt(db, "care-quiet-acked"))["state"] == "completed"
+        assert await db.horse_ledger_audit.count_documents({"action": "care_plan_changed"}) == 1
     run_db(check)
 
 
@@ -1414,4 +1489,254 @@ def test_a_former_manager_is_refused_a_pending_tell_the_owner_command_that_saved
         stored = await db.registered_editor_command_receipts.find_one({"request_id": "care-tell-nothing"})
         assert stored["state"] == "pending", stored
         await _nothing_written(db)
+    run_db(check)
+
+
+# ---------------- The consolidated B12 corrections on a4f1cd79 (#1888, comment 7522535876), item 2 ----------------
+# "Cover transient delivery enqueue failure even when the command already has a completed acknowledgement. Receipt GET
+# must be truthful and side-effect-free. Provide idempotent repair on the proper authorized retry path. Verify archive
+# and loss-of-authority controls and count at most one publication, eligible event and delivery."
+
+async def _delivered(db, monkeypatch):
+    """Runs the dispatcher once, with owner-update email on and the horse's owner choosing an email for each update, and
+    returns what the test delivery adapter was handed: (reader, owner update id). Nothing leaves the process."""
+    import notifications as N
+    monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger,owner_update_email")
+    await db.notification_preferences.update_one(
+        {"user_id": "owner"}, {"$set": {"owner_update_email": "each",
+                                        "owner_update_email_changed_at": "2026-01-01T00:00:00+00:00"}}, upsert=True)
+    sent = []
+
+    async def test_adapter(_db, uid, event, _mailer, to_email=None):
+        sent.append((uid, event["payload_snapshot"].get("owner_update_id")))
+        return "accepted"
+    monkeypatch.setattr(N, "_deliver_email", test_adapter)
+    await N.drain_once(db)
+    return sent
+
+
+async def _told_with_its_email_failing(db, monkeypatch, client, request_id, *, link_lost=False):
+    """The manager tells the owner through the saved editor; queuing the update's email event fails once (a transient
+    queue failure, logged, which never fails the save), and with ``link_lost`` recording the update on the change fails
+    too, so the command is left pending. Returns the command body, the first answer and the change and update."""
+    from core import care_editor_commands, owner_update_email as oue
+    failed = _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+    lost = _fails_once(monkeypatch, care_editor_commands, "update_one",
+                       when=lambda _db, collection, *a, **k: link_lost and collection == "care_plan_changes")
+    body = await _editor_body(client, request_id, await _tell(client))
+    first = await (_post_lost(client, body) if link_lost else client.post(f"/editor-commands/{ADAPTER}/save", json=body))
+    assert failed and bool(lost) == link_lost
+    changes, updates, events = await _effects(db)
+    assert len(changes) == 1 and len(updates) == 1 and events == 0, (changes, updates, events)
+    return body, first, changes[0], updates[0]
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("state", ["completed", "pending_after_a_lost_link"])
+def test_a_tell_the_owner_command_whose_email_failed_to_queue_is_repaired_by_its_identical_retry_alone(_require_mongo,
+                                                                                                      monkeypatch, state):
+    """The manager's command told the owner, and the update's email event failed to queue: the command completed anyway
+    (the save never fails on its email), or was left pending when recording the update on the change failed too. The
+    receipt read answers truthfully with what was committed (the change and the update it published) and writes nothing:
+    no event, no restored link, no change to the stored receipt. The same command sent again, by the manager still
+    allowed to tell the owner, repairs what is missing: the change's link (only where none is recorded) and the update's
+    one email event, keyed by the update. Sent a third time it adds nothing. One change, one publication, one event, and
+    the owner is sent the update once through the test delivery adapter."""
+    async def check(db):
+        await seed(db)
+        await _owner_chooses_email(db, monkeypatch)
+        url = f"/editor-commands/{ADAPTER}/save/care-tell-queue"
+        async with _client(db) as client:
+            body, first, change, update = await _told_with_its_email_failing(
+                db, monkeypatch, client, "care-tell-queue", link_lost=state != "completed")
+            expected = {"id": change["id"], "owner_told": True, "owner_update_id": update["id"]}
+            if state == "completed":
+                assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+                assert first.json()["result"] == expected and change["owner_update_id"] == update["id"]
+            else:
+                assert not change.get("owner_update_id"), change
+            stored = await _stored_receipt(db, "care-tell-queue")
+            receipt = await client.get(url)
+            assert receipt.status_code == 200 and receipt.json()["state"] == "completed", receipt.text
+            assert receipt.json()["result"] == expected, receipt.text
+            assert await _effects(db) == ([change], [update], 0)            # the read queued and restored nothing
+            assert await _stored_receipt(db, "care-tell-queue") == stored    # and recorded nothing
+            again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+            assert again.status_code == 200 and again.json() == receipt.json(), again.text
+            third = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+            assert third.status_code == 200 and third.json() == receipt.json(), third.text
+        changes, updates, events = await _effects(db)
+        assert len(changes) == 1 and len(updates) == 1 and events == 1, (changes, updates, events)
+        assert changes[0]["owner_update_id"] == update["id"]
+        assert (await _stored_receipt(db, "care-tell-queue"))["state"] == "completed"
+        assert await _delivered(db, monkeypatch) == [("owner", update["id"])]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_repair_that_cannot_queue_the_email_again_says_so_and_a_later_retry_queues_it_once(_require_mongo,
+                                                                                            monkeypatch):
+    """Idempotent repair: the identical retry finds the queue still unavailable. It answers so (503, send the same
+    command again) rather than with a receipt that hides it, writes no second change or update and queues nothing; sent
+    again once the queue is back, it queues the one event."""
+    async def check(db):
+        from core import owner_update_email as oue
+        await seed(db)
+        await _owner_chooses_email(db, monkeypatch)
+        async with _client(db) as client:
+            body, first, change, update = await _told_with_its_email_failing(db, monkeypatch, client, "care-tell-twice")
+            assert first.status_code == 200, first.text
+            again_failed = _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("Still unavailable."))
+            again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+            assert again_failed and again.status_code == 503, again.text
+            assert change["id"] not in again.text and update["id"] not in again.text, again.text
+            assert await _effects(db) == ([change], [update], 0)
+            later = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+        assert later.status_code == 200 and later.json() == first.json(), later.text
+        assert await _effects(db) == ([change], [update], 1)
+        assert await _delivered(db, monkeypatch) == [("owner", update["id"])]
+    run_db(check)
+
+
+async def _lose_tell_authority(db, loss):
+    if loss == "demoted":
+        await db.users.update_one({"id": "manager"}, {"$set": {"role": "groom"}})
+    elif loss == "withdrawn":
+        await db.users.update_one({"id": "manager"}, {"$set": {"barn_id": "ws-manager", "workspace": "private",
+                                                               "previous_workspace_id": "barn"},
+                                                      "$inc": {"session_version": 1}})
+    elif loss == "account_suspended":
+        await db.users.update_one({"id": "manager"}, {"$set": {"account_status": "suspended"}})
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("control", ["archived_since", "demoted", "withdrawn", "account_suspended"])
+def test_the_repair_queues_nothing_for_an_archived_update_or_a_manager_who_may_no_longer_tell_the_owner(_require_mongo,
+                                                                                                       monkeypatch,
+                                                                                                       control):
+    """The controls of item 2: the command completed with its email event unqueued, and then the update was archived,
+    or the manager lost the authority to tell the owner (a groom now, their staff membership ended, or their account
+    suspended). Archived: the identical retry answers with the publication's receipt and queues nothing, so nothing is
+    delivered. Lost authority: the receipt read and the identical retry are refused as telling the owner is refused to
+    them now, with no acknowledgment, and nothing is queued or delivered. One change and one publication throughout."""
+    async def check(db):
+        await seed(db)
+        await _owner_chooses_email(db, monkeypatch)
+        async with _client(db) as client:
+            body, first, change, update = await _told_with_its_email_failing(db, monkeypatch, client, "care-tell-control")
+            assert first.status_code == 200, first.text
+            if control == "archived_since":
+                await db.owner_updates.update_one({"id": update["id"]}, {"$set": {
+                    "status": "archived", "archived_at": "2026-12-08T12:00:00+00:00", "archived_by": "manager"}})
+            else:
+                await _lose_tell_authority(db, control)
+            receipt = await client.get(f"/editor-commands/{ADAPTER}/save/care-tell-control")
+            again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+        changes, updates, events = await _effects(db)
+        assert len(changes) == 1 and len(updates) == 1 and events == 0, (changes, updates, events)
+        if control == "archived_since":
+            assert receipt.status_code == 200 and again.status_code == 200, (receipt.text, again.text)
+            assert again.json() == receipt.json() == first.json(), again.text
+        else:
+            for refused in (receipt, again):
+                assert refused.status_code == 403, refused.text
+                for private in ("completed", "owner_update_id", change["id"], update["id"]):
+                    assert private not in refused.text, (private, refused.text)
+        assert await _delivered(db, monkeypatch) == []
+    run_db(check)
+
+
+# ---------------- The consolidated B12 corrections on a4f1cd79 (#1888, comment 7522535876), item 3 ----------------
+# "Where neither the claim, stored result nor durable evidence classifies the operation, require Tell authority or
+# withhold the receipt on both GET and identical POST. Preserve verifiably plain historical receipts and authorized
+# recovery. The reviewed evidence established exposure of status and possibly an identifier."
+
+async def _as_a_legacy_claim(db, request_id, **result):
+    """The claim as one stored before the operation was recorded on claims: no ``operation``; with ``result``, the stored
+    result replaced by that one (an older projection)."""
+    change = {"$unset": {"operation": ""}}
+    if result:
+        change["$set"] = {"result": result}
+    await db.registered_editor_command_receipts.update_one({"request_id": request_id}, change)
+    stored = await _stored_receipt(db, request_id)
+    assert "operation" not in stored, stored
+    return stored
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("legacy", ["pending_with_nothing_saved", "completed_naming_no_change_found"])
+@pytest.mark.parametrize("method", ["receipt", "identical_command"])
+def test_a_legacy_claim_nothing_classifies_is_recovered_only_with_tell_authority(_require_mongo, monkeypatch, method,
+                                                                                 legacy):
+    """A claim stored before the operation was recorded on it, whose operation nothing durable shows: still pending with
+    nothing saved (no change carries the command), or completed with an older result naming only a change id that no
+    change of this barn has. It may have told the owner, so it is recovered only by someone who may tell the owner now.
+    The control: the manager, still a manager, reads it. Once they are only a turnout-plan editor, the receipt read and
+    the identical command are refused (plan_fields_only), with neither its state nor any id, and nothing is written."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**MANAGER, "role": "trainer"}
+    request_id = f"care-legacy-{legacy}"
+
+    async def check(db):
+        from fastapi import HTTPException
+        from core import care_editor_commands
+        await seed(db)
+        async with _client(db) as client:
+            body = await _editor_body(client, request_id, await _tell(client))
+            if legacy == "pending_with_nothing_saved":
+                real, reads = care_editor_commands.source_snapshot, []
+
+                async def snapshot(*args, **kwargs):
+                    reads.append(True)
+                    if len(reads) == 2:
+                        raise HTTPException(503, "The answer was lost.")
+                    return await real(*args, **kwargs)
+                monkeypatch.setattr(care_editor_commands, "source_snapshot", snapshot)
+                first = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+                monkeypatch.setattr(care_editor_commands, "source_snapshot", real)
+                assert first.status_code == 503, first.text
+                stored = await _as_a_legacy_claim(db, request_id)
+            else:
+                first = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+                assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+                stored = await _as_a_legacy_claim(db, request_id, id="cpc_not_of_this_barn")
+            eligible = await client.get(f"/editor-commands/{ADAPTER}/save/{request_id}")
+        assert eligible.status_code == 200, eligible.text   # the control: authorized recovery
+        before = await _effects(db)
+        await _now_only_a_turnout_plan_editor(db, planner)
+        async with _client(db, planner) as client:
+            refused = await (client.get(f"/editor-commands/{ADAPTER}/save/{request_id}") if method == "receipt"
+                             else client.post(f"/editor-commands/{ADAPTER}/save", json=body))
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"] == PLAN_ONLY_REFUSAL, refused.text
+        for private in ("pending", "completed", "cpc_", "owner_update_id", "owner_told"):
+            assert private not in refused.text, (private, refused.text)
+        assert await _stored_receipt(db, request_id) == stored and await _effects(db) == before
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("method", ["receipt", "identical_command"])
+def test_a_verifiably_plain_legacy_receipt_still_reads_back_for_its_plan_only_editor(_require_mongo, monkeypatch,
+                                                                                     method):
+    """The control of item 3: a legacy claim whose older result names a change of this barn that did not tell the owner
+    and has no owner update is verifiably plain. Its saver, now only a turnout-plan editor, still reads it back and gets
+    it from the identical command, as before."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**MANAGER, "role": "trainer"}
+
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _editor_body(client, "care-legacy-plain", dict(CHANGE))
+            first = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        change_id = first.json()["result"]["id"]
+        await _as_a_legacy_claim(db, "care-legacy-plain", id=change_id)
+        await _now_only_a_turnout_plan_editor(db, planner)
+        async with _client(db, planner) as client:
+            out = await (client.get(f"/editor-commands/{ADAPTER}/save/care-legacy-plain") if method == "receipt"
+                         else client.post(f"/editor-commands/{ADAPTER}/save", json=body))
+        assert out.status_code == 200 and out.json()["state"] == "completed", out.text
+        assert out.json()["result"] == {"id": change_id}, out.text
     run_db(check)

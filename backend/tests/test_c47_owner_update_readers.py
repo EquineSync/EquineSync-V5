@@ -992,3 +992,58 @@ def test_a_removed_trainer_restores_no_private_staff_draft_of_the_horse(guardian
         listed = (await as_("tr").get("/api/owner-updates", params={"horse_id": "h1"})).json()
         assert [set(u) for u in listed] == ([OWNER_COPY | {"for_child"}] if guardian else [])
     _scenario(check, seed=seed)
+
+
+# ---------------- The consolidated B12 corrections on a4f1cd79 (#1888, comment 7522535876), item 4 ----------------
+
+def _past_the_limits(beyond):
+    """The ward (kid) owns the update's horse only past one of the old limits, the matching row written after every
+    other: ``reverse_links``: kid is linked to 250 owner records of the barn, and h1's owner is the last of them;
+    ``horses``: kid owns 550 other horses of the barn, and then h3."""
+    async def seed(db):
+        if beyond == "reverse_links":
+            await db.owners.insert_many([{"id": f"rec_{i:03d}", "barn_id": BARN, "linked_user_id": "kid"}
+                                         for i in range(250)])
+            await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec_249"}})
+        else:
+            await db.horses.insert_many([{"id": f"hf_{i:03d}", "barn_id": BARN, "name": f"Filler {i}", "owner_id": "kid"}
+                                         for i in range(550)])
+            await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Vega", "trainer_id": "tr", "owner_id": "kid"})
+    return seed
+
+
+@pytest.mark.parametrize("beyond", ["reverse_links", "horses"])
+def test_a_guardian_reads_for_a_ward_past_the_old_query_limits(beyond):
+    """Item 4, a qualifying ward: kid owns the horse only past one of the old limits, and mom stands for kid. An update
+    published to kid by management that may not message minors is hidden from kid; mom reads the guardian's copy in the
+    list and alone (exact subject), and is told of it in kid's place. The controls: kid's own read follows the minor
+    sender rule (hidden), and aunt, who stands for no one, reads nothing and is told nothing."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        horse = "h1" if beyond == "reverse_links" else "h3"
+        published = await _publish(as_, "mgr", horse=horse)
+        assert published["audience_user_ids"] == ["kid"], published
+        mom = await as_("mom").get("/api/owner-updates")
+        assert mom.status_code == 200, mom.text
+        assert [(u["id"], u["for_child"]) for u in mom.json()] == [(published["id"], "Tia")], mom.text
+        one = await as_("mom").get(f"/api/owner-updates/{published['id']}")
+        assert one.status_code == 200 and set(one.json()) == OWNER_COPY | {"for_child"}, one.text
+        doc = await db.owner_updates.find_one({"id": published["id"]}, {"_id": 0})
+        assert await oue.care_update_audience(db, doc) == ["mom"]
+        assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == []
+        assert (await as_("aunt").get(f"/api/owner-updates/{published['id']}")).status_code in (403, 404)
+    _scenario(check, seed=_past_the_limits(beyond))
+
+
+def test_a_guardian_reads_nothing_more_once_the_wards_owner_record_link_past_the_limit_is_revoked():
+    """Item 4, the revoked-link control for a ward: kid's link to the owner record past the old limit is undone after
+    publication. kid no longer owns h1 through it, so mom reads nothing for kid there and is told nothing."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        published = await _publish(as_, "mgr")
+        await db.owners.update_one({"id": "rec_249"}, {"$unset": {"linked_user_id": ""}})
+        assert (await as_("mom").get("/api/owner-updates")).status_code == 403   # stands for no owner of a horse now
+        assert (await as_("mom").get(f"/api/owner-updates/{published['id']}")).status_code in (403, 404)
+        doc = await db.owner_updates.find_one({"id": published["id"]}, {"_id": 0})
+        assert await oue.care_update_audience(db, doc) == []
+    _scenario(check, seed=_past_the_limits("reverse_links"))
