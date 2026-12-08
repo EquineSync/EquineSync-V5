@@ -165,10 +165,9 @@ def test_missing_or_ambiguous_provenance_refuses_the_transition(client, isolated
 
 
 def test_day90_preview_reads_the_committed_generation_and_keeps_the_file(client, isolated_app_database, sent, monkeypatch):
-    import asyncio
-    import os
-    from motor.motor_asyncio import AsyncIOMotorClient
+    from functools import partial
     from core import retention
+    from core.db import db as app_store
 
     db = isolated_app_database
     key = {"id": sent[1]}
@@ -191,13 +190,12 @@ def test_day90_preview_reads_the_committed_generation_and_keeps_the_file(client,
     def preview(now, *, candidates, held=0):
         before = db.message_attachments.find_one(key)
 
-        async def run():
-            database = AsyncIOMotorClient(os.environ["MONGO_URL"])
-            try:
-                return await retention.run_retention_job(database[db.name], apply=False, now=now)
-            finally:
-                database.close()
-        counts = asyncio.run(run())["phases"]["day90_attachment_preview"]["collections"]["message_attachments"]
+        run = client.portal.call(partial(retention.run_retention_job, app_store, apply=False, now=now))
+        assert db.retention_runs.count_documents({"id": run["id"], "mode": "dry_run"}) == 1
+        assert db.audit_log.count_documents({
+            "action": "retention.dry_run_completed", "resource_type": "retention_run", "resource_id": run["id"]
+        }) == 1
+        counts = run["phases"]["day90_attachment_preview"]["collections"]["message_attachments"]
         assert counts["candidates"] == candidates and counts["held"] == held
         assert counts["purged"] == counts["objects_deleted"] == 0
         assert db.message_attachments.find_one(key) == before
