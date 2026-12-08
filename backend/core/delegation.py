@@ -363,14 +363,14 @@ async def require_for_horse_ids(db, user: Dict[str, Any], capability: str, horse
     if not reach_enforced():
         return
     ids = sorted({i for i in (horse_ids or ()) if isinstance(i, str) and i})
-    from core.horse_ledger_grants import FENCE_FIELDS, REMOVED_FIELD  # call time: core.delegation is imported early
+    from core.horse_ledger_grants import FENCE_FIELDS, fences_nobody  # call time: core.delegation is imported early
     try:
         rows = await db.horses.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, **FENCE_FIELDS}).to_list(None) if ids else []
         on_file = {row["id"]: row for row in rows if isinstance(row, dict) and row.get("id")}
         asked, unfenced = [], False
         for horse_id in ids:
             horse = on_file.get(horse_id) or {"id": horse_id}
-            if horse.get(REMOVED_FIELD):
+            if not fences_nobody(horse):
                 asked.append(horse)
             elif not unfenced:   # nobody removed from it: the same answer as every other such horse
                 unfenced = True
