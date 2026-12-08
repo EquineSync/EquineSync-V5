@@ -1906,6 +1906,88 @@ def test_a_lease_begun_after_the_care_plan_saves_publication_time_does_not_make_
     _scenario(check, email=True, ledger=True)
 
 
+async def _published_through(as_, db, path, monkeypatch, act, expect_readers):
+    """Show the preview, run ``act(db, at)`` at the readers' read, and publish as shown, on the owner-update publish or
+    the care-plan save that tells the owner. ``expect_readers`` None: refused as readers changed since the preview, with
+    nothing published, saved or sent. Otherwise published to exactly those readers. Returns the update id or None."""
+    if path == "publish":
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+    else:
+        shown = await _care_preview(as_)
+    done = _at_the_readers_read(monkeypatch, act)
+    if path == "publish":
+        out = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown, "pub-window"))
+    else:
+        out = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown))
+    assert len(done) == 1, "the window was never entered"
+    if expect_readers is None:
+        assert out.status_code == 409, out.text
+        assert out.json()["detail"].startswith("Who reads this update changed since you reviewed it."), out.text
+        if path == "publish":
+            await _nothing_published(db, as_, draft["id"], "draft")
+        else:
+            assert await db.owner_updates.count_documents({}) == 0 and await db.care_plan_changes.count_documents({}) == 0
+            await as_.drain()
+            assert as_.sent == []
+        return None
+    assert out.status_code == 200, out.text
+    update_id = draft["id"] if path == "publish" else out.json()["owner_update_id"]
+    stored = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+    assert stored["audience_user_ids"] == expect_readers == stored["publication"]["audience_user_ids"], stored
+    return update_id
+
+
+@pytest.mark.parametrize("dated", ["after", "at"])
+@pytest.mark.parametrize("path", ["publish", "care_plan"])
+def test_a_lease_kept_by_a_new_owner_after_the_publication_time_does_not_make_a_reader(monkeypatch, path, dated):
+    """The independent review of 9d611d1e, finding 1. A lease held for the horse's new owner's review
+    (core/transfer_grant_review) is no lease while it is held: the preview shows the owners only. Kept in the window
+    between the publication time and the read of its readers, it is active again with its first activation date, but it
+    did not make them a lessee at the publication time: the update is published to the readers shown. The control: kept
+    at the publication time, it did, so the readers are not the ones shown and nothing is published, saved or sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await db.horse_access_grants.update_one({"id": "lease-les"}, {"$set": {
+            "status": "held_for_new_owner_review", "held_at": _ago(minutes=5), "held_by_transfer_id": "tr-earlier",
+            "held_from_status": "active"}})
+
+        async def kept(db_, at):
+            when = _after(at, milliseconds=1) if dated == "after" else at
+            await db_.horse_access_grants.update_one({"id": "lease-les"}, {
+                "$set": {"status": "active", "kept_by_new_owner_at": when, "updated_at": when, "held_at": None,
+                         "held_by_transfer_id": None, "held_from_status": None},
+                "$push": {"history": {"at": when, "event": "kept_by_new_owner", "actor_user_id": "own",
+                                      "restored_status": "active"}}})
+            return when
+        update_id = await _published_through(as_, db, path, monkeypatch, kept,
+                                             ["own", "own2"] if dated == "after" else None)
+        if update_id:
+            await as_.drain()
+            assert sorted(as_.sent) == [(uid, update_id) for uid in ("own", "own2")]
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+@pytest.mark.parametrize("dated", ["after", "at"])
+@pytest.mark.parametrize("path", ["publish", "care_plan"])
+def test_a_lease_that_ends_after_the_publication_time_still_made_a_reader(monkeypatch, path, dated):
+    """The independent review of 9d611d1e, finding 2. The lessee the preview showed is a lessee at the publication time;
+    their lease ends in the window between that time and the read of its readers, and the read comes after the end.
+    They were a lessee when the update was published, so it is published to the readers shown. The control: a lease
+    that ends at the publication time made no lessee then, so the readers are not the ones shown and nothing is
+    published, saved or sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+
+        async def ends(db_, at):
+            when = _after(at, milliseconds=1) if dated == "after" else at
+            await _lease_runs_out(db_, "les", when)
+            await asyncio.sleep(0.05)   # the read comes after the end
+            return when
+        await _published_through(as_, db, path, monkeypatch, ends, READERS if dated == "after" else None)
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
 @pytest.mark.parametrize("lost, refusal", [("removed", 404), ("reassigned", 403)])
 @pytest.mark.parametrize("verb, visibility", [("publish", "owner_facing"), ("approve", "owner_facing"),
                                               ("publish", "internal")])
