@@ -344,3 +344,45 @@ def test_a_buyer_through_an_owner_record_reads_no_reason_told_before_they_bought
             "payload_snapshot": {"owner_update_id": update_id, "priority": "routine"}, "dispatched_at": update["published_at"]})
         assert await _reason(db, "buyer") is None
     run_db(check)
+
+
+# ---------------- From CodeRabbit's incremental review of A (ca6b5f72, 8 Dec 2026) ----------------
+
+class _UpdatesUnreadable:
+    """The database, except that reading owner updates fails."""
+    def __init__(self, db):
+        self._db = db
+
+    def _updates(self):
+        class Failing:
+            def find(self, *_a, **_k):
+                raise RuntimeError("owner updates unreadable")
+            find_one = find
+        return Failing()
+
+    def __getattr__(self, name):
+        return self._updates() if name == "owner_updates" else getattr(self._db, name)
+
+    def __getitem__(self, name):
+        return self._updates() if name == "owner_updates" else self._db[name]
+
+
+@pytest.mark.requires_mongo
+def test_an_unreadable_told_update_withholds_only_the_reasons_it_would_prove(_require_mongo):
+    """The care history never fails because the updates that told the owner cannot be read. Without them nothing shows
+    that the reader was told, so a reason released only by telling them is withheld; a reason owners saw anyway shows."""
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            for change in (CHANGE, UNSEEN):
+                saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**change, "notify_owner": True})
+                assert saved.status_code == 200, saved.text
+        assert await _reason(db, "owner") == "Kicks the wall at night"   # readable: told, so shown
+        app = make_app(_UpdatesUnreadable(db), {"id": "owner", "barn_id": "barn", "role": "horse_owner"})
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            listed = await client.get("/horse-ledger/horse/care-plan-changes")
+        assert listed.status_code == 200, listed.text
+        reasons = {tuple(row["fields"]): row["reason"] for row in listed.json()["changes"]}
+        assert reasons == {("stall_bedding",): None, ("feeding",): "Switched to senior feed"}
+    run_db(check)

@@ -857,3 +857,47 @@ def test_a_delivery_record_does_not_prove_a_buyer_who_owns_through_an_owner_reco
         assert await publication.reaches(db, older, ["own2"], {}) is False
         assert await publication.reaches(db, since, ["own2"], {}) is True
     _scenario(check)
+
+
+# ---------------- From CodeRabbit's incremental review of A (ca6b5f72, 8 Dec 2026) ----------------
+
+def test_a_lessee_with_many_ended_leases_is_still_proven_by_the_lease_active_at_publication():
+    """Every lease the reader holds of the horse is read, however many ended before it: the one active when the update
+    was published proves them, after sixty that did not."""
+    ended = {"activated_at": "2026-01-01T09:00:00+00:00", "ends_at": "2026-02-01T09:00:00+00:00"}
+
+    async def check(db, as_):
+        await db.owner_updates.insert_one(_older("older", NOV_1))
+        await db.horse_access_grants.insert_many([{
+            "id": f"ended-{n}", "horse_id": "h1", "barn_id": BARN, "grant_type": "lessee", "status": "expired",
+            "grantee_user_id": "les", **ended,
+            "history": [{"at": ended["activated_at"], "event": "granted"}, {"at": ended["ends_at"], "event": "expired"}]}
+            for n in range(60)])
+        await _lease(db, "les", activated_at="2026-10-01T09:00:00+00:00")
+        assert await _listed(as_, "les") == ["older"]
+        assert await _single(as_, "les", "older") == 200
+        assert "les" in await _email_audience(db, "older")
+    _scenario(check)
+
+
+@pytest.mark.parametrize("path", ["publish", "approve"])
+def test_an_update_whose_horse_left_the_barn_while_it_was_published_is_not_published(path, monkeypatch):
+    """The readers are read from the horse in this barn. If it is no longer here by then, nothing is published to an
+    empty audience: 409, and the update is left as it was."""
+    from core import owner_update_readers as readers
+    real = readers.stamp
+
+    async def check(db, as_):
+        draft = await (_draft(as_) if path == "publish" else _submitted(as_))
+
+        async def moved_meanwhile(*args, **kwargs):
+            stamped = await real(*args, **kwargs)
+            await db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": "barn-elsewhere"}})
+            return stamped
+        monkeypatch.setattr(readers, "stamp", moved_meanwhile)
+        out = await (_publish(as_, "mgr", draft["id"]) if path == "publish" else _approve(as_, "mgr", draft["id"]))
+        assert out.status_code == 409, out.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        assert stored["status"] == ("draft" if path == "publish" else "pending_review")
+        assert stored.get("published_at") is None and "audience_user_ids" not in stored
+    _scenario(check)

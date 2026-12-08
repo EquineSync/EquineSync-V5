@@ -55,13 +55,10 @@ async def audience_at_publish(db, horse: Dict[str, Any]) -> List[str]:
     """The horse's owners (every owner field, a co-owner as any owner), the people behind an owner record it names
     (FF-07-R001: a record is its own people) and its lessees (by the lease itself), all as they are at publication:
     someone added to the record or the lease later is never among them."""
-    named = set()
-    for field in fd08.OWNER_FIELDS:
-        if horse.get(field):
-            named.add(str(horse[field]))
-    for field in fd08.OWNER_LIST_FIELDS:
-        value = horse.get(field)   # a list; one id stored alone is that owner, as core/ownership_period reads it
-        named.update(uid for uid in (value if isinstance(value, list) else [value]) if isinstance(uid, str) and uid)
+    # Every owner field is read one way, as core/ownership_period reads it: a list names its ids, one id stored alone is
+    # that owner, and anything that is not an id names nobody.
+    named = {uid for field in (*fd08.OWNER_FIELDS, *fd08.OWNER_LIST_FIELDS) for value in [horse.get(field)]
+             for uid in (value if isinstance(value, list) else [value]) if isinstance(uid, str) and uid}
     named.update(await fd08.people_behind(db, sorted(named)))
     named.update(await fd08.active_lessee_ids(db, horse))
     return sorted(named)
@@ -253,12 +250,13 @@ async def _lessee_then(db, doc: Dict[str, Any], uid: str, published: datetime, c
 
 
 async def _leases(db, doc: Dict[str, Any], uid: str, cache: Cache) -> List[Dict[str, Any]]:
-    """Their lessee grants for the horse, issued in the update's barn: a lease reads the horse only there."""
+    """All their lessee grants for the horse, issued in the update's barn (a lease reads the horse only there), however
+    many ended before: the one that proves them may be any of them."""
     key = ("leases", doc["horse_id"], doc["barn_id"], uid)
     if key not in cache:
         cache[key] = await db[fd08.COLLECTION].find(
             {"horse_id": doc["horse_id"], "barn_id": doc["barn_id"], "grant_type": fd08.GRANT_TYPE, "grantee_user_id": uid},
-            {"_id": 0, "activated_at": 1, "history": 1, **{field: 1 for field in _LEASE_END_FIELDS}}).to_list(50)
+            {"_id": 0, "activated_at": 1, "history": 1, **{field: 1 for field in _LEASE_END_FIELDS}}).to_list(None)
     return cache[key]
 
 

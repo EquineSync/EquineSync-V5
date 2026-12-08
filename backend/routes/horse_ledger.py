@@ -1294,19 +1294,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import owner_update_publication as publication
         from core import owner_update_readers
         told_ids = [r["owner_update_id"] for r in rows if r.get("notify_owner") and r.get("owner_update_id")]
-        told = {u["id"]: u for u in await db.owner_updates.find(
-            {"id": {"$in": told_ids}},
-            {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1, "published_at": 1, publication.AUDIENCE: 1}).to_list(len(told_ids) or 1)} \
-            if told_ids else {}
         # An owner or lessee of the horse reads as themselves. A guardian reads for a ward ("on behalf of a qualifying
         # minor", the lead, 6 Dec 2026), judged as the ward, as routes/owner_updates judges them: by the C47 link
         # (owner_update_readers) or, as this view admits them, as the verified guardian of the horse's minor owner
         # (care_item_instructions). A guardian who also owns or leases the horse is judged both ways, so keeps what was
         # told to their ward; a co-owner with no such ward reads only what was told to them.
-        reader_ids = [user.get("id")] if told and (owns or await is_active_lessee(db, user, horse)) else []
-        if told:
-            reader_ids += [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
-                + await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True)
+        # If the updates or the readers cannot be read, nothing shows who was told: the history still reads, and only
+        # the reasons that telling them released are withheld.
+        try:
+            told = {u["id"]: u for u in await db.owner_updates.find(
+                {"id": {"$in": told_ids}},
+                {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1, "published_at": 1, publication.AUDIENCE: 1}).to_list(len(told_ids) or 1)} \
+                if told_ids else {}
+            reader_ids = [user.get("id")] if told and (owns or await is_active_lessee(db, user, horse)) else []
+            if told:
+                reader_ids += [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
+                    + await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("told updates unreadable for the care history of horse=%s", horse_id)
+            told, reader_ids = {}, []
         proof: dict = {}
         projected = []
         for r in rows:

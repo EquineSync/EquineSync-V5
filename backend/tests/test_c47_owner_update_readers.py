@@ -31,6 +31,11 @@ PEOPLE = {
 }
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _mongo_for_this_module(_require_mongo):
+    """Every scenario here runs on a real MongoDB: the shared gate skips locally without one and fails in CI."""
+
+
 def _scenario(callback, *, c47=True, link=None, seed=None):
     async def run():
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
@@ -340,7 +345,11 @@ def test_a_failed_author_check_hides_the_update(monkeypatch):
     async def check(db, as_):
         await db.owner_updates.insert_one({"id": "old", "barn_id": BARN, "horse_id": "h1", "body": "Old.", "kind": "routine",
                                            "visibility": "owner_facing", "status": "published", "author_user_id": "tr",
-                                           "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00"})
+                                           "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00",
+                                           "audience_user_ids": ["kid"]})
+        # Published to Tia by an author who may message minors, so only the author check can hide it.
+        assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == ["old"]
+        assert (await as_("kid").get("/api/owner-updates/old")).status_code == 200
         monkeypatch.setattr(readers, "_eligible", broken)
         assert (await as_("kid").get("/api/owner-updates")).json() == []
         assert (await as_("kid").get("/api/owner-updates/old")).status_code == 404
@@ -685,4 +694,50 @@ def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks
         assert (await as_("mom").get("/api/owner-updates/older")).status_code == 404
         single = await as_("mom").get("/api/owner-updates/older-told")
         assert single.status_code == 200 and single.json()["for_child"] == "Tia"
+    _scenario(check, seed=seed)
+
+
+# ---------------- From CodeRabbit's incremental review of A (ca6b5f72, 8 Dec 2026) ----------------
+
+def test_an_update_published_while_a_single_owner_field_holds_a_list_names_each_id_in_it():
+    """Every owner field is read one way when an update is published, as the ownership period reads it: a list names
+    its ids, and a value that is not an id names nobody. Neither is recorded as text."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": ["kid"], "primary_owner_id": {"not": "an id"}}})
+        update = await _publish(as_, "tr")
+        assert (await db.owner_updates.find_one({"id": update["id"]}))["audience_user_ids"] == ["kid"]
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+    _scenario(check)
+
+
+@pytest.mark.parametrize("hidden, shown, listed, audit", [
+    (501, 1, 1, {"kind": "care", "hidden": 501, "shown": 1}),   # every hidden one newer: two pages to find the one shown
+    (1, 501, 500, {"kind": "care", "hidden": 1, "shown": 501}),  # the list fills on the second page
+], ids=["hidden_first", "full"])
+def test_a_minor_owners_list_leaves_one_audit_row_however_many_pages_it_reads(hidden, shown, listed, audit):
+    """The list is read a page at a time. The updates hidden from a minor owner are counted across every page, and the
+    read leaves one ids-free audit row, as it did when the list was one read, also when the list fills up. Shown counts
+    the updates the check let through, as before: the whole of the last page read."""
+    hidden_at, shown_at = "2026-11-02T00:00:00+00:00", "2026-11-01T00:00:00+00:00"
+
+    async def seed(db):
+        await db.owner_updates.insert_many([{
+            "id": f"hidden-{n:04d}", "horse_id": "h1", "barn_id": BARN, "body": "Hidden.", "kind": "routine",
+            "visibility": "owner_facing", "status": "published", "author_user_id": "mgr", "published_by": "mgr",
+            "author_may_reach_minors": False, "audience_user_ids": ["kid"], "published_at": hidden_at,
+            "created_at": hidden_at} for n in range(hidden)])
+        await db.owner_updates.insert_many([{
+            "id": f"shown-{n:04d}", "horse_id": "h1", "barn_id": BARN, "body": "Shown.", "kind": "routine",
+            "visibility": "owner_facing", "status": "published", "author_user_id": "tr", "published_by": "tr",
+            "author_may_reach_minors": True, "audience_user_ids": ["kid"], "published_at": shown_at,
+            "created_at": shown_at} for n in range(shown)])
+
+    async def check(db, as_):
+        got = await as_("kid").get("/api/owner-updates")
+        assert got.status_code == 200, got.text
+        assert len(got.json()) == listed and {u["body"] for u in got.json()} == {"Shown."}
+        rows = await db.audit_log.find({"action": "minor_communication.owner_update_hidden"}, {"_id": 0}).to_list(10)
+        assert [r["metadata"] for r in rows] == [audit]
     _scenario(check, seed=seed)

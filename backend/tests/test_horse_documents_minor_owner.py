@@ -445,6 +445,15 @@ def test_a_guardian_reads_the_reason_told_to_a_ward_stored_alone_on_a_list_owner
     assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
 
 
+def test_a_guardian_reads_the_reason_told_to_a_ward_stored_as_a_list_on_a_single_owner_field(client, world):
+    # Every owner field is read one way, as core/ownership_period reads it: a list on a single owner field names its ids,
+    # so the minor named that way is still the ward their guardian reads for.
+    headers, _ = guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"owner_id": [world["owner_id"]]}})
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
 def test_a_guardian_reads_a_reason_told_to_their_ward_who_leases_the_horse(client, world, monkeypatch):
     # FF-11-R005: with C47 on, a guardian also reads for a ward who leases the horse (owner_update_readers.guardian_horses),
     # as the update itself shows them; the told reason follows the same decision.

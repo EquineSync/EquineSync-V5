@@ -140,11 +140,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def _audience_now(user, doc: dict, published_at: str) -> list:
         """FF-11-R005, FF11-1: the owners and lessees of the horse now, the readers it is published to, read after its
         publication time was taken. A horse whose last change of hands is dated after that time has owners who were not
-        its owners then: 409, and nothing is written. An internal note reaches no owner, so its audience is no one."""
+        its owners then, and a horse no longer in this barn has none to read here: 409 for either, and nothing is
+        written. An internal note reaches no owner, so its audience is no one."""
         from core import owner_update_publication as publication
         if doc.get("visibility") != "owner_facing":
             return []
-        horse = await db.horses.find_one(barn_filter(user, {"id": doc["horse_id"]}), {"_id": 0}) or {}
+        horse = await db.horses.find_one(barn_filter(user, {"id": doc["horse_id"]}), {"_id": 0})
+        if horse is None:
+            raise HTTPException(409, "The horse is no longer in this barn. Review the update before publishing.")
         if publication.changed_hands_after(horse, published_at):
             raise HTTPException(409, "The horse changed hands while this was being published. Open it again first.")
         return await publication.audience_at_publish(db, horse)
@@ -271,6 +274,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             after = None
             proof: dict = {}
             cuts: dict = {}
+            # C47: the updates hidden from a minor reader are counted across every page, and the read leaves one
+            # ids-free audit row, as it did when the list was one read.
+            authors: dict = {}
+            hidden = shown = 0
             while True:
                 clauses = [audience] if after is None else [audience, after]
                 page = await db.owner_updates.find(barn_filter(user, {**extra, "$and": clauses}), {"_id": 0}) \
@@ -282,18 +289,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 await publication.prime(db, fresh, proof)
                 own = [r for r in fresh if r.get("horse_id") in owned]
                 if minor_reader and own:
-                    own = await readers.visible_to_minor(db, own, author_field="author_user_id", kind="care",
-                                                         barn_id=user.get("barn_id"))
+                    kept = [r for r in own if await readers.minor_may_read_update(db, r, "author_user_id", authors)]
+                    hidden, shown, own = hidden + len(own) - len(kept), shown + len(kept), kept
                 direct = {id(r) for r in own}
                 for r in fresh:
                     copy = await _owner_copy(r, user, id(r) in direct, guarded, proof, cuts)
                     if copy is not None:
                         out.append(copy)
                         if len(out) >= _LIST_LIMIT:
-                            return out
-                after = _after(page[-1]) if len(page) >= _LIST_LIMIT else None
+                            break
+                after = _after(page[-1]) if len(out) < _LIST_LIMIT and len(page) >= _LIST_LIMIT else None
                 if after is None:
                     break
+            await readers.record_hidden_updates(db, user.get("barn_id"), "care", hidden, shown)
             return out
 
         # Staff view: barn-scoped full read (reuses the create capability set in
