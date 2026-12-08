@@ -125,3 +125,71 @@ def test_a_suspended_requester_gets_no_notice(client, seeded, monkeypatch):
     seeded.users.update_one({"id": "ah_owner"}, {"$set": {"account_status": "suspended"}})
     assert client.post(f"/api/service-requests/{sr['id']}/decline", headers=_h("ah_admin", "admin")).status_code == 200
     assert seeded.notifications.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("action,decision", [("approve", "approved"), ("decline", "declined")])
+def test_saved_decision_and_one_explicit_notice_retry(client, seeded, monkeypatch, action, decision):
+    from pymongo.errors import WriteError
+    from core import in_app_notices
+
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    monkeypatch.setattr(in_app_notices, "_in_effect", lambda: False)
+    admin = _h("ah_admin", "admin")
+    owner = _h("ah_owner", "horse_owner")
+    sr = client.post("/api/service-requests", headers=owner, json=REQUEST).json()["id"]
+    adapter = "service_decision_portal"
+    operation = "arena-decision-001"
+    source = client.get("/api/editor-sources/" + adapter, params={"subject_id": BARN}, headers=admin)
+    command = {"request_id": operation, "base_version": source.json()["source_version"],
+               "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
+               "data": {"target_id": sr}}
+    editor = f"/api/editor-commands/{adapter}/{action}"
+    receipt = f"/api/arena-decision-notices/{adapter}/{action}/{operation}"
+    original_write = in_app_notices.insert_one
+
+    async def refuse_insert(*args, **kwargs):
+        raise WriteError("synthetic insert refused", code=121)
+
+    monkeypatch.setattr(in_app_notices, "insert_one", refuse_insert)
+    saved = client.post(editor, headers=admin, json=command)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["result"]["notice_operation_id"] == operation
+    assert saved.json()["result"]["status"] == decision
+    stored = seeded.service_requests.find_one({"id": sr})
+    assert stored["status"] == decision
+    for _ in range(2):
+        result = client.get(receipt, headers=admin)
+        assert result.json() == {"id": sr, "status": decision, "notice_status": "failed", "retry_available": True}
+    assert seeded.notifications.count_documents({}) == 0
+    for other_id, barn in (("second_manager", BARN), ("foreign_manager", "another_barn")):
+        other = {**seeded.users.find_one({"id": "ah_admin"}, {"_id": 0}),
+                 "id": other_id, "email": other_id + "@example.test", "barn_id": barn}
+        seeded.users.insert_one(other)
+        headers = {"Authorization": f"Bearer {create_token(other_id, 'admin', barn)}"}
+        assert client.get(receipt, headers=headers).status_code in (403, 404)
+        assert client.post(receipt + "/retry", headers=headers).status_code in (403, 404)
+    alternate = "approve" if action == "decline" else "decline"
+    assert client.get(receipt.replace("/" + action + "/", "/" + alternate + "/"), headers=admin).status_code == 404
+    assert client.get(receipt.replace(adapter, "service_decision_notice"), headers=admin).status_code == 404
+    assert client.get(receipt, headers=owner).status_code in (403, 404)
+    assert client.post(receipt + "/retry", headers=owner).status_code in (403, 404)
+    monkeypatch.setenv("FACILITY_FEATURES", "")
+    assert client.post(receipt + "/retry", headers=admin).status_code == 403
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    seeded.users.update_one({"id": "ah_owner"}, {"$set": {"account_status": "suspended"}})
+    assert client.post(receipt + "/retry", headers=admin).status_code == 403
+    seeded.users.update_one({"id": "ah_owner"}, {"$set": {"account_status": "active"}})
+    monkeypatch.setattr(in_app_notices, "insert_one", original_write)
+    assert client.post(receipt + "/retry", headers=admin).json()["notice_status"] == "delivered"
+    assert client.post(receipt + "/retry", headers=admin).status_code == 409
+    assert client.get(receipt, headers=admin).json()["notice_status"] == "delivered"
+    current = seeded.service_requests.find_one({"id": sr})
+    assert {k: v for k, v in current.items() if k != "arena_notice_receipt"} == {
+        k: v for k, v in stored.items() if k != "arena_notice_receipt"}
+    seeded.service_requests.update_one({"id": sr}, {"$unset": {"arena_notice_receipt": ""}})
+    assert client.get(receipt, headers=admin).json()["notice_status"] == "delivered"
+    assert seeded.notifications.count_documents({"event_id": sr}) == 1
+    seeded.notifications.delete_one({"event_id": sr})
+    assert client.get(receipt, headers=admin).json()["notice_status"] == "unknown"
+    assert client.post(receipt + "/retry", headers=admin).status_code == 409
+    assert seeded.notifications.count_documents({"event_id": sr}) == 0

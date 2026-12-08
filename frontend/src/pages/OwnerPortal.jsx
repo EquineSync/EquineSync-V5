@@ -1,3 +1,4 @@
+import ArenaDecisionNotice from "../components/ArenaDecisionNotice";
 import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { api, fmtDate, activeBarn } from "../lib/api";
@@ -113,7 +114,8 @@ function OwnerPortalWorkspace() {
   useEffect(() => { load(); }, [load]);
 
   const editor=useWorkspaceEditor({adapter:"service_request_editor",form,setForm,emptyForm:{horse_id:"",type:"extra_ride",details:"",arena_name:"",requested_date:"",requested_time:"",rental_duration:"1_hour"},label:"Service request",onSuccess:()=>{if(form.horse_id)setActiveHorseId(form.horse_id);load();}});
-  const decisionEditor=useWorkspaceEditor({adapter:"service_decision_portal",enabled:canDecide,form:{target_id:declineFor?.id||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id?{id:value.target_id}:null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:()=>load()});
+  const [arenaDecision, setArenaDecision] = useState(null);
+  const decisionEditor=useWorkspaceEditor({adapter:"service_decision_portal",enabled:canDecide,form:{target_id:declineFor?.id||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id?{id:value.target_id}:null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:(result, action)=>{setArenaDecision(result?.notice_operation_id ? {result, action} : null);return load();}});
   const submit=async e=>{e.preventDefault();const action=usesOwnerCareRequests&&form.type!=="arena_use"?"create_owner_request":"create";if(await editor.execute(action,form))toast.success("Service request saved for review.");};
   const approve=async id=>{const result=await decisionEditor.execute("approve",{target_id:id,reason:""});if(result)toast.success(result.data.status==="reservation_review_required"?"Arena availability changed. Review the pending request again.":"Request approved.");};
   const openDecline=sr=>{if(decisionEditor.disabled)return;setDeclineFor(sr);setDeclineReason("");setDeclineVisible(true);};
@@ -133,6 +135,7 @@ function OwnerPortalWorkspace() {
         title="Owner Portal"
         subtitle="Curated updates from the barn — medications, vet visits, farrier work, rehab and feeding — all in one calm stream."
       />
+      {arenaDecision && <ArenaDecisionNotice key={arenaDecision.result.notice_operation_id + arenaDecision.action} adapter="service_decision_portal" {...arenaDecision} />}
       {usesOwnerSafeHorseList && <WardAgeNotice onSaved={load} />}
 
       {/* ───── Daily Digest (owner only) ───────────────────────────────── */}

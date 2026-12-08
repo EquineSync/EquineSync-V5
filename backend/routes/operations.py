@@ -3099,9 +3099,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             metadata={"type": existing.get("type")},
         )
         approved = await db.service_requests.find_one(scope, {"_id": 0})
-        from core.arena_request_notices import notify_decision
-        await notify_decision(db, approved or existing, "approved")
-        return approved
+        from core.arena_request_notices import finish_decision
+        return await finish_decision(db, approved, "approved")
 
     @router.post(
         "/service-requests/{sr_id}/decline",
@@ -3137,9 +3136,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             metadata={"reason_provided": bool(reason)},
         )
         declined = await db.service_requests.find_one(scope, {"_id": 0})
-        from core.arena_request_notices import notify_decision
-        await notify_decision(db, declined or {}, "declined")
-        return declined
+        from core.arena_request_notices import finish_decision
+        return await finish_decision(db, declined, "declined")
 
     # ---------------- Incidents ----------------
 
