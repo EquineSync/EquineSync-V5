@@ -27,3 +27,10 @@ test("recorded start and finish use the saved actor, pasture and instant", async
   expect(end.querySelector("time")).toHaveAttribute("datetime", "2026-12-08T10:47:00+00:00");
   expect(screen.getByText("09:00")).toBeInTheDocument();
 });
+
+test("malformed historical labels preserve the dated movement and the rest of the schedule", async () => {
+  open([{to: "active", at: "2026-12-08T09:12:00Z", pasture: {old: "East"}, by_name: ["Recorder"]}]);
+  const entry = await screen.findByText(/Turnout started.*Pasture unrecorded.*Recorder unrecorded/);
+  expect(entry.querySelector("time")).toHaveAttribute("datetime", "2026-12-08T09:12:00Z");
+  expect(screen.getByText("09:00")).toBeInTheDocument();
+});

@@ -402,3 +402,19 @@ def test_board_orders_authorized_original_records_on_the_visible_survivor(
         db.pasture_schedules.find_one({"id": "pasture"})["move_history"]
         == row["move_history"]
     )
+
+
+def test_invalid_clocks_and_immutable_move_expiry():
+    for start, end in [("08:00", "99:99"), ("25:00", "17:00"), ("08:00", "12:60")]:
+        b = block("h", "Hill", "2026-12-08T14:00:00Z", end=end)
+        b["data"]["start_time"] = start
+        assert recorded_occupancy([b], [], {"h"}, NOW, ZONE)["unknown"] == 1
+    b = block("h", "Hill", "2026-12-08T14:00:00Z", end="18:00")
+    b["move_history"][0].update(start_time="08:00", end_time="09:00")
+    assert recorded_occupancy([b], [], {"h"}, NOW, ZONE)["stale"] == 1
+
+
+def test_future_reconstructed_roster_stamp_preserves_open_block_at_cutoff():
+    a = block("h", "Hill", "2026-12-08T14:00:00Z", horse_ids=[], updated_at="2026-12-08T17:00:00Z")
+    b = block("h", "South", "2026-12-08T15:00:00Z")
+    assert recorded_occupancy([a, b], [], {"h"}, NOW, ZONE)["unknown"] == 1

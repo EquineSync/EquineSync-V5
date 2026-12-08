@@ -34,7 +34,7 @@ function RecordedMoves({ history }) {
     {moves.length === 0 ? <p>No dated turnout start or finish recorded.</p> :
       <details><summary>Recorded turnout moves ({moves.length})</summary>
         <ul>{moves.map((move, i) => <li key={i}>
-          {move.to === "active" ? "Turnout started" : "Turnout finished"} · {move.pasture || "Pasture unrecorded"} · {move.by_name || "Recorder unrecorded"} · <time dateTime={move.at}>{new Date(move.at).toLocaleString()}</time>
+          {move.to === "active" ? "Turnout started" : "Turnout finished"} · {typeof move.pasture === "string" && move.pasture.trim() ? move.pasture : "Pasture unrecorded"} · {typeof move.by_name === "string" && move.by_name.trim() ? move.by_name : "Recorder unrecorded"} · <time dateTime={move.at}>{new Date(move.at).toLocaleString()}</time>
         </li>)}</ul>
       </details>}
   </div>;

@@ -242,6 +242,7 @@ def move_entry(previous: Optional[Dict[str, Any]], data: Dict[str, Any], user: D
     return {"from": before, "to": after, "at": _now(), "by_user_id": user.get("id"),
             "by_name": user.get("full_name") or "Staff",
             "pasture": data.get("pasture"), "group_name": data.get("group_name"), "horse_names": data.get("horse_names"),
+            "start_time": data.get("start_time"), "end_time": data.get("end_time"),
             "horse_ids": horse_ids}
 
 

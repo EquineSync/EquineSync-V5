@@ -497,3 +497,120 @@ def test_superseding_source_reconciles_competing_proposals(client, db, monkeypat
     board = client.get("/api/barn-location-share", headers=h()).json()["planned_occupancy"]
     assert [r["placement_id"] for r in board["placements"]] == [approval.json()["placement_id"]]
     assert [(r["complete"], r["approved"], r["pending"]) for r in board["locations"]] == [(True, 1, 0)]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_undated_assignment_does_not_block_past_booking(client, db, on, legacy):
+    setup_horses(db, "Ada", "Bea")
+    one, two = place(client, "One", capacity=1), place(client, "Two")
+    row = assign(client, "One", "Ada").json()
+    if legacy:
+        db.stall_assignments.update_one({"id": row["id"]}, {"$unset": {"created_at": "", "updated_at": "", "occupying_since": ""}})
+    root = "/api/facility-locations/placements"
+    for horse, where in [("Ada", two), ("Bea", one)]:
+        past = {**placement_request(horse, where, horse), "start": "2000-01-01T09:00:00Z", "end": "2000-01-01T10:00:00Z"}
+        assert client.post(root, headers=h(), json=past).status_code == 200
+        assert client.post(root, headers=h(), json=placement_request(horse, where, horse+"-future")).status_code == 409
+
+
+@pytest.mark.parametrize("edit", [{"name": "Spare"}, {"name": "Spare", "capacity": 1}])
+def test_rename_checks_proposed_name_and_id_bookings(client, db, on, edit):
+    setup_horses(db, "Ada", "Bea")
+    where = place(client, "One", capacity=2 if "capacity" in edit else 1)
+    assert assign(client, "Spare", "Ada").status_code == 200
+    assert client.post("/api/facility-locations/placements", headers=h(),
+                       json=placement_request("Bea", where, "dated")).status_code == 200
+    r = client.patch("/api/facility-locations/"+where["id"], headers=h(), json={"version": 1, **edit})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "location_full"
+    assert db.facility_locations.find_one({"id": where["id"]})["name"] == "One"
+
+
+@pytest.mark.parametrize("merge_first", [False, True])
+def test_merge_and_conflicting_placement_share_commit_order(client, db, on, monkeypatch, merge_first):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from core import facility_locations as locations
+
+    setup_horses(db, "Old", "Kept")
+    one, two = place(client, "One"), place(client, "Two")
+    root = "/api/facility-locations/placements"
+    assert client.post(root, headers=h(), json=placement_request("Kept", one, "existing")).status_code == 200
+    def admit():
+        return client.post(root, headers=h(), json=placement_request("Old", two, "proposed"))
+    def merge():
+        return client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id": "Old", "reason": "Duplicate"})
+
+    locked, contender, release = Event(), Event(), Event()
+    real = locations.lock_fence
+    async def hold(db, barn, session):
+        if locked.is_set():
+            contender.set()
+            return await real(db, barn, session)
+        await real(db, barn, session)
+        locked.set()
+        assert await asyncio.to_thread(release.wait, 15)
+    monkeypatch.setattr(locations, "lock_fence", hold)
+    first, second = (merge, admit) if merge_first else (admit, merge)
+    with ThreadPoolExecutor(2) as pool:
+        ahead = pool.submit(first)
+        try:
+            assert locked.wait(15)
+            behind = pool.submit(second)
+            assert contender.wait(15)
+        finally:
+            release.set()
+        winner, loser = ahead.result(20), behind.result(20)
+    assert winner.status_code == 200, winner.text
+    if merge_first:
+        assert loser.status_code == 404, loser.text
+        assert db.facility_placements.count_documents({"horse_id": "Old"}) == 0
+    else:
+        assert loser.status_code == 409 and loser.json()["detail"]["code"] == "horse_already_housed"
+        assert db.horses.find_one({"id": "Old"}).get("lifecycle_state") != "merged"
+        adjacent = placement_request("Old", two, "adjacent", 10, 12, revision=1)
+        assert client.put(root+"/"+winner.json()["placement_id"], headers=h(), json=adjacent).status_code == 200
+        assert merge().status_code == 200
+
+
+def test_replacement_preserves_original_choice_after_link_only_merge(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans,trainer_authority")
+    setup_horses(db, "Old", "Kept")
+    where = place(client, "One")
+    root = "/api/facility-locations/placements"
+    initial = client.post(root, headers=h(), json=placement_request("Old", where, "before")).json()
+    assert client.put("/api/trainer-authority/horses/Old/facility-care", headers=h("own_loc", "horse_owner"),
+                      json={"version": 0, "granted": False}).status_code == 200
+    merge = client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id":"Old", "reason":"Duplicate"})
+    assert merge.status_code == 200, merge.text
+    changed = placement_request("Kept", where, "change", revision=1)
+    proposal = client.put(root+"/"+initial["placement_id"], headers=h(), json=changed).json()
+    assert proposal["state"] == "pending" and proposal["replaces"]["horse_id"] == "Old"
+    retry = client.put(root+"/"+proposal["placement_id"], headers=h(), json={**changed, "request_id":"consider"})
+    assert retry.json()["state"] == "pending"
+    assert db.facility_placements.find_one({"_id":initial["placement_id"]})["state"] == "approved"
+
+
+@pytest.mark.parametrize("same_place", [True, False])
+def test_merge_checks_other_profiles_open_stall_against_approved_plan(client, db, on, same_place):
+    setup_horses(db, "Old", "Kept")
+    where = place(client, "One")
+    assert assign(client, "One" if same_place else "Spare", "Old").status_code == 200
+    assert client.post("/api/facility-locations/placements", headers=h(),
+                       json=placement_request("Kept", where, "existing")).status_code == 200
+    merged = client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id": "Old", "reason": "Duplicate"})
+    assert merged.status_code == (200 if same_place else 409), merged.text
+
+
+def test_stall_first_occupied_after_creation_supports_a_prior_placement(client, db, on):
+    setup_horses(db, "Ada")
+    one, two = place(client, "One"), place(client, "Two")
+    stall = assign(client, "One", "Ada", status="open").json()
+    db.stall_assignments.update_one({"id": stall["id"]}, {"$set": {"created_at": "2000-01-01T00:00:00Z"}})
+    version = version_of(client, stall["id"])
+    r = client.patch(f"{STALLS}/records/{stall['id']}", headers=h(**{"If-Match":version}), json={"data":{"status":"occupied"}})
+    assert r.status_code == 200, r.text
+    past = {**placement_request("Ada", two, "past"), "start":"2001-01-01T08:00:00Z", "end":"2001-01-01T09:00:00Z"}
+    assert client.post("/api/facility-locations/placements", headers=h(), json=past).status_code == 200
+    assert client.post("/api/facility-locations/placements", headers=h(),
+                       json=placement_request("Ada", two, "future")).status_code == 409

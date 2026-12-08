@@ -2340,9 +2340,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
-        elif module_key == "pasture-schedule" and "horse_ids" in existing and \
-                data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
-            fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
+        elif module_key == "pasture-schedule":
+            if "horse_ids" in existing and data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
+                fields["horse_ids"] = None
+            if existing.get("move_history"):
+                from core.facility_movement_occupancy import roster_evidence
+                fields["roster_changes"] = roster_evidence(existing, fields.get("horse_ids", existing.get("horse_ids")), now, data)
         if module_key == "stall-map":
             from core import location_ids
             before = existing.get("data") or {}

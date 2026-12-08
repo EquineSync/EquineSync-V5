@@ -87,6 +87,13 @@ async def save(db, user, body, placement_id=None):
                 authorities[horse_id] = await save_state(db, user, horse_id, session)
             return authorities[horse_id]
 
+        async def source_state(horse_id):
+            current = identities.current(horse_id)
+            if current and current != horse_id and user["role"] in ta.OPERATORS:
+                if await decision(horse_id) != "approved":
+                    return "pending"
+            return await decision(current or horse_id)
+
         prior = await db.placement_save_receipts.find_one(
             {"_id": receipt_key}, session=session
         )
@@ -112,9 +119,7 @@ async def save(db, user, body, placement_id=None):
             identities = await location_ids.index(
                 db, barn, unbounded=True, session=session
             )
-            previous_state = await decision(
-                identities.current(old["horse_id"]) or old["horse_id"]
-            )
+            previous_state = await source_state(old["horse_id"])
             if previous_state != "approved":
                 state = "pending"
             if old["state"] == "approved" and state != "approved":
@@ -161,9 +166,7 @@ async def save(db, user, body, placement_id=None):
                 raise HTTPException(
                     409, "The original placement changed. Review the current placement."
                 )
-            prior_authority = await decision(
-                identities.current(basis["horse_id"]) or basis["horse_id"]
-            )
+            prior_authority = await source_state(basis["horse_id"])
             if prior_authority != "approved":
                 state = "pending"
             if state == "approved":

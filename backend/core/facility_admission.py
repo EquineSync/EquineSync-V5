@@ -39,7 +39,7 @@ def _check_peak(capacity, here, events, *, identify_commitment=False):
     if len(here) > capacity:
         _reject("location_full")
     # Ends sort before starts. Multiple rows for a horse use one place.
-    for _, change, member, placement_id in sorted(events):
+    for _, change, member, placement_id in sorted(events, key=lambda event: (event[0], event[1])):
         here[member] += change
         if not here[member]:
             del here[member]
@@ -92,6 +92,19 @@ def _occupied(placement_id=None):
     raise HTTPException(409, detail)
 
 
+def _assignment_start(row, observed_at):
+    # For older assignments the last recorded occupied version is the earliest
+    # evidence available here. A missing timestamp establishes only current occupancy.
+    raw = row.get("occupying_since") or row.get("updated_at") or row.get("created_at")
+    try:
+        began = datetime.fromisoformat(raw)
+        if began.utcoffset() is not None:
+            return began
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return observed_at
+
+
 async def check(
     db, barn, horse, place, start, end, assignments, session, *, placement_id=None
 ):
@@ -106,10 +119,14 @@ async def check(
     def horse_key(data):
         return current.stored(data.get("horse_id"), data.get("horse_name"))
 
+    observed_at = datetime.now(timezone.utc)
     subject = horse_key(horse)
     here[subject or ("applicant",)] = 1
     for index, row in enumerate(assignments):
         if not fl._occupying(row):
+            continue
+        began = _assignment_start(row, observed_at)
+        if end <= began:
             continue
         data = dict(row.get("data") or {})
         if row.get("horse_id"):
@@ -121,7 +138,11 @@ async def check(
         ):
             _reject("horse_already_housed")
         if same_place:
-            here[member or ("assignment", index)] += 1
+            occupant = member or ("assignment", index)
+            if began <= start:
+                here[occupant] += 1
+            elif capacity:
+                events.append((began, 1, occupant, ""))
 
     candidate_ids = {subject} if subject else set()
     if not subject and current:
@@ -155,6 +176,41 @@ async def check(
             )
     if capacity:
         _check_peak(capacity, here, events)
+
+
+async def check_merge(db, barn, source, target, session):
+    """The two current horses will become one. Check their exact approved intervals before linking them."""
+    approved = {"barn_id": barn, "state": "approved"}
+    if not await db.facility_placements.find_one(approved, {"_id": 1}, session=session):
+        return
+    current = await location_ids.index(db, barn, unbounded=True, session=session)
+    approved["horse_id"] = {"$in": list(current.recorded_ids({source, target}))}
+    intervals = [row async for row in _approved_intervals(db, approved, session, current)]
+    ends = {}
+    for row in sorted(intervals, key=lambda interval: interval.start):
+        other = target if row.horse_id == source else source
+        if other in ends and row.start < ends[other]:
+            _reject("horse_already_housed")
+        ends[row.horse_id] = max(ends.get(row.horse_id, row.end), row.end)
+
+    if not intervals:
+        return
+    places = {row["id"]: row async for row in db.facility_locations.find(
+        {"barn_id": barn, "id": {"$in": list({r.location_id for r in intervals})}}, session=session)}
+    now = datetime.now(timezone.utc)
+    async for row in db[fl.ASSIGNMENTS].find({"barn_id": barn, "archived_at": {"$exists": False}}, session=session):
+        if not fl._occupying(row):
+            continue
+        data = row.get("data") or {}
+        member = current.stored(row.get("horse_id") or data.get("horse_id"), data.get("horse_name"))
+        if member not in (source, target):
+            continue
+        began = _assignment_start(row, now)
+        for interval in intervals:
+            if interval.horse_id != member and interval.end > began:
+                place = places.get(interval.location_id)
+                if not place or not fl._on_location(row, place):
+                    _reject("horse_already_housed")
 
 
 async def check_undated(db, barn, horse, place, assignments, session):

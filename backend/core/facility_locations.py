@@ -117,6 +117,18 @@ async def _ensure_indexes(db) -> None:
     _indexed.add(id(db))
 
 
+async def ensure_fence(db, barn_id):
+    try:
+        await db[FENCES].update_one(
+            {"_id": barn_id}, {"$setOnInsert": {"barn_id": barn_id, "revision": 0}}, upsert=True)
+    except DuplicateKeyError:
+        pass
+
+
+async def lock_fence(db, barn_id, session):
+    await db[FENCES].update_one({"_id": barn_id}, {"$inc": {"revision": 1}}, session=session)
+
+
 async def transaction(db, barn_id: str, callback):
     """A per-barn fence, as in core/arena_admission.py: every assignment and
     lifecycle change moves it, so concurrent checks cannot both pass."""
@@ -129,13 +141,10 @@ async def transaction(db, barn_id: str, callback):
             except OperationFailure as error:
                 if error.code != 48:
                     raise
-        try:
-            await db[FENCES].update_one({"_id": barn_id}, {"$setOnInsert": {"barn_id": barn_id, "revision": 0}}, upsert=True)
-        except DuplicateKeyError:
-            pass
+        await ensure_fence(db, barn_id)
 
         async def apply(session):
-            await db[FENCES].update_one({"_id": barn_id}, {"$inc": {"revision": 1}}, session=session)
+            await lock_fence(db, barn_id, session)
             return await callback(session)
 
         async with await db.client.start_session() as session:
@@ -289,11 +298,13 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
             # Assignments name their stall by text; a rename would split them from this place.
             raise HTTPException(409, {"code": "location_in_use", "message": "Assignments use this name. End them or add a new location."})
         retiring = fields.get("status") == "retired"
-        capacity = fields.get("capacity")
-        if retiring or (capacity is not None and capacity != current.get("capacity")):
+        proposed = {**current, **fields}
+        renamed = proposed["name_key"] != current["name_key"]
+        capacity = proposed.get("capacity")
+        if retiring or (capacity is not None and (renamed or capacity != current.get("capacity"))):
             from core import facility_admission
             await facility_admission.check_location_edit(
-                db, current, [row for row in using if _occupying(row)], capacity, retiring, session)
+                db, proposed, [row for row in rows if _occupying(row) and _on_location(row, proposed)], capacity, retiring, session)
         try:
             return await db[COLLECTION].find_one_and_update(
                 {"id": current["id"], "barn_id": barn_id, "version": version},
@@ -468,6 +479,8 @@ async def save_assignment(db, barn_id: str, collection, doc: Dict[str, Any]) -> 
     async def apply(session):
         doc["data"] = await check_assignment(db, barn_id, doc["data"], session=session,
                                              confirmed_horse_id=doc.get("horse_id"))
+        if _occupying(doc):
+            doc["occupying_since"] = doc["created_at"]
         await collection.insert_one(doc, session=session)
         return doc
     return await transaction(db, barn_id, apply)
@@ -482,6 +495,9 @@ async def update_assignment(db, barn_id: str, collection, existing: Dict[str, An
         if "data" in saved:
             saved["data"] = await check_assignment(db, barn_id, saved["data"], existing=existing, session=session,
                                                    confirmed_horse_id=saved.get("horse_id", existing.get("horse_id")))
+        if "data" in saved and _occupying(saved) and not existing.get("occupying_since"):
+            known_since = existing.get("updated_at") or existing.get("created_at") if _occupying(existing) else None
+            saved["occupying_since"] = known_since or fields["updated_at"]
         changed = await collection.update_one({"id": existing["id"], "barn_id": barn_id, "updated_at": existing.get("updated_at")},
                                               {"$set": saved}, session=session)
         if changed.matched_count != 1:

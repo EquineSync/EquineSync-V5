@@ -1,10 +1,17 @@
 """Read-only occupancy from dated, horse-linked observations on the location board."""
 
+import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from core import barn_clock, care_views, hlc_features, horse_stays, turnout_plans
 from core.location_ids import key as location_key
+
+
+def _valid_clock(value):
+    if not isinstance(value, str):
+        return False
+    return re.fullmatch(r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9]", value.strip()) is not None
 
 
 def _instant(value):
@@ -54,9 +61,10 @@ def roster_evidence(existing, members, now, data):
         ):
             for horse in _roster_change(None, last_move.get("horse_ids")):
                 stamps.setdefault(horse, existing.get("updated_at"))
-    if data.get("status") == "active" and location_key(
-        data.get("pasture")
-    ) != location_key(existing["data"].get("pasture")):
+    changed_place = location_key(data.get("pasture")) != location_key(existing["data"].get("pasture"))
+    changed_legacy_window = history and "end_time" not in history[-1] and any(
+        data.get(field) != existing["data"].get(field) for field in ("start_time", "end_time"))
+    if data.get("status") == "active" and (changed_place or changed_legacy_window):
         for horse in _roster_change(None, prior) | _roster_change(None, members):
             stamps[horse] = now
     if prior != members:
@@ -151,16 +159,16 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases
                 state = (
                     "located" if isinstance(place, str) and place.strip() else "unknown"
                 )
-                if care_views._minutes(data.get("end_time")) is None:
+                start = move.get("start_time", data.get("start_time"))
+                end = move.get("end_time", data.get("end_time"))
+                if not _valid_clock(end) or (start not in (None, "") and not _valid_clock(start)):
                     state = "unknown"
                 if instant and (
                     block.get("archived_at")
                     or data.get("status") != "active"
-                    or care_views._turnout_over(
-                        data.get("start_time"),
-                        data.get("end_time"),
-                        now.astimezone(zone),
-                        instant.astimezone(zone).date(),
+                    or (
+                        state != "unknown"
+                        and care_views._turnout_over(start, end, now.astimezone(zone), instant.astimezone(zone).date())
                     )
                 ):
                     state = "stale"
@@ -185,7 +193,10 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases
                 and location_key(data["pasture"]) != location_key(active_place)
             ):
                 uncertain |= last_ids
+            inferred_time = _instant(block.get("updated_at"))
             for horse in uncertain:
+                if inferred_time and inferred_time > now:
+                    continue
                 prior_change = _instant(stamps.get(horse))
                 if horse not in stamps or (
                     prior_change and last_start and prior_change < last_start

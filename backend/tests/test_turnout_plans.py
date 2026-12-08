@@ -239,7 +239,7 @@ def test_a_current_lesson_or_enrollment_grants_plan_authority(client, db, on, cu
 
 
 def test_active_roster_edits_preserve_history_and_the_time_whereabouts_became_unknown(client, db, on):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
     from core.facility_movement_occupancy import recorded_occupancy
 
     made = block(client, "mgr_tp", status="active", start_time="00:00", end_time="23:59").json()
@@ -257,10 +257,9 @@ def test_active_roster_edits_preserve_history_and_the_time_whereabouts_became_un
     lost = row["roster_changes"]
     assert {v["horse_id"] for v in lost} == {"h_duke", "h_comet"}
     assert change(notes="Gate checked")["roster_changes"] == lost
-    now = datetime.now(timezone.utc) + timedelta(seconds=2)
     visible = {"h_comet", "h_duke"}
     def observed(row, stays=()):
-        return recorded_occupancy([row], stays, visible, now, timezone.utc)
+        return recorded_occupancy([row], stays, visible, datetime.now(timezone.utc), timezone.utc)
 
     assert observed(row)["unknown"] == 2
     rejoined = change(horse_names="Comet, Duke")
@@ -269,7 +268,7 @@ def test_active_roster_edits_preserve_history_and_the_time_whereabouts_became_un
     assert unresolved["horse_ids"] is None
     assert observed(unresolved)["unknown"] == 2
     arrival = {"kind": "arrival", "horse_id": "h_comet",
-               "arrival": {"location": "Barn A", "actual_at": now.isoformat()}}
+               "arrival": {"location": "Barn A", "actual_at": datetime.now(timezone.utc).isoformat()}}
     assert observed(change(notes="Late note"), [arrival])["locations"] == [{"location": "Barn A", "horses": 1}]
 
 
@@ -328,13 +327,18 @@ def test_join_and_leave_preserves_unknown_across_close_and_restart(client, db, o
     assert board()["locations"] == [{"location": "Barn A", "horses": 1}]
 
 
-def test_active_destination_edit_waits_for_new_physical_evidence(client, db, on):
+@pytest.mark.parametrize("tracking", [False, True])
+def test_active_destination_edit_waits_for_new_physical_evidence(client, db, on, monkeypatch, tracking):
     from datetime import datetime, timedelta, timezone
     from core.facility_movement_occupancy import recorded_occupancy
 
     made = block(client, "mgr_tp", status="active", start_time="00:00", end_time="23:59").json()
     url = f"{PASTURE}/records/{made['id']}"
+    db.pasture_schedules.update_one({"id": made["id"]}, {"$set": {
+        "roster_changes": [{"horse_id": "h_comet", "at": "2001-01-01T12:00:00Z"}]}})
     before = db.pasture_schedules.find_one({"id": made["id"]})
+    if not tracking:
+        monkeypatch.setenv("FACILITY_FEATURES", "")
     response = client.patch(url, headers=h("mgr_tp"), json={"data": {"pasture": "West"}})
     assert response.status_code == 200, response.text
     row = db.pasture_schedules.find_one({"id": made["id"]})
@@ -342,6 +346,32 @@ def test_active_destination_edit_waits_for_new_physical_evidence(client, db, on)
     now = datetime.fromisoformat(row["updated_at"]) + timedelta(seconds=1)
     def observed(stays):
         return recorded_occupancy([row], stays, {"h_comet"}, now, timezone.utc)
-    assert observed([])["locations"] == [] and observed([])["unknown"] == 1
+    earlier = {"kind": "arrival", "horse_id": "h_comet", "arrival": {
+        "actual_at": before["move_history"][0]["at"], "location": "Stable"}}
+    assert row["roster_changes"] != before["roster_changes"]
+    assert observed([earlier])["locations"] == [] and observed([earlier])["unknown"] == 1
     arrival = {"kind": "arrival", "horse_id": "h_comet", "arrival": {"actual_at": now.isoformat(), "location": "South"}}
     assert observed([arrival])["locations"] == [{"location": "South", "horses": 1}]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_later_plan_end_does_not_renew_start(client, db, on, legacy):
+    from datetime import datetime, timezone
+    from core.facility_movement_occupancy import recorded_occupancy
+
+    created = block(client, "mgr_tp", status="active", start_time="07:00", end_time="08:00").json()
+    q = {"id": created["id"]}
+    collection = db.pasture_schedules
+    assert collection.find_one(q)["move_history"][0]["end_time"] == "08:00"
+    at = "2020-01-01T07:00:00Z"
+    collection.update_one(q, {"$set": {"move_history.0.at": at}})
+    if legacy:
+        collection.update_one(q, {"$unset": {"move_history.0.end_time":"", "move_history.0.start_time":""}})
+    before = collection.find_one(q)["move_history"]
+    response = client.patch(f"{PASTURE}/records/{created['id']}", headers=h("mgr_tp"), json={"data":{"end_time":"19:00"}})
+    assert response.status_code == 200, response.text
+    row = collection.find_one(q)
+    assert row["move_history"] == before
+    cutoff = datetime.now(timezone.utc) if legacy else datetime.fromisoformat("2020-01-01T10:00:00Z")
+    result = recorded_occupancy([row], [], {"h_comet"}, cutoff, timezone.utc)
+    assert result["unknown" if legacy else "stale"] == 1
