@@ -4,7 +4,8 @@ Usable capacity is the capacity of live, active places, given only when every on
 with no capacity is counted, never read as zero, and the rate (occupied plus held over usable capacity) is shown
 only when the capacity is whole. Restricted and quarantined places are kept apart; unavailable and retired places
 are not capacity. Occupancy follows the stall map's own rules (core/facility_locations.py): live until ended,
-occupied or hold, on a place by id or by name, one horse by id else by name. Turnout is never read.
+occupied or hold, on a place by id or by name. One horse is one horse as #1887's admission check reads it (the
+current horse through merges, by id or by its one name), else by the row's own id or name. Turnout is never read.
 
 Real Mongo, behind COMMS_FEATURES=report_metrics and FACILITY_FEATURES=locations.
 """
@@ -93,7 +94,7 @@ def test_usable_occupied_held_and_restricted_are_kept_apart(on_mongo):
         assert r["usable_capacity"] == {"pasture": rec(4), "stall": rec(3)}
         assert r["occupied"] == {"pasture": rec(2), "stall": rec(1)}
         assert r["held"] == {"pasture": rec(0), "stall": rec(1)}
-        assert r["occupancy_rate"] == {"pasture": rec(0.5), "stall": rec(0.6667)}   # hold takes a place, as the full check counts it
+        assert r["occupancy_rate"] == {"pasture": rec(0.5), "stall": rec(0.6667)}   # hold takes a place, as the row check counts it
         assert r["restricted_capacity"] == {"pasture": rec(0), "stall": rec(2)}
         assert r["in_restricted_places"] == {"pasture": rec(0), "stall": rec(1)}
         assert r["places_without_capacity"] == {"pasture": rec(0), "stall": rec(0)}
@@ -128,7 +129,7 @@ def test_rows_the_dictionary_cannot_place_or_name_mark_it_incomplete(on_mongo):
 
     async def check(db, r):
         assert r["unplaced_assignments"] == 1 and r["unidentified_assignments"] == 1 and r["complete"] is False
-        # The stay with no horse still takes a place, as the stall map's full check counts it.
+        # The stay with no horse still takes a place, as the stall map's row check counts it.
         assert r["occupied"]["stall"] == rec(2) and r["occupancy_rate"]["stall"] == rec(1.0)
     on_mongo([place("A1", capacity=2)], stays, check)
 
@@ -203,7 +204,7 @@ def test_the_contract_names_its_denominator_and_answers_now_only():
     assert "usable capacity" in c.title and "usable places" not in c.title  # it sums capacity; it doesn't count places
 
 
-# Review 1: the rate counts each place as the stall map's full-place check does, one place at a time.
+# Review 1: the rate counts each place as the stall map's row check does, one place at a time.
 
 
 def test_an_over_full_place_never_cancels_out_a_free_one(on_mongo):
@@ -216,7 +217,7 @@ def test_an_over_full_place_never_cancels_out_a_free_one(on_mongo):
     on_mongo([place("S1", capacity=1), place("S2", capacity=1)], [stay("S1", "Comet"), stay("S1", "Dash")], check)
 
 
-def test_the_rate_counts_stays_place_by_place_as_the_full_place_check_does(on_mongo):
+def test_the_rate_counts_stays_place_by_place_as_the_row_check_does(on_mongo):
     """One horse with a stay in each of two places: the stall map refuses a new horse into either, so both are taken."""
     async def check(db, r):
         assert r["occupancy_rate"]["stall"] == rec(1.0)
@@ -369,8 +370,9 @@ def test_only_usable_places_count_as_missing_a_capacity(on_mongo):
 
 @pytest.mark.parametrize("flags,expected", [("locations", 2), ("locations,location_ids", 1)])
 def test_the_server_stamped_horse_id_is_read_under_location_ids(on_mongo, monkeypatch, flags, expected):
-    """A row whose data names the horse only by name carries the horse id the server stored on the row, under
-    FACILITY_FEATURES=location_ids, as the stall map compares it (fl._compared)."""
+    """With no horse records, the index names no current horse and the row's own key is used: a row whose data names
+    the horse only by name carries the id the server stamped on it under FACILITY_FEATURES=location_ids only, as the
+    stall map compares it (fl._compared). A current horse is read by its stamped id whatever the flag says."""
     monkeypatch.setenv("FACILITY_FEATURES", flags)
     s1, s2 = place("S1", capacity=2), place("S2", capacity=2)
     by_name = stay("S1", "Comet")

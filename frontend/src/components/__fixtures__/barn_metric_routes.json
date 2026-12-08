@@ -1,6 +1,6 @@
 {
  "capacity": {
-  "as_of": "2026-12-08T15:01:49.293457+00:00",
+  "as_of": "2026-12-08T15:45:44.548651+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -92,7 +92,7 @@
   "version": 1
  },
  "capacity_empty": {
-  "as_of": "2026-12-08T15:01:49.392747+00:00",
+  "as_of": "2026-12-08T15:45:44.632405+00:00",
   "assignments_on_unavailable_places": 0,
   "barn_id": "barn-m",
   "complete": true,
@@ -136,7 +136,7 @@
   "version": 1
  },
  "coaching": {
-  "as_of": "2026-12-08T15:01:49.282443+00:00",
+  "as_of": "2026-12-08T15:45:44.532621+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "gone-1": {
@@ -174,14 +174,14 @@
     "value": 2
    }
   },
-  "since": "2026-11-08T15:01:49.282443+00:00",
+  "since": "2026-11-08T15:45:44.532621+00:00",
   "skipped_records": 0,
   "timezone": "America/Chicago",
   "unattributed_sessions": 0,
   "version": 1
  },
  "coaching_empty": {
-  "as_of": "2026-12-08T15:01:49.382826+00:00",
+  "as_of": "2026-12-08T15:45:44.620390+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "missing": "no_telemetry",
@@ -199,7 +199,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-11-08T15:01:49.382826+00:00",
+  "since": "2026-11-08T15:45:44.620390+00:00",
   "skipped_records": 0,
   "timezone": "America/New_York",
   "unattributed_sessions": 0,
@@ -491,7 +491,7 @@
  },
  "setup": {
   "accounts_with_progress": 1,
-  "as_of": "2026-12-08T15:01:49.289419+00:00",
+  "as_of": "2026-12-08T15:45:44.542668+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "fact_kind": "confirmed",
@@ -642,7 +642,7 @@
  },
  "setup_empty": {
   "accounts_with_progress": 0,
-  "as_of": "2026-12-08T15:01:49.387888+00:00",
+  "as_of": "2026-12-08T15:45:44.626877+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "missing": "no_telemetry",
@@ -714,7 +714,7 @@
   "without_progress_record": 0
  },
  "turnout": {
-  "as_of": "2026-12-08T15:01:49.286818+00:00",
+  "as_of": "2026-12-08T15:45:44.538792+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -743,7 +743,7 @@
     "value": 1
    }
   },
-  "since": "2026-11-08T15:01:49.286818+00:00",
+  "since": "2026-11-08T15:45:44.538792+00:00",
   "turnout_minutes": {
    "h1": {
     "fact_kind": "recorded",
@@ -770,7 +770,7 @@
   "version": 1
  },
  "turnout_empty": {
-  "as_of": "2026-12-08T15:01:49.385871+00:00",
+  "as_of": "2026-12-08T15:45:44.624277+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -784,7 +784,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-11-08T15:01:49.385871+00:00",
+  "since": "2026-11-08T15:45:44.624277+00:00",
   "turnout_minutes": {
    "missing": "no_telemetry",
    "value": null
