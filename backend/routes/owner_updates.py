@@ -157,18 +157,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if barn_scope.role_of(user) not in barn_scope.BARN_MANAGEMENT_ROLES and not fd08.is_assigned_trainer(user, horse):
             raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
 
-    async def _audience_now(user, doc: dict, published_at: str) -> list:
+    async def _audience_now(user, doc: dict, published_at: Optional[str]) -> list:
         """FF-11-R005, FF11-1: the owners and lessees of the horse now, the readers it is published to, read after its
         publication time was taken. A horse whose last change of hands is dated after that time has owners who were not
         its owners then, and a horse no longer in this barn has none to read here: 409 for either, and nothing is
-        written. An internal note reaches no owner, so its audience is no one."""
+        written. The publication preview reads them with no publication time (None): the change of hands is checked
+        when the update is published, as the care-plan save checks it. An internal note reaches no owner, so its
+        audience is no one."""
         from core import owner_update_publication as publication
         if doc.get("visibility") != "owner_facing":
             return []
         horse = await db.horses.find_one(barn_filter(user, {"id": doc["horse_id"]}), {"_id": 0})
         if horse is None:
             raise HTTPException(409, "The horse is no longer in this barn. Review the update before publishing.")
-        if publication.changed_hands_after(horse, published_at):
+        if published_at is not None and publication.changed_hands_after(horse, published_at):
             raise HTTPException(409, "The horse's last change of hands is dated after this publication. Check who owns "
                                      "it before publishing.")
         return await publication.audience_at_publish(db, horse)
@@ -440,7 +442,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await _require_publisher(user, doc["horse_id"])
         if doc["status"] not in ("draft", "pending_review"):
             raise HTTPException(409, "Only an update that is not yet published has a publication preview")
-        audience = await _audience_now(user, doc, _iso(_now_utc()))
+        audience = await _audience_now(user, doc, None)
         names = {u["id"]: u.get("full_name") for u in await db.users.find(
             {"id": {"$in": audience}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(audience) or 1)}
         return JSONResponse({"update_id": doc["id"], "horse_id": doc["horse_id"], "body": doc["body"],

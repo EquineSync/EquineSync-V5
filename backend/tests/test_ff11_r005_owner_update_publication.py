@@ -935,21 +935,24 @@ def test_a_lessee_with_many_ended_leases_is_still_proven_by_the_lease_active_at_
 
 @pytest.mark.parametrize("path", ["publish", "approve"])
 def test_an_update_whose_horse_left_the_barn_while_it_was_published_is_not_published(path, monkeypatch):
-    """The readers are read from the horse in this barn. If it is no longer here by then, nothing is published to an
-    empty audience: 409, and the update is left as it was."""
-    from core import owner_update_readers as readers
-    real = readers.stamp
+    """The readers are read from the horse in this barn, after the publication time is taken. If it is no longer here
+    by then, nothing is published to an empty audience: 409, and the update is left as it was. (Part B reads the readers
+    before the sender stamp, so the horse leaves as the publication time is taken, after the publish's own checks.)"""
+    import pymongo
+    from routes import owner_updates
+    real = owner_updates._now_utc
 
     async def check(db, as_):
         draft = await (_draft(as_) if path == "publish" else _submitted(as_))
-
-        async def moved_meanwhile(*args, **kwargs):
-            stamped = await real(*args, **kwargs)
-            await db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": "barn-elsewhere"}})
-            return stamped
-        monkeypatch.setattr(readers, "stamp", moved_meanwhile)
-        out = await (_publish(as_, "mgr", draft["id"]) if path == "publish" else _approve(as_, "mgr", draft["id"]))
+        shown = await _preview(as_, "mgr", draft["id"])
+        with pymongo.MongoClient(os.environ["MONGO_URL"]) as sync:
+            def moved_meanwhile():
+                sync[db.name].horses.update_one({"id": "h1"}, {"$set": {"barn_id": "barn-elsewhere"}})
+                return real()
+            monkeypatch.setattr(owner_updates, "_now_utc", moved_meanwhile)
+            out = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/{path}", json=_reviewed(shown))
         assert out.status_code == 409, out.text
+        assert out.json()["detail"] == "The horse is no longer in this barn. Review the update before publishing."
         stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
         assert stored["status"] == ("draft" if path == "publish" else "pending_review")
         assert stored.get("published_at") is None and "audience_user_ids" not in stored
@@ -963,18 +966,24 @@ def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it
     """The publication time is taken before the readers are read. A change of hands that lands after they are read is
     dated after the update, so the update stays one published before it, to the owner of that moment."""
     from core import owner_update_publication
-    real = owner_update_publication.audience_at_publish
-    sold = {}
+    real, real_after = owner_update_publication.audience_at_publish, owner_update_publication.changed_hands_after
+    sold, armed = {}, []
+
+    def checked(horse, at):   # the publish's own read follows its change-of-hands check; the preview's has none
+        armed.append(at)
+        return real_after(horse, at)
 
     async def sold_after_the_read(db, horse):
         readers = await real(db, horse)   # the horse as publishing read it
-        sold["at"] = datetime.now(timezone.utc).isoformat()
-        await db.horses.update_one({"id": "h1"}, {"$set": {
-            "owner_id": "own2", "ownership_transfer_last_id": "tr-sale", "ownership_transfer_last_at": sold["at"]}})
+        if armed and not sold:
+            sold["at"] = datetime.now(timezone.utc).isoformat()
+            await db.horses.update_one({"id": "h1"}, {"$set": {
+                "owner_id": "own2", "ownership_transfer_last_id": "tr-sale", "ownership_transfer_last_at": sold["at"]}})
         return readers
 
     async def check(db, as_):
         draft = await (_draft(as_) if path == "publish" else _submitted(as_))
+        monkeypatch.setattr(owner_update_publication, "changed_hands_after", checked)
         monkeypatch.setattr(owner_update_publication, "audience_at_publish", sold_after_the_read)
         out = await (_publish(as_, "mgr", draft["id"]) if path == "publish" else _approve(as_, "mgr", draft["id"]))
         assert out.status_code == 200, out.text

@@ -52,6 +52,20 @@ async def _tell(client, change=None):
     return _told(await _preview(client, change), change)
 
 
+def _at_the_saves_final_read(monkeypatch):
+    """The save reads the readers once more after its checks, right after its change-of-hands check, before it writes;
+    the owner preview and the copy check read them without that check. Returns a list that holds the time checked once
+    that read has begun, so a patched read can act there alone."""
+    from core import owner_update_publication
+    real, armed = owner_update_publication.changed_hands_after, []
+
+    def checked(horse, at):
+        armed.append(at)
+        return real(horse, at)
+    monkeypatch.setattr(owner_update_publication, "changed_hands_after", checked)
+    return armed
+
+
 async def _nothing_written(db):
     assert await db.care_plan_changes.count_documents({}) == 0
     assert await db.owner_updates.count_documents({}) == 0
@@ -231,9 +245,11 @@ def test_an_owner_through_an_owner_record_reads_the_reason_they_were_told(_requi
 # ---------------- From CodeRabbit's first review of A (d4ea9ecf, 7 Dec 2026) ----------------
 
 @pytest.mark.requires_mongo
-def test_a_sale_during_the_save_publishes_to_the_owners_at_publication(_require_mongo, monkeypatch):
-    """The horse is read when the save starts. A change of hands that lands while the care plan is being written moves
-    the horse before the update is published, so the update goes to the owner at publication, not the one before."""
+def test_a_sale_during_the_save_is_refused_and_nothing_is_written(_require_mongo, monkeypatch):
+    """The horse is read again after the save's checks, before anything is written. A change of hands that lands while
+    the save is checked gives the update readers other than those the owner preview showed (part B): the save is
+    refused, and the care plan, its change record and the owner update are all left unwritten. (Part A alone published
+    it to the owner at publication.)"""
     from core import care_ledger_turnout
 
     async def check(db):
@@ -243,13 +259,15 @@ def test_a_sale_during_the_save_publishes_to_the_owners_at_publication(_require_
         async def sold_meanwhile(*args, **kwargs):
             await db.horses.update_one({"id": "horse"}, {"$set": {"owner_id": "owner2"}})
             return await real(*args, **kwargs)
-        monkeypatch.setattr(care_ledger_turnout, "gate_save", sold_meanwhile)
         async with _client(db) as client:
-            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
-        assert saved.status_code == 200, saved.text
-        update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
-        assert update["audience_user_ids"] == ["owner2"]
-        assert await _reason(db, "owner2") == "Kicks the wall at night"
+            told = await _tell(client, UNSEEN)
+            monkeypatch.setattr(care_ledger_turnout, "gate_save", sold_meanwhile)
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=told)
+        assert saved.status_code == 409, saved.text
+        assert saved.json()["detail"] == "Who reads this update changed since you reviewed it. Review it again before saving."
+        await _nothing_written(db)
+        profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
+        assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
     run_db(check)
 
 
@@ -258,16 +276,20 @@ def test_a_failed_read_of_the_readers_saves_nothing(_require_mongo, monkeypatch)
     """Who the update goes to is read before anything is written: if that read fails, the change is not saved without
     its owner update, and the care plan stays as it was."""
     from core import owner_update_publication
-
-    async def unreadable(*_args, **_kwargs):
-        raise RuntimeError("the horse's readers could not be read")
+    real = owner_update_publication.audience_at_publish
 
     async def check(db):
         await seed(db)
+        armed = _at_the_saves_final_read(monkeypatch)
+
+        async def unreadable(*args, **kwargs):
+            if armed:
+                raise RuntimeError("the horse's readers could not be read")
+            return await real(*args, **kwargs)
         monkeypatch.setattr(owner_update_publication, "audience_at_publish", unreadable)
         transport = httpx.ASGITransport(app=make_app(db, dict(MANAGER)), raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert saved.status_code == 500
         await _nothing_written(db)
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
@@ -291,7 +313,7 @@ def test_a_horse_that_left_the_barn_during_the_save_saves_nothing(_require_mongo
             return result
         monkeypatch.setattr(care_ledger_turnout, "gate_save", moved_meanwhile)
         async with _client(db) as client:
-            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert saved.status_code == 409, saved.text
         await _nothing_written(db)
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
@@ -310,18 +332,20 @@ def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it
     real = owner_update_publication.audience_at_publish
     sold = {}
 
-    async def sold_after_the_read(db, horse):
-        readers = await real(db, horse)   # the horse as the save read it
-        sold["at"] = datetime.now(timezone.utc).isoformat()
-        await db.horses.update_one({"id": "horse"}, {"$set": {
-            "owner_id": "owner2", "ownership_transfer_last_id": "tr-sale", "ownership_transfer_last_at": sold["at"]}})
-        return readers
-
     async def check(db):
         await seed(db)
+        armed = _at_the_saves_final_read(monkeypatch)
+
+        async def sold_after_the_read(db, horse):
+            readers = await real(db, horse)   # the horse as the save read it
+            if armed and not sold:
+                sold["at"] = datetime.now(timezone.utc).isoformat()
+                await db.horses.update_one({"id": "horse"}, {"$set": {
+                    "owner_id": "owner2", "ownership_transfer_last_id": "tr-sale", "ownership_transfer_last_at": sold["at"]}})
+            return readers
         monkeypatch.setattr(owner_update_publication, "audience_at_publish", sold_after_the_read)
         async with _client(db) as client:
-            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert saved.status_code == 200, saved.text
         update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
         assert update["audience_user_ids"] == ["owner"]
@@ -341,7 +365,7 @@ def test_a_horse_whose_change_of_hands_is_dated_after_the_save_is_not_told_about
         await db.horses.update_one({"id": "horse"}, {"$set": {
             "owner_id": "owner2", "ownership_transfer_last_id": "tr-later", "ownership_transfer_last_at": later}})
         async with _client(db) as client:
-            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
             assert told.status_code == 409, told.text
             assert told.json()["detail"] == ("The horse's last change of hands is dated after this save. Check who owns "
                                              "it before telling the owner.")
@@ -352,7 +376,7 @@ def test_a_horse_whose_change_of_hands_is_dated_after_the_save_is_not_told_about
             assert untold.status_code == 200, untold.text
             assert await db.owner_updates.count_documents({}) == 0
             await db.horses.update_one({"id": "horse"}, {"$set": {"ownership_transfer_last_at": "not a date"}})
-            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**CHANGE, "notify_owner": True})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client))
         assert told.status_code == 200, told.text
         update = await db.owner_updates.find_one({"id": told.json()["owner_update_id"]}, {"_id": 0})
         assert update["audience_user_ids"] == ["owner2"]
@@ -368,7 +392,7 @@ def test_a_buyer_through_an_owner_record_reads_no_reason_told_before_they_bought
         from core import owner_update_email as oue
         await seed(db)
         async with _client(db) as client:
-            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert told.status_code == 200, told.text
         update_id = told.json()["owner_update_id"]
         await db.owner_updates.update_one({"id": update_id}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
@@ -418,7 +442,7 @@ def test_an_unreadable_told_update_withholds_only_the_reasons_it_would_prove(_re
         await seed(db)
         async with _client(db) as client:
             for change in (CHANGE, UNSEEN):
-                saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**change, "notify_owner": True})
+                saved = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, change))
                 assert saved.status_code == 200, saved.text
         assert await _reason(db, "owner") == "Kicks the wall at night"   # readable: told, so shown
         app = make_app(_UpdatesUnreadable(db), {"id": "owner", "barn_id": "barn", "role": "horse_owner"})
@@ -448,7 +472,7 @@ def test_the_editor_command_refuses_a_horse_changed_hands_after_now_before_it_is
             assert source.status_code == 200, source.text
             commanded = await client.post("/editor-commands/care_editor_plan_change/save", json={
                 "request_id": "care-tell-changed-hands", "base_version": source.json()["source_version"],
-                "data": {**UNSEEN, "notify_owner": True},
+                "data": await _tell(client, UNSEEN),
                 "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
         assert commanded.status_code == 409, commanded.text
         assert commanded.json()["detail"] == {"code": "editor_command_rejected", "message":
@@ -476,7 +500,7 @@ def test_a_failed_ward_lookup_does_not_withhold_the_owners_own_told_reason(_requ
     async def check(db):
         await seed(db)
         async with _client(db) as client:
-            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert told.status_code == 200, told.text
         monkeypatch.setattr(importlib.import_module(module), name, broken)
         assert await _reason(db, "owner") == "Kicks the wall at night"

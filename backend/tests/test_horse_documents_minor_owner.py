@@ -470,8 +470,12 @@ def test_a_guardian_reads_the_reason_told_to_a_ward_stored_alone_on_a_list_owner
     _place(db, adult["user"]["id"], world["bid"], "horse_owner")
     db.horses.update_one({"id": hid}, {"$set": {"owner_id": adult["user"]["id"], "secondary_owner_ids": world["owner_id"]}})
     change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
-              "effective_date": "2026-12-10", "notify_owner": True}
-    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json=change)
+              "effective_date": "2026-12-10"}
+    shown = client.post(f"/api/horse-ledger/{hid}/care-plan-changes/owner-preview", json=change, headers=world["mgr"])
+    assert shown.status_code == 200, shown.text
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={
+        **change, "notify_owner": True, "owner_copy": shown.json()["body"],
+        "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
     assert saved.status_code == 200, saved.text
     update = db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
     assert world["owner_id"] in update["audience_user_ids"]
