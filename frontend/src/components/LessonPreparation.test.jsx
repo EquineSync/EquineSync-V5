@@ -153,3 +153,17 @@ test.each(["lesson", "account", "expiry"])("clears visible practice and draft on
   expect(screen.queryByText("Practice transitions")).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 });
+
+test.each(["completed", "practice disabled"])("keeps the schedule-only fallback for %s", async mode => {
+  const preparation = mode === "completed"
+    ? { ...result, available: false, message: "This lesson is recorded as completed.", checklist: [], questions: [] }
+    : result;
+  api.get.mockResolvedValue({ data: { preparation } });
+  render(<LessonPreparation lessonId="lesson" />);
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  expect(await screen.findByText("Riley")).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Shared practice" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Copy draft" })).not.toBeInTheDocument();
+  expect(Boolean(screen.queryByText("Preparation checklist"))).toBe(mode !== "completed");
+});
