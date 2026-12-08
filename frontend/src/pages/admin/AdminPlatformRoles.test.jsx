@@ -41,7 +41,7 @@ test("a refused reader sees the reason and no list", async () => {
     refuseRead({ response: { status: 403 } });
   });
 
-  expect(screen.queryByRole("alert")?.textContent).toBe("Only a super_admin may read this list.");
+  expect(screen.queryByRole("alert")?.textContent).toBe("Your platform role does not have access to this list.");
   expect(screen.queryByTestId("admin-platform-roles-count")).toBeNull();
   expect(screen.queryByRole("table")).toBeNull();
 });
