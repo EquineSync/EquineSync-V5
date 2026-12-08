@@ -112,6 +112,8 @@ export class TaskCompletionProtection {
     return item.protectedBody ? {...item, ...this.plain.get(this.cacheKey(item))} : item;
   }
 
+  forget(item) { this.plain.delete(this.cacheKey(item)); }
+
   async unlock(item) {
     if (this.plain.has(this.cacheKey(item))) return;
     const envelope = item.protectedBody;

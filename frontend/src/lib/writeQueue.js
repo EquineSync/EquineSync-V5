@@ -169,7 +169,10 @@ const retire = (id, context = currentContext) => {
   // explicitly dismissed work. No domain payload is kept in this marker.
   append({ type: "dismiss", id }, context);
   const target = storage();
-  records(context).filter((r) => r.id === id && r.type !== "dismiss").forEach((r) => target.removeItem(r.key));
+  records(context).filter((r) => r.id === id && r.type !== "dismiss").forEach((r) => {
+    if (r.item?.protectedBody) context.protection.forget(r.item);
+    target.removeItem(r.key);
+  });
   notify(context);
 };
 export const subscribe = (fn) => {
@@ -214,7 +217,7 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
     delete change.path;
     delete change.method;
     // A server error may quote input. Keep its outcome/status and safe UI wording.
-    if (change.error && !isTurnoutCommand(item)) change.error = change.errorStatus
+    if (change.error && change.state !== "held") change.error = change.errorStatus
       ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
     if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
   }
@@ -364,7 +367,15 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
     id: client_write_id, kind, method, path, body: stamped, meta,
     state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(), error: null,
   };
-  if (kind === "task_complete") return enqueueProtectedTask(item);
+  if (kind === "task_complete") {
+    const context = currentContext;
+    if (!context) return Promise.reject(new Error(UNSAVED_TASK));
+    // Encrypt/commit in capture order. A slower per-task key must not let a
+    // subsequent click send first. One failed save never blocks the next.
+    const saved = (context.committing || Promise.resolve()).then(() => enqueueProtectedTask(item, context));
+    context.committing = saved.catch(() => {});
+    return saved;
+  }
   const existing = load().find((entry) => entry.id === item.id);
   if (existing) {
     if (commandSignature(existing) !== commandSignature(item) || existing.commandCopies) throw new Error("This submission id is already attached to different input. Review the pending item.");
@@ -376,9 +387,8 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
   return item.id;
 };
 
-async function enqueueProtectedTask(item) {
-  const context = currentContext;
-  if (!context || !item.meta.task_id || item.path !== `/tasks/${item.meta.task_id}/complete`
+async function enqueueProtectedTask(item, context) {
+  if (context !== currentContext || !item.meta.task_id || item.path !== `/tasks/${item.meta.task_id}/complete`
       || item.method !== "post" || item.body.client_completion_id !== item.id) throw new Error(UNSAVED_TASK);
   item.body = minimalTaskBody(item.body, item.meta.task_id);
   const envelope = await context.protection.seal(item);

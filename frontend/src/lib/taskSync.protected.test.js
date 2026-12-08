@@ -160,3 +160,26 @@ test("a lost completion response is recovered from one committed row after a sam
     freshQueue.setWriteQueueContext(null);
   }
 });
+
+test("a slow key for the first selected task cannot move a later completion ahead of it", async () => {
+  let releaseKey;
+  const wait = new Promise(resolve => { releaseKey = resolve; });
+  const sent = [];
+  api.post.mockImplementation(async (path, body, config) => {
+    if (path !== "/recovery-drafts/open") {
+      sent.push(body.client_completion_id);
+      return {status: 200, data: {completion: {id: body.client_completion_id}}};
+    }
+    if (body.subject_id === "first") await wait;
+    const draft = "draft-" + body.subject_id;
+    return {data: {draft_id: draft, key_b64: key, binding: {...body, draft_id: draft, user_id: config._expectedUser,
+      barn_id: config._expectedBarn, schema_version: 1}}};
+  });
+  const first = enqueueComplete("first", {client_completion_id: "first-command"});
+  const second = enqueueComplete("second", {client_completion_id: "second-command"});
+  await flush();
+  releaseKey();
+  await Promise.all([first, second]);
+  await tick();
+  expect(sent).toEqual(["first-command", "second-command"]);
+});
