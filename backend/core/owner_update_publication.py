@@ -112,31 +112,37 @@ async def _hold(db, collection: str, query: Dict[str, Any], session) -> None:
     await db[collection].update_one({**query, HOLD: token}, {"$unset": {HOLD: ""}}, session=session)
 
 
-async def _membership_here(db, user_id: str, barn_id: str, session) -> Optional[Dict[str, Any]]:
+async def _membership_here(db, user_id: str, barn_id: str, session):
     """The membership that decides for the person in a barn not their home one, as the request path picks it
     (core/active_barn, core/barn_members.first_rows): their oldest active facility row placed there that does not mirror
     the home barn and whose role is active. None when there is none, or when it carries no role (a role-less row is no
-    membership the person can act in)."""
+    membership the person can act in). Returned with the ``_id`` of every row read up to the one that decides: an
+    older row skipped because its role was not active would decide if it became active, so the commit holds them all."""
     from core import barn_members
     from core.account_memberships import MEMBERSHIP_STATUS_ACTIVE, SOURCE_USERS_MIRROR
     rows = await db[barn_members.MEMBERSHIPS].find(
         {"user_id": user_id, "membership_status": MEMBERSHIP_STATUS_ACTIVE, "account_type": "facility",
          "source": {"$ne": SOURCE_USERS_MIRROR}, **barn_members.placed_at(barn_id)},
         {"_id": 1, "role": 1, "role_status": 1}, session=session).sort("_id", 1).to_list(None)
+    read: List[Any] = []
     for row in rows:
+        read.append(row["_id"])
         if str(row.get("role_status") or "active").strip().lower() == "active":
             role = row.get("role")
-            return {**row, "role": role.strip()} if isinstance(role, str) and role.strip() else None
-    return None
+            return ({**row, "role": role.strip()} if isinstance(role, str) and role.strip() else None), read
+    return None, read
 
 
-async def _delegation_here(db, user_id: str, barn_id: str, capability: str, session) -> Any:
-    """The ``_id`` of a delegation that gives the person ``capability`` in this barn now, as the request path reads
-    delegations (core/delegation.active_delegated_capabilities): active, in its window, and from a delegator who is a
-    current member here. None when there is none."""
+async def _delegation_here(db, user_id: str, barn_id: str, capability: str, session) -> List[Any]:
+    """A delegation that gives the person ``capability`` in this barn now, as the request path reads delegations
+    (core/delegation.active_delegated_capabilities): active, in its window, and from a delegator who is a current
+    member here. Returned as the rows the commit holds for it: the delegation, and the delegator's account and, when
+    they work here by membership, their membership rows here (the review of round D: a delegator who leaves, or is
+    suspended, while the commit runs ends the delegation). Empty when there is none."""
     from core import barn_members, delegation
+    from core.tenancy import resolve_barn_id
     if capability not in delegation.DELEGABLE_CAPABILITIES:
-        return None
+        return []
     now = delegation._now().isoformat()
     rows = await db[delegation.COLLECTION].find(
         {"to_user_id": user_id, "barn_id": barn_id, "status": "active", "starts_at": {"$lte": now},
@@ -145,18 +151,29 @@ async def _delegation_here(db, user_id: str, barn_id: str, capability: str, sess
     delegators = {r.get("from_user_id") for r in rows if r.get("from_user_id")}
     current = await barn_members.members(db, barn_id, barn_members.ANY_ROLE, only=delegators,
                                          session=session) if delegators else {}
-    return next((r["_id"] for r in rows if r.get("from_user_id") in current), None)
+    for row in rows:
+        delegator = row.get("from_user_id")
+        if delegator not in current:
+            continue
+        held = [(delegation.COLLECTION, {"_id": row["_id"]}), ("users", {"id": delegator})]
+        person = await db.users.find_one({"id": delegator}, {"_id": 0, "barn_id": 1}, session=session) or {}
+        if resolve_barn_id(person) != barn_id:
+            _deciding, read = await _membership_here(db, delegator, barn_id, session)
+            held += [(barn_members.MEMBERSHIPS, {"_id": row_id}) for row_id in read]
+        return held
+    return []
 
 
 async def _publisher_now(db, user: Dict[str, Any], capability: Optional[str], session):
     """Who the publisher is now, read in the commit's transaction as the request path reads them (core/auth,
-    core/active_barn, core/delegation): their account, current; in their home barn, their role there, and in another
-    barn, the role of the membership that decides for them there; and, when ``capability`` is given, holding it now by
-    that role or by a delegation standing now. Raises the refusal any request by them gets now: 403 "You are not a
+    core/active_barn, core/delegation): their account, current (as the barn's member list reads a person,
+    core/barn_members.person_is_current, which also refuses a closed account and a suspended role); in their home barn,
+    their role there, and in another barn, the role of the membership that decides for them there; and, when
+    ``capability`` is given, holding it now by that role or by a delegation standing now. Raises the refusal any request by them gets now: 403 "You are not a
     member of that barn", or the capability's own 403. Returns the request's user with the role (and delegated
     capability) they hold now, and the rows read for it, for the commit to hold."""
     from fastapi import HTTPException
-    from core import active_barn, barn_members, delegation
+    from core import active_barn, barn_members
     from core.permissions import has_capability, require
     from core.tenancy import resolve_barn_id
     user_id, barn_id = user.get("id"), resolve_barn_id(user)
@@ -168,18 +185,18 @@ async def _publisher_now(db, user: Dict[str, Any], capability: Optional[str], se
     if resolve_barn_id(person) == barn_id:
         role = person.get("role")
     else:
-        membership = await _membership_here(db, user_id, barn_id, session)
+        membership, read = await _membership_here(db, user_id, barn_id, session)
         if membership is None:
             raise HTTPException(403, active_barn.NOT_A_MEMBER)
         role = membership["role"]
-        rows.append((barn_members.MEMBERSHIPS, {"_id": membership["_id"]}))
+        rows += [(barn_members.MEMBERSHIPS, {"_id": row_id}) for row_id in read]
     now = {**user, "role": role, "delegated_capabilities": []}
     if capability is not None:
         if not has_capability(now, capability):
             granted = await _delegation_here(db, user_id, barn_id, capability, session)
-            if granted is not None:
+            if granted:
                 now["delegated_capabilities"] = [capability]
-                rows.append((delegation.COLLECTION, {"_id": granted}))
+                rows += granted
         require(now, capability)
     return now, rows
 
