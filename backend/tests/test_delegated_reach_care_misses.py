@@ -103,6 +103,18 @@ def test_a_miss_naming_several_horses_needs_the_reach_for_every_one(client, db, 
     assert ack(client, "miss_both", "mgr_removed").status_code == 404
 
 
+@pytest.mark.parametrize("unreached", ["h_fenced", "h_open"])
+def test_a_miss_is_refused_whichever_of_its_horses_the_delegator_does_not_reach(client, db, reach, unreached):
+    if unreached == "h_open":   # mgr_other reaches h_fenced, and the owner removed them from h_open
+        db.horses.update_one({"id": "h_open"}, {"$set": {"removed_custodian_user_ids": ["mgr_other"]}})
+        delegate(db, "mgr_other", "groom_d")
+    else:
+        delegate(db, "mgr_removed", "groom_d")
+    refused = ack(client, "miss_both", "groom_d")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED, refused.text
+    assert not acknowledged(db, "miss_both")
+
+
 def test_another_current_delegator_who_reaches_every_horse_still_authorizes(client, db, reach):
     delegate(db, "mgr_removed", "groom_d")
     delegate(db, "mgr_other", "groom_d")
@@ -164,6 +176,22 @@ def test_a_miss_naming_no_horse_or_a_horse_no_longer_on_file_is_not_fenced(clien
     delegate(db, "mgr_removed", "groom_d")
     assert ack(client, "miss_none", "groom_d").status_code == 200
     assert ack(client, "miss_gone", "groom_d").status_code == 200
+
+
+def test_a_miss_naming_no_horse_still_needs_a_delegator_who_holds_it_now(client, db, reach):
+    # No horse to fence, but the delegator's authority is still checked: one demoted passes on nothing, for a miss
+    # naming no horse as for one naming a horse no longer on file.
+    add_miss(db, "miss_gone", ["h_gone"])
+    delegate(db, "tr_demoted", "groom_d")
+    db.users.update_one({"id": "tr_demoted"}, {"$set": {"role": "groom"}})
+    for miss_id in ("miss_none", "miss_gone"):
+        refused = ack(client, miss_id, "groom_d")
+        assert refused.status_code == 403 and refused.json()["detail"] == REFUSED, refused.text
+        assert not acknowledged(db, miss_id)
+    refused = _source(client, "miss_none", "groom_d")
+    assert refused.status_code == 403, refused.text
+    db.users.update_one({"id": "tr_demoted"}, {"$set": {"role": "trainer"}})
+    assert ack(client, "miss_none", "groom_d").status_code == 200
 
 
 def test_the_reach_refusal_comes_before_the_already_acknowledged_and_the_wording_checks(client, db, reach):
@@ -278,6 +306,7 @@ def test_a_store_that_cannot_answer_refuses_the_route_and_the_editor_with_503_an
     for refused in (ack(client, "miss_both", "groom_d"), _command(client, "miss_both", "groom_d", "miss-503", base)):
         assert refused.status_code == 503 and refused.json()["detail"] == delegation.REACH_UNCHECKED_HORSES, refused.text
     assert not acknowledged(db, "miss_both")
+    assert db.registered_editor_command_receipts.count_documents({}) == 0   # the editor claimed nothing either
 
 
 def test_each_horse_the_miss_names_is_checked_once(client, db, reach, monkeypatch):
@@ -291,3 +320,58 @@ def test_each_horse_the_miss_names_is_checked_once(client, db, reach, monkeypatc
     monkeypatch.setattr(delegation, "holds_for_horse", counted)
     assert ack(client, "miss_both", "mgr_other").status_code == 200
     assert sorted(calls) == ["h_fenced", "h_open"]   # each horse the miss names, once
+
+
+def test_horses_no_one_was_removed_from_are_answered_together(client, db, reach, monkeypatch):
+    from core import delegation
+    many = [f"h_many_{i:02d}" for i in range(30)]   # a barn-wide feed task names every horse
+    db.horses.insert_many([{"id": i, "barn_id": BARN, "name": i, "status": "active", "owner_user_id": "owner_f"}
+                           for i in many])
+    add_miss(db, "miss_many", [*many, "h_fenced", "h_fenced"])
+    delegate(db, "mgr_other", "groom_d")
+    original = delegation.holds_for_horse
+    calls = []
+
+    async def counted(db_, person, capability, horse):
+        calls.append(horse.get("id"))
+        return await original(db_, person, capability, horse)
+    monkeypatch.setattr(delegation, "holds_for_horse", counted)
+    assert ack(client, "miss_many", "groom_d").status_code == 200
+    # One answer for the thirty horses nobody was removed from, and one for h_fenced, named twice.
+    assert len(calls) == 2 and calls.count("h_fenced") == 1, calls
+
+
+# ---------------- the shared check, for a record naming several horses ----------------
+
+class _Unanswering:
+    """A store whose every read fails."""
+    def __getitem__(self, name):
+        return self
+
+    def __getattr__(self, name):
+        raise RuntimeError("the store cannot answer")
+
+
+DELEGATE = {"id": "groom_d", "role": "groom", "barn_id": BARN, "delegated_capabilities": ["care:acknowledge_miss"]}
+
+
+@pytest.mark.parametrize("horse_ids,detail", [
+    (["h_open"], "REACH_UNCHECKED"),
+    (["h_open", "h_fenced"], "REACH_UNCHECKED_HORSES"),
+    ([], "AUTHORITY_UNCHECKED"),
+], ids=["one-horse", "several-horses", "no-horse"])
+def test_a_store_that_cannot_answer_refuses_with_503_and_says_what_could_not_be_checked(reach, horse_ids, detail):
+    import asyncio
+    from fastapi import HTTPException
+    from core import delegation
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(delegation.require_for_horse_ids(_Unanswering(), DELEGATE, "care:acknowledge_miss", horse_ids))
+    assert refused.value.status_code == 503 and refused.value.detail == getattr(delegation, detail)
+
+
+def test_with_the_switch_off_the_check_reads_nothing(monkeypatch):
+    import asyncio
+    from core import delegation
+    monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    for horse_ids in (["h_open", "h_fenced"], []):
+        asyncio.run(delegation.require_for_horse_ids(_Unanswering(), DELEGATE, "care:acknowledge_miss", horse_ids))
