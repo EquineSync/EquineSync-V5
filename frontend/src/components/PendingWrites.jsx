@@ -22,14 +22,12 @@ const failedText = (x) => {
   return x.error;
 };
 
-export default function PendingWrites({ kinds = [], horseId = null, testid = "pending-writes" }) {
+export function usePendingWriteItems() {
   const [q, setQ] = useState([]);
   const [tick, rerender] = useState(0);
   useEffect(() => subscribe(setQ), []);
   const now = Date.now();
-  const items = q.filter((x) => (x.state !== "synced" || savedUntil(x) > now)
-    && (kinds.length === 0 || kinds.includes(x.kind))
-    && (!horseId || x.meta?.horse_id === horseId));
+  const items = q.filter((x) => x.state !== "synced" || savedUntil(x) > now);
   // The queue purges an expired saved item only on its next pass, so the list
   // drops it on time by itself. A timer that fires before the clock reaches
   // the expiry (early timer, clock moved back) schedules again via the tick.
@@ -39,6 +37,16 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
     const timer = setTimeout(() => rerender((n) => n + 1), Math.max(0, nextExpiry - Date.now()));
     return () => clearTimeout(timer);
   }, [nextExpiry, tick]);
+  return items;
+}
+
+export default function PendingWrites({ kinds = [], horseId = null, testid = "pending-writes" }) {
+  const items = usePendingWriteItems().filter((x) => (kinds.length === 0 || kinds.includes(x.kind))
+    && (!horseId || x.meta?.horse_id === horseId));
+  return <PendingWriteList items={items} testid={testid} />;
+}
+
+export function PendingWriteList({ items, testid }) {
   if (items.length === 0) return null;
   return (
     <div data-testid={testid} className="mb-3 space-y-1.5">
