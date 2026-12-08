@@ -366,7 +366,7 @@ export default function Today() {
       ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
       toast.success(`${ids.length} completions ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
       setSelected(new Set()); setBulkMode(false);
-    } catch { if (current()) toast.error("The selected completions could not be saved. Your selection is still here."); }
+    } catch (failure) { if (current()) toast.error(failure?.partialQueueSave ? failure.message : "The selected completions could not be saved. Your selection is still here."); }
     finally { ids.forEach(id => submissions.current.delete(id)); }
   };
 

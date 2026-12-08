@@ -76,6 +76,16 @@ export const prepareTaskCompletions = async tasks => {
   await Promise.all(Array.from({length: Math.min(3, pending.length)}, prepare));
 };
 
+// A mixed Today selection includes protected singles. Establish every key
+// before its ordinary bulk component can be committed in the active scope.
+export const withCompletionKeys = async (ids, submit) => {
+  const context = currentContext;
+  if (!context) throw new Error(UNSAVED_TASK);
+  await Promise.all(ids.map(id => context.protection.key(id)));
+  if (context !== currentContext) throw new Error(UNSAVED_TASK);
+  return submit();
+};
+
 export const newClientWriteId = () =>
   (typeof crypto !== "undefined" && crypto.randomUUID)
     ? crypto.randomUUID()

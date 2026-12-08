@@ -349,9 +349,10 @@ test('unbound Today turnout metadata holds a lost reply and exact duplicate attr
 
 test('a mixed Today bulk confirmation isolates turnout receipts while retaining the original non-turnout bulk command', async () => {
   const tasks = require('./taskSync'); api.post.mockRejectedValue(new Error('offline'));
-  tasks.enqueueBulkComplete(['feed', 'turnout-out', 'turnout-in'], { shared_note: 'Explicit bulk choice', turnout_task_ids: ['turnout-out', 'turnout-in'] }); await flush();
+  const firstId = await tasks.enqueueBulkComplete(['feed', 'turnout-out', 'turnout-in'], { shared_note: 'Explicit bulk choice', turnout_task_ids: ['turnout-out', 'turnout-in'] }); await flush();
   const queue = wq.load(); expect(queue).toHaveLength(3);
   const bulk = queue.find(row => row.kind === 'task_bulk_complete');
+  expect(firstId).toBe(bulk.id);
   expect(bulk.body.items.map(item => item.task_id)).toEqual(['feed']);
   expect(bulk.meta.turnout).toBeUndefined();
   expect(queue.filter(row => row.meta.turnout).map(row => row.meta.task_id)).toEqual(['turnout-out', 'turnout-in']);
