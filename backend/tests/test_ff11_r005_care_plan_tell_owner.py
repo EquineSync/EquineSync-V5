@@ -1299,3 +1299,74 @@ def test_an_eligible_manager_recovers_the_pending_tell_the_owner_command_the_for
         assert receipt.json()["result"] == expected and again.json() == receipt.json(), (receipt.text, again.text)
         assert changes[0]["owner_update_id"] == updates[0]["id"]
     run_db(check)
+
+
+# ---------------- The independent review of the #1888 successor (8 Dec 2026) ----------------
+
+class _Clock(datetime):
+    """``datetime`` as routes/horse_ledger reads it, with a clock the test sets: ``now`` is ``_Clock.at``."""
+    at = None
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at if tz is None else cls.at.astimezone(tz)
+
+
+@pytest.mark.requires_mongo
+def test_a_saved_editor_command_that_passes_midnight_saves_the_day_its_checked_copy_named(_require_mongo, monkeypatch):
+    """The effective date on the saved editor (#1888, r4841719280; the independent review of the successor): with no
+    effective date given, the command's copy is checked before it is claimed, just before midnight (UTC), and the save
+    it then runs passes midnight. One reading of the clock, taken before the claim, names the day: the copy checked,
+    the copy published and the change saved agree, and the command completes, rather than being refused after its
+    claim with nothing saved and left pending."""
+    from datetime import time as dt_time
+    from core import care_editor_commands
+    from routes import horse_ledger
+    undated = {k: v for k, v in CHANGE.items() if k != "effective_date"}
+    eve = datetime.combine(datetime.now(timezone.utc).date() - timedelta(days=1), dt_time(23, 59, 59, 900000),
+                           tzinfo=timezone.utc)
+    after, day = eve + timedelta(milliseconds=200), eve.date().isoformat()
+
+    async def check(db):
+        await seed(db)
+        monkeypatch.setattr(_Clock, "at", eve)
+        monkeypatch.setattr(horse_ledger, "datetime", _Clock)
+        async with _client(db) as client:
+            data = await _tell(client, undated)
+            assert f" from {day}: " in data["owner_copy"], data["owner_copy"]
+            body = await _editor_body(client, "care-midnight", data)
+            real, reads = care_editor_commands.source_snapshot, []
+
+            async def snapshot(*args, **kwargs):   # the second read is the claimed command's own, as it executes
+                reads.append(True)
+                if len(reads) == 2:
+                    _Clock.at = after
+                return await real(*args, **kwargs)
+            monkeypatch.setattr(care_editor_commands, "source_snapshot", snapshot)
+            saved = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+        assert len(reads) >= 2 and _Clock.at == after, "the command never passed midnight"
+        assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+        [change] = await db.care_plan_changes.find({}, {"_id": 0}).to_list(None)
+        [update] = await db.owner_updates.find({}, {"_id": 0}).to_list(None)
+        assert change["effective_date"] == day, change
+        assert update["body"] == data["owner_copy"], update["body"]
+        assert saved.json()["result"] == {"id": change["id"], "owner_told": True, "owner_update_id": update["id"]}
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_staff_history_carries_no_editor_command_reference(_require_mongo):
+    """The independent review of the successor: the change a saved editor command made is stamped with that command,
+    for its recovery to find (#1888, carried), but the staff history does not carry that internal reference."""
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            body = await _editor_body(client, "care-history", dict(CHANGE))
+            saved = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+            history = await client.get("/horse-ledger/horse/care-plan-changes")
+        assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+        [stored] = await db.care_plan_changes.find({}, {"_id": 0}).to_list(None)
+        assert stored.get("editor_command_id"), stored   # kept, for recovery
+        assert history.status_code == 200 and history.json()["changes"], history.text
+        assert all("editor_command_id" not in row for row in history.json()["changes"]), history.json()
+    run_db(check)
