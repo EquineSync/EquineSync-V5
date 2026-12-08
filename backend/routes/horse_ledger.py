@@ -1198,8 +1198,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if current is None:
                 raise HTTPException(409, "The horse changed while this was being saved. Open it again before saving.")
             if publication.changed_hands_after(current, now_iso):
-                raise HTTPException(409, "The horse changed hands while this was being saved. "
-                                         "Open it again before saving.")
+                raise HTTPException(409, "The horse's last change of hands is dated after this save. Check who owns "
+                                         "it before telling the owner.")
             audience = await publication.audience_at_publish(db, current)
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",

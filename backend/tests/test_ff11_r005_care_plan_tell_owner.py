@@ -302,6 +302,8 @@ def test_a_horse_whose_change_of_hands_is_dated_after_the_save_is_not_told_about
         async with _client(db) as client:
             told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
             assert told.status_code == 409, told.text
+            assert told.json()["detail"] == ("The horse's last change of hands is dated after this save. Check who owns "
+                                             "it before telling the owner.")
             await _nothing_written(db)
             profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
             assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
@@ -424,8 +426,10 @@ def test_a_failed_ward_lookup_does_not_withhold_the_owners_own_told_reason(_requ
     """Each way a reader may have been told is found on its own. If finding the wards a guardian reads for fails, an
     owner who was told directly still reads the reason; only what a ward would prove is withheld."""
     import importlib
+    calls = []
 
     async def broken(*_a, **_k):
+        calls.append(name)
         raise RuntimeError("wards unreadable")
 
     async def check(db):
@@ -435,5 +439,6 @@ def test_a_failed_ward_lookup_does_not_withhold_the_owners_own_told_reason(_requ
         assert told.status_code == 200, told.text
         monkeypatch.setattr(importlib.import_module(module), name, broken)
         assert await _reason(db, "owner") == "Kicks the wall at night"
+        assert calls == [name]   # the ward lookup was made, and failed, while the owner read the reason
     run_db(check)
 

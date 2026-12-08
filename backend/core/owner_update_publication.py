@@ -70,7 +70,8 @@ def changed_hands_after(horse: Optional[Dict[str, Any]], at: Any) -> bool:
     first, read the readers after it, and refuse when this holds. A date that cannot be read shows no later change.
     This sees a change of hands written before the readers are read. One whose time is taken before the publication's
     and written after the readers are read is not seen: the update then names the seller, who no longer reads the horse,
-    so no owner reads it (it fails closed). A lessee of that moment named on it still reads it, as they should."""
+    so no owner reads it (it fails closed). A lessee of that moment named on it still reads it while their lease still
+    reads the horse."""
     stamp = fd08.parse_iso((horse or {}).get("ownership_transfer_last_at"))
     published = fd08.parse_iso(at)
     return bool(stamp and published and stamp > published)

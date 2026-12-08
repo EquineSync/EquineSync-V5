@@ -476,3 +476,25 @@ def test_a_guardian_reads_a_reason_told_to_their_ward_who_leases_the_horse(clien
     assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
     db.owner_updates.update_one({"id": update["id"]}, {"$set": {"audience_user_ids": ["someone-else"]}})
     assert _reason_read_by(client, world, headers) is None
+
+
+def test_a_failed_lessee_lookup_does_not_withhold_the_reason_a_guardian_reads_for_their_ward(client, world, monkeypatch):
+    # FF-11-R005, FF11-1: each way a reader may have been told is found on its own. The guardian is admitted to the
+    # history (the first lessee lookup); when the lookup of whether they lease the horse themselves then fails, they
+    # still read the reason told to their ward.
+    headers, _ = guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    from routes import horse_ledger
+    admitted = horse_ledger.is_active_lessee
+    calls = []
+
+    async def fails_after_admission(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return await admitted(*args, **kwargs)
+        raise RuntimeError("lessee lookup unreadable")
+
+    monkeypatch.setattr(horse_ledger, "is_active_lessee", fails_after_admission)
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+    assert len(calls) == 2   # admitted, then the failed lookup of the guardian's own reading
+
