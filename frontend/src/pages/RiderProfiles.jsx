@@ -1,8 +1,10 @@
 import React, { useCallback } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Card, PageHeader } from "../components/Primitives";
 import RiderEvidenceRead from "../components/RiderEvidenceRead";
 import { isRecord, isRow, isText, isTextList } from "../hooks/useWidgetRead";
+import RiderProgramEditor from "../components/RiderProgramEditor";
+import RiderProgramProgress from "../components/RiderProgramProgress";
 import RiderHistory from "../components/RiderHistory";
 import SignInAgain from "../components/SignInAgain";
 import { useAuth } from "../context/AuthContext";
@@ -67,6 +69,7 @@ function ProfileContext({ data }) {
 }
 
 function Workspace({ riderId, directoryAllowed }) {
+  const [query] = useSearchParams();
   const { locked, lock, requestConfig } = useOperationalContext();
   const pick = useCallback(data => isProfile(data, riderId) ? data : null, [riderId]);
   const read = { config: requestConfig, onExpiry: lock };
@@ -74,11 +77,19 @@ function Workspace({ riderId, directoryAllowed }) {
   if (!riderId) {
     if (!directoryAllowed) return <p role="status">The rider directory is unavailable.</p>;
     return <main key="directory"><PageHeader title="Rider profiles" />
-      <RiderEvidenceRead {...read} path="/practice/available" pick={capability} label="Rider directory">{answer => answer.available ?
-        <RiderEvidenceRead {...read} path="/riders" pick={directory} label="Rider directory">{riders => riders.length ?
-          <Card><ul>{riders.map(row => <li key={row.id}><Link className="underline" to={riderProfilePath(row.id)}>{row.full_name || "Unnamed rider"}</Link></li>)}</ul></Card>
-          : <p role="status">No riders are listed in this barn.</p>}</RiderEvidenceRead>
-        : <p role="status">Rider profiles are unavailable.</p>}</RiderEvidenceRead>
+      <RiderEvidenceRead {...read} path="/practice/available" pick={capability} label="Rider directory">{answer => {
+        if (!answer.available) return <p role="status">Rider profiles are unavailable.</p>;
+        if (answer.rider_programs === true && query.get("view") === "programs") return <>
+          <Link className="underline" to="/rider-profiles">Back to rider directory</Link>
+          <RiderProgramEditor read={read} />
+        </>;
+        return <>
+          {answer.rider_programs === true && <Link className="underline" to="/rider-profiles?view=programs">Manage rider programs</Link>}
+          <RiderEvidenceRead {...read} path="/riders" pick={directory} label="Rider directory">{riders => riders.length ?
+            <Card><ul>{riders.map(row => <li key={row.id}><Link className="underline" to={riderProfilePath(row.id)}>{row.full_name || "Unnamed rider"}</Link></li>)}</ul></Card>
+            : <p role="status">No riders are listed in this barn.</p>}</RiderEvidenceRead>
+        </>;
+      }}</RiderEvidenceRead>
     </main>;
   }
   const base = `/riders/${encodeURIComponent(riderId)}`;
@@ -87,6 +98,7 @@ function Workspace({ riderId, directoryAllowed }) {
       : <Link className="underline" to="/my-lessons">My lessons</Link>}
     <RiderEvidenceRead {...read} path={base + "/profile"} pick={pick} label="Rider profile">{data => <>
       <ProfileContext data={data} />
+      {data.rider_program && <RiderProgramProgress initial={data.rider_program} zone={data.barn_timezone} base={base + "/program"} read={read} />}
       <RiderHistory riderId={riderId} base={base} staff={data.relationship === "staff"} {...read} />
     </>}</RiderEvidenceRead>
   </main>;
