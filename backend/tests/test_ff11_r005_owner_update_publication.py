@@ -978,8 +978,8 @@ def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it
             armed.append(at)
         return real_after(horse, at)
 
-    async def sold_after_the_read(db, horse):
-        readers = await real(db, horse)   # the horse as publishing read it
+    async def sold_after_the_read(db, horse, *at):
+        readers = await real(db, horse, *at)   # the horse as publishing read it, at its publication time
         if armed and not sold:
             sold["at"] = datetime.now(timezone.utc).isoformat()
             await db.horses.update_one({"id": "h1"}, {"$set": {
@@ -2044,7 +2044,7 @@ def test_a_publisher_the_owner_removed_reads_neither_the_update_nor_its_receipt_
         elsewhere = await _published(as_, publisher=removed, horse="h2")
         await db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": [removed]}})
         assert await _single(as_, removed, published["id"]) == 404
-        assert (await as_(removed).get(f"/api/owner-updates/{published['id']}")).json()["detail"] == "Owner update not found"
+        assert (await as_(removed).get(f"/api/owner-updates/{published['id']}")).json()["detail"] == "Horse not found"
         listed = await as_(removed).get("/api/owner-updates")
         assert listed.status_code == 200, listed.text
         assert [row["id"] for row in listed.json()] == [elsewhere["id"]]

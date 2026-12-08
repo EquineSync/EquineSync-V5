@@ -1051,16 +1051,29 @@ def lessee_ids_clause(horse_ids: List[str]) -> Dict[str, Any]:
     return {"id": {"$in": list(horse_ids)}}
 
 
-async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] = None) -> List[str]:
+async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] = None, *,
+                            activated_by: Optional[datetime] = None) -> List[str]:
     """The lessees of this horse right now, by the same rule as
-    ``leased_horse_ids`` (FF-07-R004): the grantor-side list shows no lapsed lease."""
+    ``leased_horse_ids`` (FF-07-R004): the grantor-side list shows no lapsed lease.
+
+    With ``activated_by`` (FF-11-R005, an owner update's publication time), a lease whose activation is dated after it
+    is left out: it did not make them a lessee when the update was published. Every activation writes ``activated_at``,
+    so a lease activated after that time always shows it; one with no activation date was activated before dates were
+    written, and is not shown to be later."""
     rows = await db[COLLECTION].find(
         {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id"), "grant_type": GRANT_TYPE,
-         "status": STATUS_ACTIVE}, {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1}).to_list(200)
+         "status": STATUS_ACTIVE},
+        {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1, "activated_at": 1}).to_list(200)
     current = now or now_utc()
     listed = set(horse.get(HORSE_FIELD) or [])
+
+    def began_later(row: Dict[str, Any]) -> bool:
+        activated = parse_iso(row.get("activated_at")) if activated_by is not None else None
+        return activated is not None and activated > activated_by
+
     ids = {r["grantee_user_id"] for r in rows
-           if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE}
+           if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE
+           and not began_later(r)}
     if not ids:
         return []
     # The same account rule as is_active_lessee: a lessee role on a current account.

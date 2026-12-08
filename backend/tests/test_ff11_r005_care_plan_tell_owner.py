@@ -338,8 +338,8 @@ def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it
         await seed(db)
         armed = _at_the_saves_final_read(monkeypatch)
 
-        async def sold_after_the_read(db, horse):
-            readers = await real(db, horse)   # the horse as the save read it
+        async def sold_after_the_read(db, horse, *at):
+            readers = await real(db, horse, *at)   # the horse as the save read it, at its publication time
             if armed and not sold:
                 sold["at"] = datetime.now(timezone.utc).isoformat()
                 await db.horses.update_one({"id": "horse"}, {"$set": {

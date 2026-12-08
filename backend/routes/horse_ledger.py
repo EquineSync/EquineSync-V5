@@ -1303,7 +1303,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if publication.changed_hands_after(current, now_iso):
                 raise HTTPException(409, "The horse's last change of hands is dated after this save. Check who owns "
                                          "it before telling the owner.")
-            audience = await publication.audience_at_publish(db, current)
+            audience = await publication.audience_at_publish(db, current, now_iso)   # a lease begun after it is no reader
             if audience != told["audience_user_ids"]:   # FF-11-R005 B: only to the readers the preview showed
                 raise HTTPException(409, "Who reads this update changed since you reviewed it. Review it again before "
                                          "saving.")
@@ -1380,7 +1380,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "reviewed_version": told["reviewed_version"], "audience_shown": told["audience_shown"],
                 "audience_user_ids": audience, "published_by": user.get("id"), "published_at": now_iso,
                 "request_sha256": _told_fingerprint(body)}
-            await db.owner_updates.insert_one(update_doc)
+            async def publish(session):
+                await db.owner_updates.insert_one(update_doc, session=session)
+            # The B12 correction (#1864): published only while this person may still read the horse (FD-27). Refused,
+            # the change stays saved and says no owner was told (no owner_update_id); nothing is sent.
+            await publication.commit_as_publisher(db, user, horse_id, publish)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
             # an email for each update are told. Never blocks the change.

@@ -52,17 +52,78 @@ _LEASE_END_FIELDS = ("ends_at", "revoked_at", "held_at")
 Cache = Dict[Any, Any]
 
 
-async def audience_at_publish(db, horse: Dict[str, Any]) -> List[str]:
+async def audience_at_publish(db, horse: Dict[str, Any], published_at: Optional[str] = None) -> List[str]:
     """The horse's owners (every owner field, a co-owner as any owner), the people behind an owner record it names
     (FF-07-R001: a record is its own people) and its lessees (by the lease itself), all as they are at publication:
-    someone added to the record or the lease later is never among them."""
+    someone added to the record or the lease later is never among them.
+
+    ``published_at`` is the publication's time, taken before this read (a preview passes none). A lease is read now, so
+    one that began after that time, in the moment between it and this read, is left out (the B12 correction on #1864):
+    it did not make them a lessee when the update was published. One active from that time still does."""
     # Every owner field is read one way, as core/ownership_period reads it: a list names its ids, one id stored alone is
     # that owner, and anything that is not an id names nobody.
     named = {uid for field in (*fd08.OWNER_FIELDS, *fd08.OWNER_LIST_FIELDS) for value in [horse.get(field)]
              for uid in (value if isinstance(value, list) else [value]) if isinstance(uid, str) and uid}
     named.update(await fd08.people_behind(db, sorted(named)))
-    named.update(await fd08.active_lessee_ids(db, horse))
+    if published_at is None:
+        named.update(await fd08.active_lessee_ids(db, horse))
+    else:
+        at = fd08.parse_iso(published_at)
+        if at is not None:   # a publication time that cannot be read shows no lessee of that time
+            named.update(await fd08.active_lessee_ids(db, horse, activated_by=at))
     return sorted(named)
+
+
+def may_publish(user: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """FF-11-R005, FF11-2 (founder, 15 Nov 2026: "The horse's own trainers and barn management"): only they publish an
+    update about the horse. Raises 403 for anyone else; the horse itself is read through the FD-27 fence by the caller."""
+    from fastapi import HTTPException
+    from core import barn_scope
+    if barn_scope.role_of(user) not in barn_scope.BARN_MANAGEMENT_ROLES and not fd08.is_assigned_trainer(user, horse):
+        raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
+
+
+HOLD = "_owner_update_publication_hold"   # set and unset inside one commit: never left on the horse
+
+
+async def _hold(db, horse_id: str, session) -> None:
+    """Hold the horse for the rest of the commit's transaction: a write that leaves it exactly as it was (the field is set
+    and taken off again), so the horse's record, and an editor's source that includes it, are unchanged afterwards. Any
+    other write to the horse after the commit read it (an owner removing someone, a trainer reassigned, the horse moved)
+    conflicts with this one, and the transaction runs again on the horse as it is then."""
+    import uuid
+    token = uuid.uuid4().hex
+    await db.horses.update_one({"id": horse_id}, {"$set": {HOLD: token}}, session=session)
+    await db.horses.update_one({"id": horse_id, HOLD: token}, {"$unset": {HOLD: ""}}, session=session)
+
+
+async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *, may=None):
+    """FF-11-R005, the B12 correction (#1864): an owner update is published only while its publisher may publish it.
+
+    In one snapshot transaction the horse is read as the publisher reads it (their barn, and the FD-27 fence: a
+    custodian its owner removed gets the horse's own 404), ``may(user, horse)`` decides what else their authority needs
+    (raising its refusal), the horse is held (``_hold``), and ``write(session)`` commits the publication. Authority lost
+    before that read is refused there; lost after it, the change to the horse conflicts with the hold and the
+    transaction runs again on the horse as it is then, refused the same way. Nothing is published or sent on a refusal:
+    the caller sends only after this returns. Returns what ``write`` returns."""
+    from fastapi import HTTPException
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    from core import horse_scope
+
+    async def attempt(session):
+        horse = await db.horses.find_one(horse_scope.horse_read_filter(user, {"id": horse_id}), {"_id": 0},
+                                         session=session)
+        if horse is None:
+            raise HTTPException(404, horse_scope.HORSE_NOT_FOUND)
+        if may is not None:
+            may(user, horse)
+        await _hold(db, horse_id, session)
+        return await write(session)
+
+    async with await db.client.start_session() as session:
+        return await session.with_transaction(attempt, read_concern=ReadConcern("snapshot"),
+                                              write_concern=WriteConcern("majority"))
 
 
 def changed_hands_after(horse: Optional[Dict[str, Any]], at: Any) -> bool:

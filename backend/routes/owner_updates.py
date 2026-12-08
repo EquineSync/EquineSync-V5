@@ -113,6 +113,7 @@ class PublicationIn(BaseModel):
 STALE = "This update changed since you reviewed it. Review it again before publishing."
 AUDIENCE_CHANGED = "Who reads this update changed since you reviewed it. Review it again before publishing."
 RETRY_CHANGED = "This update was already published as reviewed. A changed copy or audience needs a fresh review."
+_CHANGED = "The update changed. Review its current version before continuing."
 
 
 def _sha256(text: str) -> str:
@@ -122,10 +123,11 @@ def _sha256(text: str) -> str:
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["owner-updates"])
 
-    async def _write_current(scope, doc, changes):
-        result = await db.owner_updates.update_one({**scope, "status": doc["status"], "updated_at": doc.get("updated_at")}, {"$set": changes})
+    async def _write_current(scope, doc, changes, session=None):
+        result = await db.owner_updates.update_one({**scope, "status": doc["status"], "updated_at": doc.get("updated_at")},
+                                                   {"$set": changes}, **({"session": session} if session else {}))
         if not result.matched_count:
-            raise HTTPException(409, "The update changed. Review its current version before continuing.")
+            raise HTTPException(409, _CHANGED)
 
     async def _email_readers(doc, user) -> None:
         """FF-29-R009 (COMMS_FEATURES=owner_update_email): queue the update for
@@ -150,13 +152,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         publish an update about the horse, in the current barn, and never someone its owner removed from it (FD-27:
         the horse's own 404, as every other horse read gives them). Checked before the update's state, so anyone
         else learns nothing of it."""
-        from core import barn_scope, horse_scope
+        from core import horse_scope, owner_update_publication as publication
         horse = await db.horses.find_one(horse_scope.horse_read_filter(user, {"id": horse_id}),
                                          {"_id": 0, "id": 1, **{field: 1 for field in fd08.TRAINER_FIELDS}})
         if not horse:
             raise HTTPException(404, horse_scope.HORSE_NOT_FOUND)
-        if barn_scope.role_of(user) not in barn_scope.BARN_MANAGEMENT_ROLES and not fd08.is_assigned_trainer(user, horse):
-            raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
+        publication.may_publish(user, horse)   # checked again when the publication is committed
 
     async def _audience_now(user, doc: dict, published_at: Optional[str]) -> list:
         """FF-11-R005, FF11-1: the owners and lessees of the horse now, the readers it is published to, read after its
@@ -174,7 +175,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if published_at is not None and publication.changed_hands_after(horse, published_at):
             raise HTTPException(409, "The horse's last change of hands is dated after this publication. Check who owns "
                                      "it before publishing.")
-        return await publication.audience_at_publish(db, horse)
+        return await publication.audience_at_publish(db, horse, published_at)   # a lease begun after it makes no reader
 
     async def _publish_as_reviewed(update_id: str, body: PublicationIn, request: Request, user, action: str):
         """FF-11-R005: publish (``publish``, from a draft) or approve (``approve``, from review) exactly what was
@@ -223,8 +224,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         audience = await _audience_now(user, doc, now)
         if shown != audience:
             raise HTTPException(409, AUDIENCE_CHANGED)
-        try:
-            await _write_current(scope, doc, {
+        changes = {
             "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
             **({"reviewed_by": user["id"]} if action == "approve" else {}),
             **stamp,
@@ -232,8 +232,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "publication": {"request_key": key, "action": action, "body_sha256": _sha256(doc["body"]),
                             "reviewed_version": body.reviewed_version, "audience_shown": shown,
                             "audience_user_ids": audience, "published_by": user["id"], "published_at": now},
-            })
-        except HTTPException:
+        }
+
+        async def write(session):
+            await _write_current(scope, doc, changes, session)
+        try:
+            # The B12 correction (#1864): committed only while this publisher may still publish it, an internal note too.
+            await publication.commit_as_publisher(db, user, doc["horse_id"], write, may=publication.may_publish)
+        except HTTPException as refused:
+            if refused.status_code != 409 or refused.detail != _CHANGED:
+                raise   # the publisher's authority, refused as any publication by them is now
+
             # A retry of this same request that raced it and lost: the publication it asked for is the one written,
             # so it is answered with that, and nothing is delivered again (the email event is keyed by the update).
             current = await db.owner_updates.find_one(scope, {"_id": 0}) or {}
@@ -407,9 +416,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # 7A; a dedicated read capability can be split out later if needed).
         if not has_capability(user, "owner_update:create"):
             raise HTTPException(403, "Insufficient role to view owner updates")
+        from core import horse_scope
+        # The B12 correction (#1864), FD-27: the updates of a horse whose owner removed this person, and so their
+        # receipts, are left out, as every other read of the horse leaves it out for them.
+        fenced = await horse_scope.fenced_horse_ids(db, user)
         extra: dict = {}
         if horse_id is not None:
+            if horse_id in fenced:
+                return []
             extra["horse_id"] = horse_id
+        elif fenced:
+            extra["horse_id"] = {"$nin": fenced}
         if status is not None:
             extra["status"] = status
         return await list_collection(
@@ -466,6 +483,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import owner_update_readers as readers  # C47 row 13 (call time: harnesses stub core modules)
         owner = user.get("role") == "horse_owner"
         if not owner and has_capability(user, "owner_update:create"):
+            # The B12 correction (#1864), FD-27: someone the horse's owner removed reads the horse's own 404, here as on
+            # every other read of it, so neither the update nor its receipt.
+            from core import horse_scope
+            if not await db.horses.find_one(horse_scope.horse_read_filter(user, {"id": doc["horse_id"]}),
+                                            {"_id": 0, "id": 1}):
+                raise HTTPException(404, horse_scope.HORSE_NOT_FOUND)
             return doc
         hid = doc.get("horse_id")
         owned = await _owner_horse_ids(user) if owner else []
