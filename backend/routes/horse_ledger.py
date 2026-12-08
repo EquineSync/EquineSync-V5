@@ -3358,6 +3358,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
             if draft:
                 care_plan_authority.plan_write(draft, existing)
+        if horse and plan_change and body.get("notify_owner"):
+            # FF-11-R005, FF11-1: a horse whose last change of hands is dated after now has owners who were not its
+            # owners at this save's publication time. The save refuses it after its own checks; refused here first, a
+            # change of hands already recorded is a rejection rather than a claimed command left pending.
+            from core import owner_update_publication as publication
+            if publication.changed_hands_after(horse, datetime.now(timezone.utc).isoformat()):
+                raise HTTPException(409, "The horse changed hands while this was being saved. Open it again before saving.")
     async def validate_policy_editor(body, user, context):
         _validate_policy_sections(body.get("sections"))
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)

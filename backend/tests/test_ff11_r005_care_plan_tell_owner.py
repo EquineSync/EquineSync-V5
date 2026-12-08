@@ -386,3 +386,31 @@ def test_an_unreadable_told_update_withholds_only_the_reasons_it_would_prove(_re
         reasons = {tuple(row["fields"]): row["reason"] for row in listed.json()["changes"]}
         assert reasons == {("stall_bedding",): None, ("feeding",): "Switched to senior feed"}
     run_db(check)
+
+
+# ---------------- From the independent review of 5b0064ea (8 Dec 2026) ----------------
+
+@pytest.mark.requires_mongo
+def test_the_editor_command_refuses_a_horse_changed_hands_after_now_before_it_is_claimed(_require_mongo):
+    """The editor command checks the change of hands with its other checks, before the command is claimed. A horse
+    whose last change of hands is dated after now is refused there, so the editor can show the refusal and release the
+    draft, rather than a claimed command being left pending. Nothing is written."""
+    async def check(db):
+        await seed(db)
+        later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        await db.horses.update_one({"id": "horse"}, {"$set": {
+            "owner_id": "owner2", "ownership_transfer_last_id": "tr-later", "ownership_transfer_last_at": later}})
+        async with _client(db) as client:
+            source = await client.get("/editor-sources/care_editor_plan_change", params={"subject_id": "horse"})
+            assert source.status_code == 200, source.text
+            commanded = await client.post("/editor-commands/care_editor_plan_change/save", json={
+                "request_id": "care-tell-changed-hands", "base_version": source.json()["source_version"],
+                "data": {**UNSEEN, "notify_owner": True},
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        assert commanded.status_code == 409, commanded.text
+        assert commanded.json()["detail"] == {"code": "editor_command_rejected", "message":
+                                              "The horse changed hands while this was being saved. Open it again before saving."}
+        assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
+        await _nothing_written(db)
+    run_db(check)
+

@@ -848,12 +848,15 @@ def test_a_delivery_record_does_not_prove_a_buyer_who_owns_through_an_owner_reco
         await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec_own2", "primary_owner_id": "rec_own2",
                                                            "owner_user_id": None, "owner_user_ids": []}})
         before, after = _after(stamp, seconds=-1), _after(stamp, seconds=1)
-        await _lease(db, "own2", activated_at=_after(stamp, seconds=5))
         await db.owner_updates.insert_many([_older("older", before), _older("since", after)])
         await _delivery_record(db, "older", ["own2"], before)
         await _delivery_record(db, "since", ["own2"], after)
         older = await db.owner_updates.find_one({"id": "older"}, {"_id": 0})
         since = await db.owner_updates.find_one({"id": "since"}, {"_id": 0})
+        # With no lease, only the change of hands can date the buyer: through their owner record, it does.
+        assert await publication.reaches(db, older, ["own2"], {}) is False
+        assert await publication.reaches(db, since, ["own2"], {}) is True
+        await _lease(db, "own2", activated_at=_after(stamp, seconds=5))
         assert await publication.reaches(db, older, ["own2"], {}) is False
         assert await publication.reaches(db, since, ["own2"], {}) is True
     _scenario(check)
@@ -901,3 +904,32 @@ def test_an_update_whose_horse_left_the_barn_while_it_was_published_is_not_publi
         assert stored["status"] == ("draft" if path == "publish" else "pending_review")
         assert stored.get("published_at") is None and "audience_user_ids" not in stored
     _scenario(check)
+
+
+# ---------------- From the independent review of 5b0064ea (8 Dec 2026) ----------------
+
+@pytest.mark.parametrize("path", ["publish", "approve"])
+def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it(path, monkeypatch):
+    """The publication time is taken before the readers are read. A change of hands that lands after they are read is
+    dated after the update, so the update stays one published before it, to the owner of that moment."""
+    from core import owner_update_publication
+    real = owner_update_publication.audience_at_publish
+    sold = {}
+
+    async def sold_after_the_read(db, horse):
+        readers = await real(db, horse)   # the horse as publishing read it
+        sold["at"] = datetime.now(timezone.utc).isoformat()
+        await db.horses.update_one({"id": "h1"}, {"$set": {
+            "owner_id": "own2", "ownership_transfer_last_id": "tr-sale", "ownership_transfer_last_at": sold["at"]}})
+        return readers
+
+    async def check(db, as_):
+        draft = await (_draft(as_) if path == "publish" else _submitted(as_))
+        monkeypatch.setattr(owner_update_publication, "audience_at_publish", sold_after_the_read)
+        out = await (_publish(as_, "mgr", draft["id"]) if path == "publish" else _approve(as_, "mgr", draft["id"]))
+        assert out.status_code == 200, out.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        assert stored["audience_user_ids"] == ["own"]
+        assert datetime.fromisoformat(stored["published_at"]) < datetime.fromisoformat(sold["at"]), (stored, sold)
+    _scenario(check)
+

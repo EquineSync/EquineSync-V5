@@ -67,7 +67,10 @@ async def audience_at_publish(db, horse: Dict[str, Any]) -> List[str]:
 def changed_hands_after(horse: Optional[Dict[str, Any]], at: Any) -> bool:
     """Whether the horse's last recorded change of hands is dated after ``at``, an update's publication time. Its owners
     now were then not yet its owners, so the readers read now are not the update's: the publishing paths take the time
-    first, read the readers after it, and refuse when this holds. A date that cannot be read shows no later change."""
+    first, read the readers after it, and refuse when this holds. A date that cannot be read shows no later change.
+    This sees a change of hands written before the readers are read. One whose time is taken before the publication's
+    and written after the readers are read is not seen: the update then names the seller, who no longer reads the horse,
+    and nobody reads it (it fails closed)."""
     stamp = fd08.parse_iso((horse or {}).get("ownership_transfer_last_at"))
     published = fd08.parse_iso(at)
     return bool(stamp and published and stamp > published)
