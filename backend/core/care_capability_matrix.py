@@ -133,7 +133,9 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/horses/{horse_id}/stall-rest", "POST /api/horses/{horse_id}/stall-rest/end",
               "POST /api/editor-commands/care_editor_stall_start/start",
               "POST /api/editor-commands/care_editor_stall_end/end"),
-           "require_capability('stall_rest:manage')", ("stall_rest_orders", "horses")),
+           "require_capability('stall_rest:manage'); with IDENTITY_FEATURES=delegated_reach, for that horse "
+           "(core.delegation.require_for_horse: by role, or from a delegator who holds it for the horse now)",
+           ("stall_rest_orders", "horses")),
     Action("ai_checklist_draft", "FF-08", ("FF-08-R007",), "Prepare and review a private AI care checklist draft",
            CURRENT,
            _r("POST /api/ai/care-checklists/{horse_id}/prepare",
