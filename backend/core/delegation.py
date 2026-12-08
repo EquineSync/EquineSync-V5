@@ -284,8 +284,7 @@ def reach_enforced(env: Optional[Mapping[str, str]] = None) -> bool:
     return REACH_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 
-async def holds_for_horse(db, person: Dict[str, Any], capability: str, horse: Dict[str, Any], *,
-                          _seen: frozenset = frozenset()) -> bool:
+async def holds_for_horse(db, person: Dict[str, Any], capability: str, horse: Dict[str, Any]) -> bool:
     """Whether ``person`` holds ``capability`` for ``horse`` now. ``person`` is in the horse's barn, with their role
     there.
 
@@ -293,11 +292,16 @@ async def holds_for_horse(db, person: Dict[str, Any], capability: str, horse: Di
     their own role, or by a delegation of it that is live now (active, inside its window, at this barn) from a
     current member here who holds it for the horse by this same rule. That delegator's role is read now, so a demotion
     to a role without the capability passes on nothing while it lasts. The grant itself is not touched. Each
-    capability is judged on its own, and nobody counts twice along a chain."""
+    capability is judged on its own.
+
+    The search runs outward a level at a time: the delegators of ``person``, then the delegators of those who hold it
+    only by delegation, and so on. Each person is looked at once, so delegations that name each other end it, and it
+    reads the delegations and the members once per level, however many ways lead through them. Every delegator is
+    read, never a capped page."""
     from core.horse_ledger_grants import is_removed_custodian  # call time: core.delegation is imported early
     from core.permissions import CAPABILITIES, user_role
     pid = person.get("id")
-    if not isinstance(pid, str) or not pid or pid in _seen or capability not in CAPABILITIES:
+    if not isinstance(pid, str) or not pid or capability not in CAPABILITIES:
         return False
     if is_removed_custodian(person, horse):
         return False
@@ -305,23 +309,28 @@ async def holds_for_horse(db, person: Dict[str, Any], capability: str, horse: Di
         return True
     if capability not in DELEGABLE_CAPABILITIES:
         return False
+    from core.barn_members import ANY_ROLE, members
     barn_id = resolve_barn_id(person)
     now_iso = _now().isoformat()
-    rows = await db[COLLECTION].find(
-        {"to_user_id": pid, "barn_id": barn_id, "status": "active", "capabilities": capability,
-         "starts_at": {"$lte": now_iso}, "ends_at": {"$gt": now_iso}},
-        {"_id": 0, "from_user_id": 1},
-    ).to_list(50)
-    grantors = sorted({r["from_user_id"] for r in rows if isinstance(r.get("from_user_id"), str) and r["from_user_id"]})
-    if not grantors:
-        return False
-    from core.barn_members import ANY_ROLE, members
-    roles = await members(db, barn_id, ANY_ROLE, only=grantors)  # current members here, each with their role here now
-    seen = _seen | {pid}
-    for grantor in grantors:
-        if grantor in roles and await holds_for_horse(
-                db, {"id": grantor, "role": roles[grantor], "barn_id": barn_id}, capability, horse, _seen=seen):
-            return True
+    seen, level = {pid}, [pid]
+    while level:
+        found = await db[COLLECTION].distinct("from_user_id", {
+            "to_user_id": {"$in": level}, "barn_id": barn_id, "status": "active", "capabilities": capability,
+            "starts_at": {"$lte": now_iso}, "ends_at": {"$gt": now_iso}})
+        grantors = sorted({g for g in found if isinstance(g, str) and g} - seen)
+        seen.update(grantors)
+        # The current members among them, each with their role here now.
+        roles = await members(db, barn_id, ANY_ROLE, only=grantors) if grantors else {}
+        level = []
+        for grantor in grantors:
+            if grantor not in roles:
+                continue   # no longer a current member here: passes on nothing
+            standing = {"id": grantor, "role": roles[grantor], "barn_id": barn_id}
+            if is_removed_custodian(standing, horse):
+                continue   # removed from this horse by its owner: passes on nothing for it
+            if user_role(standing) in CAPABILITIES[capability]:
+                return True
+            level.append(grantor)   # may hold it by a live delegation of their own
     return False
 
 

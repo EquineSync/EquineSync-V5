@@ -132,9 +132,12 @@ ACTIONS: Tuple[Action, ...] = (
     Action("stall_rest", "FF-08", ("FF-08-R004",), "Start or end a temporary stall rest", CURRENT,
            _r("POST /api/horses/{horse_id}/stall-rest", "POST /api/horses/{horse_id}/stall-rest/end",
               "POST /api/editor-commands/care_editor_stall_start/start",
-              "POST /api/editor-commands/care_editor_stall_end/end"),
+              "POST /api/editor-commands/care_editor_stall_end/end",
+              "GET /api/editor-commands/care_editor_stall_start/start/{request_id}",
+              "GET /api/editor-commands/care_editor_stall_end/end/{request_id}"),
            "require_capability('stall_rest:manage'); with IDENTITY_FEATURES=delegated_reach, for that horse "
-           "(core.delegation.require_for_horse: by role, or from a delegator who holds it for the horse now)",
+           "(core.delegation.require_for_horse: by role, or from a delegator who holds it for the horse now), "
+           "the same for the care editor's source, receipts and private recovery drafts",
            ("stall_rest_orders", "horses")),
     Action("ai_checklist_draft", "FF-08", ("FF-08-R007",), "Prepare and review a private AI care checklist draft",
            CURRENT,
@@ -365,8 +368,9 @@ ACTIONS: Tuple[Action, ...] = (
            switched_routes=_r("PATCH /api/horses/{horse_id}/stall-rest/restrictions",
                               "GET /api/care/rehab-flags", "POST /api/care/rehab-flags/{flag_id}/resolve"),
            switched_authority="restrictions: require_capability('stall_rest:manage'), horse in the barn, never a "
-                              "horse whose owner removed the caller; review items: barn management or a trainer "
-                              "(barn_scope.require_barn_lead), fenced the same way",
+                              "horse whose owner removed the caller, and with IDENTITY_FEATURES=delegated_reach for "
+                              "that horse (core.delegation.require_for_horse); review items: barn management or a "
+                              "trainer (barn_scope.require_barn_lead), fenced the same way",
            switched_writers=("stall_rest_orders", "horses", "care_rehab_flags", "task_completions", "notifications",
                              "audit_log"),
            on_note="A revision is a new version of the order's restrictions, written only over the version read, "

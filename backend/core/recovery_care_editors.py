@@ -177,7 +177,8 @@ async def authorize(db, user, context):
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
         elif name in {"stall_start", "stall_end"}:
             require_capability(user, "stall_rest:manage")
-            from core.delegation import require_for_horse  # #1780: and the delegator's reach, for source, command, receipt
+            # #1780: the delegator's reach too, for its source, command, receipt and private draft
+            from core.delegation import require_for_horse
             await require_for_horse(db, user, "stall_rest:manage", horse)
         elif name == "alert_close":
             from core.barn_scope import DAILY_CHECK_ROLES  # read when used: harnesses stub barn_scope
