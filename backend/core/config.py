@@ -80,6 +80,34 @@ def resolve_jwt_secret(env: Optional[Mapping[str, str]] = None) -> str:
     return secrets.token_urlsafe(48)
 
 
+def revenuecat_credential(value: Optional[str]) -> str:
+    """RevenueCat sends the dashboard value verbatim, with an optional Bearer scheme."""
+    token = (value or "").strip()
+    parts = token.split(maxsplit=1)
+    if parts and parts[0].lower() == "bearer":
+        token = parts[1] if len(parts) == 2 else ""
+    return token if token.lower() != "bearer" else ""
+
+
+def revenuecat_webhook_secret(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Return the configured header value, or None for an unused integration."""
+    e = _env(env)
+    secret = e.get("REVENUECAT_WEBHOOK_SECRET")
+    enabled = e.get("REVENUECAT_WEBHOOK_ENABLED")
+    if enabled is None:
+        if not secret:  # Existing installations enable the receiver by setting the secret.
+            return None
+    else:
+        enabled = enabled.strip().lower()
+        if enabled == "false":
+            return None
+        if enabled != "true":
+            raise ConfigError("REVENUECAT_WEBHOOK_ENABLED must be true or false.")
+    if not revenuecat_credential(secret):
+        raise ConfigError("Enabled RevenueCat webhooks require a usable REVENUECAT_WEBHOOK_SECRET.")
+    return secret
+
+
 def validate_config(env: Optional[Mapping[str, str]] = None) -> None:
     """Validate required configuration; raise :class:`ConfigError` on fatal issues.
 
@@ -93,6 +121,7 @@ def validate_config(env: Optional[Mapping[str, str]] = None) -> None:
         raise ConfigError(
             f"Missing required environment variables: {', '.join(missing)}"
         )
+    revenuecat_webhook_secret(e)
     if is_production(e):
         prod_missing = [
             v for v in PRODUCTION_REQUIRED_VARS if not (e.get(v) or "").strip()

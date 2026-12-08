@@ -124,7 +124,8 @@ def _post(client: TestClient, body, auth: str | None = SECRET):
 
 @pytest.fixture
 def secret(monkeypatch):
-    monkeypatch.setenv(wh.SECRET_ENV, SECRET)
+    monkeypatch.delenv("REVENUECAT_WEBHOOK_ENABLED", raising=False)
+    monkeypatch.setenv("REVENUECAT_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("APP_ENV", "test")
 
 
@@ -132,29 +133,52 @@ def secret(monkeypatch):
 # Authorization
 # ---------------------------------------------------------------------------
 
-def test_the_authorization_header_is_compared_with_the_configured_secret(secret, monkeypatch):
-    db = _DB()
-    _seed(db, USER)
-    client = _client(db)
+@pytest.mark.parametrize("enabled", [None, "true"], ids=["secret-only", "explicitly-enabled"])
+def test_configured_authorization_accepts_valid_headers_and_validates_payloads(secret, monkeypatch, enabled):
+    if enabled:
+        monkeypatch.setenv("REVENUECAT_WEBHOOK_ENABLED", enabled)
+    client = _client(_DB())
     body = _event("TEST", event_id="e-auth", at=T0)
-    assert _post(client, body, auth=None).status_code == 401
-    assert _post(client, body, auth="wrong").status_code == 401
     assert _post(client, body, auth=SECRET).status_code == 200
-    assert _post(client, _event("TEST", event_id="e-auth-2", at=T0), auth=f"Bearer {SECRET}").status_code == 200
+    assert _post(client, body, auth=f"Bearer {SECRET}").status_code == 200
     assert wh.verify_authorization(SECRET, f"Bearer {SECRET}") is True
-    assert wh.verify_authorization("", SECRET) is False
-    assert wh.verify_authorization(SECRET, "") is False
+    assert _post(client, {"api_version": "1.0", "not_an_event": {}}).status_code == 400
 
-    monkeypatch.delenv(wh.SECRET_ENV)
-    monkeypatch.setenv("APP_ENV", "production")
-    assert _post(client, _event("TEST", event_id="e-auth-3", at=T0), auth=None).status_code == 500
 
-    monkeypatch.setenv("APP_ENV", "development")
-    assert _post(client, _event("TEST", event_id="e-auth-4", at=T0), auth=None).status_code == 200
+@pytest.mark.parametrize("app_env", [None, "development", "test", "staging", "prod", "production"])
+@pytest.mark.parametrize(("enabled", "configured", "header", "status"), [
+    (None, None, None, 503),
+    ("true", None, SECRET, 503),
+    ("true", "   ", None, 503),
+    ("true", "Bearer  ", "Bearer", 503),
+    ("false", SECRET, SECRET, 503),
+    ("unknown", SECRET, SECRET, 503),
+    ("true", SECRET, None, 401),
+    ("true", SECRET, "wrong", 401),
+    ("true", SECRET, "Bearer ", 401),
+], ids=["unused", "missing-secret", "blank-secret", "empty-bearer-secret", "disabled",
+        "invalid-switch", "missing-header", "wrong-header", "empty-bearer-header"])
+def test_webhook_denial_precedes_body_read_and_ledger_access(monkeypatch, app_env, enabled, configured, header, status):
+    for key, value in (("APP_ENV", app_env), ("REVENUECAT_WEBHOOK_ENABLED", enabled),
+                       ("REVENUECAT_WEBHOOK_SECRET", configured)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
 
-    monkeypatch.setenv(wh.SECRET_ENV, SECRET)
-    r = _post(client, {"api_version": "1.0", "not_an_event": {}})
-    assert r.status_code == 400
+    async def unexpected_body_read(request):
+        pytest.fail("Denied webhook read the body")
+
+    monkeypatch.setattr(wh.Request, "body", unexpected_body_read)
+    db = _DB()
+    r = _post(_client(db), {}, auth=header)
+    assert r.status_code == status
+    assert db.all_rows() == []
+
+
+@pytest.mark.parametrize("value", ["", " ", "Bearer", "bEaReR  ", "Bearer\t "])
+def test_empty_credentials_never_authenticate(value):
+    assert wh.verify_authorization(value, value) is False
 
 
 # ---------------------------------------------------------------------------
