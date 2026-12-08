@@ -226,9 +226,31 @@ def test_a_stale_screen_cannot_undo_an_archive(client, db):
 
 def test_a_report_replay_survives_a_later_edit(client, db):
     item = ok(add(client))
-    first = ok(report(client, item, note="Three sets"))
-    ok(change(client, item, "pa-chg-1", text="New wording"))
-    assert ok(report(client, item, note="Three sets"))["id"] == first["id"]
+    rows = db.practice_reports.find
+    scope = {"barn_id": BARN, "item_id": item["id"]}
+    # The server commits the first request. Discard its response as a disconnected client would.
+    report(client, item, note="Three sets")
+    first, = rows(scope)
+    edited = ok(change(client, item, "pa-chg-1", text="New wording"))
+
+    recovered = ok(report(client, item, note="Three sets"))
+    assert (recovered["id"], recovered["item_version"]) == (first["id"], 1)
+    assert recovered["item_changed_since"] is True
+    assert list(rows(scope)) == [first]
+
+    fresh_request = "pa-rep-current"
+    stale = report(client, item, rid=fresh_request, note="Four sets")
+    assert stale.status_code == 409 and code(stale) == "item_changed"
+    assert list(rows(scope)) == [first]
+
+    family = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    current, = family["items"]
+    assert current["text_version"] == edited["text_version"] == 2
+    saved = ok(report(client, current, rid=fresh_request, note="Four sets"))
+    assert saved["id"] != first["id"]
+    assert {(row["id"], row["item_version"], row["note"]) for row in rows(scope)} == {
+        (first["id"], 1, "Three sets"), (saved["id"], 2, "Four sets"),
+    }
 
 
 @pytest.mark.parametrize("body", [{"order": 0}, {"order": 10001}, {"order": True}, {"status": "deleted"}])
