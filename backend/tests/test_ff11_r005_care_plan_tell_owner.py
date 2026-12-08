@@ -1370,3 +1370,48 @@ def test_the_staff_history_carries_no_editor_command_reference(_require_mongo):
         assert history.status_code == 200 and history.json()["changes"], history.text
         assert all("editor_command_id" not in row for row in history.json()["changes"]), history.json()
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("method", ["receipt", "identical_command"])
+def test_a_former_manager_is_refused_a_pending_tell_the_owner_command_that_saved_nothing(_require_mongo, monkeypatch,
+                                                                                         method):
+    """Replay authority on the saved editor's stored operation (#1888): the manager's command telling the owner is
+    claimed, then stops before it saves anything (its answer lost), so no change and no result say what it was; only the
+    operation stored on its claim does. The control: the manager, still a manager, reads its receipt as not yet
+    confirmed. Once they are only a turnout-plan editor, recovering it, by the receipt read or the identical command, is
+    refused as telling the owner is refused to them now (plan_fields_only); it stays pending and nothing is written."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")   # turnout plans on; trainer approvals (C72) off
+    planner = {**MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from fastapi import HTTPException
+        from core import care_editor_commands
+        await seed(db)
+        receipt_url = f"/editor-commands/{ADAPTER}/save/care-tell-nothing"
+        async with _client(db) as client:
+            body = await _editor_body(client, "care-tell-nothing", await _tell(client))
+            real, reads = care_editor_commands.source_snapshot, []
+
+            async def snapshot(*args, **kwargs):   # the claimed command's own read, as it executes: the answer is lost
+                reads.append(True)
+                if len(reads) == 2:
+                    raise HTTPException(503, "The answer was lost.")
+                return await real(*args, **kwargs)
+            monkeypatch.setattr(care_editor_commands, "source_snapshot", snapshot)
+            first = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+            monkeypatch.setattr(care_editor_commands, "source_snapshot", real)
+            eligible = await client.get(receipt_url)
+        assert first.status_code == 503, first.text
+        await _nothing_written(db)
+        assert eligible.status_code == 200 and eligible.json()["state"] == "pending", eligible.text   # the control
+        await _now_only_a_turnout_plan_editor(db, planner)
+        async with _client(db, planner) as client:
+            refused = await (client.get(receipt_url) if method == "receipt"
+                             else client.post(f"/editor-commands/{ADAPTER}/save", json=body))
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"] == PLAN_ONLY_REFUSAL, refused.text
+        stored = await db.registered_editor_command_receipts.find_one({"request_id": "care-tell-nothing"})
+        assert stored["state"] == "pending", stored
+        await _nothing_written(db)
+    run_db(check)
