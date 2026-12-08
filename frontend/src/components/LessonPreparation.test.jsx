@@ -88,3 +88,68 @@ test("cancelled preparation shows no checklist or implied action", async () => {
   expect(await screen.findByText(/recorded as cancelled/)).toBeInTheDocument();
   expect(screen.queryByText("Preparation checklist")).not.toBeInTheDocument();
 });
+
+const shared = {
+  homework: [{ text: "Practice transitions", ai_note: "AI assisted. Trainer confirmed.",
+    source: { kind: "practice_item", id: "p1", text_version: 3 } }],
+  feedback: [{ text: "Keep a steady rhythm", source: { kind: "practice_response", report_id: "f1",
+    item_id: "p1", item_version: 2, item_changed_since: true } }],
+  gaps: ["Ask your trainer about lesson goals."],
+};
+const draft = { available: true, sent: false, thread: "rider", draft: "What should I practice?",
+  note: "Review this and send it from Messages. Nothing is sent from here." };
+
+test.each(["rider", "guardian"])("shows the shared items and copies only the unsent %s draft", async thread => {
+  const ask = thread === "guardian" ? { ...draft, thread, draft: "Questions about Riley's lesson",
+    note: "Review this in Riley's guardian thread. Nothing is sent from here." } : draft;
+  api.get.mockResolvedValue({ data: { preparation: { ...result, shared_sources: shared, ask_trainer: ask } } });
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = jest.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    render(<LessonPreparation lessonId="lesson" />);
+    await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+    expect(await screen.findByText("Practice transitions")).toBeVisible();
+    expect(screen.getByText("AI assisted. Trainer confirmed.")).toBeVisible();
+    expect(screen.getByText("Keep a steady rhythm")).toBeVisible();
+    expect(screen.getByText(/practice item has changed/i)).toBeVisible();
+    expect(screen.getByText(shared.gaps[0])).toBeVisible();
+    expect(screen.getByRole("textbox", { name: /unsent draft/i })).toHaveValue(ask.draft);
+    expect(screen.getByText(ask.note)).toBeVisible();
+    expect(writeText).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Copy draft" }));
+    expect(writeText).toHaveBeenCalledWith(ask.draft);
+    expect(await screen.findByText("Draft copied.")).toBeVisible();
+    expect(api.get).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /send/i })).not.toBeInTheDocument();
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else delete navigator.clipboard;
+  }
+});
+
+test("a guardian-only response shows the returned guidance and no practice or draft controls", async () => {
+  const guidance = "A guardian keeps this rider's practice list and asks the trainer for them.";
+  api.get.mockResolvedValue({ data: { preparation: { ...result, shared_sources: { homework: [], feedback: [], gaps: [guidance] },
+    ask_trainer: { available: false, reason: "guardian_asks" } } } });
+  render(<LessonPreparation lessonId="lesson" />);
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  expect(await screen.findByText(guidance)).toBeVisible();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Copy draft" })).not.toBeInTheDocument();
+});
+
+test.each(["lesson", "account", "expiry"])("clears visible practice and draft on %s change", async reason => {
+  api.get.mockResolvedValue({ data: { preparation: { ...result, shared_sources: shared, ask_trainer: draft } } });
+  const { rerender } = render(<LessonPreparation lessonId="lesson" />);
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  expect(await screen.findByText("Practice transitions")).toBeVisible();
+  if (reason === "lesson") rerender(<LessonPreparation lessonId="another" />);
+  if (reason === "account") {
+    mockUser = { ...mockUser, id: "another" };
+    rerender(<LessonPreparation lessonId="lesson" />);
+  }
+  if (reason === "expiry") await act(() => require("../lib/recoveryLifecycle").sealRecovery());
+  expect(screen.queryByText("Practice transitions")).not.toBeInTheDocument();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+});
