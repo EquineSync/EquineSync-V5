@@ -11,7 +11,7 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
 }) }));
 beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -213,4 +213,52 @@ test("a save refused as changed since the owner's copy was shown asks for it to 
   await waitFor(() => expect(screen.queryByTestId("care-plan-owner-copy")).not.toBeInTheDocument());
   expect(screen.getByTestId("care-plan-owner-preview")).toBeInTheDocument();
   expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
+});
+
+// B12 review A: the copy shown stands for the form as it was when it was shown. An edit, even one later put back as it
+// was, asks for the copy to be shown again before the owner is told (the server still checks what is sent).
+test.each([
+  ["care-plan-reason", "Kicked in the big group", "Bullied in the big group"],
+  ["care-plan-value", "Big field", "Quiet paddock"],
+  ["care-plan-effective", "2026-12-11", "2026-12-10"],
+  ["care-plan-field", "buddies", "turnout_group"],
+])("B12 A: %s changed and put back still asks for the owner's copy to be shown again", async (testid, other, original) => {
+  api.post.mockResolvedValue({ data: SHOWN });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  fireEvent.change(screen.getByTestId(testid), { target: { value: other } });
+  fireEvent.change(screen.getByTestId(testid), { target: { value: original } });
+  expect(screen.getByTestId(testid)).toHaveValue(original);
+  expect(screen.queryByTestId("care-plan-owner-copy")).not.toBeInTheDocument();
+  expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  expect(mockCareExecute).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));   // shown again: then it may be sent
+  await screen.findByTestId("care-plan-owner-copy");
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("care-plan-submit")).toBeEnabled();
+});
+
+// B12 review B: two requests to show the owner's copy, the reason edited between them. Only the latest one asked for is
+// kept, whichever order the answers come back in, as the history's own reads do.
+test("B12 B: an earlier preview answering after the latest one does not replace it", async () => {
+  const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
+  const earlier = deferred(); const latest = deferred();
+  const LATEST = { ...SHOWN, body: "Care plan updated (turnout) from 2026-12-10: moved for the winter", reviewed_version: "v8" };
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  api.post.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(latest.promise);
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  fireEvent.change(screen.getByTestId("care-plan-reason"), { target: { value: "moved for the winter" } });
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  expect(api.post).toHaveBeenCalledTimes(2);
+  await act(async () => { latest.resolve({ data: LATEST }); });
+  await act(async () => { earlier.resolve({ data: SHOWN }); });
+  expect(screen.getByTestId("care-plan-owner-copy")).toHaveTextContent(LATEST.body);
+  expect(screen.getByTestId("care-plan-submit")).toBeEnabled();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({
+    reason: "moved for the winter", notify_owner: true, owner_copy: LATEST.body, owner_reviewed_version: "v8" })));
 });

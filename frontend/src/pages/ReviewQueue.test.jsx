@@ -1,0 +1,105 @@
+// B12 review G: a Barn Owner counts as barn management within the active barn for ordinary owner updates (create,
+// review, publish and archive). The review queue, its route, its menu entry and the menu's waiting badge admit them;
+// roles other than admin, barn owner, barn manager and trainer stay out.
+import React from "react";
+import fs from "fs";
+import path from "path";
+import { parse } from "@babel/parser";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+
+let mockUser;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, activeBarn: { get: () => "barn" } }));
+jest.mock("../hooks/useOwnerUpdateRecoveryContexts", () => () => ({ items: [] }));
+jest.mock("../components/OwnerUpdateEditors", () => ({ OwnerUpdateEditor: () => null, ReviewNoteEditor: () => null }));
+jest.mock("../lib/recoveryLifecycle", () => ({ ...jest.requireActual("../lib/recoveryLifecycle"), registerRecoveryLifecycle: () => () => {} }));
+jest.mock("../lib/ownerNeeded", () => ({ ...jest.requireActual("../lib/ownerNeeded"), withMergedHorses: (config) => config }));
+jest.mock("../components/ProfileMenu", () => () => <button>Profile</button>);
+jest.mock("../components/Logo", () => ({ Logo: () => <span>EquineSync</span> }));
+
+import { api } from "../lib/api";
+import { ROLE_GROUPS } from "../lib/permissions";
+import { getRoleNavigation } from "../lib/roleNavigation";
+import Sidebar from "../components/Sidebar";
+import ReviewQueue from "./ReviewQueue";
+
+const SHOWN = { update_id: "u1", horse_id: "h1", body: "Mercury finished the evening hand-walk.", reviewed_version: "v3",
+  visibility: "owner_facing", audience_user_ids: ["own"], audience: [{ id: "own", name: "Olive Owner" }] };
+const WAITING = { id: "u1", horse_id: "h1", body: SHOWN.body, kind: "routine", visibility: "owner_facing", status: "pending_review",
+  sensitive: false, author_user_id: "tr", created_at: "2026-12-05", updated_at: "v3" };
+const REVIEWERS = ["admin", "barn_owner", "barn_manager", "trainer"];
+const OTHERS = ["groom", "working_student", "horse_owner", "parent", "rider"];
+
+beforeEach(() => {
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/owner-updates/u1/publication-preview")) return Promise.resolve({ data: SHOWN });
+    if (url.startsWith("/owner-updates")) return Promise.resolve({ data: [WAITING] });
+    return Promise.resolve({ data: [] });
+  });
+  api.post.mockResolvedValue({ data: {} });
+});
+const as = (role) => { mockUser = { id: `synthetic-${role}`, role, barn_id: "barn" }; };
+const queue = () => render(<MemoryRouter initialEntries={["/review-queue"]}><Routes>
+  <Route path="/review-queue" element={<ReviewQueue />} /><Route path="/" element={<div data-testid="sent-home" />} />
+</Routes></MemoryRouter>);
+
+// The admin, barn manager and trainer rows passed before the change (controls).
+test.each(REVIEWERS)("B12 G: the review queue opens for %s, who can approve from it", async (role) => {
+  as(role);
+  queue();
+  await userEvent.click(await screen.findByTestId("review-approve-u1"));
+  expect(await screen.findByTestId("review-approve-confirm-u1-copy")).toHaveTextContent(SHOWN.body);
+  expect(screen.queryByTestId("sent-home")).not.toBeInTheDocument();
+});
+
+// Controls: these roles were already sent away.
+test.each(OTHERS)("B12 G: the review queue sends %s away and reads nothing for them", async (role) => {
+  as(role);
+  queue();
+  expect(await screen.findByTestId("sent-home")).toBeInTheDocument();
+  expect(screen.queryByTestId("review-queue")).not.toBeInTheDocument();
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/owner-updates?status=pending_review");
+});
+
+test("B12 G: the /review-queue route admits exactly the reviewers", () => {
+  const found = [];
+  (function visit(node) {
+    if (!node || typeof node !== "object") return;
+    found.push(node);
+    Object.values(node).forEach((value) => (Array.isArray(value) ? value.forEach(visit) : visit(value)));
+  })(parse(fs.readFileSync(path.join(__dirname, "../App.js"), "utf8"), { sourceType: "module", plugins: ["jsx"] }));
+  const routes = found.filter((n) => n.type === "JSXElement" && n.openingElement.name.name === "Route"
+    && n.openingElement.attributes.find((a) => a.name?.name === "path")?.value?.value === "/review-queue");
+  expect(routes).toHaveLength(1);
+  const element = routes[0].openingElement.attributes.find((a) => a.name?.name === "element").value.expression;
+  expect(element.callee.name).toBe("permit");
+  expect(element.arguments[0].openingElement.name.name).toBe("ReviewQueue");
+  expect(element.arguments[1]).toMatchObject({ type: "MemberExpression", object: { name: "ROLE_GROUPS" } });
+  const admitted = ROLE_GROUPS[element.arguments[1].property.name];
+  expect([...admitted].sort()).toEqual([...REVIEWERS].sort());
+});
+
+test("B12 G: a barn owner's menu reaches the review queue once, and no other role gains it", () => {
+  const paths = (role) => getRoleNavigation({ id: "actor", barn_id: "barn-a", role }).flatMap((section) => section.items).map((entry) => entry.to);
+  expect(paths("barn_owner").filter((to) => to === "/review-queue")).toHaveLength(1);
+  for (const role of OTHERS) expect(paths(role)).not.toContain("/review-queue");
+});
+
+test("B12 G: a barn owner's menu shows how many updates are waiting for review", async () => {
+  as("barn_owner");
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/owner-updates?status=pending_review" ? [WAITING, { ...WAITING, id: "u2" }] : [] }));
+  render(<MemoryRouter initialEntries={["/review-queue"]}><Sidebar /></MemoryRouter>);
+  expect(await screen.findByTestId("review-queue-badge")).toHaveTextContent("2");
+});
+
+// Controls: these menus never asked.
+test.each(["groom", "horse_owner"])("B12 G: the menu asks no review count for %s", async (role) => {
+  as(role);
+  render(<MemoryRouter initialEntries={["/"]}><Sidebar /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("sidebar")).toBeInTheDocument());
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/owner-updates?status=pending_review");
+  expect(screen.queryByTestId("review-queue-badge")).not.toBeInTheDocument();
+});
