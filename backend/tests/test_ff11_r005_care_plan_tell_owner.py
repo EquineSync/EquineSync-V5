@@ -233,7 +233,8 @@ def test_a_manager_the_owner_removed_or_of_another_barn_cannot_tell_the_owner(_r
 @pytest.mark.requires_mongo
 def test_an_owner_through_an_owner_record_reads_the_reason_they_were_told(_require_mongo):
     """The horse names an owner record (FF-07-R001), whose own people are its owners. They are recorded as the people
-    behind it at publication, so the person told reads the reason; someone added to the record later does not."""
+    behind it at publication, so the person told reads the reason; someone added to the record later does not. The
+    record's own id is no reader and is not recorded (#1888, r4841719349)."""
     async def check(db):
         await seed(db)
         await db.users.insert_many([{"id": "rec_person", "barn_id": "barn", "role": "horse_owner"},
@@ -244,7 +245,7 @@ def test_an_owner_through_an_owner_record_reads_the_reason_they_were_told(_requi
             told = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert told.status_code == 200, told.text
         update = await db.owner_updates.find_one({"id": told.json()["owner_update_id"]}, {"_id": 0})
-        assert update["audience_user_ids"] == ["rec_1", "rec_person"]
+        assert update["audience_user_ids"] == ["rec_person"]
         await db.owners.update_one({"id": "rec_1"}, {"$push": {"user_ids": "rec_later"}})
         assert await _reason(db, "rec_person") == "Kicks the wall at night"
         assert await _reason(db, "rec_later") is None   # behind the record now, not when it was told

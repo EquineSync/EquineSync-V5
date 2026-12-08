@@ -3106,7 +3106,8 @@ def test_the_barn_owner_still_does_not_tell_the_owner_from_a_care_plan_save():
         await _everyone_on_the_horse(db, as_)
         preview = await as_("bo").post("/api/horse-ledger/h1/care-plan-changes/owner-preview", json=CARE_CHANGE)
         assert preview.status_code == 403, preview.text
-        told = await as_("bo").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(await _care_preview(as_)))
+        shown = await _care_preview(as_)   # the manager's preview; then the barn owner sends it
+        told = await as_("bo").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown))
         assert told.status_code == 403, told.text
         assert await db.care_plan_changes.count_documents({}) == 0 and await db.owner_updates.count_documents({}) == 0
         await as_.drain()
