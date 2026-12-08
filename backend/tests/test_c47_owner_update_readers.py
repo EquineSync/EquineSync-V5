@@ -764,3 +764,164 @@ def test_a_minor_owners_list_leaves_one_audit_row_however_many_pages_it_reads(hi
         rows = await db.audit_log.find({"action": "minor_communication.owner_update_hidden"}, {"_id": 0}).to_list(10)
         assert [r["metadata"] for r in rows] == [audit]
     _scenario(check, seed=seed)
+
+
+# ---------------- The lead's B12 ruling on 71095e46 (#1864, 8 Dec 2026): a removed trainer who is also a guardian ----------------
+# "A removed trainer independently qualifying as a guardian gets only the existing owner-facing for_child projection on
+# list/detail when current ward, horse and publication-audience evidence qualify. Withhold staff fields, drafts,
+# receipts and commands. Cover missing/revoked ward, out-of-audience ward, ordinary removed trainer and eligible staff."
+
+DRAFT = "Draft, not for owners: farrier invoice pending."
+PENDING = "Sent for review, not for owners."
+INTERNAL = "Internal only: staff rota."
+
+
+async def _tr_stands_for_kid(db):
+    """The horse's trainer is also, independently, a guardian of its minor owner, with the COMMUNICATION scope."""
+    await db.guardian_links.insert_one({"id": "gl-tr", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                        "guardian_user_id": "tr", "status": "active", "version": 1,
+                                        "authority_scopes": ["COMMUNICATION"]})
+
+
+async def _h1_as_staff_left_it(db, as_):
+    """h1's updates as staff left them before its owner removed the trainer: the reviewed update (published after a
+    reviewer's note, with its receipts), a draft by request (its create receipt kept), an update sent for review and a
+    published internal note; and the trainer's published update on h2, a horse they still train."""
+    rows = {"published": await _reviewed(as_, "h1")}
+    made = await as_("tr").post("/api/owner-updates", json={"horse_id": "h1", "body": DRAFT, "request_id": "rq-draft"})
+    assert made.status_code in (200, 201), made.text
+    rows["draft"] = made.json()
+    sent = (await as_("tr").post("/api/owner-updates", json={"horse_id": "h1", "body": PENDING})).json()
+    assert (await as_("tr").post(f"/api/owner-updates/{sent['id']}/submit")).status_code == 200
+    rows["pending"] = sent
+    rows["internal"] = {"id": "u-internal", "horse_id": "h1", "barn_id": BARN, "body": INTERNAL, "kind": "routine",
+                        "visibility": "internal", "status": "published", "author_user_id": "mgr", "published_by": "mgr",
+                        "published_at": "2026-12-01T09:00:00+00:00", "created_at": "2026-12-01T09:00:00+00:00",
+                        "updated_at": "2026-12-01T09:00:00+00:00", "audience_user_ids": ["kid"]}
+    await db.owner_updates.insert_one(dict(rows["internal"]))
+    rows["h2"] = await _publish(as_, "tr", horse="h2", body="Mercury jumped clean.")
+    return rows
+
+
+async def _removed_from_h1(db, uid="tr"):
+    """h1's owner removes the person from the horse (FD-27)."""
+    await db.horses.update_one({"id": "h1"}, {"$addToSet": {"removed_custodian_user_ids": uid}})
+
+
+async def _no_staff_command_on_h1(db, as_, uid, rows):
+    """Every staff command on h1's updates gives the person the horse's own 404, and none of them changes anything:
+    the preview, publish, edit, submit, send back, approve and archive, and the receipt of the draft's create."""
+    before = {r["id"]: await db.owner_updates.find_one({"id": r["id"]}, {"_id": 0}) for r in rows.values()}
+    api = as_(uid)
+    draft, pending, published = rows["draft"]["id"], rows["pending"]["id"], rows["published"]["id"]
+    reviewed = {"request_id": "rq-x", "reviewed_version": "v", "body": DRAFT, "audience_user_ids": ["kid"]}
+    answers = {
+        "preview": await api.get(f"/api/owner-updates/{draft}/publication-preview"),
+        "publish": await api.post(f"/api/owner-updates/{draft}/publish", json=reviewed),
+        "edit": await api.patch(f"/api/owner-updates/{draft}", json={"body": "Changed by someone removed."}),
+        "submit": await api.post(f"/api/owner-updates/{draft}/submit"),
+        "send_back": await api.post(f"/api/owner-updates/{pending}/request-changes", json={"review_note": "x"}),
+        "approve": await api.post(f"/api/owner-updates/{pending}/approve", json={**reviewed, "body": PENDING}),
+        "archive": await api.post(f"/api/owner-updates/{published}/archive"),
+        "receipt": await api.get("/api/owner-updates/command-receipts/create/rq-draft"),
+    }
+    for name, answer in answers.items():
+        assert answer.status_code == 404, (name, answer.text)
+        assert answer.json()["detail"] == "Horse not found", (name, answer.text)
+        assert DRAFT not in answer.text and PENDING not in answer.text and draft not in answer.text, (name, answer.text)
+    for rid, was in before.items():
+        assert await db.owner_updates.find_one({"id": rid}, {"_id": 0}) == was, rid
+
+
+def test_a_removed_trainer_who_is_a_guardian_reads_only_the_for_child_copy():
+    """The trainer of h1 is also a guardian of its minor owner. After the owner removes them from h1, their ward, the
+    horse and the update's recorded readers all still qualify them as a guardian, so the list and the single read give
+    them the published owner-facing update as a guardian reads it, with the child named, and nothing else of h1: not
+    its staff fields (the reviewer's note, who reviewed or wrote it, the receipt, the stamp), the draft, the update sent
+    for review or the internal note, and no command on any of them. The horse they still train keeps the staff view.
+    The controls: the other guardian reads the same copy, and eligible staff read h1 whole and act on it."""
+    async def seed(db):
+        await _tr_stands_for_kid(db)
+
+    async def check(db, as_):
+        rows = await _h1_as_staff_left_it(db, as_)
+        await _removed_from_h1(db)
+        child_copy = OWNER_COPY | {"for_child"}
+        published = rows["published"]["id"]
+
+        listed = {u["id"]: u for u in (await as_("tr").get("/api/owner-updates")).json()}
+        assert set(listed) == {published, rows["h2"]["id"]}
+        assert set(listed[published]) == child_copy and listed[published]["body"] == f"For Tia: {TEXT}"
+        assert listed[published]["for_child"] == "Tia"
+        h2 = listed[rows["h2"]["id"]]   # the horse they still train: the staff view, receipt and all
+        assert h2["author_user_id"] == "tr" and h2["publication"]["action"] == "publish" and "for_child" not in h2
+        only_h1 = (await as_("tr").get("/api/owner-updates", params={"horse_id": "h1"})).json()
+        assert [set(u) for u in only_h1] == [child_copy] and only_h1[0]["id"] == published
+        assert (await as_("tr").get("/api/owner-updates", params={"horse_id": "h1", "status": "draft"})).json() == []
+        assert (await as_("tr").get("/api/owner-updates", params={"horse_id": "h1", "status": "pending_review"})).json() == []
+        by_status = (await as_("tr").get("/api/owner-updates", params={"status": "published"})).json()
+        assert sorted(u["id"] for u in by_status) == sorted([published, rows["h2"]["id"]])
+        assert all(set(u) == child_copy for u in by_status if u["horse_id"] == "h1")
+
+        one = await as_("tr").get(f"/api/owner-updates/{published}")
+        assert one.status_code == 200, one.text
+        assert set(one.json()) == child_copy and one.json()["body"] == f"For Tia: {TEXT}"
+        assert NOTE not in one.text and "publication" not in one.json()
+        for hidden in ("draft", "pending", "internal"):
+            got = await as_("tr").get(f"/api/owner-updates/{rows[hidden]['id']}")
+            assert got.status_code == 404, (hidden, got.text)
+            assert DRAFT not in got.text and PENDING not in got.text and INTERNAL not in got.text, got.text
+        await _no_staff_command_on_h1(db, as_, "tr", rows)
+
+        # The controls: the other guardian reads the same copy; eligible staff read h1 whole and act on it.
+        assert [(u["id"], u["body"]) for u in (await as_("mom").get("/api/owner-updates")).json()] == [
+            (published, f"For Tia: {TEXT}")]
+        staff = {u["id"]: u for u in (await as_("mgr").get("/api/owner-updates", params={"horse_id": "h1"})).json()}
+        assert set(staff) == {published, rows["draft"]["id"], rows["pending"]["id"], "u-internal"}
+        whole = (await as_("mgr").get(f"/api/owner-updates/{published}")).json()
+        assert whole["review_note"] == NOTE and whole["publication"]["action"] == "approve"
+        edited = await as_("mgr").patch(f"/api/owner-updates/{rows['draft']['id']}", json={"body": "Edited by staff."})
+        assert edited.status_code == 200 and edited.json()["body"] == "Edited by staff.", edited.text
+    _scenario(check, seed=seed)
+
+
+@pytest.mark.parametrize("why", ["revoked_link", "missing_ward", "out_of_audience", "not_a_guardian"])
+def test_a_removed_trainer_without_a_qualifying_ward_reads_nothing_of_the_horse(why):
+    """The same removed trainer when their guardianship does not qualify them for h1's update: their link to the child
+    was revoked, the child's profile is gone (no current ward), the update was published to readers that did not
+    include the child, or they were never a guardian (an ordinary removed trainer). The list leaves h1 out, the single
+    read is a 404 for every h1 update, and no staff command on h1 is theirs. The horse they still train keeps the
+    staff view."""
+    async def seed(db):
+        if why != "not_a_guardian":
+            await _tr_stands_for_kid(db)
+
+    async def check(db, as_):
+        rows = await _h1_as_staff_left_it(db, as_)
+        published = rows["published"]["id"]
+        if why == "revoked_link":
+            await db.guardian_links.update_one({"id": "gl-tr"}, {"$set": {"status": "revoked"}})
+        elif why == "missing_ward":
+            await db.student_profiles.delete_one({"id": "sp-kid"})
+        elif why == "out_of_audience":
+            await db.owner_updates.update_one({"id": published}, {"$set": {"audience_user_ids": ["adult"],
+                                                                           "publication.audience_user_ids": ["adult"]}})
+        await _removed_from_h1(db)
+        listed = (await as_("tr").get("/api/owner-updates")).json()
+        assert [u["id"] for u in listed] == [rows["h2"]["id"]] and "publication" in listed[0]
+        assert (await as_("tr").get("/api/owner-updates", params={"horse_id": "h1"})).json() == []
+        for name, row in rows.items():
+            if name == "h2":
+                continue
+            got = await as_("tr").get(f"/api/owner-updates/{row['id']}")
+            assert got.status_code == 404, (name, got.text)
+            assert TEXT not in got.text and DRAFT not in got.text and INTERNAL not in got.text, got.text
+        await _no_staff_command_on_h1(db, as_, "tr", rows)
+        # The other guardian reads h1's update only where the child still qualifies. With the child's profile gone
+        # they stand for no one, and read no list at all (test_a_guardian_without_a_standing_communication_link_...).
+        mom = await as_("mom").get("/api/owner-updates")
+        if why == "missing_ward":
+            assert mom.status_code == 403, mom.text
+        else:
+            assert [u["id"] for u in mom.json()] == ([] if why == "out_of_audience" else [published])
+    _scenario(check, seed=seed)

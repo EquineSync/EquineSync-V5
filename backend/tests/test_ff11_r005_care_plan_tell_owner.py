@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 from core import recovery_care_editors as registry
-from test_care_editor_recovery import make_app, run_db, seed
+from test_care_editor_recovery import make_app, run_db, seed as _seed_care_editors
 from test_input_recovery import config  # noqa: F401  (autouse: input recovery on, test keys)
 
 MANAGER = {"id": "manager", "barn_id": "barn", "role": "barn_manager"}
@@ -30,6 +30,14 @@ COPY = "Care plan updated (feeding) from 2026-12-10: Switched to senior feed"
 # A field owners never see: its reason reaches an owner only because they were told.
 UNSEEN = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
           "effective_date": "2026-12-10"}
+
+
+async def seed(db):
+    """The care editors' horse and barn, and the manager's own account: telling the owner is committed only while the
+    account still holds a role that tells the owner, in this barn (the lead's B12 ruling on 71095e46, #1864)."""
+    await _seed_care_editors(db)
+    await db.users.insert_one({**MANAGER, "full_name": "Synthetic manager", "account_status": "active",
+                               "role_status": "active"})
 
 
 def _client(db, user=None):
@@ -963,4 +971,74 @@ def test_an_identical_direct_retry_from_a_manager_no_longer_allowed_gets_no_chan
         assert first.json()["id"] not in again.text and "owner_update_id" not in again.text
         assert await db.care_plan_changes.count_documents({}) == 1
         assert await db.owner_updates.count_documents({}) == 1
+    run_db(check)
+
+
+# ---------------- The lead's B12 ruling on 71095e46 (#1864, 8 Dec 2026): the saved editor ----------------
+
+def _window(monkeypatch, window, act):
+    """Run ``act(db)`` once in the save: after its authority checks, at the sender stamp (core/owner_update_readers.stamp),
+    or inside the transaction that commits the owner update, after it has read who is publishing and before it holds
+    what it read (core/owner_update_publication._hold)."""
+    from core import owner_update_publication as publication, owner_update_readers
+    module, name = (owner_update_readers, "stamp") if window == "after_the_authority_check" else (publication, "_hold")
+    real, done = getattr(module, name), []
+
+    async def hooked(db, *args, **kwargs):
+        if not done:
+            done.append(await act(db))
+        return await real(db, *args, **kwargs)
+    monkeypatch.setattr(module, name, hooked)
+    return done
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("window", ["after_the_authority_check", "inside_the_commit"])
+@pytest.mark.parametrize("loss", [None, "demoted", "withdrawn"])
+def test_the_saved_editor_tells_the_owner_only_while_the_manager_still_may(_require_mongo, monkeypatch, loss, window):
+    """The lead's B12 ruling on 71095e46 (#1864): "Tell the owner" from the saved editor is committed only while the
+    manager still holds a role that tells the owner, in this barn. After the editor's checks their role changes to one
+    that does not (a groom), or the barn ends their membership (their account moves to a workspace of its own): before
+    the commit reads who they are now, or after. No owner update is published and nothing is sent; the change itself is
+    saved, recorded as not told. What the editor's command receipt then says is the separate post-claim recovery
+    question, and is not asserted here. The control: nothing changes, and the owner is told once, as shown."""
+    from core import owner_update_email as oue
+    sent = []
+
+    async def test_delivery(db, doc, actor_user_id):   # the test delivery: nothing leaves the process
+        sent.append(doc["id"])
+    monkeypatch.setattr(oue, "enabled", lambda: True)
+    monkeypatch.setattr(oue, "emit_care_update", test_delivery)
+
+    async def lose(db):
+        if loss == "demoted":
+            await db.users.update_one({"id": "manager"}, {"$set": {"role": "groom"}})
+        elif loss == "withdrawn":
+            await db.users.update_one({"id": "manager"}, {"$set": {"barn_id": "ws-manager", "workspace": "private",
+                                                                   "previous_workspace_id": "barn"},
+                                                          "$inc": {"session_version": 1}})
+
+    async def check(db):
+        await seed(db)
+        adapter = "care_editor_plan_change"
+        async with _client(db) as client:
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            shown = await _preview(client)
+            done = _window(monkeypatch, window, lose)
+            saved = await client.post(f"/editor-commands/{adapter}/save", json={
+                "request_id": "care-tell-role", "base_version": source.json()["source_version"], "data": _told(shown),
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        assert len(done) == 1, "the window was never entered"
+        change = await db.care_plan_changes.find_one({}, {"_id": 0})
+        if loss is None:
+            assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+            told = await db.owner_updates.find_one({}, {"_id": 0})
+            assert told["body"] == COPY and told["published_by"] == "manager" and told["audience_user_ids"] == ["owner"]
+            assert change["owner_update_id"] == told["id"] and sent == [told["id"]]
+            return
+        assert saved.status_code == 403, saved.text
+        assert saved.json()["detail"] == ({"code": "plan_fields_only", "message": "Ask a barn manager to tell the owner about this change."}
+                                          if loss == "demoted" else "You are not a member of that barn"), saved.text
+        assert await db.owner_updates.count_documents({}) == 0 and sent == []
+        assert change is not None and not change.get("owner_update_id"), change
     run_db(check)

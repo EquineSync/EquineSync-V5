@@ -45,6 +45,8 @@ PEOPLE = {
     "les": {"role": "horse_owner", "birthdate": "1982-01-01", "minor_status": "adult"},    # the horse's lessee
     "other_own": {"role": "horse_owner", "birthdate": "1983-01-01", "minor_status": "adult"},   # another horse's owner
     "own3": {"role": "horse_owner", "birthdate": "1984-01-01", "minor_status": "adult"},   # a co-owner added after publication
+    # The barn's owner, management, publishing by a capability barn management delegated to them (core/delegation).
+    "bo": {"role": "barn_owner", "delegated_capabilities": ["owner_update:publish"]},
 }
 EMAIL_ON = "dispatch_ledger,owner_update_email"
 WALK = "Mercury finished the evening hand-walk."
@@ -99,8 +101,8 @@ def _scenario(callback, *, email=False, ledger=False):
                 from routes import horse_ledger
                 app.include_router(horse_ledger.build_router(db=db, get_current_user=lambda: acting["user"]), prefix="/api")
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
-                def as_(uid):
-                    acting["user"] = _person(uid)
+                def as_(uid, **acting_as):   # acting_as: the request's own context, as sign-in sets it (another barn)
+                    acting["user"] = {**_person(uid), **acting_as}
                     return api
                 as_.sent = sent
                 as_.drain = lambda: N.drain_once(db)
@@ -2140,4 +2142,223 @@ def test_a_publisher_the_owner_removed_reads_neither_the_update_nor_its_receipt_
         for reader in ("own", "les"):
             read = await as_(reader).get(f"/api/owner-updates/{published['id']}")
             assert read.status_code == 200 and "publication" not in read.json(), (reader, read.text)
+    _scenario(check, email=True)
+
+
+# ---------------- The lead's B12 ruling on 71095e46 (#1864, 8 Dec 2026): current role and barn membership ----------------
+# "Recheck current qualifying role and active barn membership alongside horse-specific authority when committing Publish,
+# Approve and care-plan Tell the owner, including the saved editor. Cover withdrawal/demotion before commit with no owner
+# update, publication receipt or delivery, plus the opposite order and permitted controls." The saved editor's cases are
+# in test_ff11_r005_care_plan_tell_owner.py.
+
+NOT_A_MEMBER = "You are not a member of that barn"   # core/active_barn: the refusal a request in a barn not theirs gets
+DEMOTED = {"publish": "Insufficient role to publish owner updates", "approve": "Insufficient role to review owner updates",
+           "care_plan": {"code": "plan_fields_only", "message": "Ask a barn manager to tell the owner about this change."}}
+
+
+async def _demote(db, uid, role="groom"):
+    """The person's role in the barn changes. A groom holds no owner-update capability and tells no owner."""
+    await db.users.update_one({"id": uid}, {"$set": {"role": role}})
+
+
+async def _withdraw(db, uid):
+    """The barn ends the person's staff membership there (core/barn_staff_end): their account moves to a private
+    workspace of their own, keeping its role, and its sessions end."""
+    await db.users.update_one({"id": uid}, {"$set": {"barn_id": f"ws-{uid}", "workspace": "private",
+                                                     "previous_workspace_id": BARN}, "$inc": {"session_version": 1}})
+
+
+def _after_the_commit(monkeypatch, act):
+    """Run ``act(db)`` once, right after the publication is committed (core/owner_update_publication.commit_as_publisher
+    returned), before anything is sent."""
+    from core import owner_update_publication as publication
+    real, done = publication.commit_as_publisher, []
+
+    async def commit(db, *args, **kwargs):
+        out = await real(db, *args, **kwargs)
+        if not done:
+            done.append(await act(db))
+        return out
+    monkeypatch.setattr(publication, "commit_as_publisher", commit)
+    return done
+
+
+_WINDOWS = {"after_the_authority_check": _after_the_authority_check, "inside_the_commit": _inside_the_commit}
+
+
+async def _publish_on(as_, path, publisher, arm, **acting_as):
+    """Draft (or submit) and preview as the path needs, ``arm()`` a window, then publish, approve or save telling the
+    owner as ``publisher``, exactly as previewed. Returns (response, the update's id, the status it had unpublished)."""
+    if path == "care_plan":
+        shown = (await as_(publisher, **acting_as).post("/api/horse-ledger/h1/care-plan-changes/owner-preview",
+                                                         json=CARE_CHANGE)).json()
+        arm()
+        out = await as_(publisher, **acting_as).post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown))
+        return out, ((out.json() or {}).get("owner_update_id") if out.status_code == 200 else None), None
+    draft = await (_draft(as_) if path == "publish" else _submitted(as_))
+    shown = (await as_(publisher, **acting_as).get(f"/api/owner-updates/{draft['id']}/publication-preview")).json()
+    arm()
+    out = await as_(publisher, **acting_as).post(f"/api/owner-updates/{draft['id']}/{path}", json=_reviewed(shown))
+    return out, draft["id"], "draft" if path == "publish" else "pending_review"
+
+
+async def _told_no_one(db, as_, path, update_id, unpublished):
+    """No owner update published, no publication receipt, nothing delivered. A care-plan change the save had already
+    recorded stays, as one the owner was not told about."""
+    if path == "care_plan":
+        assert await db.owner_updates.count_documents({}) == 0
+        change = await db.care_plan_changes.find_one({}, {"_id": 0})
+        assert change is not None and not change.get("owner_update_id"), change
+        await as_.drain()
+        assert as_.sent == []
+        assert await db.task_events.count_documents({"payload_snapshot.owner_update_id": {"$exists": True}}) == 0
+    else:
+        await _nothing_published(db, as_, update_id, unpublished)
+
+
+async def _told_as_shown(db, as_, update_id, publisher="mgr"):
+    stored = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+    assert stored["status"] == "published" and stored["published_by"] == publisher, stored
+    assert stored["publication"]["audience_user_ids"] == READERS == stored["audience_user_ids"], stored
+    await as_.drain()
+    assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+
+
+@pytest.mark.parametrize("window", ["after_the_authority_check", "inside_the_commit"])
+@pytest.mark.parametrize("loss", ["demoted", "withdrawn"])
+@pytest.mark.parametrize("path, publisher", [("publish", "mgr"), ("publish", "tr_own"), ("approve", "mgr"),
+                                             ("care_plan", "mgr")])
+def test_a_publisher_demoted_or_withdrawn_before_the_commit_publishes_nothing(monkeypatch, path, publisher, loss, window):
+    """The publisher is checked and may publish; before the publication is committed their role in the barn changes to
+    one that does not qualify (a groom), or the barn ends their membership (their account moves to a workspace of its
+    own), either before the commit reads who they are now or after. The refusal is the one any publication by them gets
+    now; no owner update is published, no receipt written and nothing delivered."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+
+        async def lose(db_):
+            await (_demote(db_, publisher) if loss == "demoted" else _withdraw(db_, publisher))
+        armed = []
+        out, update_id, unpublished = await _publish_on(
+            as_, path, publisher, lambda: armed.append(_WINDOWS[window](monkeypatch, lose)))
+        assert len(armed[0]) == 1, "the window was never entered"
+        assert out.status_code == 403, out.text
+        assert out.json()["detail"] == (NOT_A_MEMBER if loss == "withdrawn" else DEMOTED[path]), out.text
+        await _told_no_one(db, as_, path, update_id, unpublished)
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+@pytest.mark.parametrize("path", ["publish", "approve"])
+def test_a_manager_made_a_trainer_of_other_horses_before_the_commit_publishes_nothing(monkeypatch, path):
+    """A demotion that keeps the owner-update capability: the manager becomes a trainer, but not this horse's. The
+    horse-specific rule decides, read with the role they hold now, and nothing is published or sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        armed = []
+        out, update_id, unpublished = await _publish_on(as_, path, "mgr", lambda: armed.append(
+            _inside_the_commit(monkeypatch, lambda db_: _demote(db_, "mgr", "trainer"))))
+        assert len(armed[0]) == 1, "the window was never entered"
+        assert out.status_code == 403, out.text
+        assert out.json()["detail"] == "Only the horse's own trainers and barn management publish its updates"
+        await _nothing_published(db, as_, update_id, unpublished)
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("loss", ["demoted", "withdrawn"])
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_a_publisher_demoted_or_withdrawn_after_the_commit_leaves_the_publication_standing(monkeypatch, path, loss):
+    """The opposite order: the change to the publisher lands right after the publication is committed. It was
+    published while they qualified, so it stands as reviewed and its readers are sent it, once each."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+
+        async def lose(db_):
+            await (_demote(db_, "mgr") if loss == "demoted" else _withdraw(db_, "mgr"))
+        armed = []
+        out, update_id, _ = await _publish_on(as_, path, "mgr", lambda: armed.append(_after_the_commit(monkeypatch, lose)))
+        assert len(armed[0]) == 1, "the commit never returned"
+        assert out.status_code == 200, out.text
+        await _told_as_shown(db, as_, update_id)
+        person = await db.users.find_one({"id": "mgr"}, {"_id": 0})
+        assert (person["role"], person["barn_id"]) == (("groom", BARN) if loss == "demoted" else ("barn_manager", "ws-mgr"))
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+@pytest.mark.parametrize("change", ["none", "renamed", "made_admin"])
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_a_publisher_who_still_qualifies_while_the_commit_runs_publishes_as_reviewed(monkeypatch, path, change):
+    """The permitted controls: inside the commit, after it read who the publisher is, nothing changes, their name
+    changes, or they are made the barn's admin. They still qualify, so the update is published as reviewed to the
+    readers shown, once each; the publisher's account keeps the change and carries nothing of the commit's hold."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        before = await db.users.find_one({"id": "mgr"}, {"_id": 0})
+        changes = {"none": {}, "renamed": {"full_name": "Morgan Reyes"}, "made_admin": {"role": "admin"}}[change]
+
+        async def act(db_):
+            if changes:
+                await db_.users.update_one({"id": "mgr"}, {"$set": changes})
+        armed = []
+        out, update_id, _ = await _publish_on(as_, path, "mgr", lambda: armed.append(_inside_the_commit(monkeypatch, act)))
+        assert len(armed[0]) == 1, "the window was never entered"
+        assert out.status_code == 200, out.text
+        await _told_as_shown(db, as_, update_id)
+        assert await db.users.find_one({"id": "mgr"}, {"_id": 0}) == {**before, **changes}
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+@pytest.mark.parametrize("window", [None, "after_the_authority_check", "inside_the_commit"])
+def test_a_delegated_publisher_publishes_only_while_the_delegation_stands(monkeypatch, window):
+    """The barn's owner publishes by the owner-update capability barn management delegated to them (core/delegation).
+    The delegation is revoked before the publication is committed: before the commit reads it, or after. Nothing is
+    published or sent. The control: it stands, and the update is published as reviewed."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await db.delegations.insert_one({
+            "id": "dlg-bo", "from_user_id": "mgr", "to_user_id": "bo", "barn_id": BARN, "status": "active",
+            "starts_at": _ago(days=1), "ends_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
+            "capabilities": ["owner_update:publish"]})
+
+        async def revoke(db_):
+            await db_.delegations.update_one({"id": "dlg-bo"}, {"$set": {"status": "revoked", "revoked_at": _ago()}})
+        armed = []
+        out, update_id, unpublished = await _publish_on(as_, "publish", "bo", lambda: armed.append(
+            _WINDOWS[window](monkeypatch, revoke) if window else [None]))
+        assert len(armed[0]) == 1, "the window was never entered"
+        if window is None:
+            assert out.status_code == 200, out.text
+            await _told_as_shown(db, as_, update_id, publisher="bo")
+        else:
+            assert out.status_code == 403, out.text
+            assert out.json()["detail"] == DEMOTED["publish"]
+            await _nothing_published(db, as_, update_id, unpublished)
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("window", [None, "after_the_authority_check", "inside_the_commit"])
+def test_a_manager_working_here_by_membership_publishes_only_while_it_stands(monkeypatch, window):
+    """A manager whose home barn is another works in this one by an active facility membership (core/active_barn).
+    This barn ends that membership before the publication is committed: before the commit reads it, or after. Nothing
+    is published or sent. The control: it stands, and the update is published as reviewed."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await db.account_memberships.insert_one({
+            "id": "am-mgr_b", "user_id": "mgr_b", "barn_id": BARN, "account_id": BARN, "account_type": "facility",
+            "membership_status": "active", "role": "barn_manager", "role_status": "active"})
+
+        async def end(db_):
+            await db_.account_memberships.update_one({"id": "am-mgr_b"}, {"$set": {
+                "membership_status": "ended", "ended_at": _ago(), "ended_reason": "staff_membership_ended"}})
+        here = {"barn_id": BARN, "home_barn_id": "barn-other", "active_membership_id": "am-mgr_b", "workspace": "barn"}
+        armed = []
+        out, update_id, unpublished = await _publish_on(as_, "publish", "mgr_b", lambda: armed.append(
+            _WINDOWS[window](monkeypatch, end) if window else [None]), **here)
+        assert len(armed[0]) == 1, "the window was never entered"
+        if window is None:
+            assert out.status_code == 200, out.text
+            await _told_as_shown(db, as_, update_id, publisher="mgr_b")
+        else:
+            assert out.status_code == 403, out.text
+            assert out.json()["detail"] == NOT_A_MEMBER
+            await _nothing_published(db, as_, update_id, unpublished)
     _scenario(check, email=True)
