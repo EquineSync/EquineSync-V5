@@ -925,3 +925,70 @@ def test_a_removed_trainer_without_a_qualifying_ward_reads_nothing_of_the_horse(
         else:
             assert [u["id"] for u in mom.json()] == ([] if why == "out_of_audience" else [published])
     _scenario(check, seed=seed)
+
+
+# ---------------- The repair packet on #1888 (comment 7519428258, 8 Dec 2026) ----------------
+
+def test_a_ward_who_owns_the_horse_through_an_owner_record_is_read_for_by_their_guardian():
+    """Owner-record recipients (#1888, r4841719349), a qualifying ward: h1's owner is an owner record of its barn,
+    linked to the minor owner's account. The update is published to the ward, never to the record's id. The ward reads
+    it as their own copy, and their guardian reads the guardian's copy with the child named, the owner's fields only. An
+    owner record of another barn linked to the same ward (named on h2) makes no one a reader there."""
+    async def seed(db):
+        await db.owners.insert_many([{"id": "rec_kid", "barn_id": BARN, "linked_user_id": "kid"},
+                                     {"id": "rec_far", "barn_id": "barn-far", "linked_user_id": "kid"}])
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec_kid"}})
+        await db.horses.update_one({"id": "h2"}, {"$set": {"owner_id": "rec_far"}})
+
+    async def check(db, as_):
+        here = await _publish(as_, "tr")
+        far = await _publish(as_, "tr", horse="h2", body="Mercury jumped clean.")
+        assert here["audience_user_ids"] == ["kid"] and far["audience_user_ids"] == [], (here, far)
+        kid = (await as_("kid").get("/api/owner-updates")).json()
+        assert [(u["id"], u["body"]) for u in kid] == [(here["id"], "A good session.")]
+        assert set(kid[0]) == OWNER_COPY
+        mom = (await as_("mom").get("/api/owner-updates")).json()
+        assert [(u["id"], u["body"], u["for_child"]) for u in mom] == [(here["id"], "For Tia: A good session.", "Tia")]
+        assert set(mom[0]) == OWNER_COPY | {"for_child"}
+        one = await as_("mom").get(f"/api/owner-updates/{here['id']}")
+        assert one.status_code == 200 and set(one.json()) == OWNER_COPY | {"for_child"}, one.text
+        assert (await as_("mom").get(f"/api/owner-updates/{far['id']}")).status_code in (403, 404)
+        assert (await as_("kid").get(f"/api/owner-updates/{far['id']}")).status_code == 404
+    _scenario(check, seed=seed)
+
+
+@pytest.mark.parametrize("guardian", [True, False])
+def test_a_removed_trainer_restores_no_private_staff_draft_of_the_horse(guardian):
+    """The recovery-draft path (#1888, carried obligation): a staff member's private draft of an owner update (create,
+    edit, review) is restored through core/recovery_communications.authorize. A trainer the owner removed from h1 is
+    refused each of h1's (the horse's own 404), as the list and the single read refuse them, whether or not they are
+    also a guardian of its minor owner; as a guardian they still read only the child's copy. The controls: eligible
+    staff restore h1's, and the trainer restores one for h2, a horse they still train."""
+    async def seed(db):
+        if guardian:
+            await _tr_stands_for_kid(db)
+
+    async def check(db, as_):
+        from fastapi import HTTPException
+        from core import recovery_communications
+        rows = await _h1_as_staff_left_it(db, as_)
+        await _removed_from_h1(db)
+        trainer, manager = ({"id": uid, "barn_id": BARN, **PEOPLE[uid]} for uid in ("tr", "mgr"))
+        draft = await db.owner_updates.find_one({"id": rows["draft"]["id"]}, {"_id": 0})
+        pending = await db.owner_updates.find_one({"id": rows["pending"]["id"]}, {"_id": 0})
+        contexts = {
+            "create": {"adapter": "owner_update_create", "subject_id": "h1"},
+            "edit": {"adapter": "owner_update_edit", "subject_id": "h1", "record_id": draft["id"],
+                     "source_version": draft["updated_at"]},
+            "review": {"adapter": "owner_update_review", "subject_id": "h1", "record_id": pending["id"],
+                       "source_version": pending["updated_at"]},
+        }
+        for name, context in contexts.items():
+            with pytest.raises(HTTPException) as refused:
+                await recovery_communications.authorize(db, trainer, context)
+            assert refused.value.status_code == 404, (name, refused.value.detail)
+            await recovery_communications.authorize(db, manager, context)   # the control: eligible staff
+        await recovery_communications.authorize(db, trainer, {"adapter": "owner_update_create", "subject_id": "h2"})
+        listed = (await as_("tr").get("/api/owner-updates", params={"horse_id": "h1"})).json()
+        assert [set(u) for u in listed] == ([OWNER_COPY | {"for_child"}] if guardian else [])
+    _scenario(check, seed=seed)

@@ -45,8 +45,8 @@ PEOPLE = {
     "les": {"role": "horse_owner", "birthdate": "1982-01-01", "minor_status": "adult"},    # the horse's lessee
     "other_own": {"role": "horse_owner", "birthdate": "1983-01-01", "minor_status": "adult"},   # another horse's owner
     "own3": {"role": "horse_owner", "birthdate": "1984-01-01", "minor_status": "adult"},   # a co-owner added after publication
-    # The barn's owner, management, publishing by a capability barn management delegated to them (core/delegation).
-    "bo": {"role": "barn_owner", "delegated_capabilities": ["owner_update:publish"]},
+    # The barn's owner: barn management in their active barn (#1700, 7506103286, item 2; carried on #1888).
+    "bo": {"role": "barn_owner"},
 }
 EMAIL_ON = "dispatch_ledger,owner_update_email"
 WALK = "Mercury finished the evening hand-walk."
@@ -2307,32 +2307,56 @@ def test_a_publisher_who_still_qualifies_while_the_commit_runs_publishes_as_revi
     _scenario(check, email=True, ledger=path == "care_plan")
 
 
-@pytest.mark.parametrize("window", [None, "after_the_authority_check", "inside_the_commit"])
+async def _commit_as(db, uid, marker="probe"):
+    """``commit_as_publisher`` as the publishing routes call it, for ``uid`` with the publishing capability and no horse
+    rule of its own (``may``): it writes ``marker`` to a scratch collection, inside the commit."""
+    from core import owner_update_publication as publication
+
+    async def write(session):
+        await db.publication_probe.insert_one({"id": marker}, session=session)
+        return marker
+    return await publication.commit_as_publisher(db, _person(uid), "h1", write, capability="owner_update:publish")
+
+
+async def _refused_at_the_commit(db, uid):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        await _commit_as(db, uid)
+    assert refused.value.status_code == 403 and refused.value.detail == DEMOTED["publish"], refused.value.detail
+    assert await db.publication_probe.count_documents({}) == 0
+
+
+def _windowed(monkeypatch, window, act):
+    """``act(db)`` before the commit, or inside it once it has read the rows it decides on (``_inside_the_commit``)."""
+    if window == "inside_the_commit":
+        return _inside_the_commit(monkeypatch, act)
+    return None
+
+
+@pytest.mark.parametrize("window", [None, "before_the_commit", "inside_the_commit"])
 def test_a_delegated_publisher_publishes_only_while_the_delegation_stands(monkeypatch, window):
-    """The barn's owner publishes by the owner-update capability barn management delegated to them (core/delegation).
-    The delegation is revoked before the publication is committed: before the commit reads it, or after. Nothing is
-    published or sent. The control: it stands, and the update is published as reviewed."""
+    """The publishing capability, delegated (core/delegation): a groom holds it only by a delegation from barn
+    management. The barn owner now publishes by their own role (#1888), and no one the horse's rule lets publish (FF11-2:
+    its own trainers and barn management) needs a delegation for it, so the commit's reading of a delegation is checked
+    here on its own, as the publishing routes call it. The delegation is revoked before the commit, or inside it after
+    it was read: nothing is written. The control: it stands, and the write commits."""
+    monkeypatch.setitem(PEOPLE, "dlg", {"role": "groom"})
+
     async def check(db, as_):
-        await _everyone_on_the_horse(db, as_)
-        await db.delegations.insert_one({
-            "id": "dlg-bo", "from_user_id": "mgr", "to_user_id": "bo", "barn_id": BARN, "status": "active",
-            "starts_at": _ago(days=1), "ends_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
-            "capabilities": ["owner_update:publish"]})
+        await _delegated_by(db, "mgr")
 
         async def revoke(db_):
-            await db_.delegations.update_one({"id": "dlg-bo"}, {"$set": {"status": "revoked", "revoked_at": _ago()}})
-        armed = []
-        out, update_id, unpublished = await _publish_on(as_, "publish", "bo", lambda: armed.append(
-            _WINDOWS[window](monkeypatch, revoke) if window else [None]))
-        assert len(armed[0]) == 1, "the window was never entered"
+            await db_.delegations.update_one({"id": "dlg-dlg"}, {"$set": {"status": "revoked", "revoked_at": _ago()}})
         if window is None:
-            assert out.status_code == 200, out.text
-            await _told_as_shown(db, as_, update_id, publisher="bo")
-        else:
-            assert out.status_code == 403, out.text
-            assert out.json()["detail"] == DEMOTED["publish"]
-            await _nothing_published(db, as_, update_id, unpublished)
-    _scenario(check, email=True)
+            assert await _commit_as(db, "dlg") == "probe"
+            assert await db.publication_probe.count_documents({}) == 1
+            return
+        armed = _windowed(monkeypatch, window, revoke)
+        if armed is None:
+            await revoke(db)
+        await _refused_at_the_commit(db, "dlg")
+        assert armed is None or len(armed) == 1, "the window was never entered"
+    _scenario(check)
 
 
 @pytest.mark.parametrize("window", [None, "after_the_authority_check", "inside_the_commit"])
@@ -2411,11 +2435,44 @@ class _InOpenTransaction:
         return self.__getattr__(name)
 
 
+class _SignalsAMissingEvent:
+    """``db`` whose delivery-event lookup sets ``missed`` once it has returned no match: the emit using it has read the
+    event as not yet queued, and goes on to queue it."""
+
+    def __init__(self, db, missed):
+        self._db, self._missed = db, missed
+
+    def __getattr__(self, name):
+        real = getattr(self._db, name)
+        if name != "task_events":
+            return real
+        missed = self._missed
+
+        class Events:
+            def __getattr__(self, op):
+                call = getattr(real, op)
+                if op != "find_one":
+                    return call
+
+                async def find_one(*args, **kwargs):
+                    found = await call(*args, **kwargs)
+                    if found is None:
+                        missed.set()
+                    return found
+                return find_one
+        return Events()
+
+    def __getitem__(self, name):
+        return self.__getattr__(name)
+
+
 def test_two_emits_of_one_publication_at_once_queue_one_delivery_event():
     """Racing identical publishes each queue the update's delivery event: the one that wins after it commits, and the
     one that lost when it replays the publication written. The event is keyed by the update, so they queue one event,
     and each reader is sent the update once. Made deterministic: the first emit is written inside a transaction that is
-    still open when the second runs, so the second cannot see it, and is committed after."""
+    still open while the second looks for the event. The transaction commits only once the second emit's lookup has
+    returned no match (the delivery race test, #1888, r4841719363: an observable point, not a fixed wait), and before
+    the second writes, which may wait on the open transaction."""
     async def check(db, as_):
         from core import owner_update_email as oue
         await _everyone_on_the_horse(db, as_)
@@ -2425,11 +2482,13 @@ def test_two_emits_of_one_publication_at_once_queue_one_delivery_event():
         assert out.status_code == 200, out.text
         await db.task_events.delete_many({})   # nothing sent yet; its event is queued again below, twice at once
         doc = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        missed = asyncio.Event()
         async with await db.client.start_session() as session:
             session.start_transaction()
             await oue.emit_care_update(_InOpenTransaction(db, session), doc, "mgr")
-            second = asyncio.ensure_future(oue.emit_care_update(db, doc, "mgr"))
-            await asyncio.sleep(1)
+            second = asyncio.ensure_future(oue.emit_care_update(_SignalsAMissingEvent(db, missed), doc, "mgr"))
+            await asyncio.wait_for(missed.wait(), timeout=30)   # the second emit has found no event
+            assert not second.done()
             await session.commit_transaction()
             await second
         assert len(await _events(db, draft["id"])) == 1
@@ -2440,9 +2499,9 @@ def test_two_emits_of_one_publication_at_once_queue_one_delivery_event():
 
 # ---------------- The independent review of round D: the delegator's standing, and an older membership row ----------------
 
-async def _delegated_by(db, delegator):
+async def _delegated_by(db, delegator, to="dlg"):
     await db.delegations.insert_one({
-        "id": "dlg-bo", "from_user_id": delegator, "to_user_id": "bo", "barn_id": BARN, "status": "active",
+        "id": f"dlg-{to}", "from_user_id": delegator, "to_user_id": to, "barn_id": BARN, "status": "active",
         "starts_at": _ago(days=1), "ends_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
         "capabilities": ["owner_update:publish"]})
 
@@ -2454,20 +2513,23 @@ async def _guest_manager(db, uid="mgr_b", *, role="barn_manager", role_status="a
         "membership_status": "active", "role": role, "role_status": role_status})
 
 
-@pytest.mark.parametrize("window", ["after_the_authority_check", "inside_the_commit"])
+@pytest.mark.parametrize("window", ["before_the_commit", "inside_the_commit"])
 @pytest.mark.parametrize("loss", ["withdrawn", "suspended", "guest_membership_ended"])
 def test_a_delegated_publication_publishes_nothing_once_its_delegator_no_longer_stands(monkeypatch, loss, window):
     """A delegation works only while its delegator is a current member of the barn (core/delegation, FF-04-R009). The
-    barn owner publishes by a capability their manager delegated; before the publication is committed the delegator
-    leaves the barn (their account moves to a workspace of its own), their account is suspended, or, for a delegator
-    working here by membership, that membership ends: before the commit reads it, or after. Nothing is published or
-    sent."""
+    groom publishes by a capability their manager delegated; before the publication is committed the delegator leaves
+    the barn (their account moves to a workspace of its own), their account is suspended, or, for a delegator working
+    here by membership, that membership ends: before the commit reads it, or after. Nothing is written. Checked at the
+    commit, as the publishing routes call it (the first delegation test says why)."""
+    monkeypatch.setitem(PEOPLE, "dlg", {"role": "groom"})
+
     async def check(db, as_):
-        await _everyone_on_the_horse(db, as_)
         delegator = "mgr_b" if loss == "guest_membership_ended" else "mgr"
         if delegator == "mgr_b":
             await _guest_manager(db)
         await _delegated_by(db, delegator)
+        assert await _commit_as(db, "dlg", marker="before") == "before"   # the delegation stands until the loss
+        await db.publication_probe.delete_many({})
 
         async def lose(db_):
             if loss == "withdrawn":
@@ -2476,14 +2538,12 @@ def test_a_delegated_publication_publishes_nothing_once_its_delegator_no_longer_
                 await db_.users.update_one({"id": "mgr"}, {"$set": {"account_status": "suspended"}})
             else:
                 await db_.account_memberships.update_one({"id": "am-mgr_b"}, {"$set": {"membership_status": "ended"}})
-        armed = []
-        out, update_id, unpublished = await _publish_on(as_, "publish", "bo", lambda: armed.append(
-            _WINDOWS[window](monkeypatch, lose)))
-        assert len(armed[0]) == 1, "the window was never entered"
-        assert out.status_code == 403, out.text
-        assert out.json()["detail"] == DEMOTED["publish"]
-        await _nothing_published(db, as_, update_id, unpublished)
-    _scenario(check, email=True)
+        armed = _windowed(monkeypatch, window, lose)
+        if armed is None:
+            await lose(db)
+        await _refused_at_the_commit(db, "dlg")
+        assert armed is None or len(armed) == 1, "the window was never entered"
+    _scenario(check)
 
 
 @pytest.mark.parametrize("window", [None, "inside_the_commit"])
@@ -2533,4 +2593,724 @@ def test_an_event_queued_before_events_were_keyed_by_their_id_is_not_queued_agai
         assert len(await _events(db, draft["id"])) == 1
         await as_.drain()
         assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
+    _scenario(check, email=True)
+
+
+# ---------------- Part E: the repair packet on #1888 (comment 7519428258, 8 Dec 2026) ----------------
+# One corrected successor of the frozen B12 integration (4fe9b1d0). Each finding has a test that fails before its
+# correction, with its controls.
+
+class _Clock(datetime):
+    """``datetime`` as routes/horse_ledger reads it, with a clock the test sets: ``now`` is ``_Clock.at``."""
+    at = None
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at if tz is None else cls.at.astimezone(tz)
+
+
+def _just_before_midnight():
+    """The last moment of yesterday (UTC), and a moment after the midnight that follows it."""
+    from datetime import time as dt_time
+    today = datetime.now(timezone.utc).date()
+    eve = datetime.combine(today - timedelta(days=1), dt_time(23, 59, 59, 900000), tzinfo=timezone.utc)
+    return eve, eve + timedelta(milliseconds=200)
+
+
+UNDATED_CHANGE = {k: v for k, v in CARE_CHANGE.items() if k != "effective_date"}
+
+
+def test_a_blank_effective_date_is_read_once_for_the_owners_copy_and_the_saved_change(monkeypatch):
+    """The effective date (#1888, r4841719280): with none given, the change takes effect the day it is saved. The owner
+    preview and the save start just before midnight (UTC), and the save passes midnight while its checks run. The day
+    the owner's copy names and the day the history records come from one reading of the clock: the copy reviewed and
+    published, and the change saved, all name the day the save started."""
+    async def check(db, as_):
+        from core import care_ledger_turnout
+        from routes import horse_ledger
+        await _everyone_on_the_horse(db, as_)
+        eve, after = _just_before_midnight()
+        monkeypatch.setattr(_Clock, "at", eve)
+        monkeypatch.setattr(horse_ledger, "datetime", _Clock)
+        shown = await _care_preview(as_, UNDATED_CHANGE)
+        day = eve.date().isoformat()
+        assert f" from {day}: " in shown["body"], shown["body"]
+        real_gate, crossed = care_ledger_turnout.gate_save, []
+
+        async def gate(*args, **kwargs):   # the save's checks run past midnight
+            crossed.append(True)
+            _Clock.at = after
+            return await real_gate(*args, **kwargs)
+        monkeypatch.setattr(care_ledger_turnout, "gate_save", gate)
+        saved = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown, UNDATED_CHANGE))
+        assert crossed, "the save never passed midnight"
+        assert saved.status_code == 200, saved.text
+        update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+        [stored] = await db.care_plan_changes.find({}, {"_id": 0}).to_list(None)
+        history = (await as_("mgr").get("/api/horse-ledger/h1/care-plan-changes")).json()["changes"]
+        assert update["body"] == shown["body"]
+        assert stored["effective_date"] == saved.json()["effective_date"] == history[0]["effective_date"] == day, stored
+    _scenario(check, email=True, ledger=True)
+
+
+def test_a_copy_previewed_before_midnight_and_saved_after_it_needs_a_fresh_preview(monkeypatch):
+    """The control: the whole save comes after midnight. The day it is saved is not the day the copy named, so the save
+    is refused for a fresh preview, and nothing is written or sent. The fresh preview names the new day."""
+    async def check(db, as_):
+        from routes import horse_ledger
+        await _everyone_on_the_horse(db, as_)
+        eve, after = _just_before_midnight()
+        monkeypatch.setattr(_Clock, "at", eve)
+        monkeypatch.setattr(horse_ledger, "datetime", _Clock)
+        shown = await _care_preview(as_, UNDATED_CHANGE)
+        _Clock.at = after
+        refused = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown, UNDATED_CHANGE))
+        assert refused.status_code == 409 and "Review it again" in refused.text, refused.text
+        assert await db.care_plan_changes.count_documents({}) == 0 and await db.owner_updates.count_documents({}) == 0
+        await as_.drain()
+        assert as_.sent == []
+        assert f" from {after.date().isoformat()}: " in (await _care_preview(as_, UNDATED_CHANGE))["body"]
+    _scenario(check, email=True, ledger=True)
+
+
+async def _care_told_once(as_):
+    """Tell the owner about CARE_CHANGE as previewed. Returns (the save's body, its answer)."""
+    body = _care_told(await _care_preview(as_))
+    return body, await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
+
+
+async def _history_links(as_):
+    """The care-plan history as staff read it now: each change's id and the owner update it links."""
+    out = await as_("mgr").get("/api/horse-ledger/h1/care-plan-changes")
+    assert out.status_code == 200, out.text
+    return [(row["id"], row.get("owner_update_id")) for row in out.json()["changes"]]
+
+
+def _fails_once(monkeypatch, module, name, *, when=lambda *args, **kwargs: True, error=None):
+    """``module.name`` fails the first call ``when`` accepts, with ``error`` (an HTTP 503 by default). Returns a list that
+    holds an entry once it has failed."""
+    from fastapi import HTTPException
+    real, failed = getattr(module, name), []
+
+    async def once(*args, **kwargs):
+        if not failed and when(*args, **kwargs):
+            failed.append(True)
+            raise error or HTTPException(503, "The answer was lost.")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(module, name, once)
+    return failed
+
+
+async def _readers_without_choosing(db):
+    """h1's owner, co-owner and lessee (READERS), and a lessee whose lease has ended, without anyone choosing an email."""
+    await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+    await _lease(db, "les")
+    await _ended_lease(db, "other_own")
+
+
+def test_a_care_plan_retry_after_the_history_link_was_lost_restores_it_from_the_publication(monkeypatch):
+    """Care-plan replay (#1888, r4841719299): the save published the owner update and queued its email, then failed to
+    record the update on the change, and its answer was lost. The identical save sent again answers with the change and
+    its update, and restores that link on the change itself: a fresh read of the history shows the owner was told. One
+    change, one publication, one delivery event, and each reader is sent it once."""
+    async def check(db, as_):
+        from core import care_editor_commands
+        await _everyone_on_the_horse(db, as_)
+        failed = _fails_once(monkeypatch, care_editor_commands, "update_one",
+                             when=lambda _db, collection, *args, **kwargs: collection == "care_plan_changes")
+        body, first = await _care_told_once(as_)
+        assert failed and first.status_code == 503, first.text
+        [update] = await db.owner_updates.find({}, {"_id": 0}).to_list(None)
+        [change] = await db.care_plan_changes.find({}, {"_id": 0}).to_list(None)
+        assert not change.get("owner_update_id"), change   # the link was lost
+        again = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
+        assert again.status_code == 200, again.text
+        assert again.json()["id"] == change["id"] and again.json()["owner_update_id"] == update["id"], again.text
+        assert await _history_links(as_) == [(change["id"], update["id"])]
+        assert await db.care_plan_changes.count_documents({}) == 1 and await db.owner_updates.count_documents({}) == 1
+        assert len(await _events(db, update["id"])) == 1
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, update["id"]) for uid in READERS]
+    _scenario(check, email=True, ledger=True)
+
+
+def test_a_care_plan_retry_after_the_email_failed_to_queue_queues_it_once(monkeypatch):
+    """Care-plan replay (#1888, r4841719299): the save published the owner update, but its email event was never queued
+    (the emit failed, and the save does not wait on it), so a reader who chose an email for each update would get none.
+    The identical save sent again queues it, once, from the update as published, and repeats nothing else; a third
+    identical save adds nothing."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        await _everyone_on_the_horse(db, as_)
+        failed = _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        body, first = await _care_told_once(as_)
+        assert failed and first.status_code == 200, first.text
+        update_id = first.json()["owner_update_id"]
+        assert await _events(db, update_id) == []
+        for _attempt in range(2):
+            again = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
+            assert again.status_code == 200, again.text
+            assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == update_id
+        assert len(await _events(db, update_id)) == 1
+        assert await db.care_plan_changes.count_documents({}) == 1 and await db.owner_updates.count_documents({}) == 1
+        assert await _history_links(as_) == [(first.json()["id"], update_id)]
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+    _scenario(check, email=True, ledger=True)
+
+
+@pytest.mark.parametrize("now", ["archived", "no_reader_now", "email_off"])
+def test_a_care_plan_retry_queues_nothing_for_an_update_no_one_may_be_emailed(monkeypatch, now):
+    """The controls: the email never queued, and since then the update was archived, or no one it was published to reads
+    the horse now; or owner-update email is off. The identical save sent again answers with the change and its update,
+    and queues and sends nothing."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        await _readers_without_choosing(db)
+        if now != "email_off":
+            for uid in READERS:
+                await _choose(as_, uid)
+        _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        body, first = await _care_told_once(as_)
+        assert first.status_code == 200, first.text
+        update_id = first.json()["owner_update_id"]
+        if now == "archived":
+            archived = await as_("mgr").post(f"/api/owner-updates/{update_id}/archive")
+            assert archived.status_code == 200, archived.text
+        elif now == "no_reader_now":
+            await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "other_own", "secondary_owner_ids": []},
+                                                      "$pull": {"lessee_user_ids": "les"}})
+            await db.horse_access_grants.update_one({"id": "lease-les"}, {"$set": {"status": "revoked", "revoked_at": _ago()}})
+        again = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
+        assert again.status_code == 200, again.text
+        assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == update_id
+        await as_.drain()
+        assert await _events(db, update_id) == [] and as_.sent == []
+        assert await db.care_plan_changes.count_documents({}) == 1 and await db.owner_updates.count_documents({}) == 1
+    _scenario(check, email=now != "email_off", ledger=True)
+
+
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_an_identical_retry_after_the_update_was_archived_answers_with_the_publication_as_it_was(verb):
+    """Replay after archive (#1888, r4841719311): an update published, then archived. The identical retry still finds
+    its receipt, and answers with the publication as the first answer gave it (published), not the archived update it is
+    now. Nothing changes: the update stays archived, and nothing is queued or sent again. The control: the same retry
+    from someone no longer allowed to publish (removed from the horse by its owner) is refused, without the receipt."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        draft = await (_draft(as_, author="mgr") if verb == "publish" else _submitted(as_, author="mgr"))
+        shown = await _preview(as_, "tr_own", draft["id"])
+        url = f"/api/owner-updates/{draft['id']}/{verb}"
+        first = await as_("tr_own").post(url, json=_reviewed(shown, "pub-archived"))
+        assert first.status_code == 200 and first.json()["status"] == "published", first.text
+        await as_.drain()
+        archived = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/archive")
+        assert archived.status_code == 200 and archived.json()["status"] == "archived", archived.text
+        again = await as_("tr_own").post(url, json=_reviewed(shown, "pub-archived"))
+        assert again.status_code == 200, again.text
+        assert again.json() == first.json()
+        stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        assert stored["status"] == "archived" and stored["archived_by"] == "mgr", stored
+        assert stored["publication"] == first.json()["publication"]
+        await db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["tr_own"]}})
+        refused = await as_("tr_own").post(url, json=_reviewed(shown, "pub-archived"))
+        assert refused.status_code == 404 and "publication" not in refused.text, refused.text
+        assert len(await _events(db, draft["id"])) == 1
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_a_racing_retry_that_finds_the_update_archived_since_answers_with_the_publication_as_it_was(monkeypatch, verb):
+    """The other replay branch: a retry that raced the first request and lost finds the publication it asked for
+    written, and the update archived since (made deterministic: the first request's publication commits, the update is
+    archived, and only then is this request's own write refused as changed). It answers with the publication as it was
+    made, not the archived update; the update stays archived, and nothing is queued or sent."""
+    async def check(db, as_):
+        from fastapi import HTTPException
+        from core import owner_update_publication as publication
+        from routes import owner_updates
+        await _everyone_on_the_horse(db, as_)
+        draft = await (_draft(as_, author="mgr") if verb == "publish" else _submitted(as_, author="mgr"))
+        shown = await _preview(as_, "tr_own", draft["id"])
+        real, raced = publication.commit_as_publisher, []
+
+        async def first_then_archived(db_, user, horse_id, write, **kwargs):
+            if raced:
+                return await real(db_, user, horse_id, write, **kwargs)
+            await real(db_, user, horse_id, write, **kwargs)   # the first request's publication
+            await db_.owner_updates.update_one({"id": draft["id"]}, {"$set": {
+                "status": "archived", "archived_at": _ago(), "archived_by": "mgr", "updated_at": _ago()}})
+            raced.append(True)
+            raise HTTPException(409, owner_updates._CHANGED)   # this request's own write, refused as changed
+        monkeypatch.setattr(publication, "commit_as_publisher", first_then_archived)
+        out = await as_("tr_own").post(f"/api/owner-updates/{draft['id']}/{verb}", json=_reviewed(shown, "pub-raced"))
+        assert raced and out.status_code == 200, out.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        assert stored["status"] == "archived", stored
+        assert out.json() == {**stored, "status": "published", "archived_at": None, "archived_by": None,
+                              "updated_at": stored["publication"]["published_at"]}
+        await as_.drain()
+        assert await _events(db, draft["id"]) == [] and as_.sent == []
+    _scenario(check, email=True)
+
+
+_AUDIENCE_CHANGES = {
+    "co_owner_added": ["les", "own", "own2", "own3"], "co_owner_removed": ["les", "own"],
+    "lease_began": ["les", "own", "own2", "own3"], "lease_ended": ["own", "own2"]}
+
+
+async def _change_the_readers(db, change):
+    if change == "co_owner_added":
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2", "own3"]}})
+    elif change == "co_owner_removed":
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": []}})
+    elif change == "lease_began":
+        await _lease(db, "own3")
+    else:
+        await db.horse_access_grants.update_one({"id": "lease-les"}, {"$set": {"status": "revoked", "revoked_at": _ago()}})
+        await db.horses.update_one({"id": "h1"}, {"$pull": {"lessee_user_ids": "les"}})
+
+
+@pytest.mark.parametrize("change", sorted(_AUDIENCE_CHANGES))
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_readers_changed_after_the_preview_are_refused_and_a_fresh_preview_binds_the_new_ones(path, change):
+    """Transfer ordering (#1888, r4841719328), the other reviewed-audience changes: after the preview and before the
+    publication the horse's readers change (a co-owner added or removed, a lease begun or ended). Publishing, approving
+    and the care-plan save each refuse it for a fresh review, and nothing is published or sent. The control: a fresh
+    preview shows the new readers, and the publication binds exactly them, each sent it once."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await _choose(as_, "own3")
+        expected = _AUDIENCE_CHANGES[change]
+        if path == "care_plan":
+            shown = await _care_preview(as_)
+            await _change_the_readers(db, change)
+            refused = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown))
+            assert refused.status_code == 409, refused.text
+            assert await db.care_plan_changes.count_documents({}) == 0 and await db.owner_updates.count_documents({}) == 0
+            fresh = await _care_preview(as_)
+            assert fresh["audience_user_ids"] == expected, fresh
+            done = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(fresh))
+            assert done.status_code == 200, done.text
+            update_id = done.json()["owner_update_id"]
+        else:
+            draft = await (_draft(as_) if path == "publish" else _submitted(as_))
+            shown = await _preview(as_, "mgr", draft["id"])
+            await _change_the_readers(db, change)
+            refused = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/{path}", json=_reviewed(shown))
+            assert refused.status_code == 409, refused.text
+            await _nothing_published(db, as_, draft["id"], "draft" if path == "publish" else "pending_review")
+            fresh = await _preview(as_, "mgr", draft["id"])
+            assert fresh["audience_user_ids"] == expected, fresh
+            done = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/{path}", json=_reviewed(fresh))
+            assert done.status_code == 200, done.text
+            update_id = draft["id"]
+        stored = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+        assert stored["audience_user_ids"] == stored["publication"]["audience_shown"] == expected, stored
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, update_id) for uid in expected]
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_a_co_owner_added_while_the_publication_commits_is_not_among_its_readers(monkeypatch, path):
+    """Transfer ordering, as decided (#1700, 7506103286, item 3): a co-owner added after the readers were read, while
+    the publication commits, is no reader. The receipt and the update name exactly the readers the preview showed, and
+    the co-owner neither reads it nor is sent it."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        await _choose(as_, "own3")
+
+        async def add(db_):
+            await db_.horses.update_one({"id": "h1"}, {"$addToSet": {"secondary_owner_ids": "own3"}})
+        armed = []
+        out, update_id, _unpublished = await _publish_on(as_, path, "mgr", lambda: armed.append(
+            _inside_the_commit(monkeypatch, add)))
+        assert len(armed[0]) == 1, "the window was never entered"
+        assert out.status_code == 200, out.text
+        await _told_as_shown(db, as_, update_id)
+        assert await _single(as_, "own3", update_id) == 404
+        assert update_id not in await _listed(as_, "own3")
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+async def _owner_record(db, rid="rec_own2", *, linked="own2", barn=BARN):
+    """An owner record (FF-07-R001) of ``barn``, linked to ``linked``'s account (core/owner_record_links: the link is the
+    record's ``linked_user_id``), or to no one."""
+    await db.owners.insert_one({"id": rid, "barn_id": barn, "full_name": "Record Owner",
+                                **({"linked_user_id": linked} if linked else {})})
+
+
+async def _co_owned_through_a_record(db, as_, **record):
+    """h1's owner is ``own``, its co-owner the owner record ``rec_own2``, and ``les`` leases it. Each chose an email for
+    each update, as did own2."""
+    await _owner_record(db, **record)
+    await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["rec_own2"]}})
+    await _lease(db, "les")
+    for uid in READERS:
+        await _choose(as_, uid)
+
+
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_an_adult_linked_to_an_owner_record_the_horse_names_reads_and_is_sent_the_update(path):
+    """Owner-record recipients (#1888, r4841719349), a current linked adult: h1's co-owner is an owner record of its
+    barn, linked to own2's account. The preview and the receipt name own2, never the record's id. own2 reads the update
+    in the list and alone (the owner's copy, no receipt), and is sent it once through the test delivery adapter, as are
+    the owner and the lessee."""
+    async def check(db, as_):
+        await _co_owned_through_a_record(db, as_)
+        out, update_id, _unpublished = await _publish_on(as_, path, "mgr", lambda: None)
+        assert out.status_code == 200, out.text
+        stored = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+        assert stored["audience_user_ids"] == READERS == stored["publication"]["audience_shown"], stored
+        for uid in READERS:
+            assert update_id in await _listed(as_, uid), uid
+            single = await as_(uid).get(f"/api/owner-updates/{update_id}")
+            assert single.status_code == 200 and "publication" not in single.json(), (uid, single.text)
+        assert await _email_audience(db, update_id) == READERS
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+    _scenario(check, email=True, ledger=path == "care_plan")
+
+
+def test_an_account_unlinked_from_the_owner_record_reads_and_is_sent_nothing_more():
+    """Current authority: the link is undone after publication (core/owner_record_links.unlink). own2 no longer reads
+    the update, in the list or alone, and is not sent it; the owner and the lessee are. A preview now names neither own2
+    nor the record."""
+    async def check(db, as_):
+        await _co_owned_through_a_record(db, as_)
+        published = await _published(as_)
+        await db.owners.update_one({"id": "rec_own2"}, {"$unset": {"linked_user_id": ""}})
+        assert published["id"] not in await _listed(as_, "own2")
+        assert await _single(as_, "own2", published["id"]) == 404
+        assert await _email_audience(db, published["id"]) == ["les", "own"]
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, published["id"]) for uid in ("les", "own")]
+        draft = await _draft(as_, body="A later walk.")
+        assert (await _preview(as_, "mgr", draft["id"]))["audience_user_ids"] == ["les", "own"]
+    _scenario(check, email=True)
+
+
+def test_an_account_linked_to_the_owner_record_later_reads_only_what_was_published_since():
+    """Publication-time evidence: no account is linked to the record when the first update is published, so it reaches
+    no one through the record, and its receipt names no record. Linked afterwards, own2 reads, and is sent, only the
+    update published after the link."""
+    async def check(db, as_):
+        await _co_owned_through_a_record(db, as_, linked=None)
+        earlier = await _published(as_)
+        assert earlier["audience_user_ids"] == ["les", "own"], earlier
+        await db.owners.update_one({"id": "rec_own2"}, {"$set": {"linked_user_id": "own2"}})
+        later = await _published(as_, body="A later walk.")
+        assert later["audience_user_ids"] == READERS, later
+        assert await _listed(as_, "own2") == [later["id"]]
+        assert await _single(as_, "own2", earlier["id"]) == 404
+        assert await _single(as_, "own2", later["id"]) == 200
+        await as_.drain()
+        assert sorted(as_.sent) == sorted([(uid, earlier["id"]) for uid in ("les", "own")]
+                                          + [(uid, later["id"]) for uid in READERS])
+    _scenario(check, email=True)
+
+
+def test_an_owner_record_of_another_barn_names_no_reader():
+    """Another barn: the horse names an owner record that belongs to another barn, linked to own2. It is not this barn's
+    owner record, so no one reads through it: the preview and the receipt name neither own2 nor the record, and own2
+    reads nothing and is sent nothing."""
+    async def check(db, as_):
+        await _co_owned_through_a_record(db, as_, barn="barn-other")
+        published = await _published(as_)
+        assert published["audience_user_ids"] == ["les", "own"], published
+        assert published["id"] not in await _listed(as_, "own2")
+        assert await _single(as_, "own2", published["id"]) == 404
+        assert await _email_audience(db, published["id"]) == ["les", "own"]
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, published["id"]) for uid in ("les", "own")]
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_the_barn_owner_writes_reviews_publishes_and_archives_an_update_as_management_does(verb):
+    """Barn Owner (#1700, 7506103286, item 2; carried on #1888): in their active barn the barn's owner is barn
+    management. They write and edit a draft, submit it, send it back and approve it, or publish it, exactly as
+    reviewed, and archive it; they read the staff list and the update with its receipt. The readers are told as shown."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        made = await as_("bo").post("/api/owner-updates", json={"horse_id": "h1", "body": "A draft by the barn owner."})
+        assert made.status_code == 200, made.text
+        update_id = made.json()["id"]
+        edited = await as_("bo").patch(f"/api/owner-updates/{update_id}", json={"body": WALK})
+        assert edited.status_code == 200, edited.text
+        if verb == "approve":
+            for step in ("submit", "request-changes", "submit"):
+                body = {"review_note": "Say how long the walk was."} if step == "request-changes" else None
+                moved = await as_("bo").post(f"/api/owner-updates/{update_id}/{step}", json=body)
+                assert moved.status_code == 200, (step, moved.text)
+            out = await _approve(as_, "bo", update_id)
+        else:
+            out = await _publish(as_, "bo", update_id)
+        assert out.status_code == 200, out.text
+        await _told_as_shown(db, as_, update_id, publisher="bo")
+        staff = await as_("bo").get(f"/api/owner-updates/{update_id}")
+        assert staff.status_code == 200 and staff.json()["publication"]["published_by"] == "bo", staff.text
+        assert update_id in [row["id"] for row in (await as_("bo").get("/api/owner-updates")).json()]
+        archived = await as_("bo").post(f"/api/owner-updates/{update_id}/archive")
+        assert archived.status_code == 200 and archived.json()["status"] == "archived", archived.text
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("who, refusal", [("barn_owner_elsewhere", 404), ("barn_owner_removed", 404),
+                                          ("groom", 403), ("own", 403)])
+def test_the_barn_owner_reaches_no_other_barn_no_horse_they_were_removed_from_and_no_other_role_gains(monkeypatch, who,
+                                                                                                       refusal):
+    """The refusals: the owner of another barn (the horse's own 404), the barn owner removed from the horse by its owner
+    (FD-27: the horse's own 404), and roles that are not barn management (a groom, a horse owner: 403). Each is refused
+    writing, previewing, publishing, approving, sending back and archiving the horse's updates, and nothing is
+    published or sent but what barn management published."""
+    monkeypatch.setitem(PEOPLE, "barn_owner_elsewhere", {"role": "barn_owner", "barn_id": "barn-other"})
+    monkeypatch.setitem(PEOPLE, "groom", {"role": "groom"})
+
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        actor = "bo" if who == "barn_owner_removed" else who
+        if who == "barn_owner_removed":
+            await db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["bo"]}})
+        draft = await _draft(as_, author="mgr")
+        pending = await _submitted(as_, author="mgr", body="A second walk.")
+        live = await _published(as_, body="A third walk.")
+        shown, waiting = await _preview(as_, "mgr", draft["id"]), await _preview(as_, "mgr", pending["id"])
+        attempts = {
+            "create": await as_(actor).post("/api/owner-updates", json={"horse_id": "h1", "body": WALK}),
+            "preview": await as_(actor).get(f"/api/owner-updates/{draft['id']}/publication-preview"),
+            "publish": await as_(actor).post(f"/api/owner-updates/{draft['id']}/publish", json=_reviewed(shown)),
+            "approve": await as_(actor).post(f"/api/owner-updates/{pending['id']}/approve", json=_reviewed(waiting)),
+            "send_back": await as_(actor).post(f"/api/owner-updates/{pending['id']}/request-changes",
+                                               json={"review_note": "No."}),
+            "archive": await as_(actor).post(f"/api/owner-updates/{live['id']}/archive"),
+        }
+        assert {k: a.status_code for k, a in attempts.items()} == {k: refusal for k in attempts}, \
+            {k: (a.status_code, a.text[:160]) for k, a in attempts.items()}
+        assert [(await db.owner_updates.find_one({"id": u["id"]}))["status"] for u in (draft, pending, live)] == \
+            ["draft", "pending_review", "published"]
+        assert await db.owner_updates.count_documents({}) == 3
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, live["id"]) for uid in READERS]
+    _scenario(check, email=True)
+
+
+def test_the_barn_owner_still_does_not_tell_the_owner_from_a_care_plan_save():
+    """The care-plan role contract is unchanged (#1700, 7506103286, item 2): telling the owner from a care-plan save is
+    for barn managers and admins (TELL_THE_OWNER_ROLES), and the barn owner may not change the care plan. They are
+    refused the owner preview and a save that tells the owner, and nothing is written, published or sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        preview = await as_("bo").post("/api/horse-ledger/h1/care-plan-changes/owner-preview", json=CARE_CHANGE)
+        assert preview.status_code == 403, preview.text
+        told = await as_("bo").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(await _care_preview(as_)))
+        assert told.status_code == 403, told.text
+        assert await db.care_plan_changes.count_documents({}) == 0 and await db.owner_updates.count_documents({}) == 0
+        await as_.drain()
+        assert as_.sent == []
+    _scenario(check, email=True, ledger=True)
+
+
+# ---------------- Replay authority on the same frozen revision (#1888, the packet's added section) ----------------
+# "Both the early same-request return and the return after a competing write can call the email helper and return a
+# staff document. Before either side effect or disclosure, verify the current principal, effective barn membership and
+# role, applicable delegation, horse scope and capability for the original action. Verify an authorized retry recovers
+# the original receipt and audience. After loss of the applicable authority, the retry must withhold the staff result
+# and leave event and delivery counts unchanged."
+#
+# The harness signs each request in with the person as ``_person`` gives them, whatever their account says since: so a
+# loss written before the retry lands after the request's own checks (the route dependency, ``require`` and
+# ``_require_publisher``), as a loss between those checks and the answer does in the app. Only a fresh read of the
+# publisher, as the commit reads them, sees it.
+
+_HERE_BY_MEMBERSHIP = {"barn_id": BARN, "home_barn_id": "barn-other", "active_membership_id": "am-mgr_b",
+                       "workspace": "barn"}
+
+
+async def _lose_authority(db, loss, publisher):
+    if loss == "demoted":
+        await _demote(db, publisher)
+    elif loss == "withdrawn":
+        await _withdraw(db, publisher)
+    elif loss in ("account_suspended", "role_suspended"):
+        await db.users.update_one({"id": publisher}, {"$set": {f"{loss.split('_')[0]}_status": "suspended"}})
+    elif loss == "membership_ended":
+        await db.account_memberships.update_one({"id": "am-mgr_b"}, {"$set": {
+            "membership_status": "ended", "ended_at": _ago(), "ended_reason": "staff_membership_ended"}})
+    else:
+        raise AssertionError(loss)
+
+
+_REPLAY_LOSSES = ["demoted", "withdrawn", "account_suspended", "role_suspended", "membership_ended"]
+
+
+async def _replayable(db, as_, verb, loss):
+    """Everyone on h1 chose an email for each update; the publisher (a manager of this barn, or one working here by a
+    membership when that is what ends) previews the update. Returns (publisher, their request context, the update's
+    url, the reviewed body)."""
+    await _everyone_on_the_horse(db, as_)
+    publisher, here = "mgr", {}
+    if loss == "membership_ended":
+        publisher, here = "mgr_b", dict(_HERE_BY_MEMBERSHIP)
+        await _guest_manager(db)
+    draft = await (_draft(as_) if verb == "publish" else _submitted(as_))
+    shown = await as_(publisher, **here).get(f"/api/owner-updates/{draft['id']}/publication-preview")
+    assert shown.status_code == 200, shown.text
+    return publisher, here, draft["id"], f"/api/owner-updates/{draft['id']}/{verb}", shown.json()
+
+
+async def _withheld(db, as_, refused, verb, loss, update_id, receipt):
+    """Refused as any publication by them is now, with no staff result; the publication stands as it was, and nothing
+    is queued or delivered."""
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == (DEMOTED[verb] if loss == "demoted" else NOT_A_MEMBER), refused.text
+    for private in ("publication", "request_key", "audience_user_ids", "body_sha256", WALK):
+        assert private not in refused.text, (private, refused.text)
+    stored = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+    assert stored["status"] == "published" and stored["publication"] == receipt, stored
+    await as_.drain()
+    assert await _events(db, update_id) == [] and as_.sent == []
+
+
+@pytest.mark.parametrize("loss, window", [(None, None), *[(loss, window) for loss in _REPLAY_LOSSES
+                                                             for window in ("before_the_retry", "inside_the_recovery")]])
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_an_identical_retry_recovers_the_receipt_only_while_its_publisher_still_may(monkeypatch, verb, loss, window):
+    """The early same-request return. The first request published (or approved) the update, but its email event failed
+    to queue, so the identical retry is what would queue it. The publisher then loses their authority: their role here
+    changes to one that does not publish (a groom), the barn ends their staff membership, suspends their account or
+    their role, or ends the membership by which they work here. Written before the retry, or inside the retry's own
+    reading of who they are now. The retry is refused as any publication by them is now: no receipt, no staff document,
+    nothing queued or delivered. The control: authority unchanged, the retry answers with the original receipt and
+    audience, and queues the event once."""
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        publisher, here, update_id, url, shown = await _replayable(db, as_, verb, loss)
+        failed = _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("the email event was not queued"))
+        first = await as_(publisher, **here).post(url, json=_reviewed(shown, "pub-replay-01"))
+        assert failed and first.status_code == 200, first.text
+        receipt = first.json()["publication"]
+        assert receipt["audience_user_ids"] == READERS and await _events(db, update_id) == []
+        armed = None
+        if loss is not None and window == "before_the_retry":
+            await _lose_authority(db, loss, publisher)
+        elif loss is not None:
+            armed = _inside_the_commit(monkeypatch, lambda db_: _lose_authority(db_, loss, publisher))
+        again = await as_(publisher, **here).post(url, json=_reviewed(shown, "pub-replay-01"))
+        if loss is None:
+            assert again.status_code == 200, again.text
+            assert again.json()["publication"] == receipt and again.json()["audience_user_ids"] == READERS, again.text
+            assert len(await _events(db, update_id)) == 1
+            await as_.drain()
+            assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+            return
+        await _withheld(db, as_, again, verb, loss, update_id, receipt)
+        assert armed is None or len(armed) == 1, "the window was never entered"
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("loss", [None, *_REPLAY_LOSSES])
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_a_racing_retry_answers_with_the_publication_written_only_while_its_publisher_still_may(monkeypatch, verb,
+                                                                                                   loss):
+    """The return after a competing write: the retry raced the first request and lost (made deterministic: the first
+    request's publication commits under this same request, the publisher then loses their authority as above, and only
+    then is this request's own write refused as changed). The publication it asked for is written, but the retry
+    answers with it, and queues its email, only while the publisher still may publish it now. The control: authority
+    unchanged, it answers with that publication's receipt and audience and queues the event once."""
+    async def check(db, as_):
+        from fastapi import HTTPException
+        from core import owner_update_publication as publication
+        from routes import owner_updates
+        publisher, here, update_id, url, shown = await _replayable(db, as_, verb, loss)
+        real, raced = publication.commit_as_publisher, []
+
+        async def first_then_lost(db_, user, horse_id, write, **kwargs):
+            if raced:
+                return await real(db_, user, horse_id, write, **kwargs)
+            await real(db_, user, horse_id, write, **kwargs)   # the first request's publication
+            raced.append(True)
+            if loss is not None:
+                await _lose_authority(db_, loss, publisher)
+            raise HTTPException(409, owner_updates._CHANGED)   # this request's own write, refused as changed
+        monkeypatch.setattr(publication, "commit_as_publisher", first_then_lost)
+        out = await as_(publisher, **here).post(url, json=_reviewed(shown, "pub-raced-02"))
+        assert raced, "the race was never run"
+        stored = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+        assert stored["status"] == "published" and stored["publication"]["audience_user_ids"] == READERS, stored
+        if loss is None:
+            assert out.status_code == 200, out.text
+            assert out.json()["publication"] == stored["publication"], out.text
+            assert out.json()["audience_user_ids"] == READERS
+            assert len(await _events(db, update_id)) == 1
+            await as_.drain()
+            assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+            return
+        await _withheld(db, as_, out, verb, loss, update_id, stored["publication"])
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("window", [None, "before_the_check", "inside_the_check"])
+def test_the_replay_check_reads_a_delegation_as_the_commit_does(monkeypatch, window):
+    """The applicable delegation, for the replay check on its own (core/owner_update_publication.confirm_publisher, as
+    the replay branches call it with the original action's capability): a groom holds the publishing capability only by
+    a delegation from barn management. Revoked before the check, or inside it after it was read: refused with the
+    capability's own 403, and nothing written. The control: the delegation stands and the check passes. (No one the
+    horse's rule lets publish needs a delegation for it; see the first delegation test.)"""
+    monkeypatch.setitem(PEOPLE, "dlg", {"role": "groom"})
+
+    async def check(db, as_):
+        from fastapi import HTTPException
+        from core import owner_update_publication as publication
+        await _delegated_by(db, "mgr")
+
+        async def confirm():
+            return await publication.confirm_publisher(db, _person("dlg"), "h1", capability="owner_update:publish")
+
+        async def revoke(db_):
+            await db_.delegations.update_one({"id": "dlg-dlg"}, {"$set": {"status": "revoked", "revoked_at": _ago()}})
+        horse_before = await db.horses.find_one({"id": "h1"}, {"_id": 0})
+        if window is None:
+            await confirm()
+        else:
+            armed = _inside_the_commit(monkeypatch, revoke) if window == "inside_the_check" else None
+            if armed is None:
+                await revoke(db)
+            with pytest.raises(HTTPException) as refused:
+                await confirm()
+            assert refused.value.status_code == 403 and refused.value.detail == DEMOTED["publish"], refused.value.detail
+            assert armed is None or len(armed) == 1, "the window was never entered"
+        _horse_unchanged(horse_before, await db.horses.find_one({"id": "h1"}, {"_id": 0}))
+        assert await db.delegations.count_documents({"_owner_update_publication_hold": {"$exists": True}}) == 0
+    _scenario(check)
+
+
+@pytest.mark.parametrize("link", ["linked", "unlinked_since", "linked_later", "another_barn"])
+def test_the_daily_digest_reads_an_owner_record_as_its_linked_adult_as_each_email_does(link):
+    """Owner-record recipients, digest eligibility (#1888, the packet's added section): own2 reads h1's updates through
+    the owner record linked to their account, and chose the daily digest instead of an email for each update. Their
+    digest carries the update exactly when their individual eligibility does: linked when it was published and still
+    now; not once the link is undone; only what was published after a link made later; and never through a record of
+    another barn. The owner's own digest is the control."""
+    async def check(db, as_):
+        await _owner_record(db, linked=None if link == "linked_later" else "own2",
+                            barn="barn-other" if link == "another_barn" else BARN)
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["rec_own2"]}})
+        for uid in ("own", "own2"):
+            await _choose(as_, uid, "daily")
+        earlier = await _published(as_)
+        if link == "unlinked_since":
+            await db.owners.update_one({"id": "rec_own2"}, {"$unset": {"linked_user_id": ""}})
+        elif link == "linked_later":
+            await db.owners.update_one({"id": "rec_own2"}, {"$set": {"linked_user_id": "own2"}})
+        later = await _published(as_, body="Mercury had his feet trimmed.")
+        expected = {"linked": [earlier["id"], later["id"]], "unlinked_since": [], "linked_later": [later["id"]],
+                    "another_barn": []}[link]
+        assert await _digest(db, "own2") == expected
+        emailed = [uid for uid in (earlier["id"], later["id"]) if "own2" in await _email_audience(db, uid)]
+        assert sorted(emailed) == sorted(expected)   # the same updates as each email reaches them
+        assert await _digest(db, "own") == [earlier["id"], later["id"]]
     _scenario(check, email=True)
