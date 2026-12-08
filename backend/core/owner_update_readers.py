@@ -213,6 +213,21 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
     if not ids:
         return {}
     clauses: List[Dict[str, Any]] = [{f: {"$in": ids}} for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS]
+    # #1888 (owner-record recipients): for care, a ward who owns the horse through an owner record of the reader's barn
+    # linked to them now, as the publication reads the horse's owners (fd08.people_named_here). Training updates read
+    # their owners their own way (core.training_programs.owner_ids_of).
+    behind: Dict[str, List[str]] = {}
+    if care:
+        from core.tenancy import resolve_barn_id
+        for record in await db.owners.find(
+                {"barn_id": resolve_barn_id(reader), "$or": [{f: {"$in": ids}} for f in fd08.RECORD_PEOPLE_FIELDS]},
+                {"_id": 0, "id": 1, **{f: 1 for f in fd08.RECORD_PEOPLE_FIELDS}}).to_list(200):
+            linked = {v for f in fd08.RECORD_PEOPLE_FIELDS for value in [record.get(f)]
+                      for v in (value if isinstance(value, list) else [value]) if v in ids}
+            if isinstance(record.get("id"), str) and record["id"] and linked:
+                behind[record["id"]] = sorted(linked)
+        if behind:
+            clauses += [{f: {"$in": sorted(behind)}} for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS]
     every_leased = sorted({h for hs in leased.values() for h in hs})
     if every_leased:
         clauses.append(fd08.lessee_ids_clause(every_leased))
@@ -223,7 +238,8 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
         values = [horse.get(f) for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS]
         owners = {v for value in values
                   for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v}
-        wards = [(uid, minors[uid]) for uid in ids if uid in owners or horse["id"] in leased[uid]]
+        through = {uid for owner in owners for uid in behind.get(owner, ())}
+        wards = [(uid, minors[uid]) for uid in ids if uid in owners or uid in through or horse["id"] in leased[uid]]
         if wards:
             out[horse["id"]] = wards
     return out

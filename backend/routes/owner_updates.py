@@ -141,6 +141,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             import logging
             logging.getLogger(__name__).exception("owner update email event failed for update=%s", doc.get("id"))
 
+    def _as_published(doc):
+        """Replay after archive (#1888, r4841719311): the publication a retry answers with is the one its receipt
+        records, as the first answer gave it, even when the update was archived since (the archive changes only its
+        status, who archived it and when, and its version). The stored update stays as it is."""
+        if doc.get("status") == "published":
+            return doc
+        receipt = doc.get("publication") or {}
+        return {**doc, "status": "published", "archived_at": None, "archived_by": None,
+                "updated_at": receipt.get("published_at")}
+
+    async def _replay(doc, user, action: str):
+        """Replay authority (#1888): a retry of a publication already made answers with it, and queues its email in
+        case the first request's never was, only while the person retrying may still publish (or approve) it now:
+        read as the commit reads a publisher (their account, their role or membership here, the original action's
+        capability by that role or a delegation standing now, the horse through the FD-27 fence, and the horse's own
+        rule). Refused, nothing is queued and no staff document is returned. The email is queued from the update as it
+        is stored, keyed by the update: nothing is delivered twice, and an update archived since has no reader."""
+        from core import owner_update_publication as publication
+        await publication.confirm_publisher(
+            db, user, doc["horse_id"], may=publication.may_publish,
+            capability="owner_update:publish" if action == "publish" else "owner_update:review")
+        await _email_readers(doc, user)
+        return _as_published(doc)
+
     async def _require_horse(user, horse_id: str, *, fenced: bool = True) -> None:
         # Reuses the Phase 6A contract: a foreign/absent horse id returns the
         # same generic 404 (no existence leak). Round D (#1864), FD-27: so does a horse whose owner removed the caller,
@@ -202,8 +226,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     and receipt.get("audience_shown") == shown):
                 # The same reviewed publication: already done. Its email event is queued again in case the first
                 # attempt's never was; the event is keyed by the update, so nothing is delivered twice.
-                await _email_readers(doc, user)
-                return doc
+                return await _replay(doc, user, action)
             raise HTTPException(409, RETRY_CHANGED)
         if action == "publish":
             if doc["status"] != "draft":
@@ -257,8 +280,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             written = current.get("publication") or {}
             if (written.get("request_key") == key and written.get("body_sha256") == _sha256(body.body)
                     and written.get("reviewed_version") == body.reviewed_version and written.get("audience_shown") == shown):
-                await _email_readers(current, user)
-                return current
+                return await _replay(current, user, action)
             raise
         await audit.record(
             action="owner_update.published" if action == "publish" else "owner_update.approved",
@@ -281,6 +303,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         {"secondary_owner_ids": uid},
                         {"owner_user_id": uid},
                         {"owner_user_ids": uid},
+                        # #1888 (owner-record recipients): an owner record of this barn linked to them now.
+                        *await fd08.owner_record_horse_clauses(db, uid, barn_filter(user)["barn_id"]),
                         fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user)),  # FD-08, through the lease (FF-07-R004)
                     ],
                 },

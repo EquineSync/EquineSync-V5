@@ -171,12 +171,11 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     horse = await db.horses.find_one({"id": doc.get("horse_id"), "barn_id": doc.get("barn_id")}, {"_id": 0})
     if not horse:
         return []
-    named: List[str] = []
-    for field in OWNER_FIELDS:
-        for uid in _ids(horse.get(field)):
-            if uid not in named:
-                named.append(uid)
     from core import leasee_grants as fd08
+    # #1888 (owner-record recipients): the owners as the publication reads them, an owner record of this barn being
+    # the people linked to it now (never its id), and a record of another barn no one.
+    named: List[str] = await fd08.people_named_here(
+        db, [uid for field in OWNER_FIELDS for uid in _ids(horse.get(field))], horse.get("barn_id"))
     for uid in await fd08.active_lessee_ids(db, horse):
         if uid not in named:
             named.append(uid)
@@ -283,7 +282,10 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
     if current["cadence"] == OFF:
         return []
     window = {"$gt": since, "$lte": until}
-    named = {"$or": [{field: user_id} for field in OWNER_FIELDS]}
+    from core import leasee_grants as fd08
+    # #1888: a horse owned through an owner record linked to this reader, in the record's own barn, as each email reads
+    # it (care_update_audience decides every update below).
+    named = {"$or": [{field: user_id} for field in OWNER_FIELDS] + await fd08.owner_record_horse_clauses(db, user_id)}
     horses = await db.horses.find(named, {"_id": 0, "id": 1}).to_list(200)
     leased = await db.horse_access_grants.find(
         {"grantee_user_id": user_id, "grant_type": "lessee", "status": "active"}, {"_id": 0, "horse_id": 1}).to_list(200)

@@ -64,7 +64,9 @@ async def audience_at_publish(db, horse: Dict[str, Any], published_at: Optional[
     # that owner, and anything that is not an id names nobody.
     named = {uid for field in (*fd08.OWNER_FIELDS, *fd08.OWNER_LIST_FIELDS) for value in [horse.get(field)]
              for uid in (value if isinstance(value, list) else [value]) if isinstance(uid, str) and uid}
-    named.update(await fd08.people_behind(db, sorted(named)))
+    # #1888 (owner-record recipients): an owner record is the people linked to it now, in the horse's own barn, and
+    # never its own id; a record of another barn names no one here. Every reader of the update reads them this way.
+    named = set(await fd08.people_named_here(db, sorted(named), horse.get("barn_id")))
     if published_at is None:
         named.update(await fd08.active_lessee_ids(db, horse))
     else:
@@ -201,19 +203,8 @@ async def _publisher_now(db, user: Dict[str, Any], capability: Optional[str], se
     return now, rows
 
 
-async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *, may=None, capability=None):
-    """FF-11-R005, the B12 correction and round D (#1864): an owner update is published only while its publisher may
-    publish it.
-
-    In one snapshot transaction the horse is read as the publisher reads it (their barn, and the FD-27 fence: a
-    custodian its owner removed gets the horse's own 404); the publisher is read as they are now (``_publisher_now``:
-    their account, the role their home barn or their membership here gives them, and ``capability`` by that role or a
-    delegation standing now); ``may`` decides, with that role, what else their authority needs for this horse (raising
-    its refusal); every row read for it is held (``_hold``: the publisher's account, their membership here, the
-    delegation, the horse); and ``write(session)`` commits the publication. Authority lost before those reads is refused
-    there; lost after them, the change conflicts with a hold and the transaction runs again on the rows as they are
-    then, refused the same way. Nothing is published or sent on a refusal: the caller sends only after this returns.
-    Returns what ``write`` returns."""
+async def _as_publisher_now(db, user: Dict[str, Any], horse_id: str, write, *, may, capability):
+    """The one transaction ``commit_as_publisher`` and ``confirm_publisher`` run (see the first)."""
     from fastapi import HTTPException
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -234,6 +225,33 @@ async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *,
     async with await db.client.start_session() as session:
         return await session.with_transaction(attempt, read_concern=ReadConcern("snapshot"),
                                               write_concern=WriteConcern("majority"))
+
+
+async def confirm_publisher(db, user: Dict[str, Any], horse_id: str, *, may=None, capability=None) -> None:
+    """Replay authority (#1888): before a retry answers with a publication already made, or queues its email, the
+    person retrying is read as ``commit_as_publisher`` reads a publisher, in the same transaction and with the same
+    refusals: their account, the role their home barn or their membership here gives them now, ``capability`` (the
+    original action's) by that role or a delegation standing now, the horse through the FD-27 fence, and ``may``.
+    Nothing is written: the rows are held and left as they were. Raises the refusal any publication by them gets now."""
+    async def nothing(_session):
+        return None
+    await _as_publisher_now(db, user, horse_id, nothing, may=may, capability=capability)
+
+
+async def commit_as_publisher(db, user: Dict[str, Any], horse_id: str, write, *, may=None, capability=None):
+    """FF-11-R005, the B12 correction and round D (#1864): an owner update is published only while its publisher may
+    publish it.
+
+    In one snapshot transaction the horse is read as the publisher reads it (their barn, and the FD-27 fence: a
+    custodian its owner removed gets the horse's own 404); the publisher is read as they are now (``_publisher_now``:
+    their account, the role their home barn or their membership here gives them, and ``capability`` by that role or a
+    delegation standing now); ``may`` decides, with that role, what else their authority needs for this horse (raising
+    its refusal); every row read for it is held (``_hold``: the publisher's account, their membership here, the
+    delegation, the horse); and ``write(session)`` commits the publication. Authority lost before those reads is refused
+    there; lost after them, the change conflicts with a hold and the transaction runs again on the rows as they are
+    then, refused the same way. Nothing is published or sent on a refusal: the caller sends only after this returns.
+    Returns what ``write`` returns."""
+    return await _as_publisher_now(db, user, horse_id, write, may=may, capability=capability)
 
 
 def changed_hands_after(horse: Optional[Dict[str, Any]], at: Any) -> bool:

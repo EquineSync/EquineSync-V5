@@ -344,6 +344,48 @@ async def people_behind(db, owner_ids: List[Any]) -> List[str]:
     return sorted(r["id"] for r in rows)
 
 
+async def people_named_here(db, owner_ids: List[Any], barn_id: Optional[str]) -> List[str]:
+    """#1888 (owner-record recipients): the people a horse's owner ids name in its barn, as every reader of an owner
+    update reads them (the preview, the publication, the lists, the single read, each email and the digest). An id that
+    is an owner record is the people linked to it now (``RECORD_PEOPLE_FIELDS``) who have an account, never the
+    record's own id, and only for a record of ``barn_id``: a record of another barn, or of none, names no one here.
+    Any other id is that person, as before."""
+    named = {i for i in owner_ids if isinstance(i, str) and i}
+    if not named:
+        return []
+    behind: set = set()
+    records = await db.owners.find({"id": {"$in": sorted(named)}},
+                                   {"_id": 0, "id": 1, "barn_id": 1, **{f: 1 for f in RECORD_PEOPLE_FIELDS}}).to_list(None)
+    for record in records:
+        named.discard(record.get("id"))
+        if not barn_id or record.get("barn_id") != barn_id:
+            continue
+        for field in RECORD_PEOPLE_FIELDS:
+            value = record.get(field)
+            behind.update(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v)
+    if behind:
+        rows = await db.users.find({"id": {"$in": sorted(behind)}}, {"_id": 0, "id": 1}).to_list(None)
+        named.update(r["id"] for r in rows)
+    return sorted(named)
+
+
+async def owner_record_horse_clauses(db, uid: Optional[str], barn_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """#1888: horse query clauses for the owner records linked to ``uid`` now (``people_named_here`` read the other
+    way), on every owner field, each matching only a horse of the record's own barn; ``barn_id`` narrows them to one."""
+    if not isinstance(uid, str) or not uid:
+        return []
+    query: Dict[str, Any] = {"$or": [{f: uid} for f in RECORD_PEOPLE_FIELDS]}
+    if barn_id is not None:
+        query["barn_id"] = barn_id
+    by_barn: Dict[str, set] = {}
+    for record in await db.owners.find(query, {"_id": 0, "id": 1, "barn_id": 1}).to_list(200):
+        rid, barn = record.get("id"), record.get("barn_id")
+        if isinstance(rid, str) and rid and isinstance(barn, str) and barn:
+            by_barn.setdefault(barn, set()).add(rid)
+    return [{"barn_id": barn, field: {"$in": sorted(ids)}} for barn, ids in sorted(by_barn.items())
+            for field in OWNER_FIELDS + OWNER_LIST_FIELDS]
+
+
 async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
     """This person is one of the record's own people, on an owner record the
     horse names (the fields ``care_item_instructions.owner_side_basis`` reads)."""
