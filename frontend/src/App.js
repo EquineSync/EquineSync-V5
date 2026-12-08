@@ -515,7 +515,7 @@ function App() {
               {/* Personal receipt access is authenticated here and authorized per record by the billing APIs. */}
               <Route path="/billing/invoices/:invoiceId" element={<InvoicePaymentReturn kind="barn" />} />
               <Route path="/billing/provider-invoices/:invoiceId" element={<InvoicePaymentReturn kind="provider" />} />
-              <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.ownerUpdates)} />
+              <Route path="/review-queue" element={permit(<ReviewQueue />, [...ROLE_GROUPS.communication, "barn_owner"])} />
               <Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />
               <Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />
               <Route path="/payments" element={permit(<Payments />, ROLE_GROUPS.financial)} />

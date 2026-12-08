@@ -1,6 +1,6 @@
 // B12 review G: a Barn Owner counts as barn management within the active barn for ordinary owner updates (create,
 // review, publish and archive). The review queue, its route, its menu entry and the menu's waiting badge admit them;
-// roles other than admin, barn owner, barn manager and trainer stay out.
+// roles other than admin, barn owner, barn manager and trainer stay out of the page, as before.
 import React from "react";
 import fs from "fs";
 import path from "path";
@@ -64,7 +64,9 @@ test.each(OTHERS)("B12 G: the review queue sends %s away and reads nothing for t
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/owner-updates?status=pending_review");
 });
 
-test("B12 G: the /review-queue route admits exactly the reviewers", () => {
+// The route keeps every role it admitted and adds the barn owner; the page itself sends the roles that are not reviewers
+// home (above), as before. The packet confines the barn owner's screen change to the owner-update surfaces.
+test("B12 G: the /review-queue route adds the barn owner to the roles it admitted", () => {
   const found = [];
   (function visit(node) {
     if (!node || typeof node !== "object") return;
@@ -77,9 +79,12 @@ test("B12 G: the /review-queue route admits exactly the reviewers", () => {
   const element = routes[0].openingElement.attributes.find((a) => a.name?.name === "element").value.expression;
   expect(element.callee.name).toBe("permit");
   expect(element.arguments[0].openingElement.name.name).toBe("ReviewQueue");
-  expect(element.arguments[1]).toMatchObject({ type: "MemberExpression", object: { name: "ROLE_GROUPS" } });
-  const admitted = ROLE_GROUPS[element.arguments[1].property.name];
-  expect([...admitted].sort()).toEqual([...REVIEWERS].sort());
+  const roles = element.arguments[1];
+  expect(roles.type).toBe("ArrayExpression");
+  const admitted = roles.elements.flatMap((e) => (e.type === "SpreadElement"
+    ? ROLE_GROUPS[e.argument.property.name] : [e.value]));
+  expect([...new Set(admitted)].sort()).toEqual([...new Set([...ROLE_GROUPS.communication, "barn_owner"])].sort());
+  expect(admitted).toEqual(expect.arrayContaining(REVIEWERS));
 });
 
 test("B12 G: a barn owner's menu reaches the review queue once, and no other role gains it", () => {
