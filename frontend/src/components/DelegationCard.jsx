@@ -44,11 +44,14 @@ import CareEditorStatus from "./CareEditorStatus";
 // done no other answer can be sent. The client has no timeout, so the card waits for that read ME_WAIT_MS at most,
 // then reads the list anyway, and answers come back on. A second accept then starts its own read while the first is
 // still out, and refreshMe drops the one of the two that lands second, as read under an identity version since moved
-// (the lead's B04 on #1870). So once every read the card started is done, if one was started while another was out,
-// the card reads the signed-in user once more, alone, so nothing can drop it: only for the account and barn the newest
-// was started in (refreshMe drops a stale read, and none is asked for a session that has changed since), and only
-// while the card is shown. An accept reads the list once all of that is done, still ME_WAIT_MS at most after its own
-// read began; a read that answers later than that can still have the list read refused (the card offers Check again).
+// (the lead's B04 on #1870). refreshMe returns the user when it applies a read, and null when it drops one or the read
+// fails. Once the newest read the card started is applied, the accepts go on at once: an older read landing after it
+// is dropped and can refuse nothing. Otherwise, once every read the card started is done, if one was started while
+// another was out, the card reads the signed-in user once more, alone, so that no other read of this card's can drop
+// it (another refreshMe caller, or a new card, still can): only for the account and barn the newest was started in
+// (refreshMe drops a stale read, and none is asked for a session that has changed since), and only while the card is
+// mounted. An accept reads the list once all of that is done, still ME_WAIT_MS at most after its own read began; a
+// read that answers later than that can still have the list read refused (the card offers Check again).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -115,21 +118,23 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   }, [read]);
   useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
   // The card's reads of the signed-in user (the lead's B04 on #1870): how many are out, whether one was started while
-  // another was out, the session the newest was started in, and the accepts waiting until all of them are done.
-  const me = useRef({ out: 0, overlapped: false, context: "", waiting: new Set() });
-  const shown = useRef(true);
-  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
-  // Has AuthContext read the signed-in user again. When the last read out is done, one that overlapped another is
-  // followed by one more, started alone, for the same account and barn and while the card is shown; then the accepts
-  // waiting go on.
+  // another was out, which was started last and the session it was started in, and the accepts waiting.
+  const me = useRef({ out: 0, overlapped: false, newest: 0, context: "", waiting: new Set() });
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // Has AuthContext read the signed-in user again. Once the newest read is applied, the accepts waiting go on. When the
+  // last read out is done and the newest was not applied, one that overlapped another is followed by one more, started
+  // alone, for the same account and barn and while the card is mounted; then the accepts waiting go on.
   const askMe = () => {
     const m = me.current;
     if (m.out > 0) m.overlapped = true;
     m.out += 1; m.context = sessionContext();
-    Promise.resolve(auth?.refreshMe?.()).catch(() => {}).then(() => {
+    const read = ++m.newest;
+    Promise.resolve(auth?.refreshMe?.()).catch(() => null).then((applied) => {
       m.out -= 1;
+      if (applied && read === m.newest) { m.overlapped = false; for (const done of [...m.waiting]) done(); return; }
       if (m.out > 0) return;
-      const again = m.overlapped && shown.current && m.context !== "" && m.context === sessionContext();
+      const again = m.overlapped && mounted.current && m.context !== "" && m.context === sessionContext();
       m.overlapped = false;
       if (again) { askMe(); return; }
       for (const done of [...m.waiting]) done();
