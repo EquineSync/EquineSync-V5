@@ -370,7 +370,7 @@ async def authorize_asset_read(db,user,message,attachment,*,scan_filter=True):
     else:
         context=await staff_asset_context(db,user)
         root=await root_row(db,context,message.get('inbox_root_id'))
-        dto=await inbox.project(db,user,context,{k:v for k,v in root.items() if k!='_id'})
+        dto=await inbox.project(db,user,context,{k:v for k,v in root.items() if k!='_id'},scan_filter=scan_filter)
     target=next((m for m in dto['messages'] if m['id']==message.get('id')),None)
     if not target or not any(a.get('id')==attachment.get('id') for a in target['attachments']):
         inbox.deny()

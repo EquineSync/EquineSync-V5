@@ -208,7 +208,7 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
     if isinstance(refs, list):
         requested = [item['id'] for item in refs[:50] if isinstance(item, dict) and isinstance(item.get('id'), str)]
         from core import attachment_scan
-        assets = await db.message_attachments.find({'id': {'$in': requested}, 'message_id': row['id'], 'barn_id': context['barn_id'], 'status': 'uploaded', **(attachment_scan.clean_clause() if scan_filter else {})}, {'_id': 0, 'id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1}).to_list(50)
+        assets = await db.message_attachments.find({'id': {'$in': requested}, 'message_id': row['id'], 'barn_id': context['barn_id'], 'status': 'uploaded', **(attachment_scan.readable_clause() if scan_filter else {})}, {'_id': 0, 'id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1}).to_list(50)
         attachments = [{key: asset.get(key) for key in ('id', 'filename', 'mime_type', 'byte_size')} for asset in assets
                        if isinstance(asset.get('filename'), str) and isinstance(asset.get('mime_type'), str)
                        and type(asset.get('byte_size')) is int and asset['byte_size'] >= 0]

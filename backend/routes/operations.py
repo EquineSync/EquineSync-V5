@@ -2706,6 +2706,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Messages ----------------
 
+    from core import sent_attachment_retention
+    sent_attachment_retention.register_routes(router, db, get_current_user)
     from core.participant_inbox import register_read_routes
     register_read_routes(router, db, get_current_user)
     from core.participant_replies import register_reply_routes
@@ -2881,8 +2883,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
             raise HTTPException(404, "Attachment not found")
         from core import attachment_scan
-        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded",
-                                                     **attachment_scan.clean_clause()}, {"_id": 0})
+        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "barn_id": message["barn_id"], "status": "uploaded",
+                                                     **attachment_scan.readable_clause()}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Attachment not found")
         if message.get("participant_reply_v1"):
@@ -2893,6 +2895,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             from fastapi.responses import Response
             from urllib.parse import quote
             metadata, content = await raw_file(db, row["private_draft_id"], row["private_attachment_id"])
+            if not await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "barn_id": message["barn_id"],
+                                                         **attachment_scan.readable_clause()}, {"_id": 1}):
+                raise HTTPException(404, "Attachment not found")
             if message.get("participant_reply_v1"):
                 await authorize_asset_read(db, user, message, row)
             return Response(content, media_type=metadata["type"], headers={"Cache-Control": "no-store, private", "Content-Disposition": "attachment; filename*=UTF-8''" + quote(metadata["name"])})

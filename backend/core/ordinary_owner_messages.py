@@ -311,7 +311,7 @@ async def staff_read(db, user, root_id):
         lookup('messages', [{'$match': {'$expr': {'$and': [{'$eq': ['$barn_id', {'$literal': context['barn_id']}]}, {'$eq': ['$inbox_root_id', '$$root']}, {'$eq': ['$participant_reply_v1', True]}]}}},
                             {'$sort': {'created_at': 1, 'id': 1}}, {'$limit': replies.MAX_REPLIES + 1}], '_children', {'root': '$id'}),
         lookup('message_send_commands', [{'$match': {'$expr': {'$in': ['$_id', '$$keys']}}}, {'$limit': replies.MAX_REPLIES + 1}], '_child_proofs', {'keys': '$_children.send_command_key'}),
-        lookup('message_attachments', [{'$match': {'$expr': {'$in': ['$message_id', '$$keys']}, 'barn_id': context['barn_id'], 'status': 'uploaded', **attachment_scan.clean_clause()}},
+        lookup('message_attachments', [{'$match': {'$expr': {'$in': ['$message_id', '$$keys']}, 'barn_id': context['barn_id'], 'status': 'uploaded', **attachment_scan.readable_clause()}},
                                      {'$project': {'_id': 0, 'id': 1, 'message_id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1}}, {'$limit': 1001}], '_assets',
                {'keys': {'$concatArrays': [['$id'], '$_children.id']}})]
     rows = await snapshot_rows(db.messages, pipeline)

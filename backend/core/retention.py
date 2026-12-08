@@ -53,6 +53,7 @@ RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 
 SOFT_DELETE_RECOVERY_DAYS = 30
 DELETED_ACCOUNT_PURGE_DAYS = 90
+ATTACHMENT_RETENTION_PREVIEW_DAYS = 90
 LEGAL_RECORD_RETENTION_DAYS = 7 * 365 + 2  # seven years, leap days included
 # Clinical records: the founder's seven-year default for clinical records
 # (FD-2026-09-20-01 D-V6). Counted from archive, so a record archived long after it
@@ -756,6 +757,65 @@ async def _sweep_abandoned(
     return stats
 
 
+def _utc_attachment_timestamp(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return timestamp if timestamp.utcoffset() == timedelta(0) else None
+
+
+def _current_attachment_removal(row: Dict[str, Any]) -> Optional[datetime]:
+    removal = row.get("retention_removal")
+    if not isinstance(removal, dict):
+        return None
+    generation = row.get("removal_generation")
+    if not isinstance(generation, str) or not generation or removal.get("generation") != generation:
+        return None
+    return _utc_attachment_timestamp(removal.get("removed_at"))
+
+
+async def _preview_day90_attachments(db, cutoff: datetime, holds: List[Dict[str, Any]], limit: int) -> Dict[str, Any]:
+    """Report a bounded batch of recorded removals without applying any deletion."""
+    from core.attachment_scan import CLEAN, INFECTED
+
+    cutoff_iso = iso(cutoff)
+    query = {"status": "uploaded", "retention_removal": {"$exists": True},
+             "storage_key": {"$exists": True, "$nin": [None, ""]},
+             "storage_provider": {"$ne": "protected_recovery"}}
+    projection = {"id": 1, "barn_id": 1, "scan_state": 1, "scan_state_at": 1, "scan_result": 1,
+                  "retention_removal": 1, "removal_generation": 1, "attachment_sha256": 1,
+                  **dict.fromkeys(_USER_FIELDS, 1)}
+    rows = await db.message_attachments.find(query, projection).sort("retention_removal.removed_at", 1).to_list(limit + 1)
+    stats = {"candidates": 0, "held": 0, "removal_unresolved": 0, "scan_unresolved": 0,
+             "purged": 0, "objects_deleted": 0,
+             "truncated": len(rows) > limit}
+    for row in rows[:limit]:
+        removed_at = _current_attachment_removal(row)
+        if removed_at is None:
+            stats["removal_unresolved"] += 1
+            continue
+        if removed_at > cutoff:
+            continue
+
+        state = row.get("scan_state")
+        result = row.get("scan_result")
+        digest = row.get("attachment_sha256")
+        if hold_for(row, "message_attachments", holds):
+            stats["held"] += 1
+        elif (state in (CLEAN, INFECTED) and isinstance(result, dict) and result.get("state") == state
+              and result.get("at") == row.get("scan_state_at")
+              and _utc_attachment_timestamp(result.get("at")) is not None
+              and isinstance(digest, str) and len(digest) == 64
+              and all(char in "0123456789abcdef" for char in digest) and result.get("sha256") == digest):
+            stats["candidates"] += 1
+        else:
+            stats["scan_unresolved"] += 1
+    return {"cutoff": cutoff_iso, "collections": {"message_attachments": stats}}
+
+
 async def run_retention_job(
     db, *, apply: bool = False, now: Optional[datetime] = None,
     trigger: str = "admin", actor: Optional[Dict[str, Any]] = None,
@@ -860,6 +920,11 @@ async def run_retention_job(
         },
         "totals": totals,
     }
+    if not apply:
+        attachment_cutoff = current - timedelta(days=ATTACHMENT_RETENTION_PREVIEW_DAYS)
+        run["phases"]["day90_attachment_preview"] = await _preview_day90_attachments(
+            db, attachment_cutoff, holds, per_collection,
+        )
     await db[RUNS_COLLECTION].insert_one(dict(run))
     await audit.record(
         action="retention.run_completed" if apply else "retention.dry_run_completed",

@@ -55,31 +55,35 @@ def clean_clause() -> Dict[str, Any]:
     return {"scan_state": dict(CLEAN_MATCH)} if enabled() else {}
 
 
+def readable_clause() -> Dict[str, Any]:
+    """A new file read must satisfy both retention and the configured scan policy."""
+    return {"retention_removal": {"$exists": False}, **clean_clause()}
+
+
 def is_clean(row: Optional[Dict[str, Any]]) -> bool:
     """Whether a file may be sent, listed or opened. Always true while the switch is off."""
     return not enabled() or (row or {}).get("scan_state") == CLEAN
 
 
 async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """With the switch on, drop from each message's ``attachments`` every file that isn't clean, with one read for
-    them all. The rows are changed in place and returned. While the switch is off they are returned untouched,
-    with no read."""
+    """Filter embedded metadata on sent-message reads, including when scanning is off."""
     rows = list(rows)
-    if not enabled():
-        return rows
     ids = sorted({a["id"] for row in rows for a in _files(row) if _string_id(a)})
-    clean = set()
-    if ids:
-        # A file row whose own id isn't a string (legacy data) can't be one of these files.
-        clean = {r["id"] for r in await db.message_attachments.find(
-            # Not capped at len(ids): nothing indexes id, so legacy duplicates must not push a clean file out.
-            {"id": {"$in": ids}, "scan_state": dict(CLEAN_MATCH)}, {"_id": 0, "id": 1}).to_list(None)
-            if isinstance(r.get("id"), str)}
+    scanning = enabled()
+    if not ids and not scanning:
+        return rows
+    query = {"id": {"$in": ids}}
+    # With scanning off preserve legacy embedded metadata; only an explicit
+    # removal hides a file. With scanning on a recorded clean file is required.
+    query.update(readable_clause() if scanning else {"retention_removal": {"$exists": True}})
+    matches = {record["id"] for record in await db.message_attachments.find(
+        query, {"_id": 0, "id": 1}).to_list(None) if isinstance(record.get("id"), str)} if ids else set()
     for row in rows:
         if row.get("attachments"):
-            # The same checks as above: a list that isn't a list holds no files, and an id that isn't a string
-            # (legacy data) is left out, never looked up.
-            row["attachments"] = [a for a in _files(row) if _string_id(a) and a["id"] in clean]
+            if scanning:
+                row["attachments"] = [a for a in _files(row) if _string_id(a) and a["id"] in matches]
+            elif matches:
+                row["attachments"] = [a for a in _files(row) if not _string_id(a) or a["id"] not in matches]
     return rows
 
 
