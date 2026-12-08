@@ -57,6 +57,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
+        from core.emergency_vet_record import resolve_historical_notes
+        horse = await resolve_historical_notes(db, horse)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
                 **sg.authorization_view(horse)}
 
@@ -69,10 +71,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
                       # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
                       "set_as": "owner" if is_owner_of(user, horse) else "guardian"})
-        await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
+        from core import emergency_vet_record
+        from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+        period = emergency_vet_record.ownership_period(horse)
+        clean["owner_period"] = [period.get("transfer_id"), period.get("at")]
+        ownership = {field: horse.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id",
+                                                           "ownership_transfer_last_at", "barn_id")}
+        saved = await care_editor_commands.update_one(
+            db, "horses", {"id": horse["id"], **ownership},
+            {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
+        if not saved.matched_count:
+            raise HTTPException(409, "This horse's record changed. Reload and try again.")
         await audit.record(action="horse.emergency_authorization_set", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"]}, _db=db)
-        return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({"emergency_vet_authorization": clean})}
+        return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({**horse, "emergency_vet_authorization": clean})}
 
     from core import care_editor_commands as editors
     editors.register_source(router, db, get_current_user, "emergency")
