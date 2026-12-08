@@ -69,6 +69,12 @@ services:
         sync: false
       - key: STRIPE_API_KEY
         sync: false
+      # Set true with the dashboard header secret to enable store callbacks, or false to disable.
+      # Omitting the switch preserves existing secret-only configurations.
+      - key: REVENUECAT_WEBHOOK_ENABLED
+        sync: false
+      - key: REVENUECAT_WEBHOOK_SECRET
+        sync: false
       - key: DOCUSIGN_CLIENT_ID
         sync: false
       - key: DOCUSIGN_CLIENT_SECRET

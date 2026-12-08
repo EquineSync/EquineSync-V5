@@ -124,7 +124,8 @@ def _post(client: TestClient, body, auth: str | None = SECRET):
 
 @pytest.fixture
 def secret(monkeypatch):
-    monkeypatch.setenv(wh.SECRET_ENV, SECRET)
+    monkeypatch.delenv("REVENUECAT_WEBHOOK_ENABLED", raising=False)
+    monkeypatch.setenv("REVENUECAT_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("APP_ENV", "test")
 
 
@@ -132,29 +133,99 @@ def secret(monkeypatch):
 # Authorization
 # ---------------------------------------------------------------------------
 
-def test_the_authorization_header_is_compared_with_the_configured_secret(secret, monkeypatch):
-    db = _DB()
-    _seed(db, USER)
-    client = _client(db)
+@pytest.mark.parametrize("enabled", [None, "true"], ids=["secret-only", "explicitly-enabled"])
+def test_configured_authorization_accepts_valid_headers_and_validates_payloads(secret, monkeypatch, enabled):
+    if enabled:
+        monkeypatch.setenv("REVENUECAT_WEBHOOK_ENABLED", enabled)
+    client = _client(_DB())
     body = _event("TEST", event_id="e-auth", at=T0)
-    assert _post(client, body, auth=None).status_code == 401
-    assert _post(client, body, auth="wrong").status_code == 401
     assert _post(client, body, auth=SECRET).status_code == 200
-    assert _post(client, _event("TEST", event_id="e-auth-2", at=T0), auth=f"Bearer {SECRET}").status_code == 200
+    assert _post(client, body, auth=f"Bearer {SECRET}").status_code == 200
     assert wh.verify_authorization(SECRET, f"Bearer {SECRET}") is True
-    assert wh.verify_authorization("", SECRET) is False
-    assert wh.verify_authorization(SECRET, "") is False
+    assert _post(client, {"api_version": "1.0", "not_an_event": {}}).status_code == 400
 
-    monkeypatch.delenv(wh.SECRET_ENV)
-    monkeypatch.setenv("APP_ENV", "production")
-    assert _post(client, _event("TEST", event_id="e-auth-3", at=T0), auth=None).status_code == 500
 
-    monkeypatch.setenv("APP_ENV", "development")
-    assert _post(client, _event("TEST", event_id="e-auth-4", at=T0), auth=None).status_code == 200
+@pytest.mark.parametrize("app_env", [None, "development", "test", "staging", "prod", "production"])
+@pytest.mark.parametrize(("enabled", "configured", "header", "status"), [
+    (None, None, None, 503),
+    ("true", None, SECRET, 503),
+    ("true", "   ", None, 503),
+    ("true", "Bearer  ", "Bearer", 503),
+    ("false", SECRET, SECRET, 503),
+    ("unknown", SECRET, SECRET, 503),
+    ("true", SECRET, None, 401),
+    ("true", SECRET, "wrong", 401),
+    ("true", SECRET, "Bearer ", 401),
+], ids=["unused", "missing-secret", "blank-secret", "empty-bearer-secret", "disabled",
+        "invalid-switch", "missing-header", "wrong-header", "empty-bearer-header"])
+def test_webhook_denial_precedes_body_read_and_ledger_access(monkeypatch, app_env, enabled, configured, header, status):
+    for key, value in (("APP_ENV", app_env), ("REVENUECAT_WEBHOOK_ENABLED", enabled),
+                       ("REVENUECAT_WEBHOOK_SECRET", configured)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
 
-    monkeypatch.setenv(wh.SECRET_ENV, SECRET)
-    r = _post(client, {"api_version": "1.0", "not_an_event": {}})
-    assert r.status_code == 400
+    async def unexpected_body_read(request):
+        pytest.fail("Denied webhook read the body")
+
+    monkeypatch.setattr(wh.Request, "body", unexpected_body_read)
+    db = _DB()
+    r = _post(_client(db), {}, auth=header)
+    assert r.status_code == status
+    assert db.all_rows() == []
+
+
+def test_active_sentry_cannot_read_a_denied_webhook_body(secret, monkeypatch):
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+    from core import monitoring
+
+    class Capture(Transport):
+        def __init__(self):
+            super().__init__()
+            self.item_types = []
+
+        def capture_envelope(self, envelope):
+            self.item_types.extend(item.headers.get("type") for item in envelope.items)
+
+    capture = Capture()
+    real_init = sentry_sdk.init
+    previous_client = sentry_sdk.get_global_scope().client
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(**kw, transport=capture))
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o0.ingest.invalid/1")
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE", "1.0")
+    try:
+        assert monitoring.init_sentry()  # Like server startup, enable instrumentation before building routes.
+        db = _DB()
+        app = FastAPI()
+        app.include_router(wh.build_router(db=db), prefix="/api")
+        reads = []
+
+        async def observed_app(scope, receive, send):
+            async def observed_receive():
+                message = await receive()
+                if message["type"] == "http.request":
+                    reads.append(message["type"])
+                return message
+            await app(scope, observed_receive, send)
+
+        with TestClient(observed_app) as client:
+            assert _post(client, {}, auth=None).status_code == 401
+            assert not reads, "Sentry-enabled denial consumed the JSON body"
+            assert db.all_rows() == []
+            assert _post(client, _event("TEST", event_id="e-sentry", at=T0)).status_code == 200
+            assert reads and db.store_billing_events.rows[0]["processing_status"] == "ok"
+        sentry_sdk.flush()
+        assert "transaction" in capture.item_types
+    finally:
+        sentry_sdk.get_client().close()
+        sentry_sdk.get_global_scope().set_client(previous_client)
+
+
+@pytest.mark.parametrize("value", ["", " ", "Bearer", "bEaReR  ", "Bearer\t "])
+def test_empty_credentials_never_authenticate(value):
+    assert wh.verify_authorization(value, value) is False
 
 
 # ---------------------------------------------------------------------------
