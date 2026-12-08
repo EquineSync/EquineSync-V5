@@ -832,12 +832,14 @@ def test_the_owner_list_reads_past_more_than_a_page_of_updates_published_at_the_
     """Updates can share a publication time (a migration dates every undated row with its own run). More than a page of
     them, none the reader's, does not stop the list before the reader's own update at that moment, read by id on the
     next page, or before their own older update."""
+    from routes.owner_updates import _LIST_LIMIT   # a page of the list, and ten more
+
     async def check(db, as_):
         mine = await _published(as_)
         await db.horses.update_one({"id": "h2"}, {"$set": {"secondary_owner_ids": ["own"]}})
         same = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
         await db.owner_updates.insert_many(
-            [_older(f"tied-{n:03d}", same, horse="h2", body=f"Comet {n}.") for n in range(510)]
+            [_older(f"tied-{n:05d}", same, horse="h2", body=f"Comet {n}.") for n in range(_LIST_LIMIT + 10)]
             + [{**_older("mercury-tied", same, body="Mercury at the same moment."), "audience_user_ids": ["own"]}])
         assert await _listed(as_, "own") == sorted([mine["id"], "mercury-tied"])   # below every "tied-…" id: page two
     _scenario(check)
