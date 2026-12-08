@@ -18,7 +18,7 @@ from pymongo.errors import DuplicateKeyError
 from core import barn_members, billing_responsibility, minor_safety as ms
 from core import own_lessons, practice_assignments as pa, training_events as te, training_features
 from core.account_context import fallback_membership_for_user
-from core.account_memberships import SOURCE_USERS_MIRROR
+from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, SOURCE_USERS_MIRROR
 from core.active_barn import barns_for
 from core.tenancy import resolve_barn_id
 
@@ -68,13 +68,19 @@ async def _photo_member(db, actor, user_id, roles):
     if not explicit:
         if person.get("home_barn_id") != barn:
             deny()
+        # member_in_context fills an absent barn with primary. Only the stored
+        # workspace can establish a facility home behind a compatibility mirror.
+        stored = await db.users.find_one({"id": user_id}, {**PRINCIPAL_STATUS_PROJECTION, "workspace": 1,
+                                                          "barn_id": 1, "role": 1, "deleted_at": 1})
+        if not stored or not _active_member(stored) or stored.get("role") != person.get("role"):
+            deny()
+        fallback = fallback_membership_for_user(stored)
+        if fallback.get("account_type") != "facility" or fallback.get("barn_id") != barn:
+            deny()
         if not local:
             # account_context synthesizes a home membership only for an
             # account with no durable membership rows at all.
             if await db.account_memberships.find_one({"user_id": user_id}, {"_id": 1}):
-                deny()
-            fallback = fallback_membership_for_user(person)
-            if fallback.get("account_type") != "facility":
                 deny()
             local = [fallback]
     current = next((row for row in explicit or local if row.get("membership_status") == "active"
