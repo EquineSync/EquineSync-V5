@@ -254,3 +254,151 @@ def test_repeated_location_agrees_but_two_open_places_conflict():
     ]
     b["move_history"][0]["pasture"] = "South"
     assert recorded_occupancy([a, b], [], {"h"}, NOW, ZONE)["unknown"] == 1
+
+
+def test_board_orders_authorized_original_records_on_the_visible_survivor(
+    client, isolated_app_database, monkeypatch
+):
+    from unittest.mock import patch
+    from core import facility_placements
+    from core.auth import create_token
+
+    db = isolated_app_database
+    barn = "merge-walk"
+    db.barns.insert_one({"id": barn, "status": "active"})
+    roles = {
+        "manager": "barn_manager",
+        "owner": "horse_owner",
+        "current-only": "horse_owner",
+        "former-only": "horse_owner",
+        "unrelated": "horse_owner",
+    }
+    for uid, role in roles.items():
+        db.users.insert_one(
+            {
+                "id": uid,
+                "email": uid + "@example.test",
+                "role": role,
+                "barn_id": barn,
+                "full_name": uid,
+                "email_verified": True,
+                "account_status": "active",
+                "role_status": "active",
+            }
+        )
+    db.horses.insert_many(
+        [
+            {
+                "id": "old",
+                "name": "Star",
+                "barn_id": barn,
+                "owner_user_ids": ["owner", "former-only"],
+                "lifecycle_state": "merged",
+                "merged_into_horse_id": "middle",
+            },
+            {
+                "id": "middle",
+                "name": "Star",
+                "barn_id": barn,
+                "lifecycle_state": "merged",
+                "merged_into_horse_id": "kept",
+            },
+            {
+                "id": "kept",
+                "name": "Star",
+                "barn_id": barn,
+                "owner_user_ids": ["owner", "current-only"],
+            },
+            {
+                "id": "archived",
+                "name": "Star",
+                "barn_id": barn,
+                "owner_user_id": "owner",
+                "archived_at": NOW.isoformat(),
+            },
+        ]
+    )
+    db.barn_location_share_settings.insert_one({"barn_id": barn, "enabled": True})
+    db.horse_stays.insert_many(
+        [
+            {
+                "id": "arrival",
+                "horse_id": "kept",
+                "barn_id": barn,
+                "kind": "arrival",
+                "status": "closed",
+                "arrival": {"location": "Barn A", "actual_at": "2026-12-08T13:00:00Z"},
+            },
+            {
+                "id": "departure",
+                "horse_id": "old",
+                "barn_id": barn,
+                "kind": "departure",
+                "status": "closed",
+                "departure_type": "physical_departure",
+                "departure": {"actual_at": "2026-12-08T14:00:00Z"},
+            },
+            {
+                "id": "archive-arrival",
+                "horse_id": "archived",
+                "barn_id": barn,
+                "kind": "arrival",
+                "status": "closed",
+                "arrival": {
+                    "location": "Archived barn",
+                    "actual_at": "2026-12-08T15:59:59Z",
+                },
+            },
+        ]
+    )
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans")
+    monkeypatch.setenv("HLC_FEATURES", "arrivals")
+
+    def board(uid):
+        response = client.get(
+            "/api/barn-location-share",
+            headers={"Authorization": f"Bearer {create_token(uid, roles[uid], barn)}"},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["planned_occupancy"]["actual"]
+
+    empty = {"locations": [], "away": 0, "unknown": 0, "stale": 0}
+    with patch.object(facility_placements, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = NOW
+        for uid in ("manager", "owner"):
+            assert board(uid) == {**empty, "away": 1}
+        for uid in ("former-only", "unrelated"):
+            assert board(uid) == empty
+        assert board("current-only") == {
+            **empty,
+            "locations": [{"location": "Barn A", "horses": 1}],
+        }
+
+        row = block("old", "Hill", "2026-12-08T15:00:00Z", horse_ids=["kept"])
+        db.pasture_schedules.insert_one({**row, "id": "pasture", "barn_id": barn})
+        for uid in ("manager", "owner"):
+            assert board(uid) == {
+                **empty,
+                "locations": [{"location": "Hill", "horses": 1}],
+            }
+        # A later membership change attached to an old ID still invalidates the move.
+        db.pasture_schedules.update_one(
+            {"id": "pasture"},
+            {
+                "$set": {
+                    "horse_ids": [],
+                    "roster_changes": [
+                        {"horse_id": "old", "at": "2026-12-08T15:30:00Z"},
+                        {"horse_id": "kept", "at": "2026-12-08T12:00:00Z"},
+                    ],
+                }
+            },
+        )
+        assert board("owner") == {**empty, "unknown": 1}
+        db.horses.update_one({"id": "kept"}, {"$set": {"archived_at": NOW.isoformat()}})
+        assert board("manager") == board("owner") == empty
+    assert db.horse_stays.find_one({"id": "departure"})["horse_id"] == "old"
+    assert (
+        db.pasture_schedules.find_one({"id": "pasture"})["move_history"]
+        == row["move_history"]
+    )

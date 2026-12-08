@@ -369,7 +369,7 @@ async def board(db, user, barn, visible_ids, legacy_present, identities):
 
     out = {
         "actual": await facility_movement_occupancy.read(
-            db, user, barn, visible_ids, now
+            db, user, barn, visible_ids, now, identities
         ),
         "at": now.isoformat(),
         "locations": totals,

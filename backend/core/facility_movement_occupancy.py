@@ -65,7 +65,14 @@ def roster_evidence(existing, members, now, data):
     return [{"horse_id": horse, "at": at} for horse, at in sorted(stamps.items())]
 
 
-def recorded_occupancy(blocks, stays, visible_ids, now, zone):
+def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases=None):
+    aliases = turnout_aliases or {}
+
+    def roster(ids):
+        if not isinstance(ids, list):
+            return ids
+        return [aliases.get(h, h) if isinstance(h, str) else h for h in ids]
+
     latest = {}
     undated = set()
     open_blocks = defaultdict(set)
@@ -90,7 +97,22 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
 
     for block in blocks:
         data = block.get("data") or {}
-        stamps = {v["horse_id"]: v.get("at") for v in block.get("roster_changes") or []}
+        stamps = {}
+        for change in block.get("roster_changes") or []:
+            raw_id = change["horse_id"]
+            horse = aliases.get(raw_id, raw_id)
+            stamp = change.get("at")
+            instant = _instant(stamp)
+            if instant and instant > now:
+                continue
+            # Several historical identities can now refer to one horse.
+            previous = _instant(stamps.get(horse))
+            if (
+                horse not in stamps
+                or instant is None
+                or (previous and previous < instant)
+            ):
+                stamps[horse] = stamp
         seen_out = False
         last_start = None
         last_ids = set()
@@ -102,7 +124,7 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
             if timestamp and timestamp > now:
                 continue
             status = move.get("to")
-            horses = move.get("horse_ids")
+            horses = roster(move.get("horse_ids"))
             ids = (
                 {h for h in horses if isinstance(h, str)}
                 if isinstance(horses, list)
@@ -144,7 +166,7 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
                     state = "stale"
                 active_place = place if state == "located" else None
                 observe(
-                    move.get("horse_ids"),
+                    horses,
                     move.get("at"),
                     state,
                     place if state == "located" else None,
@@ -153,10 +175,10 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
                 seen_out and status in {"weather_hold", "planned"}
             ):
                 # A bring-in does not record a destination stall.
-                observe(move.get("horse_ids"), move.get("at"), "unknown")
+                observe(horses, move.get("at"), "unknown")
                 seen_out = False
         if seen_out and data.get("status") == "active":
-            uncertain = _roster_change(list(last_ids), block.get("horse_ids"))
+            uncertain = _roster_change(list(last_ids), roster(block.get("horse_ids")))
             if (
                 "pasture" in data
                 and active_place
@@ -217,17 +239,27 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
     }
 
 
-async def read(db, user, barn, visible_ids, now):
-    ids = sorted(visible_ids)
+async def read(db, user, barn, visible_ids, now, identities):
+    ids = sorted(identities.recorded_ids(visible_ids))
+    turnout_aliases = {}
     blocks = []
     if ids and turnout_plans.enabled():
+        # Raw pasture entries use the board's horse audience. Check original
+        # owner-side access before attributing an old entry to a visible survivor.
+        historical_ids = set(ids) - visible_ids
+        if historical_ids and user.get("role") in {"horse_owner", "parent"}:
+            from core.facility_placements import board_horse_ids
+
+            historical_ids = await board_horse_ids(db, user, barn, historical_ids)
+        turnout_aliases = {hid: identities.current(hid) for hid in historical_ids}
+        pasture_ids = sorted(visible_ids | historical_ids)
         blocks = await db.pasture_schedules.find(
             {
                 "barn_id": barn,
                 "$or": [
-                    {"move_history.horse_ids": {"$in": ids}},
-                    {"horse_ids": {"$in": ids}},
-                    {"roster_changes.horse_id": {"$in": ids}},
+                    {"move_history.horse_ids": {"$in": pasture_ids}},
+                    {"horse_ids": {"$in": pasture_ids}},
+                    {"roster_changes.horse_id": {"$in": pasture_ids}},
                 ],
             },
             {
@@ -270,7 +302,12 @@ async def read(db, user, barn, visible_ids, now):
                     else set()
                 )
             if roles[horse_id]:
-                stays.append(case)
+                stays.append({**case, "horse_id": identities.current(horse_id)})
     return recorded_occupancy(
-        blocks, stays, visible_ids, now, await barn_clock.barn_zone(db, barn)
+        blocks,
+        stays,
+        visible_ids,
+        now,
+        await barn_clock.barn_zone(db, barn),
+        turnout_aliases=turnout_aliases,
     )
