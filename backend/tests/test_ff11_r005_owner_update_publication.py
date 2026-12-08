@@ -2512,3 +2512,25 @@ def test_an_older_membership_row_that_becomes_current_inside_the_commit_decides(
             assert out.json()["detail"] == DEMOTED["publish"]
             await _nothing_published(db, as_, update_id, unpublished)
     _scenario(check, email=True)
+
+
+def test_an_event_queued_before_events_were_keyed_by_their_id_is_not_queued_again():
+    """A publication whose delivery event was queued before the event's id was also its ``_id`` (stored under ``id``
+    alone): an identical retry of it queues nothing more, and each reader is sent the update once. A regression guard
+    for the change keying the event: before it, the emit matched on ``id`` and this held already."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        draft = await _draft(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        url = f"/api/owner-updates/{draft['id']}/publish"
+        first = await as_("mgr").post(url, json=_reviewed(shown, "pub-legacy"))
+        assert first.status_code == 200, first.text
+        [event] = await db.task_events.find({"payload_snapshot.owner_update_id": draft["id"]}).to_list(None)
+        await db.task_events.delete_one({"_id": event["_id"]})
+        await db.task_events.insert_one({k: v for k, v in event.items() if k != "_id"})   # as queued before: an ObjectId
+        again = await as_("mgr").post(url, json=_reviewed(shown, "pub-legacy"))
+        assert again.status_code == 200 and again.json()["publication"] == first.json()["publication"], again.text
+        assert len(await _events(db, draft["id"])) == 1
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
+    _scenario(check, email=True)
