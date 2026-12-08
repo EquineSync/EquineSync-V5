@@ -74,6 +74,35 @@ const LESSON_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 const timeKey = (row) => `${row.date || "9999"} ${row.start_time || "99:99"} ${row.arena_name || ""}`;
 
+function MoveLessonBooking({ row, disabled, execute }) {
+  const [destination, setDestination] = useState(null);
+  const name = (destination || "").trim().replace(/\s+/g, " ");
+  const unchanged = name.toLowerCase() === String(row.arena_name || "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (destination === null) return (
+    <button type="button" className="btn-secondary text-[12px] py-2 px-4" disabled={disabled}
+      onClick={() => setDestination("")}>Move to another arena</button>
+  );
+  const move = async (event) => {
+    event.preventDefault();
+    if (disabled || !name || unchanged) return;
+    const saved = await execute("update", { target_id: row.id, data: { arena_name: name } });
+    if (saved) {
+      setDestination(null);
+      toast.success("Booking moved to " + name);
+    }
+  };
+  return (
+    <form onSubmit={move} className="flex flex-wrap items-center gap-2">
+      <label className="text-[12px]">Destination arena
+        <input autoFocus required value={destination} list="arena-destinations" onChange={event => setDestination(event.target.value)}
+          className="ml-2 rounded-lg bg-equine-soft border border-equine-graphite/60 px-2 py-2" />
+      </label>
+      <button type="submit" className="btn-primary text-[12px] py-2 px-4" disabled={disabled || !name || unchanged}>Move booking</button>
+      <button type="button" className="btn-secondary text-[12px] py-2 px-4" disabled={disabled} onClick={() => setDestination(null)}>Cancel</button>
+    </form>
+  );
+}
+
 export default function ArenaSchedule() {
   const { user } = useAuth();
   const canManage = ADMIN_ROLES.includes(user?.role);
@@ -334,6 +363,9 @@ export default function ArenaSchedule() {
             </Empty>
           ) : (
             <Card hover={false} data-testid="arena-list">
+              {canManage && board?.lesson_links && <datalist id="arena-destinations">
+                {(board.resources || []).map(arena => <option key={arena.name} value={arena.name} />)}
+              </datalist>}
               <div className="space-y-3">
                 {rows.map((row) => {
                   const status = row.status || "open";
@@ -373,6 +405,10 @@ export default function ArenaSchedule() {
                             <button type="button" onClick={() => setStatus(row, "lesson")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1" disabled={rowActionsOff || status === "lesson"}>
                               <CheckCircle2 className="w-3.5 h-3.5" /> Lesson
                             </button>
+                            {board?.lesson_links && row.lesson_id && new Date(row.lesson_start).getTime() > Date.now()
+                              && ["reserved", "lesson", "private", "", null, undefined].includes(row.status) && (
+                                <MoveLessonBooking row={row} disabled={rowActionsOff} execute={actionEditor.execute} />
+                              )}
                             <button type="button" onClick={() => archiveRecord(row)} disabled={rowActionsOff} className="text-[12px] text-equine-clay hover:text-equine-ink px-2 disabled:opacity-50">Archive</button>
                           </div>
                         )}
