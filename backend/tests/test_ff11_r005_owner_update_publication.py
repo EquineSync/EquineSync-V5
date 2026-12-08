@@ -952,6 +952,7 @@ def test_an_update_whose_horse_left_the_barn_while_it_was_published_is_not_publi
         monkeypatch.setattr(readers, "stamp", moved_meanwhile)
         out = await (_publish(as_, "mgr", draft["id"]) if path == "publish" else _approve(as_, "mgr", draft["id"]))
         assert out.status_code == 409, out.text
+        assert out.json()["detail"] == "The horse is no longer in this barn. Review the update before publishing."
         stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
         assert stored["status"] == ("draft" if path == "publish" else "pending_review")
         assert stored.get("published_at") is None and "audience_user_ids" not in stored

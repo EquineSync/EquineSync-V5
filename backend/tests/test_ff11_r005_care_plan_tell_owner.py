@@ -316,6 +316,7 @@ def test_a_horse_that_left_the_barn_during_the_save_saves_nothing(_require_mongo
         async with _client(db) as client:
             saved = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert saved.status_code == 409, saved.text
+        assert saved.json()["detail"] == "The horse changed while this was being saved. Open it again before saving."
         await _nothing_written(db)
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
         assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
