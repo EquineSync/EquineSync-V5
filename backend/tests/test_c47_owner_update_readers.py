@@ -644,3 +644,45 @@ def test_every_owner_field_is_read_the_same_way_for_a_guardian(field, value):
         assert listed.status_code == 200, listed.text
         assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
     _scenario(check)
+
+
+# ---------------- From CodeRabbit's second review of FF-11-R005 A (ca6b5f72, 8 Dec 2026) ----------------
+
+def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks():
+    """A guardian's copy names each ward who may read the update on their own: it was published to that ward, and the
+    previous owner's fence lets that ward read it. One ward passing one check and another ward the other is not enough.
+    Tia owned Halo through the last change of hands (1 Sep), but nothing shows she was sent the older billing update;
+    Sam leased Halo then and bought into it at that change, so the fence hides what was billed before it from him."""
+    sold, before, since = "2026-09-01T00:00:00+00:00", "2026-08-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"
+
+    async def seed(db):
+        await _ward(db, "sib", "sp-sib")
+        await db.horse_transfer_requests.insert_one({"id": "tr-h1", "horse_id": "h1", "status": "accepted",
+                                                     "accepted_at": sold, "from_owner_people": ["kid"]})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["sib"],
+                                                           "ownership_transfer_last_id": "tr-h1",
+                                                           "ownership_transfer_last_at": sold}})
+        await db.horse_access_grants.insert_one({   # Sam's lease, active when the older update was published
+            "id": "lease-sib", "horse_id": "h1", "barn_id": BARN, "grant_type": "lessee", "grantee_user_id": "sib",
+            "status": "expired", "activated_at": "2026-07-01T00:00:00+00:00", "ends_at": sold,
+            "history": [{"at": "2026-07-01T00:00:00+00:00", "event": "granted"}, {"at": sold, "event": "expired"}]})
+
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        for uid, at in (("older", before), ("older-told", before), ("later", since)):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": BARN, "body": "An older bill.", "kind": "billing",
+                "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "tr",
+                "published_by": "tr", "published_at": at, "created_at": at, "updated_at": at, "archived_at": None})
+        await db.task_events.insert_one({   # older-told's delivery record, naming Tia
+            "id": oue.event_id("older-told"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
+            "category": oue.CATEGORY, "occurred_at": before, "recipient_user_ids": ["kid"],
+            "payload_snapshot": {"owner_update_id": "older-told", "priority": "routine"}, "dispatched_at": before})
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert sorted((u["id"], u.get("for_child")) for u in listed.json()) == [("later", "Tia and Sam"),
+                                                                                  ("older-told", "Tia")]
+        assert (await as_("mom").get("/api/owner-updates/older")).status_code == 404
+        single = await as_("mom").get("/api/owner-updates/older-told")
+        assert single.status_code == 200 and single.json()["for_child"] == "Tia"
+    _scenario(check, seed=seed)

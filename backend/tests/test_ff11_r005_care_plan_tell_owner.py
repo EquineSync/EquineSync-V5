@@ -8,6 +8,8 @@ The owner preview, "Tell the owner" off by default and the publication receipt a
 
 Real Mongo, private database, the care-editor routes in process (the harness of test_care_editor_recovery).
 """
+from datetime import datetime, timedelta, timezone
+
 import httpx
 import pytest
 
@@ -253,4 +255,92 @@ def test_a_horse_that_left_the_barn_during_the_save_saves_nothing(_require_mongo
         await _nothing_written(db)
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
         assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
+    run_db(check)
+
+
+# ---------------- From CodeRabbit's second review of A (ca6b5f72, 8 Dec 2026) ----------------
+
+@pytest.mark.requires_mongo
+def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it(_require_mongo, monkeypatch):
+    """The publication time is taken before the readers are read. A change of hands that lands after they are read is
+    dated after the update, so the update stays one published before it, to the owner of that moment, and the buyer
+    does not read its reason."""
+    from core import owner_update_publication
+    real = owner_update_publication.audience_at_publish
+    sold = {}
+
+    async def sold_after_the_read(db, horse):
+        readers = await real(db, horse)   # the horse as the save read it
+        sold["at"] = datetime.now(timezone.utc).isoformat()
+        await db.horses.update_one({"id": "horse"}, {"$set": {
+            "owner_id": "owner2", "ownership_transfer_last_id": "tr-sale", "ownership_transfer_last_at": sold["at"]}})
+        return readers
+
+    async def check(db):
+        await seed(db)
+        monkeypatch.setattr(owner_update_publication, "audience_at_publish", sold_after_the_read)
+        async with _client(db) as client:
+            saved = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+        assert saved.status_code == 200, saved.text
+        update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+        assert update["audience_user_ids"] == ["owner"]
+        assert datetime.fromisoformat(update["published_at"]) < datetime.fromisoformat(sold["at"]), (update, sold)
+        assert await _reason(db, "owner2") is None
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_horse_whose_change_of_hands_is_dated_after_the_save_is_not_told_about(_require_mongo):
+    """A horse whose last change of hands is dated after the save's publication time has owners who were not its owners
+    then: telling them is refused before anything is written. The same change saved without telling the owner is
+    unaffected, and a change of hands whose date cannot be read shows no later change, so it refuses nothing."""
+    async def check(db):
+        await seed(db)
+        later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        await db.horses.update_one({"id": "horse"}, {"$set": {
+            "owner_id": "owner2", "ownership_transfer_last_id": "tr-later", "ownership_transfer_last_at": later}})
+        async with _client(db) as client:
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+            assert told.status_code == 409, told.text
+            await _nothing_written(db)
+            profile = await db.horse_care_profiles.find_one({"horse_id": "horse"}, {"_id": 0}) or {}
+            assert (profile.get("stall_bedding") or {}).get("stall_safety_notes") != "kicks the wall"
+            untold = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": False})
+            assert untold.status_code == 200, untold.text
+            assert await db.owner_updates.count_documents({}) == 0
+            await db.horses.update_one({"id": "horse"}, {"$set": {"ownership_transfer_last_at": "not a date"}})
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**CHANGE, "notify_owner": True})
+        assert told.status_code == 200, told.text
+        update = await db.owner_updates.find_one({"id": told.json()["owner_update_id"]}, {"_id": 0})
+        assert update["audience_user_ids"] == ["owner2"]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_buyer_through_an_owner_record_reads_no_reason_told_before_they_bought(_require_mongo):
+    """Told before audiences were recorded, then the horse was sold to an owner record (FF-07-R001) whose person the
+    update's delivery record names. The recorded change of hands dates that person's ownership after the update, so
+    the record proves nothing for them and they do not read the reason."""
+    async def check(db):
+        from core import owner_update_email as oue
+        await seed(db)
+        async with _client(db) as client:
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+        assert told.status_code == 200, told.text
+        update_id = told.json()["owner_update_id"]
+        await db.owner_updates.update_one({"id": update_id}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
+        update = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+        sold_at = (datetime.fromisoformat(update["published_at"]) + timedelta(seconds=1)).isoformat()
+        await db.users.insert_one({"id": "buyer", "barn_id": "barn", "role": "horse_owner"})
+        await db.owners.insert_one({"id": "rec_buyer", "barn_id": "barn", "user_id": "buyer", "user_ids": ["buyer"]})
+        await db.horse_transfer_requests.insert_one({"id": "tr-sale", "horse_id": "horse", "status": "accepted",
+                                                     "accepted_at": sold_at, "from_owner_people": ["owner"],
+                                                     "from_owner_user_id": "owner"})
+        await db.horses.update_one({"id": "horse"}, {"$set": {
+            "owner_id": "rec_buyer", "ownership_transfer_last_id": "tr-sale", "ownership_transfer_last_at": sold_at}})
+        await db.task_events.insert_one({   # the update's delivery record, naming the buyer
+            "id": oue.event_id(update_id), "tenant_id": oue.TENANT, "barn_id": "barn", "event_type": oue.EVENT_TYPE,
+            "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": ["buyer"],
+            "payload_snapshot": {"owner_update_id": update_id, "priority": "routine"}, "dispatched_at": update["published_at"]})
+        assert await _reason(db, "buyer") is None
     run_db(check)

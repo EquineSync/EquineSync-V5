@@ -781,7 +781,6 @@ def test_the_owner_list_is_not_crowded_out_by_updates_published_to_someone_else(
     _scenario(check)
 
 
-
 def test_the_owner_list_reads_past_more_than_a_page_of_updates_published_at_the_same_moment():
     """Updates can share a publication time (a migration dates every undated row with its own run). More than a page of
     them, none the reader's, does not stop the list before the reader's own update at that moment, read by id on the
@@ -796,6 +795,7 @@ def test_the_owner_list_reads_past_more_than_a_page_of_updates_published_at_the_
         assert await _listed(as_, "own") == sorted([mine["id"], "mercury-tied"])   # below every "tied-…" id: page two
     _scenario(check)
 
+
 def test_the_owner_list_reads_past_older_updates_nothing_proves_for_the_reader():
     """The same with 510 updates from before audiences were recorded that nothing proves were sent to the reader: the
     list reads on past them to the reader's own."""
@@ -804,4 +804,56 @@ def test_the_owner_list_reads_past_older_updates_nothing_proves_for_the_reader()
         await db.horses.update_one({"id": "h2"}, {"$set": {"secondary_owner_ids": ["own"]}})
         await db.owner_updates.insert_many(_comet_rows(510))
         assert await _listed(as_, "own") == [mine["id"]]
+    _scenario(check)
+
+
+# ---------------- From CodeRabbit's second review of A (ca6b5f72, 8 Dec 2026) ----------------
+
+def test_the_owner_list_reads_on_until_it_is_full_or_nothing_is_left():
+    """However many newer updates nothing proves were sent to the reader, the list reads on past them: more than ten
+    pages of them (5,010) do not hide the reader's own older update on another horse."""
+    async def check(db, as_):
+        mine = await _published(as_)
+        await db.horses.update_one({"id": "h2"}, {"$set": {"secondary_owner_ids": ["own"]}})
+        await db.owner_updates.insert_many(_comet_rows(5010))
+        assert await _listed(as_, "own") == [mine["id"]]
+    _scenario(check)
+
+
+@pytest.mark.parametrize("path", ["publish", "approve"])
+def test_an_update_is_not_published_to_owners_from_after_its_publication_time(path):
+    """The readers are read after the publication time is taken. A horse whose last change of hands is dated after that
+    time has owners who were not its owners then: nothing is published, and the update is left as it was."""
+    async def check(db, as_):
+        draft = await (_draft(as_) if path == "publish" else _submitted(as_))
+        await db.horses.update_one({"id": "h1"}, {"$set": {
+            "owner_id": "own2", "ownership_transfer_last_id": "tr-later",
+            "ownership_transfer_last_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}})
+        out = await (_publish(as_, "mgr", draft["id"]) if path == "publish" else _approve(as_, "mgr", draft["id"]))
+        assert out.status_code == 409, out.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        assert stored["status"] == ("draft" if path == "publish" else "pending_review")
+        assert stored.get("published_at") is None and "audience_user_ids" not in stored
+    _scenario(check)
+
+
+def test_a_delivery_record_does_not_prove_a_buyer_who_owns_through_an_owner_record_bought_after_the_update():
+    """The buyer the event names may own the horse through an owner record (FF-07-R001) rather than in their own name.
+    Their ownership is dated by the same recorded change of hands, so an event from before it proves nothing for them;
+    one from after it still does, as for any owner now, even one who also holds a lease that began later."""
+    async def check(db, as_):
+        from core import owner_update_publication as publication
+        stamp = await _sell(as_, db)
+        await db.owners.insert_one({"id": "rec_own2", "barn_id": BARN, "user_id": "own2", "user_ids": ["own2"]})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec_own2", "primary_owner_id": "rec_own2",
+                                                           "owner_user_id": None, "owner_user_ids": []}})
+        before, after = _after(stamp, seconds=-1), _after(stamp, seconds=1)
+        await _lease(db, "own2", activated_at=_after(stamp, seconds=5))
+        await db.owner_updates.insert_many([_older("older", before), _older("since", after)])
+        await _delivery_record(db, "older", ["own2"], before)
+        await _delivery_record(db, "since", ["own2"], after)
+        older = await db.owner_updates.find_one({"id": "older"}, {"_id": 0})
+        since = await db.owner_updates.find_one({"id": "since"}, {"_id": 0})
+        assert await publication.reaches(db, older, ["own2"], {}) is False
+        assert await publication.reaches(db, since, ["own2"], {}) is True
     _scenario(check)
