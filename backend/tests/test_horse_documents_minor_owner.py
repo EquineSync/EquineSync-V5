@@ -369,8 +369,10 @@ def test_a_later_co_owner_does_not_read_the_reason_told_to_the_minor_owner(clien
 
 
 def test_the_guardian_reads_an_older_told_reason_only_with_proof_their_ward_was_told(client, world):
-    # FF-11-R005, FF11-1 (the lead, 6 Dec 2026): an update told before audiences were recorded releases its reason only
-    # to a reader shown to have been told; for a guardian, their ward. No evidence: withheld.
+    # FF-11-R005, FF11-1 (the lead, 6 Dec 2026; the B12 ruling, 8 Dec 2026): an update told before audiences were
+    # recorded releases its reason only to a reader shown, by dated evidence, to have been told; for a guardian, their
+    # ward. A delivery record naming the ward is not that evidence on its own. No evidence: withheld.
+    from datetime import datetime, timedelta
     from core import owner_update_email as oue
     headers, _ = guardian(client, world)
     update = _tell_the_minor_owner(client, world)
@@ -382,7 +384,13 @@ def test_the_guardian_reads_an_older_told_reason_only_with_proof_their_ward_was_
         "id": oue.event_id(update["id"]), "tenant_id": oue.TENANT, "barn_id": update["barn_id"], "event_type": oue.EVENT_TYPE,
         "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [world["owner_id"]],
         "payload_snapshot": {"owner_update_id": update["id"], "priority": "routine"}, "dispatched_at": update["published_at"]})
-    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+    assert _reason_read_by(client, world, headers) is None   # the record alone proves nothing
+    bought = (datetime.fromisoformat(update["published_at"]) - timedelta(days=1)).isoformat()
+    db.horse_transfer_requests.insert_one({"id": "tr-dated", "horse_id": world["hid"], "status": "accepted",
+                                           "accepted_at": bought, "from_owner_people": ["earlier-owner"]})
+    db.horses.update_one({"id": world["hid"]}, {"$set": {"ownership_transfer_last_id": "tr-dated",
+                                                         "ownership_transfer_last_at": bought}})
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"   # the ward's dated ownership proves it
 
 
 def test_a_guardian_is_judged_as_their_ward_for_an_older_told_reason(client, world):

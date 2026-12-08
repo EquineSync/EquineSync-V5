@@ -277,20 +277,21 @@ def test_an_owner_who_is_also_a_guardian_reads_both_and_only_the_childs_are_labe
 
 
 def test_a_guardian_reads_an_older_update_only_with_proof_their_child_was_sent_it():
-    async def check(db, as_):   # FF-11-R005, FF11-1 (the lead, 6 Dec 2026): published before audiences were recorded
+    async def check(db, as_):   # FF-11-R005, FF11-1 (the lead, 6 Dec 2026; the B12 ruling, 8 Dec): published before audiences were recorded
         from core import owner_update_email as oue
-        at = "2026-11-01T10:00:00+00:00"
-        for uid in ("older-a", "older-b"):
+        for uid, at in (("older-a", "2026-10-01T10:00:00+00:00"), ("older-b", "2026-11-01T10:00:00+00:00")):
             await db.owner_updates.insert_one({
                 "id": uid, "horse_id": "h1", "barn_id": BARN, "body": "An older update.", "kind": "routine",
                 "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "tr",
                 "published_by": "tr", "published_at": at, "created_at": at, "updated_at": at, "archived_at": None})
-        await db.task_events.insert_one({   # older-b's delivery record, as emit_care_update wrote it, naming the child
-            "id": oue.event_id("older-b"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
+        await _owner_since(db, "h1", "2026-10-15T10:00:00+00:00")   # Tia's ownership, dated between the two
+        at = "2026-10-01T10:00:00+00:00"
+        await db.task_events.insert_one({   # older-a's delivery record, as emit_care_update wrote it, naming the child
+            "id": oue.event_id("older-a"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
             "category": oue.CATEGORY, "occurred_at": at, "recipient_user_ids": ["kid"],
-            "payload_snapshot": {"owner_update_id": "older-b", "priority": "routine"}, "dispatched_at": at})
+            "payload_snapshot": {"owner_update_id": "older-a", "priority": "routine"}, "dispatched_at": at})
         assert [u["id"] for u in (await as_("mom").get("/api/owner-updates")).json()] == ["older-b"]
-        assert (await as_("mom").get("/api/owner-updates/older-a")).status_code == 404   # nothing shows Tia was sent it
+        assert (await as_("mom").get("/api/owner-updates/older-a")).status_code == 404   # its record alone proves nothing
         assert (await as_("mom").get("/api/owner-updates/older-b")).status_code == 200
     _scenario(check)
 
@@ -660,12 +661,18 @@ def test_every_owner_field_is_read_the_same_way_for_a_guardian(field, value):
 def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks():
     """A guardian's copy names each ward who may read the update on their own: it was published to that ward, and the
     previous owner's fence lets that ward read it. One ward passing one check and another ward the other is not enough.
-    Tia owned Halo through the last change of hands (1 Sep), but nothing shows she was sent the older billing update;
-    Sam leased Halo then and bought into it at that change, so the fence hides what was billed before it from him."""
+    Tia bought Halo on 20 Jul and owned it through the last change of hands (1 Sep), so the fence lets her read what
+    was billed before it, but nothing dated shows she was sent the bill of 15 Jul (its delivery record names her, which
+    alone proves nothing). Sam leased Halo from 1 Jul and bought into it at that change, so the fence hides what was
+    billed before it from him."""
     sold, before, since = "2026-09-01T00:00:00+00:00", "2026-08-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"
+    earlier = "2026-07-15T00:00:00+00:00"
 
     async def seed(db):
         await _ward(db, "sib", "sp-sib")
+        await db.horse_transfer_requests.insert_one({"id": "tr-h1-jul", "horse_id": "h1", "status": "accepted",
+                                                     "accepted_at": "2026-07-20T00:00:00+00:00",
+                                                     "from_owner_people": ["adult"]})   # Tia bought Halo
         await db.horse_transfer_requests.insert_one({"id": "tr-h1", "horse_id": "h1", "status": "accepted",
                                                      "accepted_at": sold, "from_owner_people": ["kid"]})
         await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["sib"],
@@ -678,15 +685,15 @@ def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks
 
     async def check(db, as_):
         from core import owner_update_email as oue
-        for uid, at in (("older", before), ("older-told", before), ("later", since)):
+        for uid, at in (("older", earlier), ("older-told", before), ("later", since)):
             await db.owner_updates.insert_one({
                 "id": uid, "horse_id": "h1", "barn_id": BARN, "body": "An older bill.", "kind": "billing",
                 "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "tr",
                 "published_by": "tr", "published_at": at, "created_at": at, "updated_at": at, "archived_at": None})
-        await db.task_events.insert_one({   # older-told's delivery record, naming Tia
-            "id": oue.event_id("older-told"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
-            "category": oue.CATEGORY, "occurred_at": before, "recipient_user_ids": ["kid"],
-            "payload_snapshot": {"owner_update_id": "older-told", "priority": "routine"}, "dispatched_at": before})
+        await db.task_events.insert_one({   # older's delivery record, naming Tia: on its own it proves nothing
+            "id": oue.event_id("older"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
+            "category": oue.CATEGORY, "occurred_at": earlier, "recipient_user_ids": ["kid"],
+            "payload_snapshot": {"owner_update_id": "older", "priority": "routine"}, "dispatched_at": earlier})
         listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
         assert listed.status_code == 200, listed.text
         assert sorted((u["id"], u.get("for_child")) for u in listed.json()) == [("later", "Tia and Sam"),
