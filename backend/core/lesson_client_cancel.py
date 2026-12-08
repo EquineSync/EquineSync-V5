@@ -286,4 +286,7 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operation
     await _close_waiting_move(db, row["barn_id"], lesson_id)
     await lesson_notices.deliver_safely(db, lesson_id, row["barn_id"])
     await vacancies.reconcile_safely(db, row, operations_router)
-    return await _view(db, user, await db.lessons.find_one({"id": lesson_id, "barn_id": row["barn_id"]}, {"_id": 0}))
+    latest = await _family_lesson(db, user, lesson_id)
+    if latest["rider_id"] != row["rider_id"] or latest.get("substitute_rider_id") not in (None, "", row["rider_id"]):
+        raise HTTPException(404, "Lesson not found")
+    return await _view(db, user, latest)

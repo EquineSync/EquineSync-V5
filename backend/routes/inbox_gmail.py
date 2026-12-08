@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import DuplicateKeyError
 
 from routes.receipt_intake import receipt_source
@@ -47,6 +47,7 @@ class CompleteIn(BaseModel):
 
 
 class SearchIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     senders: List[str] = Field(default_factory=list, max_length=inbox.MAX_SENDERS)
     after: Optional[str] = None
     before: Optional[str] = None
@@ -170,7 +171,8 @@ def build_router(*, db, get_current_user, storage_client=None) -> APIRouter:
         cfg = await _ready()
         _role(user)
         query = inbox.build_query(senders=body.senders, after=body.after, before=body.before,
-                                  has_attachment=body.has_attachment, subject_contains=body.subject_contains)
+                                  has_attachment=body.has_attachment, subject_contains=body.subject_contains,
+                                  allow_unfiltered=True)
         results = await inbox.search(db, cfg, user, resolve_barn_id(user), query)
         await _audit("inbox.gmail.searched", user, request, None, result_count=len(results),
                      sender_filter_count=len(body.senders), has_attachment=body.has_attachment,
