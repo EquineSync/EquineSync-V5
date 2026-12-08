@@ -239,6 +239,31 @@ describe("through the real API client", () => {
     } finally { jest.useRealTimers(); }
   });
 
+  // The review of 99979bae: the second read lands first and is applied. The first, landing later, is dropped, as read
+  // under an identity version since moved, so the list is read at once and nothing is read again.
+  test("two accepts, the first read of the signed-in user held past five seconds and the second's landing first: it is applied, the list is read at once, and the first, landing later, is followed by no read more", async () => {
+    jest.useFakeTimers();
+    try {
+      mountSignedIn();
+      await acceptBothPastTheWait();
+      const lists = server.listReads;
+      const [first, second] = server.meQueue.splice(0);
+      await act(async () => { second(); });
+      await settle();
+      await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
+      await waitFor(() => expect(server.listReads).toBe(lists + 1));  // not after the first lands, nor five seconds on
+      await waitFor(() => expect(screen.getByTestId("delegation-d3")).toHaveTextContent("live"));
+      await act(async () => { first(); });
+      await settle();
+      expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents");
+      expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check");
+      expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
+      expect(server.meReads).toBe(3);  // the session's own and the two accepts': none more
+      expect(server.listReads).toBe(lists + 1);
+      expect(server.posts).toEqual(["d2", "d3"]);
+    } finally { jest.useRealTimers(); }
+  });
+
   // Stale responses: the two reads still out are for the account and barn they were sent with. Neither reaches a session
   // that has changed since, and the card asks for no read more for it.
   test("two overlapping reads of the signed-in user that land after another account signed in on this tab put nothing of the former account on it, and no read more is made", async () => {
