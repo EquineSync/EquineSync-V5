@@ -52,6 +52,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from core import audit
 from core.config import ConfigError, revenuecat_credential, revenuecat_webhook_secret
@@ -137,19 +138,31 @@ class _AccountUnresolved(RuntimeError):
 # ----------------------------------------------------------------------
 # Router
 # ----------------------------------------------------------------------
+class _AuthenticatedWebhookRoute(APIRoute):
+    def get_route_handler(self):
+        # The Sentry FastAPI integration wraps this handler and can parse JSON before
+        # FastAPI calls the endpoint. Authenticate outside the instrumented handler.
+        handler = super().get_route_handler()
+
+        async def authenticated(request: Request):
+            try:
+                secret = revenuecat_webhook_secret()
+            except ConfigError:
+                raise HTTPException(503, "Webhook unavailable.") from None
+            if secret is None:
+                raise HTTPException(503, "Webhook unavailable.")
+            if not verify_authorization(request.headers.get("Authorization"), secret):
+                raise HTTPException(401, "Invalid webhook authorization.")
+            return await handler(request)
+
+        return authenticated
+
+
 def build_router(*, db) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=_AuthenticatedWebhookRoute)
 
     @router.post(WEBHOOK_PATH)
     async def store_subscriptions_webhook(request: Request):
-        try:
-            secret = revenuecat_webhook_secret()
-        except ConfigError:
-            raise HTTPException(503, "Webhook unavailable.") from None
-        if secret is None:
-            raise HTTPException(503, "Webhook unavailable.")
-        if not verify_authorization(request.headers.get("Authorization"), secret):
-            raise HTTPException(401, "Invalid webhook authorization.")
         payload = await request.body()
         try:
             body = json.loads(payload or b"{}")

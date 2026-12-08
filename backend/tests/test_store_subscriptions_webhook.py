@@ -176,6 +176,53 @@ def test_webhook_denial_precedes_body_read_and_ledger_access(monkeypatch, app_en
     assert db.all_rows() == []
 
 
+def test_active_sentry_cannot_read_a_denied_webhook_body(secret, monkeypatch):
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+    from core import monitoring
+
+    class Capture(Transport):
+        def __init__(self):
+            super().__init__()
+            self.item_types = []
+
+        def capture_envelope(self, envelope):
+            self.item_types.extend(item.headers.get("type") for item in envelope.items)
+
+    capture = Capture()
+    real_init = sentry_sdk.init
+    previous_client = sentry_sdk.get_global_scope().client
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(**kw, transport=capture))
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o0.ingest.invalid/1")
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE", "1.0")
+    try:
+        assert monitoring.init_sentry()  # Like server startup, enable instrumentation before building routes.
+        db = _DB()
+        app = FastAPI()
+        app.include_router(wh.build_router(db=db), prefix="/api")
+        reads = []
+
+        async def observed_app(scope, receive, send):
+            async def observed_receive():
+                message = await receive()
+                if message["type"] == "http.request":
+                    reads.append(message["type"])
+                return message
+            await app(scope, observed_receive, send)
+
+        with TestClient(observed_app) as client:
+            assert _post(client, {}, auth=None).status_code == 401
+            assert not reads, "Sentry-enabled denial consumed the JSON body"
+            assert db.all_rows() == []
+            assert _post(client, _event("TEST", event_id="e-sentry", at=T0)).status_code == 200
+            assert reads and db.store_billing_events.rows[0]["processing_status"] == "ok"
+        sentry_sdk.flush()
+        assert "transaction" in capture.item_types
+    finally:
+        sentry_sdk.get_client().close()
+        sentry_sdk.get_global_scope().set_client(previous_client)
+
+
 @pytest.mark.parametrize("value", ["", " ", "Bearer", "bEaReR  ", "Bearer\t "])
 def test_empty_credentials_never_authenticate(value):
     assert wh.verify_authorization(value, value) is False
