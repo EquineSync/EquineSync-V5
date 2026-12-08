@@ -73,6 +73,10 @@ def login(email, password):
 
 
 state = json.loads(STATE.read_text()) if STATE.exists() else {}
+# Retire proof material written by older versions before resuming a capture.
+if "dev_verification_token" in state:
+    del state["dev_verification_token"]
+    STATE.write_text(json.dumps(state))
 
 # ---- 1. account (idempotent: reuse if state has it)
 if "email" not in state:
@@ -101,7 +105,7 @@ if "email" not in state:
             },
         },
     )
-    assert st == 200, ("signup failed", st, body)
+    assert st == 200, ("signup failed", st)
     user = body.get("user") or body
     say(
         "signup ok: role",
@@ -144,9 +148,9 @@ if "email" not in state:
         pw_file.write_text(f"{email}\n{password}\n")
         os.chmod(pw_file, 0o600)
         say("fallback: credentials in", pw_file, "(mode 600)")
-    state.update(
-        {"email": email, "user_id": user.get("id"), "dev_verification_token": body.get("dev_verification_token")}
-    )
+    if not user.get("id") or user.get("email_verified") is not False:
+        raise SystemExit("Email gate incomplete: new unverified synthetic owner was not observed")
+    state.update({"email": email, "user_id": user["id"], "mailbox_capture": True})
     STATE.write_text(json.dumps(state))
     password_mem = password
 else:
@@ -163,30 +167,25 @@ if not state.get("approved"):
     state["approved"] = True
     STATE.write_text(json.dumps(state))
 
-# ---- 2b. email verification: staging (non-production) returns the raw token
-# in the signup and resend responses; production never does.
-if not state.get("verified"):
-    vt = state.get("dev_verification_token")
-    if not vt and os.environ.get("GATE_D_STOP_BEFORE_VERIFY"):
-        say("stopping before verification: click the link in the mailbox, then rerun")
-        sys.exit(0)
-    if not vt:
-        st, rb = call("POST", "/auth/resend-verification", {"email": email})
-        say("resend-verification:", st)
-        vt = (rb.get("dev_verification_token") or rb.get("dev_token")) if isinstance(rb, dict) else None
-    assert vt, "no verification token available outside the mailbox; stop"
-    st, vb = call("POST", "/auth/verify-email", {"token": vt})
-    say("verify-email:", st, vb.get("message") if isinstance(vb, dict) else vb)
-    assert st == 200, vb
-    state["verified"] = True
-    state.pop("dev_verification_token", None)
+# ---- 2b. observe verification after the operator follows the synthetic inbox link.
+# A previous run may have marked verification using the retired response shortcut.
+# Its cached verified flag cannot attest to mailbox delivery.
+if state.get("mailbox_capture") is not True:
+    raise SystemExit("Email gate incomplete: start a fresh capture with a synthetic inbox")
+if not state.get("mailbox_pending"):
+    state["mailbox_pending"] = True
     STATE.write_text(json.dumps(state))
+    raise SystemExit("Email gate incomplete: follow the signup link in the synthetic inbox, then rerun")
+st, b = call("POST", "/auth/login", {"email": email, "password": password_mem})
+me = b.get("user") or {}
+if st != 200 or me.get("id") != state["user_id"] or me.get("email_verified") is not True:
+    raise SystemExit("Email gate incomplete: verified synthetic owner login has not been observed")
+state["verified"] = True
+STATE.write_text(json.dumps(state))
 
 # ---- 3. owner session + empty-barn precondition
-b = login(email, password_mem)
 OWNER_TOK, OWNER_RTOK = b["token"], b.get("refresh_token")
 tok, rtok = OWNER_TOK, OWNER_RTOK
-me = b.get("user") or {}
 say(
     "owner login: role",
     me.get("role"),

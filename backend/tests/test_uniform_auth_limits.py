@@ -54,17 +54,21 @@ def switched_on(monkeypatch, clock):
 
 
 @pytest.fixture
-def mail(monkeypatch):
+def mail(monkeypatch, recovery_inbox):
     """Every recovery mail, with the limits' clock at the moment it went out."""
     from routes import auth as auth_routes
     sent = []
 
-    def capture(kind):
-        async def send(user, raw, ttl, **_):
-            sent.append((kind, user["email"], auth_abuse._now()))
-        return send
-    monkeypatch.setattr(auth_routes, "_send_reset_email", capture("reset"))
-    monkeypatch.setattr(auth_routes, "_send_verification_email", capture("verify"))
+    deliver = auth_routes.send_email
+
+    async def capture(**message):
+        result = await deliver(**message)
+        kind = {"password_reset": "reset", "verify_email": "verify"}.get(message["template"])
+        if kind:
+            sent.append((kind, message["to"], auth_abuse._now()))
+        return result
+
+    monkeypatch.setattr(auth_routes, "send_email", capture)
     return sent
 
 
@@ -83,11 +87,7 @@ def _resend(client, address, ip=A):
 
 
 def _public(response):
-    """What any caller reads. Outside production a sent request also carries a test token (production never does:
-    test_in_production_the_token_and_the_mail_come_after_the_answer)."""
-    body = dict(response.json())
-    body.pop("dev_token", None)
-    return response.status_code, body
+    return response.status_code, response.json()
 
 
 def _assert_limited(response):
@@ -181,7 +181,6 @@ def test_past_the_address_cap_a_request_is_answered_as_usual_and_nothing_is_sent
     # past the cap, but no verification link has gone to this address yet, so one goes now; the next is held
     uniform_verify = {"ok": True, "link_lasts_hours": 48, "message": auth_abuse.sent_message("verify", 48)}
     assert [_public(r) for r in answers[3:]] == [(200, uniform_verify)] * 2
-    assert ("dev_token" in answers[3].json()) == (address == KNOWN) and answers[4].json() == uniform_verify
     assert [m[:2] for m in mail] == ([("reset", KNOWN), ("reset", KNOWN), ("verify", KNOWN)] if address == KNOWN else [])
     rows = list(db.audit_log.find({"action": "auth.password_reset.requested"}, {"_id": 0}).sort("_id", 1))
     held = db.audit_log.find_one({"action": "auth.verification_resend.held"}, {"_id": 0})
@@ -207,20 +206,21 @@ def test_known_and_unknown_addresses_read_the_same_whether_sent_held_or_sent_pas
 
 
 def test_under_a_burst_the_cap_holds_and_a_held_request_leaves_the_earlier_link_valid(
-        client, isolated_app_database, switched_on, mail):
+        client, isolated_app_database, switched_on, mail, recovery_inbox):
     _seed(isolated_app_database)
     ip = _ips()
-    answers = [_forgot(client, KNOWN, ip=next(ip)) for _ in range(40)]          # one instant, forty callers
-    tokens = [r.json().get("dev_token") for r in answers if r.json().get("dev_token")]
-    assert len(tokens) == 3 and len(mail) == 3                                  # the cap, then nothing
+    first = _forgot(client, KNOWN, ip=next(ip))
+    first_link = recovery_inbox(KNOWN, "/reset-password")
+    answers = [first] + [_forgot(client, KNOWN, ip=next(ip)) for _ in range(39)]          # one instant, forty callers
+    assert len(mail) == 3                                  # the cap, then nothing
     assert all(_public(r) == (200, UNIFORM_RESET) for r in answers)
     # the held requests issued nothing, so the first link still works
-    done = client.post("/api/auth/reset-password", json={"token": tokens[0], "new_password": "Another-horse-2"})
+    done = client.post("/api/auth/reset-password", json={"token": first_link, "new_password": "Another-horse-2"})
     assert done.status_code == 200, done.text
     # half-way through that link's life, the next burst sends exactly one more, then holds again
     switched_on[0] += RESET_LIFE / 2
     again = [_forgot(client, KNOWN, ip=next(ip)) for _ in range(40)]
-    assert len(mail) == 4 and sum(1 for r in again if r.json().get("dev_token")) == 1
+    assert len(mail) == 4 and all(_public(r) == (200, UNIFORM_RESET) for r in again)
 
 
 def test_a_concurrent_burst_sends_one_past_the_cap_not_one_each(isolated_app_database, switched_on):
@@ -262,7 +262,7 @@ def test_reset_and_verification_keep_their_own_last_link(client, isolated_app_da
     for _ in range(10):
         _resend(client, KNOWN, ip=next(ip))
     assert [m[0] for m in mail] == ["verify"] * 3
-    assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")    # no reset link yet: it goes, past the cap
+    assert _forgot(client, KNOWN, ip=next(ip)).status_code == 200    # no reset link yet: it goes, past the cap
     assert [m[0] for m in mail] == ["verify"] * 3 + ["reset"]
 
 
@@ -370,11 +370,11 @@ def test_requests_that_mail_nobody_never_fill_the_cap(client, isolated_app_datab
         _forgot(client, "not-yet@example.com", ip=next(ip))
     assert mail == []
     for _ in range(3):
-        assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")   # the whole cap is still there
+        assert _forgot(client, KNOWN, ip=next(ip)).status_code == 200   # the whole cap is still there
     isolated_app_database.users.insert_one({"id": "later", "email": "not-yet@example.com", "full_name": "Later",
                                             "role": "horse_owner", "password_hash": hash_pwd(PASSWORD),
                                             "email_verified": True, "account_status": "active"})
-    assert _forgot(client, "not-yet@example.com", ip=next(ip)).json().get("dev_token")   # its first link goes
+    assert _forgot(client, "not-yet@example.com", ip=next(ip)).status_code == 200   # its first link goes
     assert [m[1] for m in mail] == [KNOWN] * 3 + ["not-yet@example.com"]
     db = isolated_app_database
     assert db.audit_log.count_documents({"action": "auth.verification_resend.held"}) == 0   # nothing would have gone
@@ -594,12 +594,12 @@ def test_a_damaged_hash_costs_the_same_check_as_no_account(client, isolated_app_
 
 
 def test_a_link_lifetime_under_an_hour_is_an_hour_everywhere(client, isolated_app_database, switched_on, mail,
-                                                            monkeypatch):
+                                                            monkeypatch, recovery_inbox):
     monkeypatch.setenv("PASSWORD_RESET_TTL_HOURS", "0")
     _seed(isolated_app_database)
     got = _forgot(client, KNOWN)
     assert _public(got) == (200, UNIFORM_RESET)                          # "lasts 1 hour", not 0
-    done = client.post("/api/auth/reset-password", json={"token": got.json()["dev_token"], "new_password": "Another-horse-2"})
+    done = client.post("/api/auth/reset-password", json={"token": recovery_inbox(KNOWN, "/reset-password"), "new_password": "Another-horse-2"})
     assert done.status_code == 200, done.text                            # and the link really lasts
 
 
@@ -657,7 +657,7 @@ def test_a_refused_link_rule_send_leaves_the_rule_where_it_was(client, isolated_
     monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
     _seed(isolated_app_database)
     ip = _ips()
-    assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")          # delivered at T0; the cap is spent
+    assert _forgot(client, KNOWN, ip=next(ip)).status_code == 200          # delivered at T0; the cap is spent
     switched_on[0] += RESET_LIFE / 2
     refusing = [True]
 
@@ -669,7 +669,7 @@ def test_a_refused_link_rule_send_leaves_the_rule_where_it_was(client, isolated_
     row = isolated_app_database[auth_abuse.COLLECTION].find_one({"_id": f"address:{auth_abuse.identifier_tag(KNOWN)}"})
     assert row["last_sent"]["reset"].replace(tzinfo=timezone.utc) == T0         # the last link is the delivered one again
     refusing[0] = False
-    assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")          # so the next one still goes
+    assert _forgot(client, KNOWN, ip=next(ip)).status_code == 200          # so the next one still goes
     assert len(mail) == 3
 
 
@@ -683,7 +683,7 @@ def test_a_spent_hour_says_how_long_the_hour_is(client, isolated_app_database, s
 
 
 def test_a_burst_the_minute_refuses_does_not_spend_the_hour(client, isolated_app_database, switched_on, mail,
-                                                            monkeypatch):
+                                                            monkeypatch, recovery_inbox):
     """A script firing at one client: the minute refuses most of it, and none of that counts against the hour, so the
     others behind the same client (a barn office, a carrier NAT) keep their hour."""
     monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "3/hour")
@@ -720,7 +720,7 @@ def test_only_a_definite_refusal_is_given_back(client, isolated_app_database, sw
     _forgot(client, KNOWN, ip=next(ip))
     second = _forgot(client, KNOWN, ip=next(ip))
     assert calls[0] is True                                                     # asked to keep "unknown" apart
-    assert bool(second.json().get("dev_token")) is given_back                   # given back: the next one goes
+    assert second.status_code == 200 and (len(calls) == 2) is given_back                   # given back: the next one goes
 
 
 def test_a_refusal_already_decided_stands_if_the_store_then_fails(client, isolated_app_database, switched_on, mail,

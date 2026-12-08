@@ -15,6 +15,8 @@ services:
         value: development
       - key: APP_VERSION
         value: gate-d-app-development-1e597fad
+      - key: APP_BASE_URL
+        value: https://www.equine-sync.com
       - key: PUBLIC_FRONTEND_URL
         value: https://www.equine-sync.com
       - key: FRONTEND_URL
@@ -22,7 +24,15 @@ services:
       - key: CORS_ORIGINS
         value: https://www.equine-sync.com
       - key: RATE_LIMIT_ENABLED
-        value: "false"
+        value: "true"
+      - key: AUTH_RATE_LIMIT
+        value: "5/minute"
+      - key: AUTH_RECOVERY_CLIENT_LIMIT
+        value: "300/hour"
+      - key: AUTH_RECOVERY_CLIENT_BURST
+        value: "10/minute"
+      - key: AUTH_RECOVERY_ADDRESS_CAP
+        value: "20/hour"
       - key: ALLOW_AUTO_SEED
         value: "false"
       - key: ALLOW_SEED_ROUTE

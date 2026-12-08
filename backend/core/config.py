@@ -93,6 +93,8 @@ def validate_config(env: Optional[Mapping[str, str]] = None) -> None:
         raise ConfigError(
             f"Missing required environment variables: {', '.join(missing)}"
         )
+    if public_auth_service(e) and not rate_limit_enabled(e):
+        raise ConfigError("RATE_LIMIT_ENABLED must be enabled on public services.")
     if is_production(e):
         prod_missing = [
             v for v in PRODUCTION_REQUIRED_VARS if not (e.get(v) or "").strip()
@@ -158,6 +160,12 @@ def get_cors_origins(env: Optional[Mapping[str, str]] = None) -> list[str]:
 
 # ---------------- Rate limiting ----------------
 
+def public_auth_service(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Apply public auth defaults to Render services independently of feature mode."""
+    e = _env(env)
+    return is_production(e) or (e.get("RENDER") or "").strip().lower() == "true"
+
+
 def rate_limit_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether request rate limiting is active (default: enabled)."""
     e = _env(env)
@@ -177,7 +185,7 @@ def auth_rate_limit(env: Optional[Mapping[str, str]] = None) -> str:
     explicit = (e.get("AUTH_RATE_LIMIT") or "").strip()
     if explicit:
         return explicit
-    return "5/minute" if is_production(e) else "1000/minute"
+    return "5/minute" if public_auth_service(e) else "1000/minute"
 
 
 # ---------------- Destructive seed guards (Security Patch 2E + 2E hardening) ----------------

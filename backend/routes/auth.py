@@ -500,7 +500,7 @@ async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserv
             **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
-        logger.exception("verification email send failed")
+        logger.warning("verification email send failed")
         return False
     return _accepted(sent)
 
@@ -551,7 +551,7 @@ async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambig
             **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
-        logger.exception("reset email send failed")
+        logger.warning("reset email send failed")
         return False
     return _accepted(sent)
 
@@ -613,8 +613,6 @@ def build_router(db) -> APIRouter:
                 "message": "Account created. Please verify your email before signing in.",
                 "user": await user_safe_with_context(db, user),
             }
-            if not is_production():
-                resp["dev_verification_token"] = raw_verify
             return resp
 
         # P01-D (D-03): a sign-up is a password-established session.
@@ -631,9 +629,6 @@ def build_router(db) -> APIRouter:
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
-        # Dev convenience only — never leak the raw token in production.
-        if not is_production():
-            resp["dev_verification_token"] = raw_verify
         return resp
 
     @router.get("/auth/signup/profile-types")
@@ -842,8 +837,6 @@ def build_router(db) -> APIRouter:
                 "message": "Account created. Please verify your email before signing in.",
                 "user": await user_safe_with_context(db, user),
             }
-            if not is_production():
-                resp["dev_verification_token"] = raw_verify
             return resp
 
         # P01-D (D-03): a sign-up is a password-established session.
@@ -865,8 +858,6 @@ def build_router(db) -> APIRouter:
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
-        if not is_production():
-            resp["dev_verification_token"] = raw_verify
         return resp
 
     def _attempt_identity(email, user):
@@ -1446,8 +1437,6 @@ def build_router(db) -> APIRouter:
                         background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
                     else:
                         await _send_reset_email(user, raw, ttl)
-                    if not is_production():
-                        resp["dev_token"] = raw
                 email_dispatched = True
         who = _attempt_identity(body.email.lower(), user)
         await audit.record(
@@ -1530,8 +1519,6 @@ def build_router(db) -> APIRouter:
                     background.add_task(_send_and_settle, "verify", body.email, user, raw, ttl, allowance.claim)
                 else:
                     await _send_verification_email(user, raw, ttl)
-                if not is_production():
-                    resp["dev_token"] = raw
         return resp
 
     from routes import google_account_signin
