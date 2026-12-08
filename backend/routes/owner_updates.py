@@ -287,7 +287,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if not fresh:
                     break
                 seen.update(r.get("id") for r in fresh)
-                await publication.prime(db, fresh, proof)
                 own = [r for r in fresh if r.get("horse_id") in owned]
                 if minor_reader and own:
                     kept = [r for r in own if await readers.minor_may_read_update(db, r, "author_user_id", authors)]
