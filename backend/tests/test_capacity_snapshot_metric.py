@@ -533,10 +533,12 @@ def _no_horse(stall, with_id=True):
     return row
 
 
-@pytest.mark.parametrize("case", ["shared-name", "archived-id", "no-horse-no-row-id", "no-horse"])
-def test_over_capacity_counts_each_unresolved_row_once(on_mongo, case):
-    """#1887's location edit counts a resolved horse once per place and each row it can't resolve once; so does
-    over_capacity. Two rows on a one-horse place that the index can't tie to one current horse are one over."""
+@pytest.mark.parametrize("case,horses_in", [("shared-name", 1), ("archived-id", 1), ("no-horse-no-row-id", 2),
+                                             ("no-horse", 2)])
+def test_over_capacity_counts_the_horses_the_card_shows(on_mongo, case, horses_in):
+    """over_capacity counts, per place, the same horses as Horses in and Held (review 11): rows the index can't name
+    are one horse by their own key (a shared name, an archived horse's id), and each stay with no horse is one horse.
+    #1887's location edit counts such named rows one per row instead; the docstring says so."""
     a1 = place("A1", capacity=1)
     rows, horses = {
         "shared-name": ([stay("A1", "Comet"), stay("A1", "COMET")], [horse("h1", "Comet"), horse("h2", "Comet")]),
@@ -547,10 +549,17 @@ def test_over_capacity_counts_each_unresolved_row_once(on_mongo, case):
     }[case]
 
     async def check(db, r):
-        assert r["occupancy_rate"] == {"stall": rec(1.0)} and r["over_capacity"] == {"stall": rec(1)}
+        assert r["occupancy_rate"] == {"stall": rec(1.0)} and r["occupied"] == {"stall": rec(horses_in)}
+        assert r["over_capacity"] == {"stall": rec(horses_in - 1)}           # never more horses over than shown in
         if case.startswith("no-horse"):
-            assert r["unidentified_assignments"] == 2 and r["occupied"] == {"stall": rec(2)}   # one horse each
+            assert r["unidentified_assignments"] == 2                       # one horse each, an id-less row included
     on_mongo([a1], rows, check, horses=horses)
+
+
+def test_an_unreadable_horse_index_with_nothing_to_count_leaves_the_answer_complete(on_mongo):
+    async def check(db, r):
+        assert r["horse_index_unreadable"] is True and r["complete"] is True
+    on_mongo([place("A1")], [], check, horses=[{"barn_id": BARN, "name": "No id"}])
 
 
 def test_an_unreadable_horse_index_is_said_and_the_answer_incomplete(on_mongo):

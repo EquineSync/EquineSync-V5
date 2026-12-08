@@ -387,5 +387,18 @@ test("a horse index that couldn't be read is said", async () => {
   wire({ [`/analytics/metrics/${CAPACITY}`]: unread });
   await show();
   const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
-  expect(notes).toHaveTextContent("Horses couldn't all be told apart just now, so one may be counted twice.");
+  expect(notes).toHaveTextContent("Some horse records can't be read, so a horse may be counted twice.");
+});
+
+test("the unreadable-index note isn't shown where no horse is counted", async () => {
+  const empty = clone(routes.capacity);
+  empty.horse_index_unreadable = true;
+  for (const kind of Object.keys(empty.occupied)) {
+    empty.occupied[kind] = { value: 0, fact_kind: "recorded" };
+    empty.held[kind] = { value: 0, fact_kind: "recorded" };
+    empty.in_restricted_places[kind] = { value: 0, fact_kind: "recorded" };
+  }
+  wire({ [`/analytics/metrics/${CAPACITY}`]: empty });
+  await show();
+  expect(within(screen.getByTestId(`metric-${CAPACITY}`)).queryByText(/counted twice/)).toBeNull();
 });
