@@ -19,6 +19,7 @@ LESSONS = "lessons"  # FF-15 lesson scheduling additions
 # FF-15-R003: group opening definitions only so far; needs lessons too. Keep off until every round is verified.
 GROUP_LESSONS = "group_lessons"
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
+RIDER_PROGRAMS = "rider_programs"  # FF-16-R001; also requires practice
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
 AGREEMENT_CHANGES = "agreement_changes"  # FF-14-R008-a: withdraw an unanswered trainer amendment
 PACKAGES = "packages"  # FF-14 lesson packages; expiring credits also need ``credit_expiry``

@@ -662,3 +662,82 @@ def test_revoking_an_unbound_upload_prevents_a_first_bind(client, db, media_case
     assert report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant).status_code == 404
     assert db.practice_reports.count_documents({}) == 0
     assert "content" not in db.private_practice_media.find_one({"_id": consent})
+
+
+def test_program_and_private_media_gates_on_the_same_rider(client, db, media_case, monkeypatch):
+    from test_rider_programs import definition
+
+    both = "practice,rider_programs,practice_media"
+    monkeypatch.setenv("TRAINING_FEATURES", both)
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    saved = ok(report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant))
+    file_path = f"/api/practice-reports/{saved['id']}/file"
+
+    program = ok(client.post("/api/rider-programs", headers=h(), json={
+        "definition": definition(), "expected_version": 0, "request_id": "create-combined-program"}))
+    progress_path = "/api/riders/r_minor/program"
+    enrolled = ok(client.post(progress_path + "/enroll", headers=h(), json={
+        **program, "level_id": "first", "expected_version": 0, "request_id": "enroll-combined-rider"}))
+
+    def read(path, actor="guardian_pa"):
+        return client.get(path, headers=h(actor))
+
+    profile_path = "/api/riders/r_minor/profile"
+    list_path = "/api/my-practice/r_minor"
+    available = "/api/practice/available"
+    monkeypatch.setenv("TRAINING_FEATURES", "practice")
+    profile = ok(read(profile_path))
+    timeline = ok(read(list_path))
+    assert "rider_program" not in profile and "private_media_enabled" not in timeline
+    assert [row["id"] for row in timeline["self_reports"]] == [saved["id"]]
+    for private_value in (grant["consent_id"], terms["sha256"], program["program_id"], enrolled["enrollment_id"]):
+        assert private_value not in json.dumps([profile, timeline])
+
+    for flags, programs_on, media_on in (
+        ("practice", False, False), ("practice,rider_programs", True, False),
+        ("practice,practice_media", False, True), (both, True, True),
+    ):
+        monkeypatch.setenv("TRAINING_FEATURES", flags)
+        assert ok(read(available, "trainer_pa")) == ({"available": True, "rider_programs": True}
+                                                     if programs_on else {"available": True})
+        assert ok(read(available)) == {"available": True}
+        projected = ok(read(profile_path))
+        direct = read(progress_path)
+        if programs_on:
+            progress = ok(direct)
+            assert progress["can_manage"] is False and progress["current"]["id"] == enrolled["enrollment_id"]
+            assert "no-store" in direct.headers["cache-control"]
+            assert projected == {**profile, "rider_program": progress}
+            for private_value in (grant["consent_id"], terms["sha256"]):
+                assert private_value not in direct.text
+        else:
+            assert direct.status_code == 404 and projected == profile
+        assert ok(read(list_path)) == ({**timeline, "private_media_enabled": True} if media_on else timeline)
+        unsigned = report(client, item, "unsigned-report", "guardian_pa", evidence={"mime_type": "image/png"})
+        assert unsigned.status_code == 422
+        opened = read(file_path)
+        if media_on:
+            assert opened.status_code == 200 and opened.content == content
+            assert "no-store" in opened.headers["cache-control"]
+        else:
+            assert opened.status_code == 404 and opened.json() == {"detail": "Not found"}
+
+    mark = client.post(progress_path + "/mark", headers=h("guardian_pa"), json={
+        "enrollment_id": enrolled["enrollment_id"], "expected_version": enrolled["version"],
+        "request_id": "guardian-cannot-mark", "step_id": "care"})
+    assert mark.status_code == 404 and mark.json() == {"detail": "Not found"}
+    assert "rider_program" not in ok(read(profile_path, "manager_pa"))
+    for path in (progress_path, file_path):
+        denied = read(path, "manager_pa")
+        assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+    for flags in ("", "rider_programs,practice_media"):
+        monkeypatch.setenv("TRAINING_FEATURES", flags)
+        for path in (available, profile_path, list_path, progress_path, file_path):
+            assert read(path).status_code == 404
+
+    monkeypatch.setenv("TRAINING_FEATURES", both)
+    db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": "MEDIA_RELEASE"}})
+    assert read(file_path).status_code == 404
+    assert ok(read(profile_path))["rider_program"]["current"]["id"] == enrolled["enrollment_id"]

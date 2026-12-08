@@ -13,7 +13,9 @@ from core import practice_assignments as pa
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
+    from routes.rider_programs import build_router as programs_router
     router = APIRouter(tags=["practice"])
+    router.include_router(programs_router(db=db, get_current_user=get_current_user))
 
     def _on() -> None:
         if not training_features.enabled(training_features.PRACTICE):
@@ -26,14 +28,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/practice/available")
     async def practice_available(user=Depends(get_current_user)):
         _on()
+        if training_features.enabled(training_features.RIDER_PROGRAMS) and user.get("role") == "trainer":
+            return {"available": True, "rider_programs": True}
         return {"available": True}
 
     # FF-16-R001: the rider's profile and context, for staff and the rider's own family.
     @router.get("/riders/{rider_id}/profile")
-    async def rider_profile_view(rider_id: str, user=Depends(get_current_user)):
+    async def rider_profile_view(rider_id: str, response: Response, user=Depends(get_current_user)):
         from core import rider_profile
         _on()
-        return await rider_profile.profile(db, user, rider_id)
+        view = await rider_profile.profile(db, user, rider_id)
+        if training_features.enabled(training_features.RIDER_PROGRAMS):
+            from core import rider_programs
+            response.headers["Cache-Control"] = "private, no-store"
+            try:
+                view["rider_program"] = await rider_programs.progress(db, user, rider_id)
+            except HTTPException as error:
+                if error.status_code not in (403, 404):
+                    raise
+        return view
 
     # FF-16-R009: the rider's recorded history, and a side-by-side comparison with no score.
     @router.get("/riders/{rider_id}/history")
