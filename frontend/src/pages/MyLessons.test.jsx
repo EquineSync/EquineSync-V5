@@ -8,7 +8,7 @@ import { GUARDIAN_NAVIGATION, RIDER_NAVIGATION, OWNER_NAVIGATION, INDIVIDUAL_OWN
 
 let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => null } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), delete: jest.fn() }, activeBarn: { get: () => null } }));
 const data = { riders: [{ id: "rider", name: "My rider" }], lessons: [{ id: "lesson", rider_id: "rider", start_time: "2026-11-02T17:00:00-06:00", duration_min: 45, status: "scheduled", trainer_name: "Taylor" }], allowances: [
   { id: "package", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7 },
   { id: "contract", rider_id: "rider", kind: "contract_allowance", label: "Weekly program", count: 2, unit: "private lessons", period: "weekly" },
@@ -212,4 +212,23 @@ test("shows the current contract balance in lesson units and dates on the barn c
   render(view());
   expect(await screen.findByText("0.5 used · 1.5 remaining of 2 private lessons")).toBeVisible();
   expect(screen.getByText("2026-03-01 through 2026-03-31 (America/Chicago)")).toBeVisible();
+});
+
+test.each([false, true])("fresh visit can withdraw an outstanding photo without practice access (practice flag %s)", async practiceOn => {
+  mockUser = { id: "grantor", barn_id: "barn-a", role: "parent" };
+  const consent = "a".repeat(64);
+  let outstanding = [{ consent_id: consent, granted_at: "2026-11-02T12:30:00Z" }];
+  api.get.mockImplementation(async path => {
+    if (path === "/my-lessons") return { data: { riders: [], lessons: [], allowances: [], practice_available: practiceOn } };
+    if (path === "/my-practice-photo-consents") return { data: outstanding };
+    throw Error("Unexpected private read");
+  });
+  api.delete.mockImplementation(async () => { outstanding = []; return { status: 204 }; });
+  render(view());
+  await screen.findByText(/No rider profile is currently linked/);
+  await userEvent.click(screen.getByRole("button", { name: "Manage practice photo consents" }));
+  await userEvent.click(await screen.findByRole("button", { name: /Withdraw photo consent/i }));
+  expect(api.delete).toHaveBeenCalledWith("/practice-media/" + consent, { _expectedUser: "grantor", _expectedBarn: "barn-a" });
+  expect(await screen.findByText("No outstanding practice photo consents in this barn.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /download private photo/i })).toBeNull();
 });

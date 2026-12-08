@@ -741,3 +741,147 @@ def test_program_and_private_media_gates_on_the_same_rider(client, db, media_cas
     db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": "MEDIA_RELEASE"}})
     assert read(file_path).status_code == 404
     assert ok(read(profile_path))["rider_program"]["current"]["id"] == enrolled["enrollment_id"]
+
+
+@pytest.mark.parametrize("party", ["guardian_pa", "trainer_pa"])
+@pytest.mark.parametrize("loss", ["withdrawn", "demoted", "roleless"])
+def test_photo_uses_current_facility_membership_throughout(client, db, media_case, party, loss):
+    item, content, terms = media_case
+    role = ROLES[party]
+    row = {"user_id": party, "account_type": "facility", "account_id": BARN,
+           "membership_status": "active", "role_status": "active", "role": role}
+    db.account_memberships.insert_one({**row, "id": "mirror", "source": "users_mirror"})
+    db.account_memberships.insert_one({**row, "id": "explicit", "source": "invite", "is_primary": True})
+
+    grant = ok(_grant(client, item, terms))
+    consent = grant["consent_id"]
+    assert _upload(client, consent, content).status_code == 204
+    def submit():
+        return report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant)
+    saved = ok(submit())
+    url = f"/api/practice-reports/{saved['id']}/file"
+    assert client.get(url, headers=h("trainer_pa")).content == content
+
+    other_terms = {**terms, "report_request_id": "still-unbound"}
+    unbound = ok(_grant(client, item, other_terms))
+    assert _upload(client, unbound["consent_id"], content).status_code == 204
+    update = {"membership_status": "ended"} if loss == "withdrawn" else {"role": "groom" if loss == "demoted" else ""}
+    db.account_memberships.update_one({"id": "explicit"}, {"$set": update})
+    if loss != "withdrawn":
+        db.account_memberships.insert_one({**row, "id": "later-eligible", "source": "invite"})
+    assert db.users.find_one({"id": party})["role"] == role
+    denied = [client.get(f"/api/practice-items/{item['id']}/media-reviewer", headers=h("guardian_pa")),
+              _grant(client, item, {**terms, "report_request_id": "new-consent"}),
+              _upload(client, consent, content), submit(),
+              report(client, item, "still-unbound", "guardian_pa", evidence=unbound)]
+    denied.extend(client.get(url, headers=h(uid)) for uid in ("guardian_pa", "trainer_pa"))
+    for reply in denied:
+        assert reply.status_code == 404 and reply.json() == {"detail": "Not found"}
+    assert db.practice_reports.count_documents({}) == 1
+    assert client.delete(f"/api/practice-media/{consent}", headers=h("guardian_pa")).status_code == 204
+
+
+@pytest.mark.parametrize("disabled", ["practice", "practice_media", ""])
+def test_grantor_finds_and_withdraws_bound_and_unbound_photos_while_off(client, db, media_case, monkeypatch, disabled):
+    item, content, terms = media_case
+    issued = []
+    for rid in ("bound-photo", "unbound-photo"):
+        grant = ok(_grant(client, item, {**terms, "report_request_id": rid}))
+        issued.append(grant["consent_id"])
+        assert _upload(client, issued[-1], content).status_code == 204
+    saved = ok(report(client, item, "bound-photo", "guardian_pa", evidence={"consent_id": issued[0]}))
+    file_path = f"/api/practice-reports/{saved['id']}/file"
+    discover = "/api/my-practice-photo-consents"
+    monkeypatch.setenv("TRAINING_FEATURES", disabled)
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
+    result = client.get(discover, headers=h("guardian_pa"))
+    entries = ok(result)
+    assert "no-store" in result.headers["cache-control"]
+    assert {r["consent_id"] for r in entries} == set(issued)
+    assert all(set(r) == {"consent_id", "granted_at"} for r in entries)
+    db.account_memberships.insert_one({"id": "other-facility", "user_id": "guardian_pa", "source": "invite",
+        "account_type": "facility", "barn_id": "barn_pa_other", "membership_status": "active", "role": "parent"})
+    away = {**h("guardian_pa"), "X-Active-Barn": "barn_pa_other"}
+    assert ok(client.get(discover, headers=away)) == []
+    assert client.delete("/api/practice-media/" + issued[1], headers=away).status_code == 404
+    for uid in ("stranger_pa", "trainer_pa", "other_bm"):
+        assert ok(client.get(discover, headers=h(uid))) == []
+        assert client.delete(file_path, headers=h(uid)).status_code == 404
+        assert client.delete("/api/practice-media/" + issued[1], headers=h(uid)).status_code == 404
+    assert client.get(file_path, headers=h("trainer_pa")).status_code == 404
+    assert _upload(client, issued[1], content).status_code == 404
+    for path in (file_path, "/api/practice-media/" + issued[1]):
+        for _ in range(2):
+            assert client.delete(path, headers=h("guardian_pa")).status_code == 204
+    assert ok(client.get(discover, headers=h("guardian_pa"))) == []
+    monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    assert client.get(file_path, headers=h("trainer_pa")).status_code == 404
+    assert _upload(client, issued[1], content).status_code == 404
+    assert db.private_practice_media.count_documents({"content": {"$exists": True}}) == 0
+
+
+def test_refused_practice_date_releases_only_unbound_upload(client, db, media_case):
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    refused = report(client, item, terms["report_request_id"], "guardian_pa", practiced_on=YESTERDAY, evidence=grant)
+    assert refused.status_code == 422 and "before this item was added" in refused.json()["detail"]
+    assert db.practice_reports.count_documents({}) == 0
+    row = db.private_practice_media.find_one({"_id": grant["consent_id"]})
+    assert row["revoked_at"] and "content" not in row
+    assert _upload(client, grant["consent_id"], content).status_code == 404
+
+    grant = ok(_grant(client, item, {**terms, "report_request_id": "today-photo"}))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    def submit(**changes):
+        return report(client, item, "today-photo", "guardian_pa", evidence=grant, **changes)
+    first = ok(submit())
+    assert submit(practiced_on=YESTERDAY).status_code == 409
+    assert ok(submit()) == first
+    assert db.practice_reports.count_documents({}) == 1
+    assert client.get(f"/api/practice-reports/{first['id']}/file", headers=h("trainer_pa")).content == content
+
+
+def test_photo_secondary_barn_reviewer_uses_first_current_local_role(client, db, media_case):
+    item, content, terms = media_case
+    db.users.update_one({"id": "trainer_pa"}, {"$set": {"barn_id": "barn_pa_other", "role": "groom"}})
+    base = {"user_id": "trainer_pa", "source": "invite", "account_type": "facility",
+            "membership_status": "active", "role_status": "active", "account_id": BARN}
+    db.account_memberships.insert_many([
+        {**base, "id": "elsewhere", "barn_id": "barn_pa_other", "role": "groom"},
+        {**base, "id": "first-local", "role": "trainer"},
+        {**base, "id": "second-local", "role": "trainer"}])
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    saved = ok(report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant))
+    path = f"/api/practice-reports/{saved['id']}/file"
+    here = {**h("trainer_pa"), "X-Active-Barn": BARN}
+    assert client.get(path, headers=here).content == content
+    db.account_memberships.update_one({"id": "first-local"}, {"$set": {"role": "groom"}})
+    assert client.get(path, headers=here).status_code == 404
+    assert client.get(path, headers=h("guardian_pa")).status_code == 404
+
+
+def test_committed_photo_report_recovers_after_lost_ack(client, db, media_case, monkeypatch):
+    from fastapi import HTTPException
+    from core import practice_assignments as pa
+
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    actual_report = pa.report
+    committed = []
+
+    async def lose_reply(*args):
+        committed.append(await actual_report(*args))
+        raise HTTPException(503, "Synthetic lost acknowledgment")
+
+    def send():
+        return report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant)
+    with monkeypatch.context() as patch:
+        patch.setattr(pa, "report", lose_reply)
+        assert send().status_code == 503
+    recovered = ok(send())
+    assert committed == [recovered] and db.practice_reports.count_documents({}) == 1
+    assert client.get(f"/api/practice-reports/{recovered['id']}/file", headers=h("trainer_pa")).content == content

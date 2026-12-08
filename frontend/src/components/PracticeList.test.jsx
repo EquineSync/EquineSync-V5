@@ -3,7 +3,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 let mockUser = { id: "u1", barn_id: "barn-a", role: "parent" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() }, activeBarn: { get: () => null } }));
 import { api } from "../lib/api";
 import PracticeList, { barnToday } from "./PracticeList";
 
@@ -252,4 +252,41 @@ test("the guardian must confirm the named private reviewer before a file or repo
   save();
   expect(await screen.findByRole("alert")).toHaveTextContent("confirm who may review it");
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test("lost photo report acknowledgment retries the original binding without uploading or withdrawing again", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(crypto, "subtle");
+  Object.defineProperty(crypto, "subtle", { configurable: true, value: { digest: async () => new Uint8Array(32).buffer } });
+  try {
+    const consent = "b".repeat(64);
+    api.get.mockImplementation(async path => ({ data: path.endsWith("/media-reviewer") ?
+      { reviewer_id: "trainer-1", reviewer_name: "Dana", policy_version: "practice-media-v1", purpose: "private_practice_review" } :
+      { ...practice, private_media_enabled: true } }));
+    api.put.mockResolvedValue({ status: 204 });
+    const reports = [];
+    api.post.mockImplementation(async (path, body) => {
+      if (path.endsWith("/media-consents")) return { data: { consent_id: consent } };
+      reports.push(body);
+      if (reports.length === 1) throw Error("reply lost after commit");
+      return { data: { id: "original-report" } };
+    });
+    await open(); logFirst();
+    const file = new File(["synthetic"], "practice.png", { type: "image/png" });
+    file.arrayBuffer = async () => new Uint8Array(file.size).buffer;
+    fireEvent.change(await screen.findByLabelText("Choose a PNG up to 1 MiB"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /share this photo with Dana/ }));
+    save();
+    await screen.findByText(/couldn't confirm this was saved/i);
+    save();
+    await screen.findByText("Practice logged.");
+    expect(reports).toHaveLength(2);
+    expect(reports[1]).toEqual(reports[0]);
+    expect(reports[1].evidence).toEqual({ consent_id: consent });
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.post.mock.calls.filter(([url]) => url.endsWith("/media-consents"))).toHaveLength(1);
+    expect(api.delete).not.toHaveBeenCalled();
+  } finally {
+    if (descriptor) Object.defineProperty(crypto, "subtle", descriptor);
+    else delete crypto.subtle;
+  }
 });
