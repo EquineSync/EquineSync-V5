@@ -618,3 +618,15 @@ def test_a_guardian_reads_for_a_child_stored_alone_on_a_list_owner_field():
         single = await as_("mom").get(f"/api/owner-updates/{update['id']}")
         assert single.status_code == 200 and single.json()["for_child"] == "Tia"
     _scenario(check)
+
+
+def test_an_unreadable_value_on_a_list_owner_field_does_not_fail_a_guardians_read():
+    """A list owner field holding something that is not an id names nobody: the guardian still reads for the child named
+    elsewhere on the horse, and the read never fails."""
+    async def check(db, as_):
+        update = await _publish(as_, "tr")
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": {"not": "an id"}}})
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+    _scenario(check)

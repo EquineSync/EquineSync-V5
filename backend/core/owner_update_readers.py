@@ -221,7 +221,8 @@ async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> D
     for horse in horses:
         listed = [horse.get(f) for f in fd08.OWNER_LIST_FIELDS]   # a list; one id stored alone is that owner
         owners = {horse.get(f) for f in fd08.OWNER_FIELDS} | {v for value in listed
-                                                              for v in (value if isinstance(value, list) else [value])}
+                                                              for v in (value if isinstance(value, list) else [value])
+                                                              if isinstance(v, str) and v}
         wards = [(uid, minors[uid]) for uid in ids if uid in owners or horse["id"] in leased[uid]]
         if wards:
             out[horse["id"]] = wards
