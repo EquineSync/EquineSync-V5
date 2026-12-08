@@ -56,6 +56,8 @@ function HorseProfileBody({id,user}) {
   const scope = useOperationalContext(() => setHorse(null));
   const {capture,requestConfig}=scope;
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
+  // B12: ordinary owner updates are also a Barn Owner's within the active barn; the other manage tabs are not.
+  const canUpdateOwners = ROLE_GROUPS.ownerUpdates.includes(user?.role);
   // G1 A13: identity records (passport, corrections, reconciliation) are managed by barn management (barn:manage).
   const canManageIdentity = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
   // A trainer asks the owner (founder C83), and has the tab only while the server offers it (identity_authority).
@@ -72,7 +74,7 @@ function HorseProfileBody({id,user}) {
     return () => { live = false; };
   }, [id, user?.role, requestConfig, trainerAttempt]);
   const canAskIdentity = canManageIdentity || trainerAsks;
-  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
+  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canUpdateOwners ? ["Updates"] : []), ...(canManage ? ["Leasee access", "Ledger access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
@@ -334,7 +336,7 @@ function HorseProfileBody({id,user}) {
         )}</Card>
         {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
       {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
-      {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
+      {tab === "Updates" && canUpdateOwners && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}

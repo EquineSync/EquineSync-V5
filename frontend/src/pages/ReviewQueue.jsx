@@ -9,14 +9,17 @@ import { Check, Loader2, ShieldAlert, ClipboardCheck } from "lucide-react";
 import { toast } from "sonner";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { ReviewNoteEditor } from "../components/OwnerUpdateEditors";
-import { PublicationConfirm, asReviewed, loadPublication } from "../components/OwnerUpdatePublication";
+import { PublicationConfirm, asReviewed, loadPublication, publishedNotice } from "../components/OwnerUpdatePublication";
+import { ROLE_GROUPS } from "../lib/permissions";
 
-const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
+const REVIEW_ROLES = ROLE_GROUPS.ownerUpdates;
+const without = (rows, id) => Object.fromEntries(Object.entries(rows).filter(([key]) => key !== id));
 
 /**
  * Phase 7C-3 — Manager Review Queue.
  *
- * Reviewers ({admin, barn_manager, trainer}) clear `pending_review` Owner Updates:
+ * Reviewers ({admin, barn_owner, barn_manager, trainer}; B12: a Barn Owner is barn management in the active barn for
+ * ordinary owner updates) clear `pending_review` Owner Updates:
  * Approve (-> published) or Request changes (-> draft, optional note). Four-eyes is
  * enforced in the UI (and by the backend): a reviewer cannot approve a SENSITIVE
  * update they authored. After each action a `owner-updates-changed` window event
@@ -34,18 +37,23 @@ function ReviewQueueWorkspace({ user }) {
   const [items, setItems] = useState(null);
   const generation = useRef(0);
   useEffect(() => {
-    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setHorses([]); setBusyId(null); setNoteFor(null); setConfirm(null); return true; } });
+    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setHorses([]); setBusyRows({}); setNoteFor(null); setConfirm({}); return true; } });
     return () => { generation.current += 1; remove(); };
   }, []);
   const retained = useOwnerUpdateRecoveryContexts("owner_update_review");
   const [horses, setHorses] = useState([]);
-  const [busyId, setBusyId] = useState(null);
+  const [busyRows, setBusyRows] = useState({});   // row id -> the request that row is waiting on
   const [noteFor, setNoteFor] = useState(null);
-  const [confirm, setConfirm] = useState(null);   // FF-11-R005: the publication preview being confirmed
+  const [confirm, setConfirm] = useState({});   // FF-11-R005: row id -> the publication preview being confirmed
+  // B12 review E: each row's busy state and confirmation are its own, and a request ends only what it started, so one
+  // update's approval finishing never closes or frees a preview opened meanwhile for another update.
+  const begin = (id) => { const request = {}; setBusyRows((rows) => ({ ...rows, [id]: request })); return request; };
+  const end = (id, request) => setBusyRows((rows) => (rows[id] === request ? without(rows, id) : rows));
+  const close = (id, shown) => setConfirm((open) => (!shown || open[id] === shown ? without(open, id) : open));
 
   const load = useCallback(() => {
     const version = generation.current;
-    api
+    return api
       .get("/owner-updates?status=pending_review", requestContext)
       .then((r) => { if (version === generation.current) setItems(Array.isArray(r.data) ? r.data : []); })
       .catch(() => { if (version === generation.current) setItems([]); });
@@ -69,37 +77,43 @@ function ReviewQueueWorkspace({ user }) {
   // FF-11-R005: Approve shows the exact copy and who will read it first; confirming publishes exactly that.
   const approve = async (u) => {
     const version = generation.current;
-    setBusyId(u.id);
+    const request = begin(u.id);
     try {
       const shown = await loadPublication(api, u.id, requestContext);
-      if (version === generation.current) setConfirm({ id: u.id, shown });
+      if (version !== generation.current) return;
+      // B12 review D: a preview of another version than the row on screen (sent back, edited and resubmitted elsewhere
+      // since this queue loaded) brings the queue up to date first. The confirmation shows only while the row and the
+      // copy are the same version.
+      if (shown.reviewed_version !== u.updated_at) await load();
+      if (version === generation.current) setConfirm((open) => ({ ...open, [u.id]: shown }));
     } catch (e) {
       if (version !== generation.current) return;
       toast.error(e?.response?.data?.detail || "Could not show what the owner will read.");
     } finally {
-      if (version === generation.current) setBusyId(null);
+      if (version === generation.current) end(u.id, request);
     }
   };
-  const confirmApproval = async () => {
+  const confirmApproval = async (id) => {
     const version = generation.current;
-    const { id, shown } = confirm;
-    setBusyId(id);
+    const shown = confirm[id];
+    if (!shown) return;
+    const request = begin(id);
     try {
       await api.post(`/owner-updates/${id}/approve`, asReviewed(shown), requestContext);
       if (version !== generation.current) return;
-      toast.success("Approved & published to the owner.");
-      setConfirm(null);
+      toast.success(publishedNotice(shown, "approve"));
+      close(id, shown);
       ping();
       load();
     } catch (e) {
       if (version !== generation.current) return;
       if (e?.response?.status === 409) {   // changed since the preview: reload it, to be reviewed again
-        setConfirm(null);
+        close(id, shown);
         load();
       }
       toast.error(e?.response?.data?.detail || "Could not approve this update.");
     } finally {
-      if (version === generation.current) setBusyId(null);
+      if (version === generation.current) end(id, request);
     }
   };
 
@@ -128,7 +142,7 @@ function ReviewQueueWorkspace({ user }) {
       {items !== null && items.length > 0 && (
         <div className="space-y-3">
           {items.map((u) => {
-            const busy = busyId === u.id;
+            const busy = Boolean(busyRows[u.id]);
             const blocked = u.sensitive && u.author_user_id === user.id;
             return (
               <Card key={u.id} hover={false} data-testid={`review-row-${u.id}`}>
@@ -160,9 +174,9 @@ function ReviewQueueWorkspace({ user }) {
                   </button>
                   <ReviewNoteEditor key={`${u.id}:${u.updated_at}`} update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { ping(); load(); }} />
                 </div>
-                {confirm?.id === u.id && confirm.shown.reviewed_version === u.updated_at && (
-                  <PublicationConfirm shown={confirm.shown} verb="approve" busy={busy} onConfirm={confirmApproval}
-                    onCancel={() => setConfirm(null)} testid={`review-approve-confirm-${u.id}`} />
+                {confirm[u.id] && confirm[u.id].reviewed_version === u.updated_at && (
+                  <PublicationConfirm shown={confirm[u.id]} verb="approve" busy={busy} onConfirm={() => confirmApproval(u.id)}
+                    onCancel={() => close(u.id)} testid={`review-approve-confirm-${u.id}`} />
                 )}
               </Card>
             );

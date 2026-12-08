@@ -11,6 +11,7 @@ import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
+import { ROLE_GROUPS } from "../lib/permissions";
 import { activeNavigationItem } from "../lib/navigationItems";
 import { useSidebarNavigation } from "./useSidebarNavigation";
 import ProfileMenu from "./ProfileMenu";
@@ -42,7 +43,7 @@ const ICONS = {
   users: Users,
 };
 
-const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
+const REVIEW_ROLES = ROLE_GROUPS.ownerUpdates;
 export {
   ARRIVALS_ITEM, GROUP_VISITS_ITEM, OWNER_GROUP_VISITS_ITEM, INSTRUCTION_REVIEWS_ITEM,
   TRAINING_EVENTS_ITEM, RIDER_ASSESSMENTS_ITEM, RIDER_PRACTICE_ROLES, RIDER_PRACTICE_ITEM,

@@ -43,14 +43,20 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   const [notify, setNotify] = useState(false);
   const [ownerCopy, setOwnerCopy] = useState(null);
   const [busy, setBusy] = useState(false);
-  const copyKey = JSON.stringify([horseId, section, field, value, reason.trim(), effective || null]);
-  const shownCopy = ownerCopy?.key === copyKey ? ownerCopy : null;
+  // B12 review (A-C): every edit is a new revision of the form, even one that puts a field back as it was, and so is
+  // every request to show the owner's copy, a restore and a lock. A copy is kept only for the revision it was asked at
+  // and while the editor context it was asked in still holds, so neither a copy shown before an edit, nor an older or
+  // late answer, ever stands for the form after it.
+  const revision = useRef(0);
+  const revise = () => { revision.current += 1; setOwnerCopy(null); };
+  const edit = set => (e) => { revise(); set(e.target.value); };
 
   const editor = useCareEditor({ name: "plan_change", subjectId: horseId,
     form: { section, field, value, reason, effective, notify },
-    setForm: saved => { setSection(saved.section || "feeding"); setField(saved.field || "grain_feed_type"); setValue(saved.value || ""); setReason(saved.reason || ""); setEffective(saved.effective || ""); setNotify(false); },
-    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => { historyRequest.current += 1; setHistory(null); } });
+    setForm: saved => { revise(); setSection(saved.section || "feeding"); setField(saved.field || "grain_feed_type"); setValue(saved.value || ""); setReason(saved.reason || ""); setEffective(saved.effective || ""); setNotify(false); },
+    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => { historyRequest.current += 1; setHistory(null); revise(); } });
   editorRef.current = editor;
+  const shownCopy = ownerCopy && ownerCopy.horseId === horseId && !editor.locked && ownerCopy.current() ? ownerCopy : null;
   const read = editor.read;
   const load = useCallback(async () => {
     const active = editorRef.current;
@@ -94,13 +100,20 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   const fields = FIELDS[section] || [];
 
   const showOwnerCopy = async () => {
-    if (!reason.trim()) return;
-    const key = copyKey;
+    if (!reason.trim() || editor.locked) return;
+    revise();
+    const request = revision.current;
+    const current = editor.capture();
+    // Only the latest request, for this revision and in the context it was asked in, is applied; any other answer,
+    // success or refusal, is dropped without a word.
+    const isCurrent = () => request === revision.current && current() && !editorRef.current.locked;
     try {
       const response = await api.post(`/horse-ledger/${horseId}/care-plan-changes/owner-preview`,
         { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null }, editor.requestConfig);
-      setOwnerCopy({ key, ...response.data });
+      if (!isCurrent()) return;
+      setOwnerCopy({ ...response.data, horseId, current });
     } catch (err) {
+      if (!isCurrent()) return;
       const detail = err?.response?.data?.detail;
       toast.error(detail?.message || detail || "Could not show what the owner will read");
     }
@@ -114,10 +127,10 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       const result = await editor.execute("save", { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null, notify_owner: notify, ...told });
       // Not saved: the editor shows why (a refusal, or a held save to check). The owner's copy may have changed since it
       // was shown, so it is shown again before another save tells the owner.
-      if (!result) { if (notify) setOwnerCopy(null); return; }
+      if (!result) { if (notify) revise(); return; }
       toast.success(!notify ? "Care plan changed" : told.owner_audience_user_ids?.length ? "Care plan changed; the owner has been told"
         : "Care plan changed; no one reads this horse's updates yet, so no one was told");
-      setValue(""); setReason(""); setNotify(false); setOwnerCopy(null); load();
+      revise(); setValue(""); setReason(""); setNotify(false); load();
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(detail?.message || detail || "Could not record the change");
@@ -143,11 +156,11 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       <CareEditorStatus editor={editor} />
       {canEdit && !ownerView && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="care-plan-change-form">
-          <label className="block"><div className="label-eyebrow mb-1.5">Section</div><select disabled={editor.busy || editor.pending || editor.locked} value={section} onChange={(e) => { setSection(e.target.value); setField((FIELDS[e.target.value] || [])[0]); }} data-testid="care-plan-section" className={input}>{Object.entries(SECTIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
-          <label className="block"><div className="label-eyebrow mb-1.5">Field</div><select disabled={editor.busy || editor.pending || editor.locked} value={field} onChange={(e) => setField(e.target.value)} data-testid="care-plan-field" className={input}>{fields.map((f) => <option key={f} value={f}>{humanize(f)}</option>)}</select></label>
-          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">New value</div><input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => setValue(e.target.value)} data-testid="care-plan-value" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
-          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="care-plan-reason" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
-          <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input disabled={editor.busy || editor.pending || editor.locked} type="date" value={effective} onChange={(e) => setEffective(e.target.value)} data-testid="care-plan-effective" className={input} /></label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Section</div><select disabled={editor.busy || editor.pending || editor.locked} value={section} onChange={(e) => { revise(); setSection(e.target.value); setField((FIELDS[e.target.value] || [])[0]); }} data-testid="care-plan-section" className={input}>{Object.entries(SECTIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          <label className="block"><div className="label-eyebrow mb-1.5">Field</div><select disabled={editor.busy || editor.pending || editor.locked} value={field} onChange={edit(setField)} data-testid="care-plan-field" className={input}>{fields.map((f) => <option key={f} value={f}>{humanize(f)}</option>)}</select></label>
+          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">New value</div><input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={edit(setValue)} data-testid="care-plan-value" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
+          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={edit(setReason)} data-testid="care-plan-reason" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
+          <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input disabled={editor.busy || editor.pending || editor.locked} type="date" value={effective} onChange={edit(setEffective)} data-testid="care-plan-effective" className={input} /></label>
           <div className="flex items-end gap-3">
             <label className="flex items-center gap-2 text-[12.5px] text-equine-inkMuted pb-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>
             <button type="submit" disabled={!reason.trim() || busy || editor.disabled || (notify && !shownCopy)} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record change</button>

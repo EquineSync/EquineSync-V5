@@ -21,16 +21,24 @@ export function asReviewed(shown) {
     audience_user_ids: shown.audience_user_ids };
 }
 
+// An internal note has no owner reader: it is never headed, or reported, as something the owner reads (B12 review F).
+const internalNote = (shown) => Boolean(shown?.visibility) && shown.visibility !== "owner_facing";
+
 export function audienceLine(shown) {
-  if (shown?.visibility && shown.visibility !== "owner_facing") return "An internal note: no owner reads it.";
+  if (internalNote(shown)) return "An internal note: no owner reads it.";
   return shown?.audience?.length ? `Read by: ${shown.audience.map((person) => person.name).join(", ")}`
     : "No one reads this horse's updates yet.";
+}
+
+export function publishedNotice(shown, verb) {
+  if (internalNote(shown)) return `${verb === "approve" ? "Approved" : "Published"} as an internal note. No owner reads it.`;
+  return verb === "approve" ? "Approved & published to the owner." : "Published to the owner.";
 }
 
 export function PublicationConfirm({ shown, verb, busy, onConfirm, onCancel, testid }) {
   return (
     <div className="mt-3 rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid={testid}>
-      <div className="label-eyebrow mb-1">The owner will read</div>
+      <div className="label-eyebrow mb-1">{internalNote(shown) ? "Internal note" : "The owner will read"}</div>
       <p className="text-equine-ink whitespace-pre-line" data-testid={`${testid}-copy`}>{shown.body}</p>
       <p className="text-equine-inkMuted mt-1" data-testid={`${testid}-audience`}>{audienceLine(shown)}</p>
       <div className="flex gap-2 mt-2">
