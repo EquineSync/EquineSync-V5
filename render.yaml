@@ -15,6 +15,10 @@ services:
         value: development
       - key: APP_VERSION
         value: gate-d-app-development-1e597fad
+      # Gate D has no verified paired web frontend. To enable recovery mail, verify the
+      # deployed HTTPS web bundle calls this API and allows both recovery routes, then
+      # set RECOVERY_FRONTEND_ORIGIN to its origin and RECOVERY_FRONTEND_SERVICE_ID to
+      # this service's Render ID. Also allow the verified origin in CORS_ORIGINS.
       - key: PUBLIC_FRONTEND_URL
         value: https://www.equine-sync.com
       - key: FRONTEND_URL
@@ -22,7 +26,15 @@ services:
       - key: CORS_ORIGINS
         value: https://www.equine-sync.com
       - key: RATE_LIMIT_ENABLED
-        value: "false"
+        value: "true"
+      - key: AUTH_RATE_LIMIT
+        value: "5/minute"
+      - key: AUTH_RECOVERY_CLIENT_LIMIT
+        value: "300/hour"
+      - key: AUTH_RECOVERY_CLIENT_BURST
+        value: "10/minute"
+      - key: AUTH_RECOVERY_ADDRESS_CAP
+        value: "20/hour"
       - key: ALLOW_AUTO_SEED
         value: "false"
       - key: ALLOW_SEED_ROUTE

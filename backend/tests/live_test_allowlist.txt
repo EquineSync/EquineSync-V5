@@ -13,7 +13,13 @@ backend/tests/test_admin_portal_admin3.py::*
 backend/tests/test_admin_portal_admin4b.py::*
 backend/tests/test_admin_routes.py::*
 backend/tests/test_analytics_routes.py::*
-backend/tests/test_audit_5b.py::*
+backend/tests/test_audit_5b.py::test_login_success_and_failure_are_audited
+backend/tests/test_audit_5b.py::test_login_locked_is_audited
+backend/tests/test_audit_5b.py::test_refresh_and_logout_are_audited
+backend/tests/test_audit_5b.py::test_logout_all_is_audited
+backend/tests/test_audit_5b.py::test_seed_attempt_denied_is_audited
+backend/tests/test_audit_5b.py::test_permission_denied_on_tenant_reset_gate_is_audited
+backend/tests/test_audit_5b.py::test_barn_created_is_audited
 backend/tests/test_audit_5c.py::*
 backend/tests/test_audit_5d.py::*
 backend/tests/test_backlog_foundations.py::*
@@ -45,7 +51,6 @@ backend/tests/test_owner_upcoming.py::*
 backend/tests/test_owner_updates.py::*
 backend/tests/test_permissions_wiring.py::*
 backend/tests/test_phase2.py::*
-backend/tests/test_phase2c_auth.py::*
 backend/tests/test_phase4a_barn_id.py::*
 backend/tests/test_recurring_charges.py::*
 backend/tests/test_reports_and_nudges.py::*
@@ -723,7 +728,6 @@ backend/tests/test_security_patch_2e.py::test_public_registration_ignores_privil
 backend/tests/test_security_patch_2e.py::test_escalated_registrant_cannot_reach_admin_endpoints
 backend/tests/test_security_patch_2e.py::test_registration_returns_unverified_user
 backend/tests/test_security_patch_2e.py::test_registration_withholds_session_when_enforced
-backend/tests/test_security_patch_2e.py::test_unverified_token_blocked_then_verified_succeeds
 # backend/tests/test_subscription_emails_15d.py
 backend/tests/test_subscription_emails_15d.py::test_manual_trigger_endpoint_forbidden_for_non_admin
 backend/tests/test_subscription_emails_15d.py::test_manual_trigger_endpoint_ok_for_admin

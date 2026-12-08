@@ -32,6 +32,7 @@ from core.config import (
     JWT_SECRET,
     JWT_ALG,
     app_base_url,
+    recovery_frontend_url,
     is_production,
     enforce_email_verification,
     user_verification_ok,
@@ -455,11 +456,8 @@ class MarketplaceSignupBody(BaseModel):
 # ---------------- transactional email helpers ----------------
 
 def _accepted(result) -> bool:
-    """Whether the provider may have taken the mail. Only a definite refusal ("error", "sandbox") is False; anything
-    else counts as sent, including "unknown" (a timeout or a 5xx that may follow acceptance, which the mailer reports when
-    asked to preserve ambiguity) and no answer. Read by FF-03-R007 to give back a refused mail's claim; other callers
-    ignore it."""
-    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
+    """Preserve a claim for possible acceptance, including timeouts, and release definite non-deliveries."""
+    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox", "dev_logged"))
 
 
 def _recovery_rate_limiter(ip_limiter, db):
@@ -482,8 +480,10 @@ def _recovery_rate_limiter(ip_limiter, db):
 
 
 async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
-    base = app_base_url()
-    verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
+    base = recovery_frontend_url()
+    if not base:
+        return False
+    verify_url = f"{base}/verify-email?token={raw}"
     verify_url_html = html_lib.escape(verify_url, quote=True)
     try:
         sent = await send_email(
@@ -500,7 +500,7 @@ async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserv
             **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
-        logger.exception("verification email send failed")
+        logger.warning("verification email send failed")
         return False
     return _accepted(sent)
 
@@ -534,8 +534,10 @@ def _app_download_url() -> str:
 
 
 async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
-    base = app_base_url()
-    reset_url = f"{base}/reset-password?token={raw}" if base else f"/reset-password?token={raw}"
+    base = recovery_frontend_url()
+    if not base:
+        return False
+    reset_url = f"{base}/reset-password?token={raw}"
     label = "1 hour" if ttl_hours == 1 else f"{ttl_hours} hours"
     try:
         sent = await send_email(
@@ -551,7 +553,7 @@ async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambig
             **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
-        logger.exception("reset email send failed")
+        logger.warning("reset email send failed")
         return False
     return _accepted(sent)
 
@@ -613,8 +615,6 @@ def build_router(db) -> APIRouter:
                 "message": "Account created. Please verify your email before signing in.",
                 "user": await user_safe_with_context(db, user),
             }
-            if not is_production():
-                resp["dev_verification_token"] = raw_verify
             return resp
 
         # P01-D (D-03): a sign-up is a password-established session.
@@ -631,9 +631,6 @@ def build_router(db) -> APIRouter:
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
-        # Dev convenience only — never leak the raw token in production.
-        if not is_production():
-            resp["dev_verification_token"] = raw_verify
         return resp
 
     @router.get("/auth/signup/profile-types")
@@ -842,8 +839,6 @@ def build_router(db) -> APIRouter:
                 "message": "Account created. Please verify your email before signing in.",
                 "user": await user_safe_with_context(db, user),
             }
-            if not is_production():
-                resp["dev_verification_token"] = raw_verify
             return resp
 
         # P01-D (D-03): a sign-up is a password-established session.
@@ -865,8 +860,6 @@ def build_router(db) -> APIRouter:
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
-        if not is_production():
-            resp["dev_verification_token"] = raw_verify
         return resp
 
     def _attempt_identity(email, user):
@@ -1446,8 +1439,6 @@ def build_router(db) -> APIRouter:
                         background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
                     else:
                         await _send_reset_email(user, raw, ttl)
-                    if not is_production():
-                        resp["dev_token"] = raw
                 email_dispatched = True
         who = _attempt_identity(body.email.lower(), user)
         await audit.record(
@@ -1530,8 +1521,6 @@ def build_router(db) -> APIRouter:
                     background.add_task(_send_and_settle, "verify", body.email, user, raw, ttl, allowance.claim)
                 else:
                     await _send_verification_email(user, raw, ttl)
-                if not is_production():
-                    resp["dev_token"] = raw
         return resp
 
     from routes import google_account_signin
