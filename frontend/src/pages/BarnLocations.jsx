@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import useOperationalRecovery from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import { api } from "../lib/api";
+import FacilityPlacements from "../components/FacilityPlacements";
 import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
@@ -39,12 +40,15 @@ export default function BarnLocations() {
   const saving = editor.busy;
   const editorRef=useRef(editor);editorRef.current=editor;
   const {capture,requestConfig}=editor;
+  const latestRead = useRef(0);
 
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const current = capture();
+    const sameContext = capture();
+    const sequence = ++latestRead.current;
+    const current = () => sameContext() && latestRead.current === sequence;
     try {
       const r = await api.get("/barn-location-share", requestConfig);
       if (!current()) return;
@@ -52,8 +56,10 @@ export default function BarnLocations() {
       setBoard(r.data);
     } catch (err) {
       if (!current()) return;
+      if ([401, 403, 404].includes(err?.response?.status)) setBoard(null);
       setNotShared(err?.response?.status === 403 && err?.response?.data?.detail === NOT_SHARED);
-      setError(err?.response?.data?.detail || "Barn locations are not available.");
+      const detail = err?.response?.data?.detail;
+      setError((typeof detail === "string" ? detail : detail?.message) || "Barn locations are not available.");
     } finally {
       if (current()) setLoading(false);
     }
@@ -116,7 +122,7 @@ export default function BarnLocations() {
       <PageHeader
         eyebrow="Operations"
         title={board?.share?.title || "Barn Location Board"}
-        subtitle="Read-only stall list and pasture map for everyone approved to see where horses are located."
+        subtitle="Stall assignments, pasture schedules, and recorded locations for horses you can view."
         action={
           <div className="flex items-center gap-3">
             {!notShared && <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-copy">
@@ -169,7 +175,7 @@ export default function BarnLocations() {
         </Card>
       )}
 
-      {loading ? (
+      {loading && !board ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading barn locations...</div></Card>
       ) : notShared ? (
         <Empty>
@@ -177,7 +183,7 @@ export default function BarnLocations() {
           <div className="font-display text-2xl text-equine-ivory mb-1" data-testid="barn-locations-not-shared">Your barn hasn't shared this yet</div>
           <div className="text-[13px] text-equine-inkMuted">The location board shows here once your barn publishes it.</div>
         </Empty>
-      ) : error ? (
+      ) : error && !board ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
@@ -193,12 +199,15 @@ export default function BarnLocations() {
         </Empty>
       ) : (
         <>
+          {error && <p role="alert">Refresh failed. Showing the last loaded board.</p>}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
             <Metric label="Sharing" value={board.share?.enabled ? "Live" : board.share?.updated_at ? "Paused" : "Not published"} tone={board.share?.enabled ? "success" : "warning"} />
-            <Metric label="Horses located" value={board.stats?.horses_located || 0} />
+            <Metric label="Horses on board" value={board.stats?.horses_located || 0} />
             <Metric label="Stalls" value={board.stats?.stalls || 0} />
             <Metric label="Pasture blocks" value={board.stats?.pasture_blocks || 0} />
           </div>
+
+          {!editor.locked && board.planned_occupancy && <FacilityPlacements key={JSON.stringify([user?.id, user?.role, requestConfig?._expectedBarn, Boolean(board.planned_occupancy.placements)])} board={board.planned_occupancy} reload={load} />}
 
           {board.share?.note && (
             <Card hover={false} className="mb-6">
