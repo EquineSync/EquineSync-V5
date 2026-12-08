@@ -55,6 +55,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from core import audit
+from core.config import REVENUECAT_WEBHOOK_SECRET_ENV as SECRET_ENV
 from core.config import ConfigError, revenuecat_credential, revenuecat_webhook_secret
 from core.store_subscription_events import (
     EVENT_TEST,

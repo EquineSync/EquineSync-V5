@@ -26,6 +26,7 @@ from pydantic import HttpUrl
 logger = logging.getLogger("equinesync.config")
 
 JWT_ALG = "HS256"
+REVENUECAT_WEBHOOK_SECRET_ENV = "REVENUECAT_WEBHOOK_SECRET"
 
 # Required in every environment — the app cannot function without these.
 REQUIRED_VARS = ("MONGO_URL", "DB_NAME")
@@ -94,7 +95,7 @@ def revenuecat_credential(value: Optional[str]) -> str:
 def revenuecat_webhook_secret(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """Return the configured header value, or None for an unused integration."""
     e = _env(env)
-    secret = e.get("REVENUECAT_WEBHOOK_SECRET")
+    secret = e.get(REVENUECAT_WEBHOOK_SECRET_ENV)
     enabled = e.get("REVENUECAT_WEBHOOK_ENABLED")
     if enabled is None:
         if not secret:  # Existing installations enable the receiver by setting the secret.

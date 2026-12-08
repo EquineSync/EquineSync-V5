@@ -133,6 +133,12 @@ def secret(monkeypatch):
 # Authorization
 # ---------------------------------------------------------------------------
 
+def test_webhook_public_exports_resolve_and_build_router():
+    assert all(hasattr(wh, name) for name in wh.__all__)
+    assert wh.SECRET_ENV == "REVENUECAT_WEBHOOK_SECRET"
+    assert any(route.path == wh.WEBHOOK_PATH for route in wh.build_router(db=_DB()).routes)
+
+
 @pytest.mark.parametrize("enabled", [None, "true"], ids=["secret-only", "explicitly-enabled"])
 def test_the_authorization_header_is_compared_with_the_configured_secret(secret, monkeypatch, enabled):
     if enabled:
