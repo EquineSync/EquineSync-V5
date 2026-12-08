@@ -277,6 +277,7 @@ async def may_offer(db, giver: Any, barn_id: Any, caps: List[str]) -> bool:
 # #1780 (the acting lead's decision of 7 Dec 2026): delegated authority reaches no further than the delegator's own.
 REACH_FEATURE = "delegated_reach"
 REACH_UNCHECKED = "Whether your delegated authority reaches this horse could not be checked just now. Try again."
+REACH_UNCHECKED_HORSES = "Whether your delegated authority reaches these horses could not be checked just now. Try again."
 
 
 def reach_enforced(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -346,6 +347,33 @@ async def require_for_horse(db, user: Dict[str, Any], capability: str, horse: Di
     except Exception:
         logger.exception("delegated reach check failed")
         raise HTTPException(503, REACH_UNCHECKED) from None
+    if not holds:
+        from core.permissions import refuse
+        refuse(user, capability)
+
+
+async def require_for_horse_ids(db, user: Dict[str, Any], capability: str, horse_ids) -> None:
+    """``require_for_horse`` for a record that names several horses (a missed-care record names every horse its task
+    does): ``user`` needs ``capability`` for each one, and each is judged on its own. A record naming none asks nothing
+    horse by horse. A horse no longer on file fences nobody, as the route fence reads it. A store that cannot answer
+    refuses with 503. With the switch off it reads nothing and changes nothing."""
+    if not reach_enforced():
+        return
+    ids = sorted({i for i in (horse_ids or ()) if isinstance(i, str) and i})
+    if not ids:
+        return
+    from core.horse_ledger_grants import FENCE_FIELDS  # call time: core.delegation is imported early
+    try:
+        rows = await db.horses.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, **FENCE_FIELDS}).to_list(None)
+        on_file = {row["id"]: row for row in rows if isinstance(row, dict) and row.get("id")}
+        holds = True
+        for horse_id in ids:
+            if not await holds_for_horse(db, user, capability, on_file.get(horse_id) or {"id": horse_id}):
+                holds = False
+                break
+    except Exception:
+        logger.exception("delegated reach check failed")
+        raise HTTPException(503, REACH_UNCHECKED if len(ids) == 1 else REACH_UNCHECKED_HORSES) from None
     if not holds:
         from core.permissions import refuse
         refuse(user, capability)
