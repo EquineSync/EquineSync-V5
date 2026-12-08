@@ -804,11 +804,13 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     count as taken is the lead's decision). What is beyond a place's capacity is said apart (over_capacity), so an
     over-full place never cancels out a free one; it counts, per place, the same horses as Horses in and Held, so a
     horse's assignments on one place count once, and it is summed place by place: a horse with live stays on two
-    over-full places (rows the stall map's own checks would now refuse) counts on each (reviews 11, 12). #1887's
-    location edit counts the same for a horse the index names, but each row it can't name once: for older rows the
-    index can't tie to a current horse (a shared name, an id of a horse archived, merged into an archived horse or
-    gone, or a typed name with no record), the edit can count more than this does. Where the index can't be read the
-    edit doesn't count at all (it raises). Horses in and held are kept
+    over-full places (rows the stall map's own checks would now refuse) counts on each, so it can exceed Horses in
+    for such rows (reviews 11 to 13). For stays, #1887's location edit counts the same for a horse the index names,
+    but each row it can't name once: for older rows the index can't tie to a current horse (a shared name; an id of a
+    horse archived, merged into an archived horse, or gone; a name no current horse goes by, with no record or only an
+    archived or merged horse's), the edit can count more than this does. It also counts approved placements, which
+    this doesn't (above). Where the index can't be read the edit doesn't count at all (it raises). Horses in and held
+    are kept
     apart within each kind: a horse that is in a place of a kind counts as in there, not also as held there.
     in_restricted_places counts each horse in or held on a restricted or quarantined place once per kind. A usable
     place with no capacity is counted (places_without_capacity), never read as zero. A stay on an unavailable place

@@ -550,7 +550,7 @@ def test_over_capacity_counts_the_horses_the_card_shows(on_mongo, case, horses_i
 
     async def check(db, r):
         assert r["occupancy_rate"] == {"stall": rec(1.0)} and r["occupied"] == {"stall": rec(horses_in)}
-        assert r["over_capacity"] == {"stall": rec(horses_in - 1)}           # never more horses over than shown in
+        assert r["over_capacity"] == {"stall": rec(horses_in - 1)}           # one place: never more over than in
         if case.startswith("no-horse"):
             assert r["unidentified_assignments"] == 2                       # one horse each, an id-less row included
     on_mongo([a1], rows, check, horses=horses)
