@@ -21,8 +21,9 @@ No frontend, no task-engine/billing/onboarding changes.
 """
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -78,6 +79,46 @@ class ReviewChangesIn(BaseModel):
     review_note: Optional[str] = Field(default=None, max_length=500)
 
 
+# FF-11-R005: the owner list holds the newest 500 updates the reader can open (core.helpers.LIST_LIMIT), read from
+# pages of candidates this size until it is full or none are left.
+_LIST_LIMIT = 500
+
+
+def _after(row: dict):
+    """The query clause for the updates after ``row`` in the owner list's order: newest publication time first, then the
+    highest id; an update with no publication time comes last. None when ``row`` cannot be placed (the list then ends).
+    Ids are ``new_id()`` text and publication times ISO text, and only those are placed here. A row stored with another
+    type of publication time ends the list when it is the last of a page, and later pages pass it over; one stored with
+    another type of id ends the list when it is the last of a page, and is otherwise read by its publication time."""
+    at, rid = row.get("published_at"), row.get("id")
+    if not isinstance(rid, str):
+        return None
+    if isinstance(at, str):
+        return {"$or": [{"published_at": {"$lt": at}}, {"published_at": at, "id": {"$lt": rid}}, {"published_at": None}]}
+    if at is None:
+        return {"published_at": None, "id": {"$lt": rid}}
+    return None
+
+
+class PublicationIn(BaseModel):
+    """FF-11-R005: what the publisher reviewed in the publication preview, sent back with the publish or approval
+    that it binds: the request (a retry of the same one replays its receipt), the update's version, the exact
+    owner-facing copy, and the people shown as its readers."""
+    request_id: str = Field(min_length=1, max_length=200)
+    reviewed_version: str = Field(min_length=1)
+    body: str = Field(min_length=1)
+    audience_user_ids: List[str]
+
+
+STALE = "This update changed since you reviewed it. Review it again before publishing."
+AUDIENCE_CHANGED = "Who reads this update changed since you reviewed it. Review it again before publishing."
+RETRY_CHANGED = "This update was already published as reviewed. A changed copy or audience needs a fresh review."
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     router = APIRouter(tags=["owner-updates"])
 
@@ -103,6 +144,113 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # same generic 404 (no existence leak).
         if not await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1}):
             raise HTTPException(404, "Horse not found")
+
+    async def _require_publisher(user, horse_id: str) -> None:
+        """FF-11-R005, FF11-2 (founder, 15 Nov 2026: "The horse's own trainers and barn management"): only they
+        publish an update about the horse, in the current barn, and never someone its owner removed from it (FD-27:
+        the horse's own 404, as every other horse read gives them). Checked before the update's state, so anyone
+        else learns nothing of it."""
+        from core import barn_scope, horse_scope
+        horse = await db.horses.find_one(horse_scope.horse_read_filter(user, {"id": horse_id}),
+                                         {"_id": 0, "id": 1, **{field: 1 for field in fd08.TRAINER_FIELDS}})
+        if not horse:
+            raise HTTPException(404, horse_scope.HORSE_NOT_FOUND)
+        if barn_scope.role_of(user) not in barn_scope.BARN_MANAGEMENT_ROLES and not fd08.is_assigned_trainer(user, horse):
+            raise HTTPException(403, "Only the horse's own trainers and barn management publish its updates")
+
+    async def _audience_now(user, doc: dict, published_at: Optional[str]) -> list:
+        """FF-11-R005, FF11-1: the owners and lessees of the horse now, the readers it is published to, read after its
+        publication time was taken. A horse whose last change of hands is dated after that time has owners who were not
+        its owners then, and a horse no longer in this barn has none to read here: 409 for either, and nothing is
+        written. The publication preview reads them with no publication time (None): the change of hands is checked
+        when the update is published, as the care-plan save checks it. An internal note reaches no owner, so its
+        audience is no one."""
+        from core import owner_update_publication as publication
+        if doc.get("visibility") != "owner_facing":
+            return []
+        horse = await db.horses.find_one(barn_filter(user, {"id": doc["horse_id"]}), {"_id": 0})
+        if horse is None:
+            raise HTTPException(409, "The horse is no longer in this barn. Review the update before publishing.")
+        if published_at is not None and publication.changed_hands_after(horse, published_at):
+            raise HTTPException(409, "The horse's last change of hands is dated after this publication. Check who owns "
+                                     "it before publishing.")
+        return await publication.audience_at_publish(db, horse)
+
+    async def _publish_as_reviewed(update_id: str, body: PublicationIn, request: Request, user, action: str):
+        """FF-11-R005: publish (``publish``, from a draft) or approve (``approve``, from review) exactly what was
+        reviewed. The receipt binds the copy (sha256), the reviewed version and the audience shown; a retry of the
+        same request with those same values returns the publication and delivers nothing again, and one that changes
+        them is refused for a fresh review. Before the first publication the update's version, its copy and who reads
+        it must still be what the preview showed, or nothing is written or sent."""
+        from core import owner_update_publication as publication
+        scope = barn_filter(user, {"id": update_id})
+        doc = await db.owner_updates.find_one(scope, {"_id": 0})
+        if not doc:
+            raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
+        await _require_publisher(user, doc["horse_id"])
+        key = commands.request_key(user, body.request_id, action)
+        shown = sorted(set(body.audience_user_ids))
+        receipt = doc.get("publication") or {}
+        if receipt.get("request_key") == key:
+            if (receipt.get("body_sha256") == _sha256(body.body) and receipt.get("reviewed_version") == body.reviewed_version
+                    and receipt.get("audience_shown") == shown):
+                # The same reviewed publication: already done. Its email event is queued again in case the first
+                # attempt's never was; the event is keyed by the update, so nothing is delivered twice.
+                await _email_readers(doc, user)
+                return doc
+            raise HTTPException(409, RETRY_CHANGED)
+        if action == "publish":
+            if doc["status"] != "draft":
+                # 7A only publishes from draft. (Sensitive -> pending_review is 7B.)
+                raise HTTPException(409, "Only draft updates can be published")
+            if doc.get("sensitive"):
+                # 7A guardrail: sensitive updates cannot be published until the 7B
+                # review gate exists. Status is unchanged; no publish audit emitted.
+                raise HTTPException(409, "Sensitive updates require review")
+        else:
+            if doc["status"] != "pending_review":
+                raise HTTPException(409, "Only updates pending review can be approved")
+            if doc.get("sensitive") and doc.get("author_user_id") == user["id"]:
+                raise HTTPException(403, "Author cannot approve their own sensitive update")
+        if body.reviewed_version != doc.get("updated_at") or body.body != doc.get("body"):
+            raise HTTPException(409, STALE)
+        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
+        stamp = await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))
+        # FF-11-R005: the publication time is taken, then its readers are read, and nothing else is read between them
+        # and the write (the sender stamp is read first), so a horse that leaves the barn during the stamp is refused.
+        now = _iso(_now_utc())
+        audience = await _audience_now(user, doc, now)
+        if shown != audience:
+            raise HTTPException(409, AUDIENCE_CHANGED)
+        try:
+            await _write_current(scope, doc, {
+            "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
+            **({"reviewed_by": user["id"]} if action == "approve" else {}),
+            **stamp,
+            publication.AUDIENCE: audience,
+            "publication": {"request_key": key, "action": action, "body_sha256": _sha256(doc["body"]),
+                            "reviewed_version": body.reviewed_version, "audience_shown": shown,
+                            "audience_user_ids": audience, "published_by": user["id"], "published_at": now},
+            })
+        except HTTPException:
+            # A retry of this same request that raced it and lost: the publication it asked for is the one written,
+            # so it is answered with that, and nothing is delivered again (the email event is keyed by the update).
+            current = await db.owner_updates.find_one(scope, {"_id": 0}) or {}
+            written = current.get("publication") or {}
+            if (written.get("request_key") == key and written.get("body_sha256") == _sha256(body.body)
+                    and written.get("reviewed_version") == body.reviewed_version and written.get("audience_shown") == shown):
+                await _email_readers(current, user)
+                return current
+            raise
+        await audit.record(
+            action="owner_update.published" if action == "publish" else "owner_update.approved",
+            user=user, request=request, resource_type="owner_update", resource_id=update_id,
+            metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
+        )
+        published = await db.owner_updates.find_one(scope, {"_id": 0})
+        await _email_readers(published, user)
+        return published
 
     async def _owner_horse_ids(user) -> list[str]:
         uid = user["id"]
@@ -163,6 +311,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return clean(existing)
         return clean(doc)
 
+    async def _owner_copy(doc, user, direct: bool, guarded, proof: dict, cuts: dict):
+        """FF-11-R005, FF11-1: what an owner-side reader gets of a published update, or None. ``direct``: the horse is
+        theirs and the minor-sender rule lets them read it (C47). Their own copy if it was published to them; failing
+        that, on a horse they read for a ward, a guardian's copy for the wards it was published to. Either way, after
+        the previous owner's fence (FF-31-R009, F5a-1, founder 3e-3), judged as themselves, or as each ward on their
+        own. Only the owner's fields, never the reviewer's note or another staff field."""
+        from core import owner_update_publication as publication
+        from core import owner_update_readers as readers
+        from core import ownership_period
+        hid = doc.get("horse_id")
+        if direct and await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], cache=cuts) \
+                and await publication.reaches(db, doc, [user["id"]], proof):
+            return readers.owner_view(doc)
+        if hid in guarded:
+            # Each ward is judged on their own, by both checks: one ward passing the fence and another the publication
+            # check is no ward who may read it.
+            wards = [w for w in guarded[hid]
+                     if await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]],
+                                                                     guarded={hid: [w]}, cache=cuts)
+                     and await publication.reaches(db, doc, [w[0]], proof)]
+            if wards:
+                return readers.for_child(readers.owner_view(doc), wards, "body")
+        return None
+
     # ---------------- List ----------------
 
     @router.get("/owner-updates")
@@ -176,34 +348,60 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # C47 row 13: a guardian whose link to a minor owner stands reads that horse's updates (empty with C47 off).
         guarded = await readers.guardian_horses(db, user) if owner or not has_capability(user, "owner_update:create") else {}
         if owner or guarded:
-            # Owner view: only their own horses' published, owner-facing updates.
-            horse_ids = await _owner_horse_ids(user) if owner else []
-            guarded = {hid: who for hid, who in guarded.items() if hid not in horse_ids}
-            horse_ids = horse_ids + sorted(guarded)
+            # Owner view: only their own horses' published, owner-facing updates, and their wards'. A horse can be both
+            # (a guardian who also owns their child's horse): each update is judged both ways (_owner_copy).
+            owned = await _owner_horse_ids(user) if owner else []
+            horse_ids = sorted(set(owned) | set(guarded))
             if horse_id is not None:
                 # narrow to a single owned horse (foreign/unowned -> empty)
                 horse_ids = [hid for hid in horse_ids if hid == horse_id]
             if not horse_ids:
                 return []
+            from core import owner_update_publication as publication
+            minor_reader = bool(owner and readers.in_effect() and await readers.is_minor_reader(db, user))
             extra = {
                 "horse_id": {"$in": horse_ids},
                 "status": "published",
                 "visibility": "owner_facing",
             }
-            rows = await list_collection(
-                "owner_updates", barn_filter(user, extra), sort_field="published_at",
-            )
-            if owner and readers.in_effect() and await readers.is_minor_reader(db, user):
-                own = [r for r in rows if r.get("horse_id") not in guarded]
-                kept = {id(r) for r in await readers.visible_to_minor(db, own, author_field="author_user_id", kind="care",
-                                                                     barn_id=user.get("barn_id"))}
-                rows = [r for r in rows if r.get("horse_id") in guarded or id(r) in kept]
-            # FF-31-R009 (F5a-1, founder 3e-3): the previous owner's billing, incident and media notes stay theirs.
-            from core import ownership_period
-            rows = await ownership_period.owner_updates_readable(db, rows, reader_ids=[user["id"]], guarded=guarded)
-            # FF-11-R005: the owner's copy only, never the reviewer's note or another staff field.
-            return [readers.for_child(readers.owner_view(r), guarded[r["horse_id"]], "body") if r.get("horse_id") in guarded
-                    else readers.owner_view(r) for r in rows]
+            # FF-11-R005, FF11-1: the list's 500 are updates this reader can open. The query leaves out those published
+            # to someone else; the rest are read a page at a time, newest first (by publication time, then id, so a page
+            # of updates published at one moment is read past too), until 500 are readable or none are left. Each page
+            # starts after the last one ends, so every pass reads rows not read before, and the reading ends.
+            audience = publication.audience_clause([user["id"]] + [w for who in guarded.values() for w, _name in who])
+            seen: set = set()
+            out: list = []
+            after = None
+            proof: dict = {}
+            cuts: dict = {}
+            # C47: the updates hidden from a minor reader are counted across every page, and the read leaves one
+            # ids-free audit row, as it did when the list was one read.
+            authors: dict = {}
+            hidden = shown = 0
+            while True:
+                clauses = [audience] if after is None else [audience, after]
+                page = await db.owner_updates.find(barn_filter(user, {**extra, "$and": clauses}), {"_id": 0}) \
+                    .sort([("published_at", -1), ("id", -1)]).to_list(_LIST_LIMIT)
+                fresh = [r for r in page if r.get("id") not in seen]
+                if not fresh:
+                    break
+                seen.update(r.get("id") for r in fresh)
+                own = [r for r in fresh if r.get("horse_id") in owned]
+                if minor_reader and own:
+                    kept = [r for r in own if await readers.minor_may_read_update(db, r, "author_user_id", authors)]
+                    hidden, shown, own = hidden + len(own) - len(kept), shown + len(kept), kept
+                direct = {id(r) for r in own}
+                for r in fresh:
+                    copy = await _owner_copy(r, user, id(r) in direct, guarded, proof, cuts)
+                    if copy is not None:
+                        out.append(copy)
+                        if len(out) >= _LIST_LIMIT:
+                            break
+                after = _after(page[-1]) if len(out) < _LIST_LIMIT and len(page) >= _LIST_LIMIT else None
+                if after is None:
+                    break
+            await readers.record_hidden_updates(db, user.get("barn_id"), "care", hidden, shown)
+            return out
 
         # Staff view: barn-scoped full read (reuses the create capability set in
         # 7A; a dedicated read capability can be split out later if needed).
@@ -230,6 +428,33 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await _require_horse(user, doc["horse_id"])
         return JSONResponse({"state": "completed", "result": {"id": doc["id"]}}, headers={"Cache-Control": "no-store, private"})
 
+    # ---------------- Publication preview (FF-11-R005) ----------------
+
+    @router.get(
+        "/owner-updates/{update_id}/publication-preview",
+        dependencies=[Depends(require_capability("owner_update:publish", get_current_user))],
+    )
+    async def publication_preview(update_id: str, user=Depends(get_current_user)):
+        """What publishing or approving this update would send: the exact owner-facing copy, the version it is, and
+        the people who would read it (FF11-1). Shown before publishing, and sent back with it. Approvers hold the
+        review capability by role, and every role that does also publishes."""
+        require(user, "owner_update:publish")
+        doc = await db.owner_updates.find_one(barn_filter(user, {"id": update_id}), {"_id": 0})
+        if not doc:
+            raise HTTPException(404, "Owner update not found")
+        await _require_horse(user, doc["horse_id"])
+        await _require_publisher(user, doc["horse_id"])
+        if doc["status"] not in ("draft", "pending_review"):
+            raise HTTPException(409, "Only an update that is not yet published has a publication preview")
+        audience = await _audience_now(user, doc, None)
+        names = {u["id"]: u.get("full_name") for u in await db.users.find(
+            {"id": {"$in": audience}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(audience) or 1)}
+        return JSONResponse({"update_id": doc["id"], "horse_id": doc["horse_id"], "body": doc["body"],
+                             "reviewed_version": doc.get("updated_at"), "visibility": doc.get("visibility"),
+                             "audience_user_ids": audience,
+                             "audience": [{"id": uid, "name": names.get(uid) or "Owner"} for uid in audience]},
+                            headers={"Cache-Control": "no-store, private"})
+
     # ---------------- Read one ----------------
 
     @router.get("/owner-updates/{update_id}")
@@ -244,7 +469,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return doc
         hid = doc.get("horse_id")
         owned = await _owner_horse_ids(user) if owner else []
-        guarded = {} if hid in owned else await readers.guardian_horses(db, user)   # empty with C47 off
+        guarded = await readers.guardian_horses(db, user)   # empty with C47 off
         if not owner and hid not in guarded:
             raise HTTPException(403, "Insufficient role to view owner updates")
         if ((hid not in owned and hid not in guarded)
@@ -252,15 +477,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 or doc.get("visibility") != "owner_facing"):
             # Generic 404 — never leak the existence of an internal/draft note.
             raise HTTPException(404, "Owner update not found")
-        from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3)
-        if not await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], guarded=guarded):
+        direct = hid in owned and not (
+            readers.in_effect() and await readers.is_minor_reader(db, user) and not await readers.visible_to_minor(
+                db, [doc], author_field="author_user_id", kind="care", barn_id=doc.get("barn_id")))
+        copy = await _owner_copy(doc, user, direct, guarded, {}, {})
+        if copy is None:
             raise HTTPException(404, "Owner update not found")
-        if hid in guarded:   # FF-11-R005: the owner's copy, as below
-            return readers.for_child(readers.owner_view(doc), guarded[hid], "body")
-        if readers.in_effect() and await readers.is_minor_reader(db, user) and not await readers.visible_to_minor(
-                db, [doc], author_field="author_user_id", kind="care", barn_id=doc.get("barn_id")):
-            raise HTTPException(404, "Owner update not found")
-        return readers.owner_view(doc)
+        return copy
 
     # ---------------- Edit (draft only) ----------------
 
@@ -302,34 +525,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         "/owner-updates/{update_id}/publish",
         dependencies=[Depends(require_capability("owner_update:publish", get_current_user))],
     )
-    async def publish_update(update_id: str, request: Request, user=Depends(get_current_user)):
+    async def publish_update(update_id: str, body: PublicationIn, request: Request, user=Depends(get_current_user)):
         require(user, "owner_update:publish")
-        scope = barn_filter(user, {"id": update_id})
-        doc = await db.owner_updates.find_one(scope, {"_id": 0})
-        if not doc:
-            raise HTTPException(404, "Owner update not found")
-        await _require_horse(user, doc["horse_id"])
-        if doc["status"] != "draft":
-            # 7A only publishes from draft. (Sensitive -> pending_review is 7B.)
-            raise HTTPException(409, "Only draft updates can be published")
-        if doc.get("sensitive"):
-            # 7A guardrail: sensitive updates cannot be published until the 7B
-            # review gate exists. Status is unchanged; no publish audit emitted.
-            raise HTTPException(409, "Sensitive updates require review")
-        now = _iso(_now_utc())
-        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
-        await _write_current(scope, doc, {
-            "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
-            **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
-        })
-        await audit.record(
-            action="owner_update.published", user=user, request=request,
-            resource_type="owner_update", resource_id=update_id,
-            metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
-        )
-        published = await db.owner_updates.find_one(scope, {"_id": 0})
-        await _email_readers(published, user)
-        return published
+        return await _publish_as_reviewed(update_id, body, request, user, "publish")
 
     # ---------------- Phase 7B: review workflow ----------------
 
@@ -363,34 +561,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         "/owner-updates/{update_id}/approve",
         dependencies=[Depends(require_capability("owner_update:review", get_current_user))],
     )
-    async def approve_update(update_id: str, request: Request, user=Depends(get_current_user)):
-        """pending_review -> published. Four-eyes: the author of a *sensitive*
+    async def approve_update(update_id: str, body: PublicationIn, request: Request, user=Depends(get_current_user)):
+        """pending_review -> published, exactly as reviewed (FF-11-R005). Four-eyes: the author of a *sensitive*
         update cannot approve their own submission."""
         require(user, "owner_update:review")
-        scope = barn_filter(user, {"id": update_id})
-        doc = await db.owner_updates.find_one(scope, {"_id": 0})
-        if not doc:
-            raise HTTPException(404, "Owner update not found")
-        await _require_horse(user, doc["horse_id"])
-        if doc["status"] != "pending_review":
-            raise HTTPException(409, "Only updates pending review can be approved")
-        if doc.get("sensitive") and doc.get("author_user_id") == user["id"]:
-            raise HTTPException(403, "Author cannot approve their own sensitive update")
-        now = _iso(_now_utc())
-        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
-        await _write_current(scope, doc, {
-            "status": "published", "published_at": now, "published_by": user["id"],
-            "reviewed_by": user["id"], "updated_at": now,
-            **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
-        })
-        await audit.record(
-            action="owner_update.approved", user=user, request=request,
-            resource_type="owner_update", resource_id=update_id,
-            metadata={"kind": doc["kind"], "visibility": doc["visibility"]},
-        )
-        published = await db.owner_updates.find_one(scope, {"_id": 0})
-        await _email_readers(published, user)
-        return published
+        return await _publish_as_reviewed(update_id, body, request, user, "approve")
 
     @router.post(
         "/owner-updates/{update_id}/request-changes",

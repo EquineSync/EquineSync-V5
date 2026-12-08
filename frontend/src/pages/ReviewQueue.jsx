@@ -9,6 +9,7 @@ import { Check, Loader2, ShieldAlert, ClipboardCheck } from "lucide-react";
 import { toast } from "sonner";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { ReviewNoteEditor } from "../components/OwnerUpdateEditors";
+import { PublicationConfirm, asReviewed, loadPublication } from "../components/OwnerUpdatePublication";
 
 const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
 
@@ -33,13 +34,14 @@ function ReviewQueueWorkspace({ user }) {
   const [items, setItems] = useState(null);
   const generation = useRef(0);
   useEffect(() => {
-    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setHorses([]); setBusyId(null); setNoteFor(null); return true; } });
+    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setHorses([]); setBusyId(null); setNoteFor(null); setConfirm(null); return true; } });
     return () => { generation.current += 1; remove(); };
   }, []);
   const retained = useOwnerUpdateRecoveryContexts("owner_update_review");
   const [horses, setHorses] = useState([]);
   const [busyId, setBusyId] = useState(null);
   const [noteFor, setNoteFor] = useState(null);
+  const [confirm, setConfirm] = useState(null);   // FF-11-R005: the publication preview being confirmed
 
   const load = useCallback(() => {
     const version = generation.current;
@@ -64,17 +66,37 @@ function ReviewQueueWorkspace({ user }) {
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "Horse";
   const ping = () => window.dispatchEvent(new Event("owner-updates-changed"));
 
+  // FF-11-R005: Approve shows the exact copy and who will read it first; confirming publishes exactly that.
   const approve = async (u) => {
     const version = generation.current;
     setBusyId(u.id);
     try {
-      await api.post(`/owner-updates/${u.id}/approve`, undefined, requestContext);
+      const shown = await loadPublication(api, u.id, requestContext);
+      if (version === generation.current) setConfirm({ id: u.id, shown });
+    } catch (e) {
+      if (version !== generation.current) return;
+      toast.error(e?.response?.data?.detail || "Could not show what the owner will read.");
+    } finally {
+      if (version === generation.current) setBusyId(null);
+    }
+  };
+  const confirmApproval = async () => {
+    const version = generation.current;
+    const { id, shown } = confirm;
+    setBusyId(id);
+    try {
+      await api.post(`/owner-updates/${id}/approve`, asReviewed(shown), requestContext);
       if (version !== generation.current) return;
       toast.success("Approved & published to the owner.");
+      setConfirm(null);
       ping();
       load();
     } catch (e) {
       if (version !== generation.current) return;
+      if (e?.response?.status === 409) {   // changed since the preview: reload it, to be reviewed again
+        setConfirm(null);
+        load();
+      }
       toast.error(e?.response?.data?.detail || "Could not approve this update.");
     } finally {
       if (version === generation.current) setBusyId(null);
@@ -138,6 +160,10 @@ function ReviewQueueWorkspace({ user }) {
                   </button>
                   <ReviewNoteEditor key={`${u.id}:${u.updated_at}`} update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { ping(); load(); }} />
                 </div>
+                {confirm?.id === u.id && confirm.shown.reviewed_version === u.updated_at && (
+                  <PublicationConfirm shown={confirm.shown} verb="approve" busy={busy} onConfirm={confirmApproval}
+                    onCancel={() => setConfirm(null)} testid={`review-approve-confirm-${u.id}`} />
+                )}
               </Card>
             );
           })}
