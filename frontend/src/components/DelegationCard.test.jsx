@@ -1397,6 +1397,22 @@ test.each([
   } finally { jest.useRealTimers(); }
 });
 
+test("two overlapping reads of the signed-in user sent and landing while the session is being confirmed are not followed by another", async () => {
+  jest.useFakeTimers();
+  try {
+    mockSession.userId = null;  // no account confirmed throughout: refreshMe would keep nothing read
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+    const before = await acceptBothPastTheWait();
+    await act(async () => { reads[0].resolve(null); });
+    await act(async () => { reads[1].resolve(null); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(2);
+  } finally { jest.useRealTimers(); }
+});
+
 test("two overlapping reads of the signed-in user that land after the card has gone are not followed by another", async () => {
   jest.useFakeTimers();
   try {
