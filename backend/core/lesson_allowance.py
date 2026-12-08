@@ -327,6 +327,46 @@ def _evidenced(version: Dict[str, Any]) -> bool:
                 and version.get("payer_user_id") and version.get("accepted_by") == version.get("payer_user_id"))
 
 
+async def current_period(db, user, row, version, day, zone):
+    """Balance for a family-visible, accepted rider or student agreement, in quarter-units."""
+    accepted = _accepted(row)
+    if not accepted or not _evidenced(version) or _count(version) is None:
+        return None
+    if any(v.get("beneficiary") != version.get("beneficiary") or
+           v.get("payer_user_id") != version.get("payer_user_id") for v in accepted):
+        return None  # A family read cannot aggregate another beneficiary's history.
+    start, end = period_bounds(version["allowance_period"], day, version)
+    counted, count, first, last = period_count(accepted, version, start, end, day)
+    if count is None or not _evidenced(counted):
+        return None
+    used = await open_uses(db, user, row["id"], first, last)
+    if used is None:
+        return None
+    return {"start": first.isoformat(), "end": last.isoformat() if last else None, "zone": zone.key,
+            "total_quarters": count * 4, "used_quarters": used, "remaining_quarters": max(0, count * 4 - used)}
+
+
+async def attach_trainer_uses(db, user, lessons):
+    """Return only the signed-in trainer's recorded uses on their current lesson and rider."""
+    owned = {row["id"]: row for row in lessons
+             if (row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")) == user["id"]}
+    if not owned:
+        return
+    fields = ("id", "lesson_id", "agreement_id", "version", "kind", "state", "unit_quarters")
+    query = barn_filter(user, {"trainer_user_id": user["id"], "lesson_id": {"$in": list(owned)}})
+    projection = {key: 1 for key in (*fields, "rider_id")}
+    async for use in db[COLLECTION].find(query, projection).sort([("used_at", 1), ("id", 1)]):
+        lesson = owned.get(use["lesson_id"])
+        if not lesson or not use.get("rider_id") or use["rider_id"] != (lesson.get("substitute_rider_id") or lesson.get("rider_id")):
+            continue
+        rate = use.get("unit_quarters", 4)
+        if type(rate) is not int or rate not in (1, 2, 4) or use.get("state") not in ("used", "returned"):
+            continue
+        history = {key: use.get(key) for key in fields}
+        history["unit_quarters"] = rate
+        lesson.setdefault("allowance_uses", []).append(history)
+
+
 async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     """What this lesson's rider and student agreements say, read in the caller's transaction when it passes one.
     Checks the agreement rows as needs_review does, so whatever it would refuse is a review here too."""

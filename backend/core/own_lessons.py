@@ -1,13 +1,13 @@
 """Nonfinancial, current-relationship lesson reads for participants and guardians.
 
-This does not grant invoice access or calculate recurring contract consumption.
+This does not grant invoice access or expose billing records.
 Only already recorded package credits and accepted contract allowances are shown.
 """
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 
-from core import barn_clock, billing_responsibility as br, lesson_arena, lesson_outcome, package_terms, rider_access
+from core import barn_clock, billing_responsibility as br, lesson_allowance, lesson_arena, lesson_outcome, package_terms, rider_access
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
@@ -160,7 +160,9 @@ async def workspace(db, user):
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
         {'versions': {'$elemMatch': {'beneficiary.kind': 'student', 'beneficiary.id': {'$in': list(student_riders)}}}}
     ]}), {'_id': 0}).to_list(None)
-    today = date.today().isoformat()
+    zone = await barn_clock.barn_zone(db, resolve_barn_id(user)) if lesson_allowance.on() else None
+    day = datetime.now(timezone.utc).astimezone(zone).date() if zone else date.today()
+    today = day.isoformat()
     for row in agreements:
         try:
             version = version_at(row, today)
@@ -182,13 +184,14 @@ async def workspace(db, user):
             await subject(db, user, version['payer_user_id'], beneficiary['kind'], beneficiary['id'])
         except HTTPException:
             continue
+        period = await lesson_allowance.current_period(db, user, row, version, day, zone) if zone else None
         latest = await db.trainer_billing_agreements.find_one(barn_filter(user, {'id': row['id'], 'status': 'active'}), {'_id': 0})
         if latest != row:
             continue  # terms changed while their current parties were checked
         allowances.append({'id': 'contract:' + row['id'], 'rider_id': rid, 'kind': 'contract_allowance',
             'label': program.get('name') or 'Training agreement', 'count': count, 'unit': version.get('allowance_unit') or 'lessons',
             'period': version['allowance_period'], 'effective_from': version.get('effective_from'),
-            'effective_through': version.get('effective_through')})
+            'effective_through': version.get('effective_through'), **({'current_period': period} if period else {})})
     # A relationship revoked while these reads were pending cannot release old
     # data. This is a read fence, not a transaction or mutation authorization.
     allowed = {r['id'] for r in await visible_riders(db, user)}

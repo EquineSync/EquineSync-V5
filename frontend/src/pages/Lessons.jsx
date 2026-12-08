@@ -266,6 +266,12 @@ function LessonsWorkspace() {
                       .filter(Boolean).join(" · ")}
                   </div>
                 </div>
+                {isTrainer && l.allowance_uses?.length > 0 && <ul aria-label="Agreement allowance history">
+                  {l.allowance_uses.map(use => <li key={use.id}>
+                    {use.kind === "late_cancel" ? "Late cancellation" : "Completed lesson"} · {use.unit_quarters / 4} {use.unit_quarters === 4 ? "unit" : "units"} {use.state}
+                    {" · Agreement "}{use.agreement_id}, version {use.version}
+                  </li>)}
+                </ul>}
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}
