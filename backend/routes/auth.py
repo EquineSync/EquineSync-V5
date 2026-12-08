@@ -22,7 +22,7 @@ from pydantic import BaseModel, EmailStr
 from auth_security import (
     JWT_EXP_HOURS,
     issue_refresh_token,
-    consume_refresh_token,
+    rotate_refresh_token,
     revoke_refresh_token,
     revoke_all_user_refresh_tokens,
     session_revoked,
@@ -1295,52 +1295,27 @@ def build_router(db) -> APIRouter:
 
     @router.post("/auth/refresh", dependencies=[Depends(auth_rate_limiter)])
     async def refresh(request: Request, body: RefreshBody):
-        res = await consume_refresh_token(db, body.refresh_token)
-        user = res["user"]
-        old = res["record"]
-        source_epoch = res["session_version"]
-        # Admin-3 (round-2 Codex blocker): a suspended user MUST NOT
-        # receive a fresh session via refresh. Revoke the consumed
-        # refresh token (already done by consume) and the in-flight
-        # rotation here, then 401 with the same generic message.
-        # A deleted or disabled account is refused the same way (get_current_user already refuses all three), so a
-        # refresh token its deletion could not revoke never mints a session (money review, 12 Nov 2026).
-        ended_status = ended_login_status(user)
+        ua, ip = await client_meta(request)
+        rotation = await rotate_refresh_token(db, body.refresh_token, user_agent=ua, ip=ip)
+        user = rotation["user"]
+        ended_status = rotation.get("ended_status")
         if ended_status:
-            await revoke_refresh_token(db, body.refresh_token)
             await audit.record(
                 action="auth.token.refresh_denied", user=user, request=request,
                 resource_type="session", outcome="denied", status_code=401,
                 metadata={"reason": f"account_{ended_status}"},
             )
             raise HTTPException(401, "Session unavailable")
-        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
-            from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
-            if await guardian_managed(db, user):
-                # The app shows this text on its sign-in page (lib/api.js), so the child is not dropped there blank.
-                await revoke_refresh_token(db, body.refresh_token)
-                raise HTTPException(401, GUARDIAN_MANAGED_MESSAGE)
-        await revoke_refresh_token(db, body.refresh_token)
-        # P01-D (D-03 (3)): a refresh re-issues the same session: the claims
-        # (sid, amr, auth_time) are carried forward, the absolute clock is not
-        # restarted and nothing counts as activity. The epoch is the one the
-        # consumed proof authenticated (#462), never a later one.
-        claims = old.get("session_claims") or None
+        # Re-issue the original sign-in claims only after a confirmed commit.
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
-                             session_version=source_epoch, session_claims=claims)
-        ua, ip = await client_meta(request)
-        new_refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
-                                                session_claims=claims)
-        await db.refresh_tokens.update_one(
-            {"id": old["id"]}, {"$set": {"rotated_to": new_refresh[:8] + "…"}},
-        )
+                             session_version=rotation["session_version"], session_claims=rotation["session_claims"])
         await audit.record(
             action="auth.token.refreshed", user=user, request=request,
             resource_type="session", resource_id=user["id"],
         )
         return {
             "token": token,
-            "refresh_token": new_refresh,
+            "refresh_token": rotation["refresh_token"],
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
