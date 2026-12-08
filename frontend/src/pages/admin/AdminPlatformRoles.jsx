@@ -12,7 +12,7 @@ export default function AdminPlatformRoles() {
   useEffect(() => {
     api.get("/admin/portal/platform-roles")
       .then((r) => setData(r.data))
-      .catch((e) => setError(e?.response?.status === 403 ? "Only a super_admin may read this list." : "Could not load the list."));
+      .catch((e) => setError(e?.response?.status === 403 ? "Your platform role does not have access to this list." : "Could not load the list."));
   }, []);
 
   return (
