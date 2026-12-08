@@ -638,6 +638,43 @@ def test_the_editor_refuses_a_reason_edited_after_the_owner_preview_before_claim
     run_db(check)
 
 
+@pytest.mark.requires_mongo
+def test_the_editor_refuses_readers_changed_after_the_owner_preview_before_claiming_the_command(_require_mongo):
+    """The readers change while the horse's record and care plan do not: a lease runs out between the owner preview and
+    the save, so the editor's own source check passes and only the owner-copy check sees it. The save is refused before
+    its command is claimed, so no receipt is left pending, and nothing is written."""
+    async def check(db):
+        await seed(db)
+        ends = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+        began = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        await db.users.insert_one({"id": "lessee", "barn_id": "barn", "role": "rider", "full_name": "Synthetic lessee"})
+        await db.horses.update_one({"id": "horse"}, {"$set": {"lessee_user_ids": ["lessee"]}})
+        await db.horse_access_grants.insert_one({
+            "id": "lease", "horse_id": "horse", "barn_id": "barn", "grant_type": "lessee", "status": "active",
+            "grantee_user_id": "lessee", "starts_at": began, "activated_at": began, "revoked_at": None, "ends_at": ends,
+            "history": [{"at": began, "event": "granted", "actor_user_id": "owner", "status": "active"}]})
+        async with _client(db) as client:
+            adapter = "care_editor_plan_change"
+            source = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            shown = await _preview(client)
+            assert shown["audience_user_ids"] == ["lessee", "owner"]
+            # The lease runs out before the expiry pass has run: the horse still lists the lessee, so its record is
+            # unchanged, but they are no longer a reader.
+            await db.horse_access_grants.update_one(
+                {"id": "lease"}, {"$set": {"ends_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}})
+            again = await client.get("/editor-sources/" + adapter, params={"subject_id": "horse"})
+            assert again.json()["source_version"] == source.json()["source_version"]   # the editor's own check passes
+            assert (await _preview(client))["audience_user_ids"] == ["owner"]
+            refused = await client.post(f"/editor-commands/{adapter}/save", json={
+                "request_id": "care-tell-readers", "base_version": source.json()["source_version"], "data": _told(shown),
+                "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
+        assert refused.status_code == 409, refused.text
+        assert "Who reads this update changed" in refused.text
+        assert await db.registered_editor_command_receipts.count_documents({}) == 0   # refused before it was claimed
+        await _nothing_written(db)
+    run_db(check)
+
+
 # ---------------- Part B: the lead's ruling of 6 Dec 2026 ----------------
 
 @pytest.mark.requires_mongo

@@ -71,6 +71,42 @@ test("a publication refused as changed since the preview closes it, to be review
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+// The independent review of B (8 Dec 2026): a 409 means the update changed on the server, so the list row this screen
+// holds is stale. Reviewing it again must show the current copy, not wait for a reload.
+function changedOnTheServer(status) {
+  const server = { row: { ...DRAFT, status, author_user_id: "tr" }, shown: SHOWN };
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/owner-updates/u1/publication-preview")) return Promise.resolve({ data: server.shown });
+    if (url.startsWith("/owner-updates")) return Promise.resolve({ data: [server.row] });
+    return Promise.resolve({ data: [] });
+  });
+  api.post.mockImplementationOnce(() => {   // someone else edited it after this preview: v4 now
+    server.row = { ...server.row, body: "Mercury was lame on the walk.", updated_at: "v4" };
+    server.shown = { ...SHOWN, body: "Mercury was lame on the walk.", reviewed_version: "v4" };
+    return Promise.reject({ response: { status: 409, data: { detail: "This update changed since you reviewed it." } } });
+  });
+}
+
+test("after a publication refused as changed, Publish again shows the current copy", async () => {
+  changedOnTheServer("draft");
+  render(<HorseOwnerUpdates horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("update-publish-u1"));
+  await userEvent.click(await screen.findByTestId("update-publish-confirm-u1-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("update-publish-confirm-u1")).not.toBeInTheDocument());
+  await userEvent.click(screen.getByTestId("update-publish-u1"));   // review it again, as the refusal says
+  expect(await screen.findByTestId("update-publish-confirm-u1-copy")).toHaveTextContent("Mercury was lame on the walk.");
+});
+
+test("after an approval refused as changed, Approve again shows the current copy", async () => {
+  changedOnTheServer("pending_review");
+  render(<MemoryRouter><ReviewQueue /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("review-approve-u1"));
+  await userEvent.click(await screen.findByTestId("review-approve-confirm-u1-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("review-approve-confirm-u1")).not.toBeInTheDocument());
+  await userEvent.click(screen.getByTestId("review-approve-u1"));
+  expect(await screen.findByTestId("review-approve-confirm-u1-copy")).toHaveTextContent("Mercury was lame on the walk.");
+});
+
 test("Approve in the review queue shows the exact copy and who reads it, and confirming sends exactly that", async () => {
   serve([{ ...DRAFT, status: "pending_review", author_user_id: "tr" }]);
   api.post.mockResolvedValue({ data: { ...DRAFT, status: "published" } });

@@ -1654,8 +1654,10 @@ def test_a_care_plan_change_tells_the_owner_only_when_chosen_and_only_its_review
     """The care-plan save, through the same harness and test delivery. "Tell the owner" is off unless chosen: a save
     without it publishes and sends nothing. Chosen, the owner's copy is exactly the one previewed (labels, date and
     reason, never the private value saved), its receipt names the three readers, and each is sent it once. No owner
-    read (the owner updates, the update itself, the care-plan history) and no delivery event carries the private note's
-    value or what it replaced, the receipt, the reviewed version or the staff's told mark."""
+    read of the update (the owner updates, the update itself, the care-plan history) and no delivery event carries the
+    private value or what it replaced, the receipt, the reviewed version or the staff's told mark. The care profile's own
+    reads (the owner summary and, for an owner, the horse's ledger) show its values, which are the owner's to read
+    (FD-2026-09-09-28, revised), but never the staff's told mark or the receipt."""
     async def check(db, as_):
         await _everyone_on_the_horse(db, as_)
         quiet = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=CARE_CHANGE)
@@ -1675,16 +1677,32 @@ def test_a_care_plan_change_tells_the_owner_only_when_chosen_and_only_its_review
         assert stored["publication"]["reviewed_version"] == shown["reviewed_version"]
         await as_.drain()
         assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+        # The care profile carries the staff's told mark (and the private value): the owner's reads of it count too.
+        profile = await db.horse_care_profiles.find_one({"horse_id": "h1"}, {"_id": 0})
+        assert profile["_owner_told"] and profile["stall_bedding"]["stall_safety_notes"] == PRIVATE_CARE_NOTE + " again"
+        staff = ("publication", "audience_user_ids", "audience_shown", "reviewed_version", "request_sha256", "body_sha256",
+                 "_owner_told")
+        private = (PRIVATE_CARE_NOTE, "previous", *staff)
         for uid in READERS:
-            reads = [(await as_(uid).get("/api/owner-updates")).json(), (await as_(uid).get(f"/api/owner-updates/{update_id}")).json(),
-                     (await as_(uid).get("/api/horse-ledger/h1/care-plan-changes")).json()]
-            assert reads[1]["body"] == shown["body"]
+            told = [await as_(uid).get(path) for path in (
+                "/api/owner-updates", f"/api/owner-updates/{update_id}", "/api/horse-ledger/h1/care-plan-changes")]
+            assert [a.status_code for a in told] == [200] * 3, (uid, [(a.status_code, a.text[:200]) for a in told])
+            assert told[1].json()["body"] == shown["body"]
             # The history names each field a change touched (the founder, 31 Oct 2026), never its value.
-            for private in (PRIVATE_CARE_NOTE, "publication", "audience_user_ids", "audience_shown",
-                            "reviewed_version", "request_sha256", "body_sha256", "_owner_told", "previous"):
-                assert private not in str(reads), (uid, private)
+            for text in private:
+                assert text not in str([a.json() for a in told]), (uid, text)
+            # The care profile itself: its values are the owner's to read (FD-2026-09-09-28, revised), the staff's told
+            # mark and the receipt never. A lessee reads it through the owner summary, an owner also through the ledger.
+            paths = ["/api/horse-ledger/h1/owner-summary"] + ([] if uid == "les" else ["/api/horse-ledger/h1"])
+            profile_reads = [await as_(uid).get(path) for path in paths]
+            assert [a.status_code for a in profile_reads] == [200] * len(paths), (uid, [a.text[:200] for a in profile_reads])
+            assert "stall_safety_notes" in str([a.json() for a in profile_reads])   # it does read the care profile
+            for text in staff:
+                assert text not in str([a.json() for a in profile_reads]), (uid, text)
         events = await _events(db, update_id)
-        assert len(events) == 1 and PRIVATE_CARE_NOTE not in str(events) and shown["body"] not in str(events)
+        assert len(events) == 1 and shown["body"] not in str(events)
+        for text in private:
+            assert text not in str(events), text
     _scenario(check, email=True, ledger=True)
 
 
