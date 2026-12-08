@@ -1,6 +1,7 @@
 """Admission of approved dated placements and occupying stall assignments under the barn fence."""
 
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
@@ -8,15 +9,15 @@ from fastapi import HTTPException
 from core import facility_locations as fl, location_ids
 
 
-def _reject(code):
+def _reject(code, **details):
     message = {
         "horse_already_housed": "This horse already has an overlapping placement.",
         "location_full": "This location would exceed its capacity during the placement.",
     }[code]
-    raise HTTPException(409, {"code": code, "message": message})
+    raise HTTPException(409, {"code": code, "message": message, **details})
 
 
-async def _approved_intervals(db, query, session, placement_id=None):
+async def _approved_intervals(db, query, session, current, placement_id=None):
     from core.facility_placements import _placement
 
     async for row in db.facility_placements.find(query, session=session):
@@ -29,19 +30,22 @@ async def _approved_intervals(db, query, session, placement_id=None):
                 continue
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
-        if interval.start < interval.end:
-            yield interval
+        member = current.current(interval.horse_id)
+        if member and interval.start < interval.end:
+            yield replace(interval, horse_id=member)
 
 
-def _check_peak(capacity, here, events):
+def _check_peak(capacity, here, events, *, identify_commitment=False):
     if len(here) > capacity:
         _reject("location_full")
     # Ends sort before starts. Multiple rows for a horse use one place.
-    for _, change, member in sorted(events):
+    for _, change, member, placement_id in sorted(events):
         here[member] += change
         if not here[member]:
             del here[member]
         if len(here) > capacity:
+            if identify_commitment:
+                _reject("location_full", placement_id=placement_id)
             _reject("location_full")
 
 
@@ -50,10 +54,10 @@ async def check_location_edit(db, place, occupying, capacity, retiring, session)
     barn = place["barn_id"]
     now = datetime.now(timezone.utc)
     here = Counter()
+    current = await location_ids.index(db, barn, unbounded=True, session=session)
     if occupying:
         if retiring:
             _occupied()
-        current = await location_ids.index(db, barn, unbounded=True, session=session)
         for index, row in enumerate(occupying):
             data = row.get("data") or {}
             member = current.stored(
@@ -63,29 +67,29 @@ async def check_location_edit(db, place, occupying, capacity, retiring, session)
 
     events = []
     query = {"barn_id": barn, "state": "approved", "location_id": place["id"]}
-    async for interval in _approved_intervals(db, query, session):
+    async for interval in _approved_intervals(db, query, session, current):
         if interval.end <= now:
             continue
         if retiring:
-            _occupied()
+            _occupied(interval.placement_id)
         events.extend(
             [
-                (max(now, interval.start), 1, interval.horse_id),
-                (interval.end, -1, interval.horse_id),
+                (max(now, interval.start), 1, interval.horse_id, interval.placement_id),
+                (interval.end, -1, interval.horse_id, interval.placement_id),
             ]
         )
     if capacity is not None:
-        _check_peak(capacity, here, events)
+        _check_peak(capacity, here, events, identify_commitment=True)
 
 
-def _occupied():
-    raise HTTPException(
-        409,
-        {
-            "code": "location_occupied",
-            "message": "End or move the commitments here before retiring this location.",
-        },
-    )
+def _occupied(placement_id=None):
+    detail = {
+        "code": "location_occupied",
+        "message": "End or move the commitments here before retiring this location.",
+    }
+    if placement_id:
+        detail["placement_id"] = placement_id
+    raise HTTPException(409, detail)
 
 
 async def check(
@@ -97,13 +101,9 @@ async def check(
     here = Counter()
     events = []
     # Names on older stall rows are usable as identities only when unique in this barn.
-    current = None
-    if assignments or not horse.get("horse_id"):
-        current = await location_ids.index(db, barn, unbounded=True, session=session)
+    current = await location_ids.index(db, barn, unbounded=True, session=session)
 
     def horse_key(data):
-        if current is None:
-            return data.get("horse_id")
         return current.stored(data.get("horse_id"), data.get("horse_name"))
 
     subject = horse_key(horse)
@@ -131,9 +131,14 @@ async def check(
     query = {
         "barn_id": barn,
         "state": "approved",
-        "$or": [{"horse_id": {"$in": list(candidate_ids)}}, {"location_id": place_id}],
+        "$or": [
+            {"horse_id": {"$in": list(current.recorded_ids(candidate_ids))}},
+            {"location_id": place_id},
+        ],
     }
-    async for interval in _approved_intervals(db, query, session, placement_id):
+    async for interval in _approved_intervals(
+        db, query, session, current, placement_id
+    ):
         left, right = max(start, interval.start), min(end, interval.end)
         if left >= right:
             continue
@@ -143,7 +148,10 @@ async def check(
             _reject("horse_already_housed")
         if capacity and interval.location_id == place_id:
             events.extend(
-                [(left, 1, interval.horse_id), (right, -1, interval.horse_id)]
+                [
+                    (left, 1, interval.horse_id, interval.placement_id),
+                    (right, -1, interval.horse_id, interval.placement_id),
+                ]
             )
     if capacity:
         _check_peak(capacity, here, events)

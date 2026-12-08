@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from core import barn_clock, care_views, hlc_features, horse_stays, turnout_plans
+from core.location_ids import key as location_key
 
 
 def _instant(value):
@@ -35,17 +36,29 @@ def _roster_change(before, after):
     return old ^ new
 
 
-def roster_evidence(existing, members, now):
+def roster_evidence(existing, members, now, data):
     """Preserve when a roster change lost an observation, even if the horse rejoins."""
     if (existing.get("data") or {}).get("status") != "active":
         return existing.get("roster_changes") or []
     prior = existing.get("horse_ids")
     stamps = {v["horse_id"]: v.get("at") for v in existing.get("roster_changes") or []}
+    history = existing.get("move_history") or []
     if "roster_changes" not in existing:
-        history = existing.get("move_history") or []
         if history and history[-1].get("to") == "active":
             for horse in _roster_change(history[-1].get("horse_ids"), prior):
                 stamps[horse] = existing.get("updated_at")
+    if history and history[-1].get("to") == "active" and "pasture" in existing["data"]:
+        last_move = history[-1]
+        if location_key(existing["data"]["pasture"]) != location_key(
+            last_move.get("pasture")
+        ):
+            for horse in _roster_change(None, last_move.get("horse_ids")):
+                stamps.setdefault(horse, existing.get("updated_at"))
+    if data.get("status") == "active" and location_key(
+        data.get("pasture")
+    ) != location_key(existing["data"].get("pasture")):
+        for horse in _roster_change(None, prior) | _roster_change(None, members):
+            stamps[horse] = now
     if prior != members:
         for horse in _roster_change(prior, members):
             stamps[horse] = now
@@ -143,7 +156,14 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone):
                 observe(move.get("horse_ids"), move.get("at"), "unknown")
                 seen_out = False
         if seen_out and data.get("status") == "active":
-            for horse in _roster_change(list(last_ids), block.get("horse_ids")):
+            uncertain = _roster_change(list(last_ids), block.get("horse_ids"))
+            if (
+                "pasture" in data
+                and active_place
+                and location_key(data["pasture"]) != location_key(active_place)
+            ):
+                uncertain |= last_ids
+            for horse in uncertain:
                 prior_change = _instant(stamps.get(horse))
                 if horse not in stamps or (
                     prior_change and last_start and prior_change < last_start
@@ -214,6 +234,7 @@ async def read(db, user, barn, visible_ids, now):
                 "id": 1,
                 "move_history": 1,
                 "data.status": 1,
+                "data.pasture": 1,
                 "data.start_time": 1,
                 "data.end_time": 1,
                 "horse_ids": 1,

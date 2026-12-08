@@ -56,6 +56,10 @@ class Index:
                     self.by_name.setdefault(key(value), set()).add(h["id"])
         self.merged = merged
 
+    def recorded_ids(self, current_ids):
+        """Stored identities whose current horse belongs to this audience."""
+        return set(current_ids) | {hid for hid in self.merged if self.current(hid) in current_ids}
+
     def shared(self, name: Any) -> bool:
         return len(self.by_name.get(key(name), ())) > 1
 

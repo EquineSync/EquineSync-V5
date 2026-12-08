@@ -2336,7 +2336,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
             fields["horse_ids"] = horse_ids
             from core.facility_movement_occupancy import roster_evidence
-            fields["roster_changes"] = roster_evidence(existing, horse_ids, now)
+            fields["roster_changes"] = roster_evidence(existing, horse_ids, now, data)
             move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
@@ -2591,7 +2591,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if placements_on:
             payload["planned_occupancy"] = await facility_placements.board(
                 db, user, barn_id, visible_ids if owner_view else ids.ids,
-                bool(payload["stalls"] or payload["pastures"]))
+                bool(payload["stalls"] or payload["pastures"]), ids)
         return payload
 
     @router.post("/arena-schedule-share")

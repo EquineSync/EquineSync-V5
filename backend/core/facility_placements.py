@@ -1,7 +1,7 @@
 """Versioned horse placements. Only the server creates approval snapshots."""
 
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -107,7 +107,14 @@ async def save(db, user, body, placement_id=None):
         if old and old["state"] not in {"approved", "pending"}:
             raise HTTPException(409, "This placement is no longer current.")
         if old:
-            previous_state = await decision(old["horse_id"])
+            from core import location_ids
+
+            identities = await location_ids.index(
+                db, barn, unbounded=True, session=session
+            )
+            previous_state = await decision(
+                identities.current(old["horse_id"]) or old["horse_id"]
+            )
             if previous_state != "approved":
                 state = "pending"
             if old["state"] == "approved" and state != "approved":
@@ -154,7 +161,9 @@ async def save(db, user, body, placement_id=None):
                 raise HTTPException(
                     409, "The original placement changed. Review the current placement."
                 )
-            prior_authority = await decision(basis["horse_id"])
+            prior_authority = await decision(
+                identities.current(basis["horse_id"]) or basis["horse_id"]
+            )
             if prior_authority != "approved":
                 state = "pending"
             if state == "approved":
@@ -211,6 +220,21 @@ async def save(db, user, body, placement_id=None):
             await db.facility_placements.insert_one(
                 {"_id": proposal_id, **result}, session=session
             )
+        if state == "approved" and old:
+            superseded = basis or {
+                "placement_id": identity,
+                "revision": old["revision"],
+            }
+            await db.facility_placements.update_many(
+                {
+                    "barn_id": barn,
+                    "state": "pending",
+                    "replaces.placement_id": superseded["placement_id"],
+                    "replaces.revision": superseded["revision"],
+                },
+                {"$set": {"state": "superseded"}},
+                session=session,
+            )
         await db.placement_save_receipts.insert_one(
             {
                 "_id": receipt_key,
@@ -258,14 +282,17 @@ async def board_horse_ids(db, user, barn, current_ids):
     return allowed
 
 
-async def board(db, user, barn, visible_ids, legacy_present):
+async def board(db, user, barn, visible_ids, legacy_present, identities):
     """All current placement revisions for this board audience, independently of display pagination."""
 
     groups = defaultdict(list)
     invalid = set()
     editable = user.get("role") in ta.OPERATORS
     entries = []
-    query = {"barn_id": barn, "horse_id": {"$in": sorted(visible_ids)}}
+    query = {
+        "barn_id": barn,
+        "horse_id": {"$in": sorted(identities.recorded_ids(visible_ids))},
+    }
     async for row in db.facility_placements.find(query, {"_id": 0}):
         if row.get("state") in {"rejected", "withdrawn", "superseded"}:
             continue
@@ -282,17 +309,20 @@ async def board(db, user, barn, visible_ids, legacy_present):
                 {"_id": 1},
             )
             if not current:
-                invalid.add(loc)
-                continue
+                continue  # An older proposal against a superseded source is historical.
         try:
             value = _placement(row)
             proof = row.get("approval") or {}
             signed = _placement(proof["placement"]) if proof.get("actor_id") else None
+            valid_approval = signed == value
+            value = replace(value, horse_id=identities.current(value.horse_id))
+            signed = value if valid_approval else None
             groups[loc].append(PlacementRead(value, row["state"], signed))
         except (KeyError, TypeError, ValueError, OverflowError):
             invalid.add(loc)
             continue
         if editable:
+            row["horse_id"] = value.horse_id
             entries.append(
                 {
                     key: row[key]

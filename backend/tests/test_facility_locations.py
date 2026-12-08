@@ -441,3 +441,59 @@ def test_capacity_edit_counts_undated_and_dated_horses_together(client, db, on):
     full = client.patch(url, headers=h(), json={"version": 3, "capacity": 1})
     assert full.status_code == 409
     assert full.json()["detail"]["code"] == "location_full"
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_dated_commitments_follow_current_horse_identity(client, db, on, merged):
+    setup_horses(db, "Old", "Survivor", "Other")
+    where, elsewhere = place(client, "One", capacity=1), place(client, "Two")
+    root = "/api/facility-locations"
+    plan = {**placement_request("Old", where, "original"), "start": "2001-01-01T00:00:00Z"}
+    def book(body):
+        return client.post(root + "/placements", headers=h(), json=body)
+    saved = book(plan).json()
+    transition = ({"lifecycle_state": "merged", "merged_into_horse_id": "Survivor"}
+                  if merged else {"archived_at": "2026-01-01T00:00:00Z"})
+    db.horses.update_one({"id": "Old"}, {"$set": transition})
+    panel = client.get("/api/barn-location-share", headers=h()).json()["planned_occupancy"]
+    assert [r["horse_id"] for r in panel["placements"]] == (["Survivor"] if merged else [])
+    assert [r["approved"] for r in panel["locations"]] == ([1] if merged else [])
+    retire = client.patch(root + "/" + where["id"], headers=h(),
+                          json={"version": 1, "status": "retired", "reason": "Closed"})
+    if merged:
+        assert retire.status_code == 409
+        assert retire.json()["detail"]["placement_id"] == saved["placement_id"]
+        assert book(placement_request("Other", where, "full")).status_code == 409
+        assert book(placement_request("Survivor", elsewhere, "overlap")).status_code == 409
+    else:
+        assert retire.status_code == 200
+    assert book(plan).json() == saved
+    assert db.facility_placements.find_one({"_id": saved["placement_id"]})["approval"] == saved["approval"]
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_superseding_source_reconciles_competing_proposals(client, db, monkeypatch, direct):
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans,trainer_authority")
+    setup_horses(db, "Ada", "Bea")
+    where = place(client, "One")
+    root = "/api/facility-locations/placements"
+    original = {**placement_request("Ada", where, "first"), "start": "2001-01-01T00:00:00Z"}
+    source = client.post(root, headers=h(), json=original).json()
+    url = root + "/" + source["placement_id"]
+    def grant(version, granted):
+        assert client.put("/api/trainer-authority/horses/Bea/facility-care", headers=h("own_loc", "horse_owner"),
+                          json={"version": version, "granted": granted}).status_code == 200
+    grant(0, False)
+    change = {**original, "revision": 1, "horse_id": "Bea", "request_id": "propose"}
+    winner = client.put(url, headers=h(), json=change).json()
+    competing = {**change, "request_id": "compete"}
+    loser = client.put(url, headers=h(), json=competing).json()
+    grant(1, True)
+    approve_url = url if direct else root + "/" + winner["placement_id"]
+    approval = client.put(approve_url, headers=h(), json={**change, "request_id": "approve"})
+    assert approval.status_code == 200, approval.text
+    assert db.facility_placements.find_one({"_id": loser["placement_id"]})["state"] == "superseded"
+    assert client.put(url, headers=h(), json=competing).json() == loser
+    board = client.get("/api/barn-location-share", headers=h()).json()["planned_occupancy"]
+    assert [r["placement_id"] for r in board["placements"]] == [approval.json()["placement_id"]]
+    assert [(r["complete"], r["approved"], r["pending"]) for r in board["locations"]] == [(True, 1, 0)]

@@ -326,3 +326,22 @@ def test_join_and_leave_preserves_unknown_across_close_and_restart(client, db, o
     db.horse_stays.update_one({"id": "arrived"},
                               {"$set": {"arrival.actual_at": (at + timedelta(microseconds=1)).isoformat()}})
     assert board()["locations"] == [{"location": "Barn A", "horses": 1}]
+
+
+def test_active_destination_edit_waits_for_new_physical_evidence(client, db, on):
+    from datetime import datetime, timedelta, timezone
+    from core.facility_movement_occupancy import recorded_occupancy
+
+    made = block(client, "mgr_tp", status="active", start_time="00:00", end_time="23:59").json()
+    url = f"{PASTURE}/records/{made['id']}"
+    before = db.pasture_schedules.find_one({"id": made["id"]})
+    response = client.patch(url, headers=h("mgr_tp"), json={"data": {"pasture": "West"}})
+    assert response.status_code == 200, response.text
+    row = db.pasture_schedules.find_one({"id": made["id"]})
+    assert row["move_history"] == before["move_history"]
+    now = datetime.fromisoformat(row["updated_at"]) + timedelta(seconds=1)
+    def observed(stays):
+        return recorded_occupancy([row], stays, {"h_comet"}, now, timezone.utc)
+    assert observed([])["locations"] == [] and observed([])["unknown"] == 1
+    arrival = {"kind": "arrival", "horse_id": "h_comet", "arrival": {"actual_at": now.isoformat(), "location": "South"}}
+    assert observed([arrival])["locations"] == [{"location": "South", "horses": 1}]
