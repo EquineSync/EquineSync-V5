@@ -3436,3 +3436,36 @@ def test_a_linked_owner_past_the_reverse_link_limit_is_read_for_only_while_curre
             assert await _single(as_, "own2", published["id"]) == (200 if told else 404)
         assert published["id"] in await _listed(as_, "own")   # the direct control
     _scenario(check, email=True)
+
+
+# ---------------- The independent review of this successor: item 4 for lessees ----------------
+
+@pytest.mark.parametrize("beyond", ["horses_listing_them", "active_leases"])
+def test_a_lessee_past_the_old_query_limits_reads_and_is_told_of_the_update(beyond):
+    """Item 4, a lessee: les leases the update's horse (h3) only past one of the old limits on reading a lessee's
+    horses, the matching rows written after every other: ``horses_listing_them``: 550 other horses list les as their
+    lessee (no lease issued for them); ``active_leases``: 250 other horses are each leased to les. les is in the
+    publication's audience, reads it in the list and alone, and is in its email audience and their daily digest. The
+    control: another horse's owner reads nothing and is told nothing."""
+    async def check(db, as_):
+        fillers = HORSES if beyond == "horses_listing_them" else REVERSE_LINKS
+        await db.horses.insert_many([{"id": f"hf_{i:03d}", "barn_id": BARN, "name": f"Filler {i}",
+                                      "lessee_user_ids": ["les"]} for i in range(fillers)])
+        if beyond == "active_leases":
+            ends = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+            await db.horse_access_grants.insert_many([{
+                "id": f"lease-les-{i:03d}", "horse_id": f"hf_{i:03d}", "barn_id": BARN, "grant_type": "lessee",
+                "status": "active", "grantee_user_id": "les", "starts_at": _ago(days=90), "activated_at": _ago(days=90),
+                "revoked_at": None, "ends_at": ends, "history": []} for i in range(fillers)])
+        await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Vega", "trainer_id": "tr_own"})
+        await _lease(db, "les", horse="h3")
+        await _choose(as_, "les", "daily")
+        published = await _published(as_, horse="h3")
+        assert "les" in published["audience_user_ids"], published
+        assert published["id"] in await _listed(as_, "les")
+        assert await _single(as_, "les", published["id"]) == 200
+        assert "les" in await _email_audience(db, published["id"])
+        assert await _digest(db, "les") == [published["id"]]
+        assert published["id"] not in await _listed(as_, "other_own")   # the unrelated control
+        assert "other_own" not in await _email_audience(db, published["id"])
+    _scenario(check, email=True)

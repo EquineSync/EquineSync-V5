@@ -1742,3 +1742,64 @@ def test_a_verifiably_plain_legacy_receipt_still_reads_back_for_its_plan_only_ed
         assert out.status_code == 200 and out.json()["state"] == "completed", out.text
         assert out.json()["result"] == {"id": change_id}, out.text
     run_db(check)
+
+
+# ---------------- The independent review of this successor (#1888 packet 7522535876) ----------------
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("told", [False, True])
+def test_a_save_whose_instruction_review_was_not_recorded_is_never_completed(_require_mongo, monkeypatch, told):
+    """Item 1, the review of the successor: the material-change instruction review fails to record inside the save
+    (core/care_instruction_reviews.after_write logs it and reports ``recorded: False``; the change stands). Nothing
+    durable covers that review, so the saved editor's command is not completed: its answer is not an acknowledgment,
+    and the receipt read and the identical command both answer pending, whether or not the save told the owner. The
+    save ran to its end otherwise: one change, its audit row, and (told) one publication."""
+    monkeypatch.setenv("CARE_INSTRUCTION_REVIEWS_ENABLED", "true")
+
+    async def check(db):
+        from core import care_instruction_reviews as cir
+        await seed(db)
+        await _owner_chooses_email(db, monkeypatch)
+        failed = _fails_once(monkeypatch, cir, "record_change")
+        async with _client(db) as client:
+            body = await _editor_body(client, "care-review-gap", await _tell(client) if told else dict(CHANGE))
+            first = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+            assert failed
+            receipt = await client.get(f"/editor-commands/{ADAPTER}/save/care-review-gap")
+            again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+        assert first.status_code == 503 and "completed" not in first.text, first.text
+        changes, updates, _events = await _effects(db)
+        assert len(changes) == 1 and len(updates) == (1 if told else 0), (changes, updates)
+        for answer in (receipt, again):
+            assert answer.status_code == 200 and answer.json()["state"] == "pending", answer.text
+            assert changes[0]["id"] not in answer.text and "owner_told" not in answer.text, answer.text
+        assert (await _stored_receipt(db, "care-review-gap"))["state"] == "pending"
+        assert await db.horse_ledger_audit.count_documents({"action": "care_plan_changed"}) == 1
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_receipt_read_of_a_tell_the_owner_command_checks_authority_by_reading_alone(_require_mongo, monkeypatch):
+    """Item 2, the review of the successor: the receipt read writes nothing, not even the set-and-unset hold the commit
+    puts on the rows its authority is read from (core/owner_update_publication._hold): the read checks Tell authority by
+    reading them. The control: the identical command, which may repair, still holds them as the commit does."""
+    async def check(db):
+        from core import owner_update_publication as publication
+        await seed(db)
+        async with _client(db) as client:
+            body = await _editor_body(client, "care-tell-read", await _tell(client))
+            first = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+            assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+            real, held = publication._hold, []
+
+            async def recording(*args, **kwargs):
+                held.append(args[1])
+                return await real(*args, **kwargs)
+            monkeypatch.setattr(publication, "_hold", recording)
+            receipt = await client.get(f"/editor-commands/{ADAPTER}/save/care-tell-read")
+            assert receipt.status_code == 200 and receipt.json() == first.json(), receipt.text
+            assert held == []
+            again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
+        assert again.status_code == 200 and again.json() == first.json(), again.text
+        assert "users" in held and "horses" in held, held   # the control
+    run_db(check)

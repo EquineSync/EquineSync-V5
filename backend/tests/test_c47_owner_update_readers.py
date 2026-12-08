@@ -1047,3 +1047,29 @@ def test_a_guardian_reads_nothing_more_once_the_wards_owner_record_link_past_the
         doc = await db.owner_updates.find_one({"id": published["id"]}, {"_id": 0})
         assert await oue.care_update_audience(db, doc) == []
     _scenario(check, seed=_past_the_limits("reverse_links"))
+
+
+def test_a_guardian_linked_past_the_old_link_limit_reads_for_their_ward():
+    """Item 4, the review of the successor: mom stands for 250 other students before kid, each link written first, so
+    her link to kid is past the 200 links one read used to stop at. She reads the guardian's copy of kid's update in the
+    list and alone, and is told of it in kid's place. The control: aunt, who stands for no one, reads nothing."""
+    async def seed(db):
+        link = await db.guardian_links.find_one({"id": "gl-mom"}, {"_id": 0})
+        await db.guardian_links.delete_one({"id": "gl-mom"})
+        await db.guardian_links.insert_many([{**link, "id": f"gl-other-{i:03d}", "student_profile_id": f"sp-other-{i:03d}"}
+                                             for i in range(250)])
+        await db.guardian_links.insert_one(link)
+
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        published = await _publish(as_, "mgr")
+        assert published["audience_user_ids"] == ["kid"], published
+        mom = await as_("mom").get("/api/owner-updates")
+        assert mom.status_code == 200, mom.text
+        assert [(u["id"], u["for_child"]) for u in mom.json()] == [(published["id"], "Tia")], mom.text
+        one = await as_("mom").get(f"/api/owner-updates/{published['id']}")
+        assert one.status_code == 200 and set(one.json()) == OWNER_COPY | {"for_child"}, one.text
+        doc = await db.owner_updates.find_one({"id": published["id"]}, {"_id": 0})
+        assert await oue.care_update_audience(db, doc) == ["mom"]
+        assert (await as_("aunt").get(f"/api/owner-updates/{published['id']}")).status_code in (403, 404)
+    _scenario(check, seed=seed)
