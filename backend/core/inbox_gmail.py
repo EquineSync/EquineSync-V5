@@ -502,7 +502,8 @@ def _clean_date(value: Optional[str]) -> Optional[date]:
 
 
 def build_query(*, senders: Optional[List[str]] = None, after: Optional[str] = None, before: Optional[str] = None,
-                has_attachment: bool = False, subject_contains: Optional[str] = None) -> str:
+                has_attachment: bool = False, subject_contains: Optional[str] = None,
+                allow_unfiltered: bool = False) -> str:
     """A Gmail query from structured filters only; free-form Gmail syntax is never accepted."""
     terms: List[str] = []
     senders = [s.strip().lower() for s in (senders or []) if s and s.strip()]
@@ -525,7 +526,9 @@ def build_query(*, senders: Optional[List[str]] = None, after: Optional[str] = N
     words = re.sub(r"[^\w\s.\-]", " ", (subject_contains or ""))[:MAX_SUBJECT].split()
     if words:
         terms.append('subject:("' + " ".join(words) + '")')
-    if not terms:
+    if not terms and (subject_contains or "").strip():
+        raise HTTPException(422, "Enter a word to filter by subject")
+    if not terms and not allow_unfiltered:
         raise HTTPException(422, "Choose at least one filter")
     return " ".join(terms)
 
@@ -592,11 +595,29 @@ async def _structure(token: str, message_id: str) -> Dict[str, Any]:
 
 async def search(db, cfg: InboxConfig, user: Dict[str, Any], barn_id: str, query: str) -> List[Dict[str, Any]]:
     conn = await current_connection(db, user)
+
+    async def check_unfiltered_access():
+        if query:
+            return
+        from core.ai_workflows import current_actor
+        actor = await current_actor(db, user)
+        current = await current_connection(db, actor)
+        if resolve_barn_id(actor) != barn_id or current["id"] != conn["id"] or current.get("scope") != SCOPE:
+            raise _reconnect("This search needs your current read-only Gmail connection.")
+
+    await check_unfiltered_access()
     token = await access_token(db, cfg, conn)
     try:
-        listing = await _gmail(token, "/messages", {"q": query, "maxResults": MAX_RESULTS})
-        messages = [await _structure(token, ref["id"]) for ref in (listing.get("messages") or [])[:MAX_RESULTS]
-                    if MESSAGE_ID.match(str(ref.get("id") or ""))]
+        await check_unfiltered_access()
+        params = {"maxResults": MAX_RESULTS}
+        if query:
+            params["q"] = query
+        listing = await _gmail(token, "/messages", params)
+        messages = []
+        for ref in (listing.get("messages") or [])[:MAX_RESULTS]:
+            if MESSAGE_ID.match(str(ref.get("id") or "")):
+                await check_unfiltered_access()
+                messages.append(await _structure(token, ref["id"]))
     except GoogleRefused:
         raise _provider_down("Gmail did not answer. Try the search again.") from None
     done = {(row["message_id"], row["part_id"]): row.get("source_id") async for row in db[IMPORTS].find(
@@ -607,6 +628,7 @@ async def search(db, cfg: InboxConfig, user: Dict[str, Any], barn_id: str, query
         for part in summary["parts"]:
             part["imported_source_id"] = done.get((summary["message_id"], part["part_id"]))
         results.append(summary)
+    await check_unfiltered_access()
     return results
 
 
