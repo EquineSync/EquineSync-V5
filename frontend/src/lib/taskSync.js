@@ -57,7 +57,7 @@ export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = 
     const otherIds = task_ids.filter(id => !turnoutIds.has(id));
     const commands = otherIds.length ? [enqueueBulkComplete(otherIds, { shared_note })] : [];
     for (const id of turnoutIds) commands.push(enqueueComplete(id, { notes: shared_note, turnout: true }));
-    return commands[0];
+    return Promise.all(commands).then(([first]) => first);
   }
   const items = task_ids.map((tid) => ({
     task_id: tid, client_completion_id: newClientCompletionId(), outcome: "done", completed_at: new Date().toISOString(),

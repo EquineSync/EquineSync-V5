@@ -26,6 +26,10 @@
  * D4 field writes share one queue, one retry ladder and one header badge.
  */
 import { api } from "./api";
+import { registerRecoveryLifecycle } from "./recoveryLifecycle";
+import { TaskCompletionProtection, minimalTaskBody, UNSAVED_TASK } from "./taskCompletionProtection";
+
+const MAX_TASK_AGE = 14 * 24 * 60 * 60 * 1000;
 
 export const QUEUE_KEY = "equine_write_queue_v1";
 
@@ -41,10 +45,36 @@ let currentContext = null;
 const contextKey = (context) => context ? `${QUEUE_KEY}:${encodeURIComponent(context.userId)}:${encodeURIComponent(context.barnId)}` : null;
 export const setWriteQueueContext = (user) => {
   const barnId = user?.barn_id || user?.primary_barn_id;
-  currentContext = user?.id && barnId ? { userId: user.id, barnId } : null;
+  const next = user?.id && barnId ? { userId: user.id, barnId } : null;
+  if (contextKey(next) !== contextKey(currentContext)) {
+    currentContext?.protection.close();
+    currentContext = next && {...next, protection: new TaskCompletionProtection(next.userId, next.barnId)};
+  }
   subscribers.forEach((fn) => { try { fn(load()); } catch { /* isolated observer */ } });
 };
-const sameContext = (a, b) => contextKey(a) === contextKey(b);
+const sameContext = (a, b) => a === b;
+registerRecoveryLifecycle({seal: async () => {
+  if (currentContext) {
+    const {userId, barnId} = currentContext;
+    currentContext.protection.close();
+    currentContext = {userId, barnId, protection: new TaskCompletionProtection(userId, barnId)};
+    notify();
+  }
+}});
+
+// Prepare one key per displayed task while the authorized list is online.
+// A cold offline tab cannot manufacture a replacement for the server's key.
+export const prepareTaskCompletions = async tasks => {
+  const context = currentContext;
+  if (!context) return;
+  const pending = [...new Set(tasks.filter(task => task?.id && !["completed", "skipped", "cancelled"].includes(task.status)).map(task => task.id))];
+  async function prepare() {
+    while (pending.length && context === currentContext) {
+      try { await context.protection.key(pending.shift()); } catch { /* submission reports unsaved if still unavailable */ }
+    }
+  }
+  await Promise.all(Array.from({length: Math.min(3, pending.length)}, prepare));
+};
 
 export const newClientWriteId = () =>
   (typeof crypto !== "undefined" && crypto.randomUUID)
@@ -82,6 +112,7 @@ const canonical = (value) => {
 };
 export const isTurnoutCommand = item => Boolean(item.body?.turnout_source_version || item.meta?.turnout);
 const commandSignature = (item) => {
+  if (item.protectedBody && !item.body) return JSON.stringify(item.protectedBody);
   const { queued_at: _queued, ...body } = item.body;
   return JSON.stringify(canonical({ kind: item.kind, method: item.method, path: item.path, body }));
 };
@@ -91,7 +122,7 @@ export const load = (context = currentContext) => {
   const grouped = new Map();
   rows.filter((r) => r.type === "command" && !dismissed.has(r.id)).forEach((r) => {
     if (!grouped.has(r.id)) grouped.set(r.id, []);
-    grouped.get(r.id).push(r.item);
+    grouped.get(r.id).push(context.protection.view(r.item));
   });
   return [...grouped.entries()].map(([id, commands]) => {
     const item = commands[0];
@@ -108,6 +139,11 @@ export const load = (context = currentContext) => {
     const held = heldIndex >= 0 && missingIndex <= heldIndex ? events[heldIndex] : null;
     const result = { ...item, ...(synced || held || events[events.length - 1])?.change };
     if (new Set(commands.map(commandSignature)).size > 1) return { ...result, state: "held", error: "Separate inputs use this submission id. Review the retained copies before continuing.", commandCopies: commands };
+    if (result.kind === "task_complete" && (["queued", "syncing"].includes(result.state)
+        || (result.state === "failed" && isRetryEligible(result))) && Date.now() - Date.parse(result.enqueuedAt) > MAX_TASK_AGE
+        && result.confirmedAttempt !== (result.attempts || 0) + 1) {
+      return {...result, state: "failed", tooOld: true};
+    }
     return result;
   }).sort((a, b) => a.enqueuedAt.localeCompare(b.enqueuedAt));
 };
@@ -172,15 +208,49 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   if (!current || current.state === "synced" || (current.state === "held" && item.state !== "synced")) return false;
   // A recorded refusal or rejection (perhaps from another tab) is final:
   // only a saved receipt or the person's explicit retry may replace it.
-  if (current.state === "failed" && item.state !== "synced" && !explicitRetry) return false;
-  const { body: _body, meta: _meta, commandCopies: _copies, ...change } = item;
+  if (current.state === "failed" && !current.tooOld && item.state !== "synced" && !explicitRetry) return false;
+  const { body: _body, meta: _meta, protectedBody: _cipher, commandCopies: _copies, tooOld: _aged, ...change } = item;
+  if (item.protectedBody) {
+    delete change.path;
+    delete change.method;
+    // A server error may quote input. Keep its outcome/status and safe UI wording.
+    if (change.error && !isTurnoutCommand(item)) change.error = change.errorStatus
+      ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
+    if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
+  }
   append({ type: "event", id: item.id, change }, context);
   return true;
 };
 
+async function prepareStoredCompletion(id, context) {
+  const target = storage();
+  for (const record of records(context).filter(row => row.type === "command" && row.id === id)) {
+    const item = record.item;
+    if (item.kind !== "task_complete") continue;
+    if (item.protectedBody) {
+      await context.protection.unlock(item);
+    } else {
+      // Historical, already accepted inputs may predate today's producer schema.
+      // Seal the *original* body and replace only this immutable command record.
+      const taskId = item.meta?.task_id;
+      if (!taskId || item.path !== `/tasks/${taskId}/complete` || item.body?.client_completion_id !== id) throw new Error(UNSAVED_TASK);
+      const sealed = await context.protection.seal(item);
+      if (currentContext !== context || target.getItem(record.key) == null) return;
+      const {key, ...original} = record;
+      const serialized = JSON.stringify({...original, item: sealed});
+      target.setItem(key, serialized);
+      if (target.getItem(key) !== serialized) throw new Error(UNSAVED_TASK);
+    }
+  }
+}
+
 const attemptItem = async (item, context) => {
   if (!sameContext(context, currentContext)) return false;
   // The pass's snapshot can be stale: another tab may have settled this item.
+  if (item.kind === "task_complete" && (!item.body || !item.protectedBody || item.commandCopies)) {
+    try { await prepareStoredCompletion(item.id, context); } catch { return false; }
+    if (!sameContext(context, currentContext)) return false;
+  }
   const latest = load(context).find((entry) => entry.id === item.id);
   if (!latest || ["synced", "failed", "held"].includes(latest.state)) return false;
   Object.assign(item, latest);
@@ -217,7 +287,7 @@ const attemptItem = async (item, context) => {
     } else {
       item.state = "synced";
       item.syncedAt = new Date().toISOString();
-      item.result = { id: data.id, duplicate: Boolean(data.duplicate || data.deduped),
+      item.result = { id: item.kind === "task_complete" ? data.completion?.id || data.id : data.id, duplicate: Boolean(data.duplicate || data.deduped),
                       possible_duplicate_conflict_id: data.possible_duplicate_conflict_id || null };
     }
   } catch (err) {
@@ -260,6 +330,7 @@ export const processQueue = async () => {
     while (progressed && sameContext(context, currentContext)) {
       progressed = false;
       const q = load(context);
+      if (q.some(item => item.tooOld)) notify(context);
       for (const item of q) {
         if (await attemptItem(item, context)) progressed = true;
       }
@@ -293,6 +364,7 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
     id: client_write_id, kind, method, path, body: stamped, meta,
     state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(), error: null,
   };
+  if (kind === "task_complete") return enqueueProtectedTask(item);
   const existing = load().find((entry) => entry.id === item.id);
   if (existing) {
     if (commandSignature(existing) !== commandSignature(item) || existing.commandCopies) throw new Error("This submission id is already attached to different input. Review the pending item.");
@@ -304,12 +376,40 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
   return item.id;
 };
 
+async function enqueueProtectedTask(item) {
+  const context = currentContext;
+  if (!context || !item.meta.task_id || item.path !== `/tasks/${item.meta.task_id}/complete`
+      || item.method !== "post" || item.body.client_completion_id !== item.id) throw new Error(UNSAVED_TASK);
+  item.body = minimalTaskBody(item.body, item.meta.task_id);
+  const envelope = await context.protection.seal(item);
+  if (currentContext !== context) throw new Error(UNSAVED_TASK);
+  if (load().some(entry => entry.id === item.id)) await prepareStoredCompletion(item.id, context);
+  if (currentContext !== context) throw new Error(UNSAVED_TASK);
+  const existing = load().find(entry => entry.id === item.id);
+  if (existing) {
+    if (existing.commandCopies || commandSignature(existing) !== commandSignature(item)) {
+      throw new Error("Different input already uses this submission id. Keep the form open.");
+    }
+    return existing.id;
+  }
+  if (records().some(row => row.id === item.id && row.type === "dismiss")) throw new Error("This submission was already dismissed.");
+  try { append({type: "command", id: item.id, item: envelope}, context); }
+  catch { throw new Error(UNSAVED_TASK); }
+  processQueue().catch(() => {});
+  return item.id;
+}
+
 // An uncertain source-bound turnout write is never automatically replayed.
 // This explicit read can confirm the original command or enable its existing
 // manual retry only after the server reports no matching receipt.
 export const reconcileTurnout = async id => {
   const context = currentContext;
-  const item = load(context).find(row => row.id === id);
+  let item = load(context).find(row => row.id === id);
+  if (item?.protectedBody && !item.body) {
+    try { await prepareStoredCompletion(id, context); } catch { return false; }
+    if (context !== currentContext) return false;
+    item = load(context).find(row => row.id === id);
+  }
   if (!context || !isTurnoutCommand(item || {}) || item.commandCopies || !["task_complete", "task_skip"].includes(item.kind)) return false;
   // Only an unconfirmed outcome is checked. A refusal or rejected input is
   // final, and a missing receipt for it must not reopen a retry.
@@ -350,7 +450,7 @@ export const getQueueSummary = () => {
  * lane after its exact receipt was reported missing. A refusal by current
  * authority and any other rejected input stay put until dismissed.
  */
-export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && (
+export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && !item.tooOld && (
   item.state === "queued"
   || (item.state === "failed" && !item.authorityDenied
       && ((item.turnoutReceiptMissing === true && item.errorStatus === 404) || item.errorStatus === SESSION_ENDED)));
@@ -364,6 +464,17 @@ const requeue = (item) => {
 export const retryItem = (id) => {
   const item = load().find((entry) => entry.id === id);
   if (!isRetryEligible(item) || !requeue(item)) return false;
+  processQueue().catch(() => {});
+  return true;
+};
+
+// A person approves one attempt on this exact aged command. A later
+// uncertain failure still carries its original identity and needs review again.
+export const confirmAgedCompletion = id => {
+  const item = load().find(entry => entry.id === id);
+  if (!item?.tooOld || item.commandCopies) return false;
+  const approved = {...item, state: "queued", nextAttemptAt: 0, confirmedAttempt: (item.attempts || 0) + 1};
+  if (!saveAttempt(approved, currentContext, {explicitRetry: true})) return false;
   processQueue().catch(() => {});
   return true;
 };

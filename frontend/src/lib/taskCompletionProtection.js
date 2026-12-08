@@ -1,0 +1,124 @@
+import {api} from "./api";
+import {decryptDraft, encryptDraft, importDraftKey} from "./protectedDraftJournal";
+
+const ADAPTER = "care_editor_task_completion_queue";
+const SOURCE = "everyday-editor:v1";
+export const UNSAVED_TASK = "This completion was not saved. Keep the form open and try again.";
+const unavailable = () => new Error(UNSAVED_TASK);
+
+// Only the current browser producers' command fields belong in a new entry.
+// Free text is a value inside ciphertext. Unknown nested objects are never copied.
+function pick(object, fields) {
+  return Object.fromEntries(fields.filter(field => Object.hasOwn(object || {}, field)).map(field => [field, object[field]]));
+}
+function scalars(object, fields) {
+  const result = pick(object, fields);
+  if (Object.values(result).some(value => value !== null && !["string", "number", "boolean"].includes(typeof value))) {
+    throw unavailable();
+  }
+  return result;
+}
+export function minimalTaskBody(body, taskId) {
+  const result = scalars(body, ["client_completion_id", "completed_at", "outcome", "notes", "turnout_source_version"]);
+  if (body.payload_actual !== undefined) {
+    const actual = body.payload_actual;
+    const kept = scalars(actual, ["amount", "reason", "determination", "action_taken"]);
+    if (actual.observed) kept.observed = scalars(actual.observed, ["minutes", "surface", "notes"]);
+    if (actual.limits_version) {
+      if (Object.values(actual.limits_version).some(version => !Number.isSafeInteger(version))) throw unavailable();
+      kept.limits_version = {...actual.limits_version};
+    }
+    if (actual.horse_results) kept.horse_results = actual.horse_results.map(row => scalars(row, ["horse_id", "moved", "gear_outcome"]));
+    result.payload_actual = kept;
+  }
+  if (body.media_ids) {
+    if (!body.media_ids.every(id => typeof id === "string")) throw unavailable();
+    result.media_ids = [...body.media_ids];
+  }
+  if (body.evidence_attachments) result.evidence_attachments = body.evidence_attachments.map(reference => {
+    const kept = scalars(reference, ["private_draft_id", "private_attachment_id", "label", "type"]);
+    const path = `/api/recovery-files/${kept.private_draft_id}/${kept.private_attachment_id}/task_evidence/${taskId}`;
+    if (kept.type !== "private_file" || reference.document_url !== path) throw unavailable();
+    return {...kept, document_url: path, metadata: scalars(reference.metadata, ["mime_type", "byte_size", "sha256"])};
+  });
+  return result;
+}
+
+export class TaskCompletionProtection {
+  constructor(userId, barnId) {
+    this.userId = userId;
+    this.barnId = barnId;
+    this.keys = new Map();
+    this.plain = new Map();
+    this.closed = false;
+  }
+
+  close() { this.closed = true; this.keys.clear(); this.plain.clear(); }
+
+  async key(taskId, draftId) {
+    if (this.closed) throw unavailable();
+    const cacheKey = JSON.stringify([taskId, draftId || null]);
+    if (!this.keys.has(cacheKey)) {
+      const request = this.openKey(taskId, draftId);
+      this.keys.set(cacheKey, request);
+      try {
+        const confirmed = await request;
+        if (this.closed) throw unavailable();
+        this.keys.set(JSON.stringify([taskId, confirmed.binding.draft_id]), request);
+      } catch {
+        this.keys.delete(cacheKey);
+        throw unavailable();
+      }
+    }
+    return this.keys.get(cacheKey);
+  }
+
+  async openKey(taskId, draftId) {
+    const descriptor = {adapter: ADAPTER, subject_id: taskId, record_id: null, source_version: SOURCE};
+    const {data} = await api.post("/recovery-drafts/open", draftId ? {...descriptor, draft_id: draftId} : descriptor,
+      {_expectedUser: this.userId, _expectedBarn: this.barnId, headers: {"X-Active-Barn": this.barnId}});
+    try {
+      const binding = data.binding;
+      if (this.closed || !data.draft_id || binding?.draft_id !== data.draft_id || (draftId && draftId !== data.draft_id)
+          || binding.schema_version !== 1 || binding.user_id !== this.userId || binding.barn_id !== this.barnId
+          || Object.entries(descriptor).some(([field, value]) => binding[field] !== value)) throw unavailable();
+      return {binding, key: await importDraftKey(data.key_b64)};
+    } finally { delete data.key_b64; }
+  }
+
+  async seal(item) {
+    const taskId = item.meta.task_id;
+    const {key, binding} = await this.key(taskId);
+    const aad = {...binding, purpose: "queued_task_completion", command_id: item.id, queued_at: item.enqueuedAt};
+    const cipher = await encryptDraft(key, aad, 1, {body: item.body, turnout: Boolean(item.meta.turnout)});
+    if (this.closed) throw unavailable();
+    const envelope = {kind: "task_complete", id: item.id, enqueuedAt: item.enqueuedAt,
+      meta: {task_id: taskId}, protectedBody: {draft_id: binding.draft_id, revision: 1, ...cipher},
+      state: "queued", attempts: 0, nextAttemptAt: 0};
+    this.remember(envelope, item.body, item.meta.turnout);
+    return envelope;
+  }
+
+  remember(item, body, turnout) {
+    this.plain.set(this.cacheKey(item), {body, meta: {...item.meta, ...(turnout ? {turnout: true} : {})},
+      method: "post", path: `/tasks/${item.meta.task_id}/complete`});
+  }
+
+  cacheKey(item) {
+    return JSON.stringify([item.id, item.enqueuedAt, item.meta.task_id, item.protectedBody]);
+  }
+
+  view(item) {
+    return item.protectedBody ? {...item, ...this.plain.get(this.cacheKey(item))} : item;
+  }
+
+  async unlock(item) {
+    if (this.plain.has(this.cacheKey(item))) return;
+    const envelope = item.protectedBody;
+    const {key, binding} = await this.key(item.meta.task_id, envelope.draft_id);
+    const aad = {...binding, purpose: "queued_task_completion", command_id: item.id, queued_at: item.enqueuedAt};
+    const value = await decryptDraft(key, aad, envelope);
+    if (this.closed || value.body?.client_completion_id !== item.id) throw unavailable();
+    this.remember(item, value.body, value.turnout);
+  }
+}

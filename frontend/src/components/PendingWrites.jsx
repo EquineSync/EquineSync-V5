@@ -3,7 +3,7 @@
 // item reads "Saved to EquineSync" for as long as the queue keeps it
 // (SYNCED_TTL_MS), then leaves the list (FF-39-R008).
 import React, { useEffect, useState } from "react";
-import { subscribe, retryItem, isRetryEligible, dismiss, stateLabel, reconcileTurnout, SYNCED_TTL_MS } from "../lib/writeQueue";
+import { subscribe, retryItem, isRetryEligible, confirmAgedCompletion, dismiss, stateLabel, reconcileTurnout, SYNCED_TTL_MS } from "../lib/writeQueue";
 
 const savedUntil = (x) => new Date(x.syncedAt || "").getTime() + SYNCED_TTL_MS;
 
@@ -50,14 +50,15 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
                : x.state === "synced" ? "border-equine-sage/40 bg-equine-sage/5 text-equine-inkMuted"
                : "border-equine-lilac/30 bg-equine-lilac/5 text-equine-inkMuted"}`}>
           <span>
-            <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{stateLabel(x.state)}</span>
-            {x.meta?.label || x.kind.replace(/_/g, " ")}
+            <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{x.tooOld ? "Needs attention: too old to send" : stateLabel(x.state)}</span>
+            {x.meta?.label || x.kind.replace(/_/g, " ")}{x.tooOld && x.meta?.task_id ? ` · ${x.meta.task_id}` : ""}
             {recordedAt(x) && <span>{` · recorded ${recordedAt(x)}`}</span>}
             {x.state === "failed" && failedText(x) ? ` — ${failedText(x)}` : ""}
             {x.state === "held" ? (x.body?.turnout_source_version || x.meta?.turnout) ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
           </span>
           {x.state === "failed" && (
             <span className="flex gap-2 shrink-0">
+              {x.tooOld && <button type="button" onClick={() => confirmAgedCompletion(x.id)} className="underline underline-offset-2">Confirm and send</button>}
               {isRetryEligible(x) && <button type="button" onClick={() => retryItem(x.id)} className="underline underline-offset-2">Retry</button>}
               <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2">Dismiss</button>
             </span>
