@@ -217,9 +217,11 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/editor-commands/care_editor_miss/acknowledge",
               "GET /api/editor-commands/care_editor_miss/acknowledge/{request_id}"),
            "require_capability('care:acknowledge_miss'); with IDENTITY_FEATURES=delegated_reach, acknowledging needs "
-           "it for every horse the miss names (core.delegation.require_for_horse_ids: by role, or from a delegator "
-           "who holds it for that horse now), the same for the care editor's source, receipt and private recovery "
-           "drafts",
+           "it for every horse the miss names, or for a miss naming none from a source that holds it now "
+           "(core.delegation.require_for_horse_ids: by role, or from a delegator who holds it for that horse now), "
+           "the same for the care editor's source, receipt and private recovery drafts; the sweep, which names no "
+           "horse and which the task loop also runs every fifteen minutes (unless DISABLE_TASK_MATERIALIZER is set), "
+           "is unchanged",
            ("care_misses", "tasks", "notifications")),
     Action("community_help", "FF-09", ("FF-09-R008",), "Community help reports, review and alerts", CURRENT,
            _r("PUT /api/community-help/settings/facility", "PUT /api/community-help/settings/trainer",
