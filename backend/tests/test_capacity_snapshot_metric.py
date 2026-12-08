@@ -51,7 +51,7 @@ def stay(stall, horse=None, status="occupied", horse_id=None, location_id=None, 
 def on_mongo(mongo_url, _require_mongo):
     from motor.motor_asyncio import AsyncIOMotorClient
 
-    def run(places, stays, check):
+    def run(places, stays, check, horses=()):
         async def go():
             client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
             db = client["es_capacity_metric_test_" + uuid.uuid4().hex]
@@ -60,6 +60,8 @@ def on_mongo(mongo_url, _require_mongo):
                     await db.facility_locations.insert_many(places)
                 if stays:
                     await db.stall_assignments.insert_many(stays)
+                if horses:
+                    await db.horses.insert_many([dict(h) for h in horses])
                 result = mc.conform(mc.CAPACITY_SNAPSHOT, await mc.capacity_snapshot(db, BARN))
                 await check(db, result)
             finally:
@@ -195,7 +197,7 @@ def test_the_contract_names_its_denominator_and_answers_now_only():
     c = mc.CAPACITY_SNAPSHOT
     assert c.aggregation == "ratio" and "every one of them has a capacity" in c.denominator
     assert "past date is not answered" in c.date_basis
-    assert {s.collection for s in c.sources} == {"facility_locations", "stall_assignments"}   # never pasture_schedules
+    assert {s.collection for s in c.sources} == {"facility_locations", "stall_assignments", "horses"}   # never pasture_schedules
     assert all(kind == "recorded" for _, kind in c.series)
     assert [name for name, _ in c.series] == list(SERIES)                   # over_capacity included
     assert "usable capacity" in c.title and "usable places" not in c.title  # it sums capacity; it doesn't count places
@@ -378,3 +380,63 @@ def test_the_server_stamped_horse_id_is_read_under_location_ids(on_mongo, monkey
     async def check(db, r):
         assert r["occupied"] == {"stall": rec(expected)}
     on_mongo([s1, s2], [by_name, by_id], check)
+
+
+# ---------------- Review 8: one horse as the stall map's admission check reads it (after #1887) ----------------
+
+def horse(hid, name, merged_into=None, barn=BARN):
+    row = {"id": hid, "barn_id": barn, "name": name}
+    if merged_into:
+        row.update(lifecycle_state="merged", merged_into_horse_id=merged_into)
+    return row
+
+
+@pytest.mark.parametrize("second", ["occupied", "hold"])
+def test_a_merged_horses_stay_counts_as_the_horse_it_was_merged_into(on_mongo, second):
+    """#1887 lets two profiles with open stalls on the same place merge; the stay left on the merged profile is the
+    survivor's, as the stall map's admission check (location_ids.Index.stored) and the board read it."""
+    spare = place("Spare", capacity=2)
+    stays = [stay("Spare", "Old", horse_id="h_old"), stay("Spare", "Kept", horse_id="h_kept", status=second)]
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)} and r["held"] == {"stall": rec(0)}
+    on_mongo([spare], stays, check, horses=[horse("h_old", "Old", merged_into="h_kept"), horse("h_kept", "Kept")])
+
+
+def test_a_name_only_stay_and_an_id_stay_for_one_current_horse_count_once(on_mongo):
+    """A row naming the horse only by name is the one current horse with that name, as admission reads it."""
+    a1, a2 = place("A1", capacity=1), place("A2", capacity=1)
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)}
+    on_mongo([a1, a2], [stay("A1", "Comet", horse_id="h1"), stay("A2", "comet")], check, horses=[horse("h1", "Comet")])
+
+
+def test_a_name_two_current_horses_share_still_counts_by_name(on_mongo):
+    """Where the name can't be tied to one horse, the stay is counted by its name, as before."""
+    a1 = place("A1", capacity=2)
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)}
+    on_mongo([a1], [stay("A1", "Comet"), stay("A1", "COMET")], check,
+             horses=[horse("h1", "Comet"), horse("h2", "Comet")])
+
+
+def test_the_id_stamped_on_the_row_comes_before_the_one_in_its_data(on_mongo):
+    """Admission reads the row's own horse_id first, whatever FACILITY_FEATURES=location_ids says; a row written
+    directly with two different ids counts as the stamped one."""
+    a1, a2 = place("A1", capacity=1), place("A2", capacity=1)
+    two_ids = stay("A1", "Comet", horse_id="h2")
+    two_ids["horse_id"] = "h1"
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)}
+    on_mongo([a1, a2], [two_ids, stay("A2", "Comet", horse_id="h1")], check,
+             horses=[horse("h1", "Comet"), horse("h2", "Dash")])
+
+
+def test_the_contract_says_planned_placements_are_not_counted():
+    """#1887's admission check also counts approved placements toward a place being full; this metric counts
+    assignments only, and says so (review 8, a decision for the lead)."""
+    c = mc.CAPACITY_SNAPSHOT
+    assert "placement" in c.numerator and "full-place check" not in c.numerator

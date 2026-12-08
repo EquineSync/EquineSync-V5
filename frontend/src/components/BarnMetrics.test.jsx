@@ -336,7 +336,7 @@ test("capacity columns say capacity, and the notes count places and stays in the
   // Two stays may be on one unavailable place: the stays' note never counts places.
   expect(notes).toHaveTextContent("2 stays aren't counted: each is on a place marked unavailable.");
   expect(notes).toHaveTextContent("1 place is unavailable and not counted as capacity.");
-  expect(card).toHaveTextContent("A hold counts as taken, as the stall map counts it.");
+  expect(card).toHaveTextContent("A hold counts as taken; planned placements don't.");
   expect(card).not.toHaveTextContent("A place held");
   // A hold on a restricted place is in that column too, so its title says held as well as in.
   expect(within(paddocks).getByText("Horses in or held in restricted or quarantined places")).toBeInTheDocument();
