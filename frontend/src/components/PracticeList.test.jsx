@@ -238,3 +238,18 @@ test("an empty list says so without claiming nothing was ever added, and a stale
   fireEvent.click(screen.getByRole("button", { name: "Refresh practice list" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
 });
+
+
+test("the guardian must confirm the named private reviewer before a file or report is submitted", async () => {
+  api.get.mockImplementation((path) => Promise.resolve({ data: path.endsWith("/media-reviewer")
+    ? { reviewer_id: "trainer-1", reviewer_name: "Dana", policy_version: "practice-media-v1", purpose: "private_practice_review" }
+    : { ...practice, private_media_enabled: true } }));
+  await open();
+  logFirst();
+  const file = new File(["synthetic"], "practice.png", { type: "image/png" });
+  fireEvent.change(await screen.findByLabelText("Choose a PNG up to 1 MiB"), { target: { files: [file] } });
+  expect(screen.getByRole("checkbox", { name: /share this photo with Dana/ })).not.toBeChecked();
+  save();
+  expect(await screen.findByRole("alert")).toHaveTextContent("confirm who may review it");
+  expect(api.post).not.toHaveBeenCalled();
+});

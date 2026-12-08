@@ -472,3 +472,57 @@ test.each([
     else expect(term?.nextElementSibling?.textContent).toBe(displayed);
     expect(screen.getByRole("button", { name: "Compare selected records" })).toBeDisabled();
   });
+
+test.each([
+  ["recorded zero", { values: { trainer_rating: 0 } }, "0"],
+  ["missing", { values: {}, unknown: ["trainer_rating"] }, "Unknown"],
+  ["withheld", { values: {}, withheld: ["trainer_rating"] }, "Not shown to you"],
+  ["conflicting value", { values: { trainer_rating: 99 }, unknown: ["trainer_rating"],
+    not_applicable: ["trainer_rating"], withheld: ["trainer_rating"] }, "Not shown to you"],
+])("FF-16-R009 lesson rating %s is consistent in the history list and comparison", async (_state, detail, expected) => {
+  const lessons = [first, second].map((piece, index) => ({
+    ...piece, key: "lesson:" + index, kind: "lesson_completed_by_trainer", discipline: null,
+    source: { kind: "trainer_record" }, not_applicable: [], ...detail,
+  }));
+  replies[root + "/history"] = { ...history, pieces: lessons };
+  replies[root + "/history/compare"] = { ...comparison, groups: [
+    { discipline: "Not recorded", kind: lessons[0].kind, fields: ["trainer_rating"], pieces: lessons },
+  ] };
+  show();
+  const checkbox = await screen.findByRole("checkbox", { name: /Fall Classic/ });
+  expect(within(checkbox.closest("li")).getByRole("definition")).toHaveTextContent(expected);
+  await compareTwo();
+  const table = await screen.findByRole("table", { name: /Completed lesson/ });
+  const row = within(table).getByRole("rowheader", { name: "Trainer rating" }).closest("tr");
+  expect(within(row).getAllByRole("cell").map(cell => cell.textContent)).toEqual([expected, expected]);
+  expect(screen.queryByText("99")).not.toBeInTheDocument();
+});
+
+test.each(["history", "comparison"])("FF-16-R009 rejects malformed withholding in the %s response", async (part) => {
+  const malformed = { ...first, kind: "lesson_completed_by_trainer", values: { trainer_rating: 99 },
+    withheld: "trainer_rating" };
+  if (part === "history") replies[root + "/history"] = { ...history, pieces: [malformed] };
+  else replies[root + "/history/compare"] = { ...comparison, groups: [
+    { discipline: "Not recorded", kind: malformed.kind, fields: ["trainer_rating"], pieces: [malformed, second] },
+  ] };
+  show();
+  if (part === "comparison") await compareTwo();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/could not be loaded/i);
+  expect(screen.queryByText("99")).not.toBeInTheDocument();
+});
+
+test("FF-16-R009 historical lesson payloads without visibility markers retain their returned fields", async () => {
+  const lessons = [first, second].map((piece, index) => ({
+    ...piece, key: "lesson:" + index, kind: "lesson_completed_by_trainer", discipline: null,
+    source: { kind: "trainer_record" }, values: {}, not_applicable: [],
+  }));
+  replies[root + "/history"] = { ...history, pieces: lessons };
+  replies[root + "/history/compare"] = { ...comparison, groups: [
+    { discipline: "Not recorded", kind: lessons[0].kind, fields: [], pieces: lessons },
+  ] };
+  show();
+  await compareTwo();
+  const table = await screen.findByRole("table", { name: /Completed lesson/ });
+  expect(within(table).queryByRole("rowheader", { name: "Trainer rating" })).toBeNull();
+  expect(screen.queryByText("Not shown to you")).toBeNull();
+});

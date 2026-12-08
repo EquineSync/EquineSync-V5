@@ -1,0 +1,267 @@
+"""One guardian's exact-file consent for one intended practice report.
+
+The report request id is part of the consent before upload. The report's existing
+unique (barn, request_id) index makes the private reference single-use, including
+concurrent submissions. Bytes stay in this collection, outside public storage.
+"""
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from io import BytesIO
+import re
+import struct
+import zlib
+
+from fastapi import HTTPException
+from PIL import Image
+from pymongo.errors import DuplicateKeyError
+
+from core import barn_members, billing_responsibility, minor_safety as ms
+from core import own_lessons, practice_assignments as pa, training_events as te, training_features
+from core.tenancy import resolve_barn_id
+
+COLLECTION = "private_practice_media"
+POLICY = "practice-media-v1"
+PURPOSE = "private_practice_review"
+MIME = "image/png"
+MAX_BYTES = 1024 * 1024
+
+
+def enabled():
+    return training_features.enabled(training_features.PRACTICE) and training_features.enabled(training_features.PRACTICE_MEDIA)
+
+
+def deny():
+    raise HTTPException(404, "Not found", headers={"Cache-Control": "private, no-store"})
+
+
+def invalid():
+    raise HTTPException(422, "A confirmed private practice file is required.")
+
+
+def _live():
+    now = datetime.now(timezone.utc)
+    return {"purpose": PURPOSE, "policy_version": POLICY, "mime_type": MIME, "revoked_at": None,
+            "effective_at": {"$lte": now}, "expires_at": {"$gt": now}}
+
+
+def _active_member(person):
+    return (barn_members.person_is_current(person) and not person.get("deleted_at")
+            and (person.get("account_status") or "active") == "active"
+            and (person.get("role_status") or "active") == "active" and person.get("status") != "inactive")
+
+
+async def _parties(db, actor, item, guardian_id):
+    """Rebuild both current principals in this barn, even on the reviewer's read."""
+    barn = resolve_barn_id(actor)
+    try:
+        guardian = await billing_responsibility.member_in_context(db, actor, guardian_id)
+        if not _active_member(guardian):
+            deny()
+        rider = await pa._family_rider(db, guardian, item["rider_id"])
+        student_id = rider.get("student_profile_id")
+        reviewer = rider.get("trainer_id")
+        if not reviewer or reviewer == guardian_id or item["barn_id"] != barn or item["status"] != "active":
+            deny()
+        trainer = await billing_responsibility.member_in_context(db, actor, reviewer)
+        if not _active_member(trainer) or trainer.get("role") != "trainer":
+            deny()
+        await pa._require_author(db, trainer, rider)
+        await pa._guard_minor_contact(db, trainer, rider)
+        pairs = await ms.load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=guardian_id,
+                                                                authority_as_of=datetime.now(timezone.utc))
+        for pair in pairs:
+            student, link = pair["student"], pair["guardian_link"]
+            if (student["id"] == student_id and ms.minor_status_for_student(student) in
+                    {ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17}
+                    and student.get("linked_user_id") not in {guardian_id, reviewer} and link.get("id")
+                    and own_lessons._available(student) and link.get("consent_status") == "granted"
+                    and not link.get("revoked_at")
+                    and ms.guardian_link_stands(link, student=student, required_scope=ms.AUTHORITY_SCOPE_MEDIA_RELEASE)
+                    and ms.guardian_link_stands(link, student=student, required_scope=ms.AUTHORITY_SCOPE_LESSON_PARTICIPATION)):
+                return ({"barn_id": barn, "rider_id": rider["id"], "student_id": student_id, "item_id": item["id"],
+                         "version": item["version"], "item_version": item["text_version"], "guardian_id": guardian_id,
+                         "guardian_link_id": link["id"], "reviewer_id": reviewer}, trainer.get("full_name"))
+    except HTTPException:
+        pass
+    deny()
+
+
+async def options(db, user, item_id):
+    item = await pa._item(db, user, item_id)
+    scope, name = await _parties(db, user, item, user["id"])
+    return {"reviewer_id": scope["reviewer_id"], "reviewer_name": name, "purpose": PURPOSE, "policy_version": POLICY}
+
+
+def _consent_id(terms):
+    # MongoDB datetimes round to milliseconds and may be returned as naive UTC.
+    # The identity commits to the stored terms, so changing a party or checksum
+    # in place cannot turn an existing report reference into a different grant.
+    expiry = terms["expires_at"]
+    if not isinstance(expiry, datetime):
+        deny()
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    fields = ("barn_id", "rider_id", "student_id", "item_id", "version", "item_version",
+              "guardian_id", "guardian_link_id", "reviewer_id", "report_request_id", "purpose",
+              "policy_version", "mime_type", "size", "sha256")
+    identity = {key: terms.get(key) for key in fields}
+    identity["expires_at"] = expiry.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    return te._digest(identity)
+
+
+async def grant(db, user, item_id, body):
+    keys = {"reviewer_id", "version", "purpose", "policy_version", "accepted", "report_request_id",
+            "sha256", "mime_type", "size", "expires_at"}
+    if (set(body) != keys or body["accepted"] is not True or body["purpose"] != PURPOSE
+            or body["policy_version"] != POLICY or body["mime_type"] != MIME or type(body["version"]) is not int
+            or type(body["size"]) is not int or not 0 < body["size"] <= MAX_BYTES
+            or not isinstance(body["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", body["sha256"])):
+        invalid()
+    request_id = te.request_id_of(body["report_request_id"])
+    try:
+        expiry = datetime.fromisoformat(body["expires_at"].replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        if not now < expiry <= now + timedelta(days=30):
+            invalid()
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        invalid()
+    item = await pa._item(db, user, item_id)
+    scope, _ = await _parties(db, user, item, user["id"])
+    if scope["version"] != body["version"] or scope["reviewer_id"] != body["reviewer_id"]:
+        deny()
+    # Stable for an exact retry. A revoked record can never be replaced by a retry.
+    collection = db[COLLECTION]
+    await collection.create_index([("barn_id", 1), ("guardian_id", 1), ("report_request_id", 1)], unique=True)
+    await collection.create_index("expires_at", expireAfterSeconds=0)
+    terms = {**scope, "report_request_id": request_id,
+             "mime_type": MIME, "size": body["size"], "sha256": body["sha256"], "purpose": PURPOSE,
+             "expires_at": expiry, "policy_version": POLICY}
+    consent = _consent_id(terms)
+    terms["_id"] = consent
+    try:
+        await collection.insert_one({**terms, "effective_at": now, "revoked_at": None})
+    except DuplicateKeyError:
+        pass
+    if not await collection.find_one({**terms, **_live()}, {"_id": 1}):
+        deny()
+    return {"consent_id": consent}
+
+
+async def _authorized(db, user, consent, *, reviewer=False):
+    if not isinstance(consent, str) or not re.fullmatch("[0-9a-f]{64}", consent):
+        invalid()
+    query = {"_id": consent, "barn_id": resolve_barn_id(user), **_live()}
+    row = await db[COLLECTION].find_one(query, {"content": 0})
+    if not row or (user["id"] != row["guardian_id"] and not (reviewer and user["id"] == row["reviewer_id"])):
+        deny()
+    item = await pa._item(db, user, row["item_id"])
+    scope, _ = await _parties(db, user, item, row["guardian_id"])
+    current = await db[COLLECTION].find_one({"_id": consent, **scope, **_live()}, {"content": 0})
+    if not current or _consent_id(current) != consent:
+        deny()
+    return current
+
+
+def _validate_png(content):
+    # Only image-bearing chunks. Reject embedded metadata, animation and trailing bytes.
+    offset = 8
+    if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+        invalid()
+    while offset + 12 <= len(content):
+        size, kind = struct.unpack_from(">I4s", content, offset)
+        start = offset + 4
+        offset += 12 + size
+        if offset > len(content) or zlib.crc32(content[start:offset - 4]) != int.from_bytes(content[offset - 4:offset], "big"):
+            invalid()
+        if kind == b"IEND":
+            if size or offset != len(content):
+                invalid()
+            break
+        if kind not in {b"IHDR", b"PLTE", b"IDAT", b"tRNS"}:
+            invalid()
+    else:
+        invalid()
+    try:
+        with Image.open(BytesIO(content), formats=["PNG"]) as img:
+            if img.width * img.height > 4_000_000:
+                invalid()
+            img.verify()
+        with Image.open(BytesIO(content), formats=["PNG"]) as img:
+            img.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError, struct.error, zlib.error):
+        invalid()
+
+
+async def upload(db, user, consent, request):
+    row = await _authorized(db, user, consent)
+    if request.headers.get("content-type") != MIME:
+        invalid()
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > min(row["size"], MAX_BYTES):
+            invalid()
+        data.extend(chunk)
+    content = bytes(data)
+    if len(content) != row["size"] or sha256(content).hexdigest() != row["sha256"]:
+        invalid()
+    _validate_png(content)
+    # Body transfer can take time. Refresh authority before admitting the bytes.
+    await _authorized(db, user, consent)
+    result = await db[COLLECTION].update_one({"_id": consent, **_live()}, {"$set": {"content": content, "uploaded": True}})
+    if not result.matched_count:
+        deny()
+
+
+async def for_report(db, user, item, evidence, request_id):
+    if not enabled():
+        raise HTTPException(422, "Photos and files cannot be attached yet; describe the practice in the note.")
+    if not isinstance(evidence, dict) or set(evidence) != {"consent_id"}:
+        invalid()
+    row = await _authorized(db, user, evidence["consent_id"])
+    if (row.get("uploaded") is not True or row["report_request_id"] != request_id
+            or row["item_id"] != item["id"] or row["version"] != item["version"]):
+        deny()
+    return row["_id"]
+
+
+async def bind_report(db, user, item, consent, request_id, body_hash):
+    # Reserve the exact validated report body before its insert. An interrupted
+    # insert can be retried with that same body; withdrawal always wins over a retry.
+    await for_report(db, user, item, {"consent_id": consent}, request_id)
+    result = await db[COLLECTION].update_one(
+        {"_id": consent, **_live(), "uploaded": True, "bound_body_hash": {"$in": [None, body_hash]}},
+        {"$set": {"bound_body_hash": body_hash}})
+    if not result.matched_count:
+        deny()
+
+
+async def report_consent(db, user, report_id):
+    report = await db[pa.REPORTS].find_one({"id": report_id, "barn_id": resolve_barn_id(user)},
+                                           {"private_consent_id": 1, "body_hash": 1, "request_id": 1, "rider_id": 1, "item_id": 1,
+                                            "item_version": 1, "reported_by_user_id": 1})
+    if not report or not report.get("private_consent_id"):
+        deny()
+    row = await _authorized(db, user, report["private_consent_id"], reviewer=True)
+    if (not row.get("bound_body_hash") or row["bound_body_hash"] != report.get("body_hash")
+            or report["request_id"] != row["report_request_id"] or report["reported_by_user_id"] != row["guardian_id"]
+            or any(report[k] != row[k] for k in ("rider_id", "item_id", "item_version"))):
+        deny()
+    return row
+
+
+async def open_file(db, user, report_id):
+    row = await report_consent(db, user, report_id)
+    saved = await db[COLLECTION].find_one({"_id": row["_id"], **_live(), "uploaded": True}, {"content": 1})
+    if not saved or len(saved["content"]) != row["size"] or sha256(saved["content"]).hexdigest() != row["sha256"]:
+        deny()
+    return bytes(saved["content"])
+
+
+async def revoke(db, user, consent):
+    # Withdrawal remains available to the grantor if their reviewer or assignment changed.
+    owned = {"_id": consent, "barn_id": resolve_barn_id(user), "guardian_id": user["id"]}
+    result = await db[COLLECTION].update_one(
+        {**owned, "revoked_at": None},
+        {"$set": {"revoked_at": datetime.now(timezone.utc)}, "$unset": {"content": "", "uploaded": ""}})
+    if not result.matched_count and not await db[COLLECTION].find_one(owned, {"_id": 1}):
+        deny()
