@@ -3,8 +3,8 @@
 
 An editor action that failed after its receipt was claimed stays ``pending``. Many adapters register a recovery that
 completes the receipt on the next check if the effect landed, so for them it means "not yet confirmed". The adapters in
-``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind, and the
-SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
+``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind except the
+care-plan save, which settles from the change it saved (#1888), and the SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
 refusals made before a write from doing that on Arena Schedule, Equipment and Add People; receipts held earlier stay. This tells the
 founder how many there are, where and how old, so the lead can decide whether clearing them (option B of the sizing
 note) is worth building. It writes nothing and has no apply step.
@@ -42,7 +42,7 @@ NO_RECOVERY = frozenset({
     "workspace_module", "workspace_invite", "workspace_invite_action", "notification_sms_proof",
     *("care_editor_" + name for name in (
         "alert_close", "assignment", "community_alert", "community_review", "community_task", "correction", "emergency",
-        "equipment", "incident", "miss", "owner_status", "passport", "plan_change", "profile", "provider", "reconcile",
+        "equipment", "incident", "miss", "owner_status", "passport", "profile", "provider", "reconcile",
         "stall_end", "stall_start", "transfer", "visibility", "visibility_template")),
 })
 PENDING = ("pending_under_5m", "pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")
