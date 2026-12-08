@@ -27,3 +27,12 @@ test("an unconfirmed save reuses its request ID and needs no second approval act
   expect(api.post.mock.calls[0]).toEqual(api.post.mock.calls[1]);
   expect(api.post.mock.calls[1][1]).toEqual(expect.objectContaining({horse_id:"h",location_id:"p",revision:0,request_id:expect.any(String)}));
 });
+
+test("a plan does not establish an actual location when movements are missing or stale", () => {
+  render(<FacilityPlacements board={{...board, actual: {locations:[], unknown:2, stale:1, away:0}}} />);
+  expect(screen.getByText(/Hill · 2 approved/)).toBeInTheDocument();
+  const actual = screen.getByRole("region", {name:"Recorded occupancy"});
+  expect(actual).toHaveTextContent("No current location confirmed.");
+  expect(actual).toHaveTextContent("Location unknown · 2 · Stale · 1");
+  expect(actual).not.toHaveTextContent("Hill");
+});

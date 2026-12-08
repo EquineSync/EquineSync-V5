@@ -39,6 +39,12 @@ export default function FacilityPlacements({ board, reload }) {
     <p>As of {new Date(board.at).toLocaleString()}. Earlier records without a dated approval are unverified.</p>
     {board.locations.map((r) => <p key={r.location_id}>{r.location} · {r.approved} approved · {r.pending} pending{!r.complete && " · Incomplete records"}</p>)}
     {!board.locations.length && <p>No dated placements are visible.</p>}
+    {board.actual && <section aria-label="Recorded occupancy">
+      <h2 className="font-display text-xl">Recorded occupancy</h2>
+      {board.actual.locations.map(r => <p key={r.location}>{r.location} · {r.horses} recorded</p>)}
+      {!board.actual.locations.length && <p>No current location confirmed.</p>}
+      <p>Location unknown · {board.actual.unknown} · Stale · {board.actual.stale} · Recorded away · {board.actual.away}</p>
+    </section>}
     {board.placements && <form onSubmit={save}><fieldset disabled={saving} className="grid gap-2">
       <label>Placement <select value={draft.placement_id || ""} onChange={(e) => setDraft(board.placements.find(p => p.placement_id === e.target.value) || blank)}>
         <option value="">New placement</option>

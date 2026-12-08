@@ -117,7 +117,7 @@ export default function BarnLocations() {
       <PageHeader
         eyebrow="Operations"
         title={board?.share?.title || "Barn Location Board"}
-        subtitle="Read-only stall list and pasture map for everyone approved to see where horses are located."
+        subtitle="Stall assignments, pasture schedules, and recorded locations for horses you can view."
         action={
           <div className="flex items-center gap-3">
             {!notShared && <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-copy">
@@ -196,7 +196,7 @@ export default function BarnLocations() {
         <>
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
             <Metric label="Sharing" value={board.share?.enabled ? "Live" : board.share?.updated_at ? "Paused" : "Not published"} tone={board.share?.enabled ? "success" : "warning"} />
-            <Metric label="Horses located" value={board.stats?.horses_located || 0} />
+            <Metric label="Horses on board" value={board.stats?.horses_located || 0} />
             <Metric label="Stalls" value={board.stats?.stalls || 0} />
             <Metric label="Pasture blocks" value={board.stats?.pasture_blocks || 0} />
           </div>

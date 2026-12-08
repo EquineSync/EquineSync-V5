@@ -1,0 +1,187 @@
+import unittest
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+from core.facility_movement_occupancy import recorded_occupancy
+
+NOW = datetime(2026, 12, 8, 16, tzinfo=timezone.utc)
+ZONE = ZoneInfo("America/Chicago")
+
+
+def block(horse, pasture, instant, end="18:00", state="active", **extra):
+    return {
+        "data": {"start_time": "08:00", "end_time": end, "status": state},
+        "horse_ids": [horse],
+        "move_history": [
+            {"to": state, "at": instant, "horse_ids": [horse], "pasture": pasture}
+        ],
+        **extra,
+    }
+
+
+class ActualOccupancyTests(unittest.TestCase):
+    def test_distinct_id_and_scoped_latest_agreeing_moves(self):
+        newer = block("a", "Hill", "2026-12-08T15:00:00Z")
+        older = block("a", "West", "2026-12-08T14:00:00Z", state="complete")
+        rows = [
+            newer,
+            older,
+            newer,
+            block("b", "Hill", "2026-12-08T15:05:00Z"),
+            block("hidden", "Secret", "2026-12-08T15:50:00Z"),
+        ]
+        for data in (rows, list(reversed(rows))):
+            result = recorded_occupancy(data, [], {"a", "b"}, NOW, ZONE)
+            self.assertEqual(result["locations"], [{"location": "Hill", "horses": 2}])
+            self.assertEqual((result["unknown"], result["stale"]), (0, 0))
+
+    def test_planned_stall_or_unobserved_finish_cannot_locate_a_horse(self):
+        plan = block("a", "Hill", "2026-12-08T15:00:00Z", state="planned")
+        finish = block("b", "Hill", "2026-12-08T15:00:00Z", state="complete")
+        result = recorded_occupancy(
+            [plan, finish], [], {"a", "b", "no-record"}, NOW, ZONE
+        )
+        self.assertEqual((result["locations"], result["unknown"]), ([], 3))
+
+    def test_expired_active_block_stale_and_overnight_window(self):
+        yesterday = "2026-12-08T04:30:00Z"
+        closed = block("a", "Hill", yesterday, end="07:00")
+        current = block("b", "West", yesterday, end="11:00")
+        for row in (closed, current):
+            row["data"]["start_time"] = "22:00"
+        result = recorded_occupancy([closed, current], [], {"a", "b"}, NOW, ZONE)
+        self.assertEqual(result["locations"], [{"location": "West", "horses": 1}])
+        self.assertEqual(result["stale"], 1)
+
+    def test_conflicting_same_time_invalid_and_future_are_unknown(self):
+        at = "2026-12-08T15:00:00Z"
+        rows = [
+            block("a", "Hill", at),
+            block("a", "West", at),
+            block("b", "West", "bad"),
+            block("c", "Hill", "2027-01-01T12:00:00Z"),
+        ]
+        self.assertEqual(
+            recorded_occupancy(rows, [], {"a", "b", "c"}, NOW, ZONE)["unknown"], 3
+        )
+
+    def test_newer_authorized_arrival_supersedes_older_move_and_departure_clears_it(
+        self,
+    ):
+        row = block("a", "Hill", "2026-12-08T13:00:00Z")
+        arrival = {
+            "horse_id": "a",
+            "kind": "arrival",
+            "arrival": {"location": "Barn A", "actual_at": "2026-12-08T14:00:00Z"},
+        }
+        departure = {
+            "horse_id": "a",
+            "kind": "departure",
+            "departure_type": "physical_departure",
+            "departure": {"actual_at": "2026-12-08T15:00:00Z"},
+        }
+        self.assertEqual(
+            recorded_occupancy([row], [arrival], {"a"}, NOW, ZONE)["locations"],
+            [{"location": "Barn A", "horses": 1}],
+        )
+        self.assertEqual(
+            recorded_occupancy([row], [arrival, departure], {"a"}, NOW, ZONE)["away"], 1
+        )
+
+
+def test_real_board_guardian_link_limits_observed_locations(
+    client, isolated_app_database, monkeypatch
+):
+    from core.auth import create_token
+    from core import facility_placements
+    from unittest.mock import patch
+
+    db = isolated_app_database
+    barn = "b19_guardian"
+    db.barns.insert_one(
+        {"id": barn, "name": "Synthetic movement barn", "status": "active"}
+    )
+    for uid, role in (("kid", "rider"), ("parent", "parent"), ("unlinked", "parent")):
+        db.users.insert_one(
+            {
+                "id": uid,
+                "email": uid + "@example.test",
+                "full_name": uid,
+                "role": role,
+                "barn_id": barn,
+                "email_verified": True,
+                "account_status": "active",
+                "role_status": "active",
+                **(
+                    {"student_profile_id": "student", "minor_status": "minor_13_to_17"}
+                    if uid == "kid"
+                    else {}
+                ),
+            }
+        )
+    db.student_profiles.insert_one(
+        {
+            "id": "student",
+            "linked_user_id": "kid",
+            "barn_id": barn,
+            "minor_status": "minor_13_to_17",
+        }
+    )
+    db.guardian_links.insert_one(
+        {
+            "id": "g",
+            "student_profile_id": "student",
+            "guardian_user_id": "parent",
+            "barn_id": barn,
+            "status": "active",
+            "authority_scopes": ["COMMUNICATION"],
+        }
+    )
+    db.horses.insert_many(
+        [
+            {
+                "id": "mine",
+                "barn_id": barn,
+                "primary_owner_id": "kid",
+                "name": "Star",
+                "status": "active",
+            },
+            {
+                "id": "hidden",
+                "barn_id": barn,
+                "primary_owner_id": "someone",
+                "name": "Star",
+                "status": "active",
+            },
+        ]
+    )
+    db.barn_location_share_settings.insert_one({"barn_id": barn, "enabled": True})
+    for horse, place in (("mine", "Hill"), ("hidden", "Hidden field")):
+        row = block(horse, place, "2026-12-08T15:00:00Z")
+        row.update(id=horse, barn_id=barn)
+        db.pasture_schedules.insert_one(row)
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans")
+
+    def read(uid):
+        response = client.get(
+            "/api/barn-location-share",
+            headers={"Authorization": f"Bearer {create_token(uid,'parent',barn)}"},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["planned_occupancy"]["actual"]
+
+    with patch.object(facility_placements, "datetime", wraps=datetime) as clock:
+        clock.now.return_value = NOW
+        assert read("parent")["locations"] == [{"location": "Hill", "horses": 1}]
+        assert read("unlinked")["locations"] == []
+        db.guardian_links.update_one({"id": "g"}, {"$set": {"disputed": True}})
+        assert read("parent")["locations"] == []
+
+
+def test_repeated_location_agrees_but_two_open_places_conflict():
+    a = block("h", "Hill", "2026-12-08T14:00:00Z", id="a")
+    b = block("h", "Hill", "2026-12-08T15:00:00Z", id="b")
+    assert recorded_occupancy([a, b], [], {"h"}, NOW, ZONE)["locations"] == [
+        {"location": "Hill", "horses": 1}
+    ]
+    b["move_history"][0]["pasture"] = "South"
+    assert recorded_occupancy([a, b], [], {"h"}, NOW, ZONE)["unknown"] == 1

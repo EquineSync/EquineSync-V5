@@ -225,19 +225,18 @@ async def board(db, user, barn, visible_ids, legacy_present):
         from core.provider_lessee_reads import is_active_lessee
 
         visible_ids = set(visible_ids)
-        pipeline = [
-            {"$match": {"barn_id": barn, "horse_id": {"$nin": list(visible_ids)}}},
-            {"$group": {"_id": "$horse_id"}},
-        ]
-        async for candidate in db.facility_placements.aggregate(pipeline):
-            horse = await db.horses.find_one(
-                {
-                    "id": candidate["_id"],
-                    "barn_id": barn,
-                    "archived_at": {"$exists": False},
-                    "lifecycle_state": {"$ne": "merged"},
-                }
-            )
+        # The scoped board includes movement-only and placement-only horses.
+        # Check candidates through the per-horse predicates when their bulk
+        # relationship lists did not return them.
+        query = {
+            "barn_id": barn,
+            "id": {"$nin": sorted(visible_ids)},
+            "archived_at": {"$exists": False},
+            "lifecycle_state": {"$ne": "merged"},
+        }
+        if user["role"] != "parent":
+            query["lessee_user_ids"] = user["id"]
+        async for horse in db.horses.find(query):
             if horse and (
                 await is_active_lessee(db, user, horse)
                 or (
@@ -316,7 +315,12 @@ async def board(db, user, barn, visible_ids, legacy_present):
                 **asdict(counts),
             }
         )
+    from core import facility_movement_occupancy
+
     out = {
+        "actual": await facility_movement_occupancy.read(
+            db, user, barn, visible_ids, now
+        ),
         "at": now.isoformat(),
         "locations": totals,
         "legacy_unverified": legacy_present,
