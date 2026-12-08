@@ -86,9 +86,9 @@ class Index:
         return self.current(horse_id) if horse_id else self.by_typed_name(name)
 
 
-async def index(db, barn_id: str) -> Index:
+async def index(db, barn_id: str, *, unbounded: bool = False) -> Index:
     rows = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1, "archived_at": 1,
-                                                       "lifecycle_state": 1, "merged_into_horse_id": 1}).to_list(5000)
+                                                       "lifecycle_state": 1, "merged_into_horse_id": 1}).to_list(None if unbounded else 5000)
     merged = {r["id"]: r["merged_into_horse_id"] for r in rows
               if r.get("lifecycle_state") == "merged" and r.get("merged_into_horse_id")}
     current = [r for r in rows if not r.get("archived_at") and r.get("lifecycle_state") != "merged"]

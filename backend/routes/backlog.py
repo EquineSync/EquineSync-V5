@@ -1714,7 +1714,7 @@ def _normalize_digital_form_data(module_key: str, data: Dict[str, Any]) -> Dict[
     return normalized
 
 
-async def _owner_link_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> List[str]:
+async def _owner_link_ids_for_user(db, user: Dict[str, Any], barn_id: str, *, unbounded: bool = False) -> List[str]:
     user_id = user.get("id")
     if not user_id:
         return []
@@ -1730,13 +1730,13 @@ async def _owner_link_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> Li
             ],
         },
         {"_id": 0, "id": 1},
-    ).to_list(50)
+    ).to_list(None if unbounded else 50)
     return _dedupe([user_id] + [o.get("id") for o in owner_docs])
 
 
-async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> List[str]:
+async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str, *, unbounded: bool = False) -> List[str]:
     user_id = user.get("id")
-    owner_ids = await _owner_link_ids_for_user(db, user, barn_id)
+    owner_ids = await _owner_link_ids_for_user(db, user, barn_id, unbounded=True) if unbounded else await _owner_link_ids_for_user(db, user, barn_id)
     if not user_id and not owner_ids:
         return []
     clauses: List[Dict[str, Any]] = []
@@ -1764,7 +1764,7 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> L
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
         {"_id": 0, "id": 1},
-    ).to_list(500)
+    ).to_list(None if unbounded else 500)
     return _dedupe([h.get("id") for h in horse_docs])
 
 
@@ -2585,10 +2585,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # owner, guardian, rider or lessee. A guardian known only through a guardian-student link is not resolved
         # here (nor in the portal). Staff see every row; location_ids also shows them same-named horses apart.
         from core import location_ids
-        ids = await location_ids.index(db, barn_id)
-        visible_ids = (set(await _owned_horse_ids_for_user(db, user, barn_id)) & ids.ids) if owner_view else None
-        return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
-                                       ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
+        placements_on = facility_locations.enabled()
+        ids = await location_ids.index(db, barn_id, unbounded=True) if placements_on else await location_ids.index(db, barn_id)
+        visible_ids = None
+        if owner_view:
+            owned = await _owned_horse_ids_for_user(db, user, barn_id, unbounded=True) if placements_on else await _owned_horse_ids_for_user(db, user, barn_id)
+            visible_ids = set(owned) & ids.ids
+        payload = _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
+                                          ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
+        if placements_on:
+            from core import facility_placements
+            payload["planned_occupancy"] = await facility_placements.board(
+                db, user, barn_id, visible_ids if owner_view else ids.ids,
+                bool(payload["stalls"] or payload["pastures"]))
+        return payload
 
     @router.post("/arena-schedule-share")
     async def update_arena_schedule_share(body: ArenaScheduleShareIn, user=Depends(get_current_user)):

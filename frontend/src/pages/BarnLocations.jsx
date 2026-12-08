@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import useOperationalRecovery from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import { api } from "../lib/api";
+import FacilityPlacements from "../components/FacilityPlacements";
 import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
@@ -199,6 +200,8 @@ export default function BarnLocations() {
             <Metric label="Stalls" value={board.stats?.stalls || 0} />
             <Metric label="Pasture blocks" value={board.stats?.pasture_blocks || 0} />
           </div>
+
+          {board.planned_occupancy && <FacilityPlacements key={user?.id} board={board.planned_occupancy} reload={load} />}
 
           {board.share?.note && (
             <Card hover={false} className="mb-6">
