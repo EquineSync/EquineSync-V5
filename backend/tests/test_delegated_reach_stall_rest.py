@@ -519,6 +519,23 @@ def test_a_store_that_cannot_answer_refuses_a_delegate_with_503_and_reads_nothin
     assert refused.value.status_code == 503 and refused.value.detail == delegation.REACH_UNCHECKED
 
 
+def test_the_reach_refusal_is_requires_own_word_for_word_with_the_same_denial_audit(monkeypatch):
+    from fastapi import HTTPException
+    from core import audit, permissions
+    denials = []
+    monkeypatch.setattr(audit, "record_denial", lambda user, capability, message: denials.append((user["id"], capability, message)))
+    groom = {"id": "groom_d", "role": "groom", "barn_id": BARN}
+    for capability in ("stall_rest:manage", "owner_update:publish"):   # the default refusal, and one of its own
+        answers = []
+        for gate in (permissions.require, permissions.refuse):
+            with pytest.raises(HTTPException) as refused:
+                gate(groom, capability)
+            answers.append((refused.value.status_code, refused.value.detail))
+        assert answers[0] == answers[1] and answers[0][0] == 403, answers
+    assert denials == [("groom_d", "stall_rest:manage", REFUSED)] * 2 + \
+        [("groom_d", "owner_update:publish", "Insufficient role to publish owner updates")] * 2
+
+
 def test_with_the_switch_off_the_check_reads_nothing(monkeypatch):
     import asyncio
     from core import delegation
