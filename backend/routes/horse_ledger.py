@@ -1299,21 +1299,35 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # (owner_update_readers) or, as this view admits them, as the verified guardian of the horse's minor owner
         # (care_item_instructions). A guardian who also owns or leases the horse is judged both ways, so keeps what was
         # told to their ward; a co-owner with no such ward reads only what was told to them.
-        # If the updates or the readers cannot be read, nothing shows who was told: the history still reads, and only
-        # the reasons that telling them released are withheld.
+        # If the updates cannot be read, nothing shows who was told: the history still reads, and only the reasons that
+        # telling them released are withheld. Each way of reading is found on its own: one that cannot be found proves
+        # nothing, and the others still count.
+        import logging
         try:
             told = {u["id"]: u for u in await db.owner_updates.find(
                 {"id": {"$in": told_ids}},
                 {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1, "published_at": 1, publication.AUDIENCE: 1}).to_list(len(told_ids) or 1)} \
                 if told_ids else {}
-            reader_ids = [user.get("id")] if told and (owns or await is_active_lessee(db, user, horse)) else []
-            if told:
-                reader_ids += [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])] \
-                    + await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True)
         except Exception:
-            import logging
             logging.getLogger(__name__).exception("told updates unreadable for the care history of horse=%s", horse_id)
-            told, reader_ids = {}, []
+            told = {}
+
+        async def own_reading():
+            return [user.get("id")] if owns or await is_active_lessee(db, user, horse) else []
+
+        async def c47_wards():
+            return [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])]
+
+        async def verified_wards():
+            return await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True)
+
+        reader_ids: list = []
+        for source in (own_reading, c47_wards, verified_wards) if told else ():
+            try:
+                reader_ids += await source()
+            except Exception:
+                logging.getLogger(__name__).exception("told readers (%s) unreadable for the care history of horse=%s",
+                                                      source.__name__, horse_id)
         proof: dict = {}
         projected = []
         for r in rows:
@@ -3364,7 +3378,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # change of hands already recorded is a rejection rather than a claimed command left pending.
             from core import owner_update_publication as publication
             if publication.changed_hands_after(horse, datetime.now(timezone.utc).isoformat()):
-                raise HTTPException(409, "The horse changed hands while this was being saved. Open it again before saving.")
+                raise HTTPException(409, "The horse's last change of hands is dated after now. Check who owns it before "
+                                         "telling the owner.")
     async def validate_policy_editor(body, user, context):
         _validate_policy_sections(body.get("sections"))
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)

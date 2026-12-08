@@ -409,8 +409,31 @@ def test_the_editor_command_refuses_a_horse_changed_hands_after_now_before_it_is
                 "context": {"subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}})
         assert commanded.status_code == 409, commanded.text
         assert commanded.json()["detail"] == {"code": "editor_command_rejected", "message":
-                                              "The horse changed hands while this was being saved. Open it again before saving."}
+                                              "The horse's last change of hands is dated after now. Check who owns it "
+                                              "before telling the owner."}
         assert await db.registered_editor_command_receipts.count_documents({}) == 0   # never claimed
         await _nothing_written(db)
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("module, name", [("core.owner_update_readers", "guardian_horses"),
+                                          ("core.care_item_instructions", "guarded_minor_owner_ids")],
+                         ids=["c47_wards", "verified_wards"])
+def test_a_failed_ward_lookup_does_not_withhold_the_owners_own_told_reason(_require_mongo, monkeypatch, module, name):
+    """Each way a reader may have been told is found on its own. If finding the wards a guardian reads for fails, an
+    owner who was told directly still reads the reason; only what a ward would prove is withheld."""
+    import importlib
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("wards unreadable")
+
+    async def check(db):
+        await seed(db)
+        async with _client(db) as client:
+            told = await client.post("/horse-ledger/horse/care-plan-changes", json={**UNSEEN, "notify_owner": True})
+        assert told.status_code == 200, told.text
+        monkeypatch.setattr(importlib.import_module(module), name, broken)
+        assert await _reason(db, "owner") == "Kicks the wall at night"
     run_db(check)
 
