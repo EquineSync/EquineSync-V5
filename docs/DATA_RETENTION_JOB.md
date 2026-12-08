@@ -48,7 +48,7 @@ Reactivating a deleted account (`POST /admin/portal/users/{id}/reactivate`) is r
 
 ## 4. Staged automation at cutover
 
-`render.yaml` sets `DISABLE_RETENTION_JOB=false` and `RETENTION_JOB_APPLY=false`: the loop runs daily in dry run from cutover, so the first weeks of run records show exactly what the policy would remove against real data. Flipping `RETENTION_JOB_APPLY` to `true` is the founder's activation, recorded in the decisions log like every other row in the cutover plan's section 4.5 table. Until then the SLAs in the register's section 3 are met by `POST /admin/retention/run {"apply": true}` on request.
+`render.yaml` sets `DISABLE_RETENTION_JOB=false` and `RETENTION_JOB_APPLY=false`: the loop runs daily in dry run from cutover, so the first weeks of run records show exactly what the policy would remove against real data. Flipping `RETENTION_JOB_APPLY` to `true` is the founder's activation, recorded in the decisions log like every other row in the cutover plan's section 4.5 table. An administrator can request a pass over eligible live records and objects with `POST /admin/retention/run {"apply": true}`. Atlas snapshots expire independently and may still hold a copy after day 90 under the schedule in section 2 of the service register.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

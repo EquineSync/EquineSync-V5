@@ -1,6 +1,6 @@
 # Service provider register, storage, and retention (FD-2026-09-09-20)
 
-Status: `RECORDED` — founder decision, 9 Sep 2026, with the founder's clarification the same day: production object storage is **Cloudflare R2**; **Supabase is not used at this time** and is authorized only as an approved service provider if needed later; the system of record stays **MongoDB Atlas**. The retention table below is the decided one. Archival and deletion SLAs are recorded here, as the decision requires, before launch. This register is the operator reference the cutover plan (`docs/V5_PRODUCTION_CUTOVER_PLAN.md`, section 4.3) and the RF14 storage proof point to.
+Status: `RECORDED` — founder decision, 9 Sep 2026, with the founder's clarification the same day: production object storage is **Cloudflare R2**; **Supabase is not used at this time** and is authorized only as an approved service provider if needed later; the system of record stays **MongoDB Atlas**. Section 2 records retention targets and the observed Atlas backup schedule. Archival and deletion SLAs are recorded here, as the decision requires, before launch. This register is the operator reference the cutover plan (`docs/V5_PRODUCTION_CUTOVER_PLAN.md`, section 4.3) and the RF14 storage proof point to.
 
 ## 1. Approved service providers
 
@@ -26,17 +26,17 @@ Status: `RECORDED` — founder decision, 9 Sep 2026, with the founder's clarific
 
 Adding a provider to this list is a founder decision; adding an integration to the code without a row here is a vault-policy breach (FD-OPS-036). Secrets for every row live only in the runtime environment, never in the repository (`backend/.env.example` carries placeholders only).
 
-## 2. Retention table (decided)
+## 2. Retention targets and observed backup schedule
 
 | Record class | Retained | Then |
 | --- | --- | --- |
 | Active customer records (accounts, horses, care, tasks, messages, documents, media) | while the account is active | the deletion path below when the account closes |
 | Deleted-user private-draft export | 30 days after closure, if the account closes within 30 days of preparing the export (otherwise 30 days after preparing it) | only the frozen private drafts the member prepared before closing, read with their recovery code (`core/recovery_custody_operations.py`), and only where input recovery is switched on (`INPUT_RECOVERY_ENABLED`). Account records are not exported after deletion: the member downloads them first from Settings, Your data, and afterwards emails support (founder 31-2, 14 Nov 2026, replacing FD-2026-09-09-20's 30-day export window) |
 | Soft-delete recovery | 30 days | a soft-deleted record (`archived_at`, `deleted_at`) can be restored by an admin during the window; after it, it enters irreversible deletion |
-| Routine backups | 30 days, unless the provider's default is longer (Atlas continuous backup and snapshots follow the cluster's policy) | rotated by the provider |
+| Routine backups | **Observed 21 Nov 2026.** Production MongoDB Atlas keeps snapshots taken every 6 hours for 7 days, daily for 7 days, weekly for 4 weeks, monthly for 12 months, and yearly for 1 year | **Target.** 30 days unless provider defaults require longer (FD-2026-09-09-20). The founder chose to shorten future retention and let existing snapshots expire on their original schedules. The November 21 observation still showed the longer tiers. [Founder decision 3e5-3](https://github.com/EquineSync/EquineSync-V5/pull/1524) · [L26 and observed schedule](https://github.com/EquineSync/EquineSync-V5/issues/1592) |
 | Legal and audit records (audit log, billing ledgers, `billing_actions`, `provider_billing_actions`, consent and attestation records, signed documents, KYC reviews) | 7 years | irreversible deletion, unless a legal hold applies |
 | Clinical dose records (archived dose records in the Health Care Logs store, with their corrections) | 7 years from archive (FD-2026-09-20-01 D-V6 default; a longer override may be set) | irreversible deletion, unless a legal hold applies |
-| Irreversible deletion | completed within 90 days of the request, unless a legal hold applies | object storage keys and database rows removed; backups age out on the schedule above |
+| Irreversible deletion | **Target.** Complete within 90 days of the request unless a legal hold applies | Live database and object-storage cleanup leaves Atlas snapshots intact. On the observed schedule, a snapshot can still contain the record after 90 days, up to its expiry. |
 
 **Founder decision PV-1 (24 Nov 2026, saved 05:27:43Z; board #1708), recorded beside the 9 September table, whose rows are unchanged:** "PV-1 keep it for 7 years after deletion, then remove it". The option the Founder chose reads: "Kept: the licence number, the issuing body, the decision, who decided and when, and the status history. Everything else on the record is removed. Only platform credential reviewers can read it, and the privacy policy says so". So a deleted provider's licence checks (`provider_credentials`) are cut at deletion to that sentence and kept seven years from the account's deletion, then removed unless a legal hold applies. Kept: the licence number, the issuing body, the status, and the history of every event on the record (what it was, when, who, from which status to which, and a decision's reason). Three additions, each for a reason (the lead, 24 Nov 2026): the credential's kind, which says which credential it was; and the jurisdiction with the normalised licence key, because a licence number is only unique within a jurisdiction and together they are what another account's claim is matched on. The record's id, the deleted account's id, its revision, timestamps and the two deletion stamps make it a record. Removed: restrictions, expiry, the verification evidence, and what the provider typed beyond the licence number, the issuing body and the jurisdiction (the credential's label, an answer's evidence, a withdrawal's reason). Only platform and super admins read it. PV-1 ends "and the privacy policy says so": `PROVIDER_FEATURES=credentials` stays off in production until the privacy policy describes the kept record and who can read it.
 
@@ -47,7 +47,7 @@ Adding a provider to this list is a founder decision; adding an integration to t
 | Account deletion request acknowledged | within 5 business days | support runbook; the request is logged in the audit trail |
 | Export available to the member | while the account is open, at once | Settings, Your data (`GET /account/export`) downloads the member's own records; after deletion, the member emails support (founder 31-2) |
 | Soft-delete recovery | any time within 30 days of deletion | admin restore |
-| Irreversible deletion complete | within 90 days of the request (legal hold excepted) | database rows removed; R2 objects deleted by key; the deletion recorded in the audit log without the deleted content |
+| Irreversible deletion | 90-day target, subject to legal hold | Check live database removal, R2 object deletion and the audit entry separately from snapshot expiry. Monthly and yearly copies can outlast this target under the schedule in section 2. |
 | Legal hold | applied on written notice; suspends deletion for the named records | recorded in the audit log with the hold reference; lifted only by the founder |
 | Archival of legal and audit records | retained in place for 7 years; exported to cold storage on Cloudflare R2 when the primary store is pruned | annual review |
 | Provider offboarding | data deleted or returned per the provider's contract when a provider is retired from this register | founder decision, recorded here |
@@ -55,7 +55,7 @@ Adding a provider to this list is a founder decision; adding an integration to t
 ## 4. Where the code stands today
 
 - `backend/storage.py` is provider-neutral and targets Cloudflare R2 through the S3-compatible variables above; document-scan preparation returns an upload-intent manifest and does not mutate external storage (RF14).
-- The retention job the table specifies is built: `backend/core/retention.py`, run daily from `backend/core/lifespan.py` and on demand through `POST /admin/retention/run`, with legal holds through `/admin/retention/legal-holds` (`docs/DATA_RETENTION_JOB.md`). The loop runs in dry run until the founder sets `RETENTION_JOB_APPLY=true`; until then the irreversible-deletion SLA is met by an admin apply run on request. No archival-to-cold-storage job exists; the seven-year export is the annual review's decision.
+- The retention job the table specifies is built: `backend/core/retention.py`, run daily from `backend/core/lifespan.py` and on demand through `POST /admin/retention/run`, with legal holds through `/admin/retention/legal-holds` (`docs/DATA_RETENTION_JOB.md`). The loop runs in dry run until the founder sets `RETENTION_JOB_APPLY=true`; an admin can run an apply pass on request. A completed pass covers only eligible live records and objects. Atlas expires backup copies independently. [Retention job scope](./DATA_RETENTION_JOB.md) No archival-to-cold-storage job exists; the seven-year export is the annual review's decision.
 - The retention table and this register are part of the PIA v0.4 ratification package (FD-2026-09-09-05).
 
 ## What this register does not do
