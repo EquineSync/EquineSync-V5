@@ -21,6 +21,8 @@ import os
 import secrets
 from typing import Mapping, Optional
 
+from pydantic import HttpUrl
+
 logger = logging.getLogger("equinesync.config")
 
 JWT_ALG = "HS256"
@@ -299,6 +301,48 @@ def app_base_url(env: Optional[Mapping[str, str]] = None) -> str:
     """Public base URL used to build email links (no trailing slash)."""
     e = _env(env)
     return (e.get("APP_BASE_URL") or e.get("PUBLIC_APP_URL") or "").strip().rstrip("/")
+
+
+# Canonical web builds and their issuing APIs, from V5_PRODUCTION_CUTOVER_PLAN
+# sections 1 and 4.7 and CUTOVER_DAY_RECORD step 10. Render injects the service ID.
+_RECOVERY_FRONTENDS = {
+    "srv-d8uc4eraml3c73dd2mng": "https://www.equine-sync.com",
+    "srv-d9ls2fe417fc73dgpri0": "https://equine-sync-v5-git-main-equine-sync.vercel.app",
+}
+# Use the canonical web host for production, including when an operator supplies a custom pair.
+_RECOVERY_ALIASES = {"equine-sync.com", "app.equine-sync.com", "app.equinesync.com", "equine-sync-v5.vercel.app"}
+
+
+def recovery_frontend_url(env: Optional[Mapping[str, str]] = None) -> str:
+    """Resolve a recovery-only origin. An explicit pair records a deployment owner's verified bundle/API binding."""
+    e = _env(env)
+    service = e.get("RENDER_SERVICE_ID", "")
+    attested_service = (e.get("RECOVERY_FRONTEND_SERVICE_ID") or "").strip()
+    origin = (e.get("RECOVERY_FRONTEND_ORIGIN") or "").strip().rstrip("/")
+    if origin or attested_service:
+        eligible = bool(service) and service == attested_service
+    else:
+        origin = app_base_url(e)
+        eligible = not (service or public_auth_service(e)) or _RECOVERY_FRONTENDS.get(service) == origin
+
+    if eligible and origin:
+        try:
+            url = HttpUrl(origin)
+        except ValueError:
+            pass
+        else:
+            # Accept a canonical bare HTTPS origin. Credentials, paths, queries,
+            # fragments, redirect aliases and alternative spellings cannot carry proofs.
+            host = url.host or ""
+            https_origin = f"https://{host}"
+            port = f":{url.port}" if url.port != 443 else ""
+            other_service = any(verified == https_origin and issuer != service
+                                for issuer, verified in _RECOVERY_FRONTENDS.items())
+            if (host and not host.endswith(".") and host not in _RECOVERY_ALIASES and not other_service
+                    and origin == https_origin + port):
+                return origin
+    logger.warning("Recovery email withheld: no paired HTTPS frontend configured")
+    return ""
 
 
 def enforce_email_verification(env: Optional[Mapping[str, str]] = None) -> bool:

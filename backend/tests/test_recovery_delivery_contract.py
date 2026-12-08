@@ -1,10 +1,13 @@
 """Public configuration and mailbox-only delivery of recovery credentials."""
+import asyncio
+import logging
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
 
-from core.config import ConfigError, app_base_url, auth_rate_limit, validate_config
+from core.config import ConfigError, auth_rate_limit, validate_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -25,8 +28,116 @@ def test_public_blueprint_throttles_auth():
     assert values["AUTH_RECOVERY_CLIENT_LIMIT"] == "300/hour"
     assert values["AUTH_RECOVERY_CLIENT_BURST"] == "10/minute"
     assert values["AUTH_RECOVERY_ADDRESS_CAP"] == "20/hour"
-    assert app_base_url(values) == values["PUBLIC_FRONTEND_URL"]
+    assert values.get("APP_BASE_URL") is None
 
+
+
+# Deployment pairs recorded in V5_PRODUCTION_CUTOVER_PLAN sections 1 and 4.7.
+PRODUCTION = ("srv-d8uc4eraml3c73dd2mng", "https://www.equine-sync.com")
+STAGING = ("srv-d9ls2fe417fc73dgpri0", "https://equine-sync-v5-git-main-equine-sync.vercel.app")
+GATE_D = "srv-dac5ttp5efls73flnsgg"  # Directive 38 section 1 found no paired web build.
+
+
+@pytest.mark.parametrize("sender,field,path", [
+    ("_send_reset_email", "reset_url", "/reset-password"),
+    ("_send_verification_email", "verify_url", "/verify-email"),
+])
+@pytest.mark.parametrize("service,base,should_send", [
+    (*PRODUCTION, True),
+    (*STAGING, True),
+    (PRODUCTION[0], STAGING[1], False),
+    (STAGING[0], PRODUCTION[1], False),
+    (GATE_D, PRODUCTION[1], False),
+    (GATE_D, STAGING[1], False),
+    (GATE_D, "", False),
+    (PRODUCTION[0], "", False),
+    (PRODUCTION[0], "http://www.equine-sync.com", False),
+    ("", PRODUCTION[1], False),
+])
+def test_render_recovery_mail_requires_paired_frontend(monkeypatch, sender, field, path, service, base, should_send):
+    from routes import auth
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("RENDER_SERVICE_ID", service)
+    monkeypatch.setenv("APP_BASE_URL", base)
+    monkeypatch.delenv("PUBLIC_APP_URL", raising=False)
+    transport = AsyncMock(return_value={"status": "sent"})
+    monkeypatch.setattr(auth, "send_email", transport)
+    result = asyncio.run(getattr(auth, sender)({"email": "owner@example.com"}, "synthetic-proof", 1))
+    assert result is should_send
+    if should_send:
+        transport.assert_awaited_once()
+        assert transport.await_args.kwargs["variables"][field] == f"{base}{path}?token=synthetic-proof"
+    else:
+        transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize("attested_service,origin,expected", [
+    ("srv-synthetic", "https://recovery.example.test", "https://recovery.example.test"),
+    ("srv-other", "https://recovery.example.test", ""),
+    ("", "https://recovery.example.test", ""),
+    ("srv-synthetic", "", ""),
+    ("srv-synthetic", PRODUCTION[1], ""),
+    ("srv-synthetic", "https://app.equine-sync.com", ""),
+    ("srv-synthetic", "https://equine-sync-v5.vercel.app", ""),
+    ("srv-synthetic", STAGING[1], ""),
+    ("srv-synthetic", "http://recovery.example.test", ""),
+    ("srv-synthetic", "https://recovery.example.test/path", ""),
+    ("srv-synthetic", "https://recovery.example.test?next=elsewhere", ""),
+    ("srv-synthetic", "https://user@recovery.example.test", ""),
+    ("srv-synthetic", "https://www.equine-sync.com.", ""),
+])
+def test_explicit_recovery_pairing_is_scoped_to_issuing_service(monkeypatch, attested_service, origin, expected):
+    from routes import auth
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-synthetic")
+    monkeypatch.setenv("APP_BASE_URL", PRODUCTION[1])
+    monkeypatch.setenv("RECOVERY_FRONTEND_SERVICE_ID", attested_service)
+    monkeypatch.setenv("RECOVERY_FRONTEND_ORIGIN", origin)
+    transport = AsyncMock(return_value={"status": "sent"})
+    monkeypatch.setattr(auth, "send_email", transport)
+    result = asyncio.run(auth._send_reset_email({"email": "user@example.com"}, "synthetic-proof", 1))
+    assert result is bool(expected)
+    if expected:
+        assert transport.await_args.kwargs["variables"]["reset_url"] == f"{expected}/reset-password?token=synthetic-proof"
+    else:
+        transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize("template", ["verify_email", "password_reset"])
+@pytest.mark.parametrize("case,expected", [
+    ("missing_provider", "dev_logged"),
+    ("transport_exception", "error"),
+    ("ambiguous_transport_exception", "unknown"),
+])
+def test_real_recovery_mailer_redacts_proofs(monkeypatch, caplog, template, case, expected):
+    import mailer
+    import resend
+
+    sentinel = "synthetic-proof-for-mailer-redaction"
+    link = f"https://inbox.example.test/recovery?token={sentinel}"
+    attempts = []
+
+    def fake_transport(message):
+        attempts.append(sentinel in message["html"])
+        raise RuntimeError(link)
+
+    monkeypatch.setattr(resend.Emails, "send", fake_transport)
+    monkeypatch.setattr(resend, "api_key", "")
+    monkeypatch.setenv("RESEND_API_KEY", "" if case == "missing_provider" else "synthetic-test-key")
+    with caplog.at_level(logging.DEBUG):
+        result = asyncio.run(mailer.send(
+            to="mailbox@example.com", subject="Recovery", template=template, base="_base_auth",
+            variables={"verify_url": link, "verify_url_html": link, "reset_url": link,
+                       "full_name": "Synthetic", "ttl_label": "1 hour"},
+            preserve_ambiguity=case == "ambiguous_transport_exception",
+        ))
+    assert attempts == ([] if case == "missing_provider" else [True])
+    assert result["status"] == expected
+    assert sentinel not in repr(result)
+    assert sentinel not in caplog.text
+    assert "mailbox@example.com" not in caplog.text
 
 
 @pytest.mark.parametrize("mode", ["prod", "production", "development", "staging", "test", None])

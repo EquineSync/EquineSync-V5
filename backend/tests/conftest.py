@@ -511,5 +511,6 @@ def recovery_inbox(monkeypatch):
                         return parse_qs(url.query)["token"][0]
         pytest.fail("Expected link was absent from the synthetic inbox")
 
+    monkeypatch.setenv("APP_BASE_URL", "https://inbox.example.test")
     monkeypatch.setattr(auth, "send_email", deliver)
     return latest

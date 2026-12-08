@@ -701,7 +701,41 @@ def test_a_burst_the_minute_refuses_does_not_spend_the_hour(client, isolated_app
     assert len([h for h in burst["hits"] if h.replace(tzinfo=timezone.utc) > switched_on[0] - timedelta(minutes=1)]) == 0
 
 
-@pytest.mark.parametrize("status, given_back", [("error", True), ("sandbox", True), ("unknown", False), ("sent", False)])
+@pytest.mark.parametrize("route,kind", [(_forgot, "reset"), (_resend, "verify")])
+@pytest.mark.parametrize("blocked", ["missing_provider", "unpaired_frontend"])
+def test_undelivered_recovery_releases_claim(client, isolated_app_database, switched_on, monkeypatch,
+                                            route, kind, blocked):
+    import resend
+
+    _seed(isolated_app_database, verified=False)
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("APP_BASE_URL", "https://www.equine-sync.com")
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-d8uc4eraml3c73dd2mng" if blocked == "missing_provider"
+                       else "srv-dac5ttp5efls73flnsgg")
+    monkeypatch.setenv("RESEND_API_KEY", "" if blocked == "missing_provider" else "synthetic-test-key")
+    monkeypatch.setattr(resend, "api_key", "")
+    sent = []
+
+    def transport(message):
+        sent.append(message["subject"])
+        return {"id": "synthetic-delivery"}
+
+    monkeypatch.setattr(resend.Emails, "send", transport)
+    answer = route(client, KNOWN, ip=A)
+    assert _public(answer) == _public(route(client, UNKNOWN, ip=B))
+    assert answer.status_code == 200
+    assert sent == []
+    address = {"_id": f"address:{auth_abuse.identifier_tag(KNOWN)}"}
+    row = isolated_app_database[auth_abuse.COLLECTION].find_one(address)
+    assert row["hits"] == [] and row["claims"][kind] == [] and row["last_sent"][kind] is None
+    monkeypatch.setenv("RESEND_API_KEY", "synthetic-test-key")
+    monkeypatch.setenv("RENDER_SERVICE_ID", "srv-d8uc4eraml3c73dd2mng")
+    assert _public(route(client, KNOWN, ip=C)) == _public(answer)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("status, given_back", [("error", True), ("sandbox", True), ("dev_logged", True), ("unknown", False), ("sent", False)])
 def test_only_a_definite_refusal_is_given_back(client, isolated_app_database, switched_on, monkeypatch, status,
                                                given_back):
     """The mailer, asked to preserve ambiguity, says "unknown" for a timeout or a 5xx that may follow acceptance: that
@@ -710,6 +744,7 @@ def test_only_a_definite_refusal_is_given_back(client, isolated_app_database, sw
     monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
     monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
     _seed(isolated_app_database)
+    monkeypatch.setenv("APP_BASE_URL", "https://inbox.example.test")
     calls = []
 
     async def mailer(**kwargs):

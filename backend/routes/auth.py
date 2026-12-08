@@ -32,6 +32,7 @@ from core.config import (
     JWT_SECRET,
     JWT_ALG,
     app_base_url,
+    recovery_frontend_url,
     is_production,
     enforce_email_verification,
     user_verification_ok,
@@ -455,11 +456,8 @@ class MarketplaceSignupBody(BaseModel):
 # ---------------- transactional email helpers ----------------
 
 def _accepted(result) -> bool:
-    """Whether the provider may have taken the mail. Only a definite refusal ("error", "sandbox") is False; anything
-    else counts as sent, including "unknown" (a timeout or a 5xx that may follow acceptance, which the mailer reports when
-    asked to preserve ambiguity) and no answer. Read by FF-03-R007 to give back a refused mail's claim; other callers
-    ignore it."""
-    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
+    """Preserve a claim for possible acceptance, including timeouts, and release definite non-deliveries."""
+    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox", "dev_logged"))
 
 
 def _recovery_rate_limiter(ip_limiter, db):
@@ -482,8 +480,10 @@ def _recovery_rate_limiter(ip_limiter, db):
 
 
 async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
-    base = app_base_url()
-    verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
+    base = recovery_frontend_url()
+    if not base:
+        return False
+    verify_url = f"{base}/verify-email?token={raw}"
     verify_url_html = html_lib.escape(verify_url, quote=True)
     try:
         sent = await send_email(
@@ -534,8 +534,10 @@ def _app_download_url() -> str:
 
 
 async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
-    base = app_base_url()
-    reset_url = f"{base}/reset-password?token={raw}" if base else f"/reset-password?token={raw}"
+    base = recovery_frontend_url()
+    if not base:
+        return False
+    reset_url = f"{base}/reset-password?token={raw}"
     label = "1 hour" if ttl_hours == 1 else f"{ttl_hours} hours"
     try:
         sent = await send_email(
