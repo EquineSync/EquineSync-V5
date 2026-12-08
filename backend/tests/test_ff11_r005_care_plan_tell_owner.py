@@ -53,9 +53,10 @@ async def _tell(client, change=None):
 
 
 def _at_the_saves_final_read(monkeypatch):
-    """The save reads the readers once more after its checks, right after its change-of-hands check, before it writes;
-    the owner preview and the copy check read them without that check. Returns a list that holds the time checked once
-    that read has begun, so a patched read can act there alone."""
+    """The direct save route reads the readers once more after its checks, right after its change-of-hands check,
+    before it writes; the owner preview and the copy check read them without that check. Returns a list that holds the
+    time checked once that read has begun, so a patched read can act there alone. Only for the direct route: the
+    editor command also checks the change of hands before it is claimed, ahead of the copy check."""
     from core import owner_update_publication
     real, armed = owner_update_publication.changed_hands_after, []
 
@@ -347,6 +348,7 @@ def test_a_sale_after_the_readers_are_read_leaves_the_update_published_before_it
         async with _client(db) as client:
             saved = await client.post("/horse-ledger/horse/care-plan-changes", json=await _tell(client, UNSEEN))
         assert saved.status_code == 200, saved.text
+        assert sold, "the save's own read of the readers never ran"
         update = await db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
         assert update["audience_user_ids"] == ["owner"]
         assert datetime.fromisoformat(update["published_at"]) < datetime.fromisoformat(sold["at"]), (update, sold)

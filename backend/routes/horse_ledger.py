@@ -1294,9 +1294,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if (body or {}).get("notify_owner"):
             # FF-11-R005, FF11-1: the update's readers are the horse's as it is at its publication time, taken first,
             # read again after the checks and before anything is written: a change of hands while the save was checked
-            # publishes to the new owner, and one that lands after this read is dated after the update. A read that
-            # fails, finds the horse no longer in this barn, or finds a change of hands dated after the publication
-            # time, saves nothing.
+            # gives readers other than the owner preview showed and is refused (part B), and one that lands after this
+            # read is dated after the update. A read that fails, finds the horse no longer in this barn, or finds a
+            # change of hands dated after the publication time, saves nothing.
             current = await db.horses.find_one({"id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0})
             if current is None:
                 raise HTTPException(409, "The horse changed while this was being saved. Open it again before saving.")

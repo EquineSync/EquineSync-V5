@@ -215,16 +215,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(403, "Author cannot approve their own sensitive update")
         if body.reviewed_version != doc.get("updated_at") or body.body != doc.get("body"):
             raise HTTPException(409, STALE)
-        now = _iso(_now_utc())   # FF-11-R005: the publication time is taken first, then its readers are read
+        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
+        stamp = await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))
+        # FF-11-R005: the publication time is taken, then its readers are read, and nothing else is read between them
+        # and the write (the sender stamp is read first), so a horse that leaves the barn during the stamp is refused.
+        now = _iso(_now_utc())
         audience = await _audience_now(user, doc, now)
         if shown != audience:
             raise HTTPException(409, AUDIENCE_CHANGED)
-        from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
         try:
             await _write_current(scope, doc, {
             "status": "published", "published_at": now, "published_by": user["id"], "updated_at": now,
             **({"reviewed_by": user["id"]} if action == "approve" else {}),
-            **(await readers.stamp(db, doc.get("barn_id"), doc.get("author_user_id"))),
+            **stamp,
             publication.AUDIENCE: audience,
             "publication": {"request_key": key, "action": action, "body_sha256": _sha256(doc["body"]),
                             "reviewed_version": body.reviewed_version, "audience_shown": shown,
