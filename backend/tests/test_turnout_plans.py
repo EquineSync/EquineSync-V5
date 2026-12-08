@@ -375,3 +375,38 @@ def test_later_plan_end_does_not_renew_start(client, db, on, legacy):
     cutoff = datetime.now(timezone.utc) if legacy else datetime.fromisoformat("2020-01-01T10:00:00Z")
     result = recorded_occupancy([row], [], {"h_comet"}, cutoff, timezone.utc)
     assert result["unknown" if legacy else "stale"] == 1
+
+
+@pytest.mark.parametrize("exit_status", ["complete", "weather_hold"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unrecorded_exit_and_restart_do_not_relocate_the_horse(client, db, on, monkeypatch, exit_status, legacy):
+    from datetime import datetime, timedelta
+    created = block(client, "mgr_tp", status="active", start_time="00:00", end_time="12:00").json()
+    q = {"id": created["id"]}
+    if legacy:
+        db.pasture_schedules.update_one(q, {"$unset": {"move_history.0.start_time":"", "move_history.0.end_time":""}})
+    history = db.pasture_schedules.find_one(q)["move_history"]
+    monkeypatch.setenv("FACILITY_FEATURES", "")
+    def edit(**data):
+        r = client.patch(f"{PASTURE}/records/{created['id']}", headers=h("mgr_tp"), json={"data":data})
+        assert r.status_code == 200, r.text
+        row = db.pasture_schedules.find_one(q)
+        assert row["move_history"] == history
+        return row
+    left = edit(status=exit_status)
+    changes = left["roster_changes"]
+    assert [row["horse_id"] for row in changes] == ["h_comet"]
+    assert edit(end_time="23:59")["roster_changes"] == changes
+    assert edit(status="active")["roster_changes"] == changes
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans")
+    monkeypatch.setenv("HLC_FEATURES", "arrivals")
+    def board():
+        response = client.get("/api/barn-location-share", headers=h("mgr_tp"))
+        assert response.status_code == 200, response.text
+        return response.json()["planned_occupancy"]["actual"]
+    assert board()["locations"] == []
+    assert board()["unknown"] == 2  # Both the affected horse and the unrelated horse with no evidence.
+    at = datetime.fromisoformat(changes[0]["at"])
+    db.horse_stays.insert_one({"id":"later", "horse_id":"h_comet", "barn_id":BARN, "kind":"arrival",
+                               "arrival":{"actual_at":(at + timedelta(microseconds=1)).isoformat(),"location":"Stable"}})
+    assert board()["locations"] == [{"location":"Stable","horses":1}]

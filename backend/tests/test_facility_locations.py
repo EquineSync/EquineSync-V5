@@ -614,3 +614,36 @@ def test_stall_first_occupied_after_creation_supports_a_prior_placement(client, 
     assert client.post("/api/facility-locations/placements", headers=h(), json=past).status_code == 200
     assert client.post("/api/facility-locations/placements", headers=h(),
                        json=placement_request("Ada", two, "future")).status_code == 409
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_two_open_stalls_hold_merge_until_one_is_ended(client, db, on, configured):
+    setup_horses(db, "Old", "Kept")
+    if configured:
+        place(client, "One")
+        place(client, "Two")
+    old = assign(client, "One", "Old").json()
+    kept = assign(client, "Two", "Kept").json()
+    def merge():
+        return client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id": "Old", "reason": "Duplicate"})
+    rejected = merge()
+    assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "horse_already_housed"
+    assert db.horse_merges.count_documents({"source_horse_id":"Old"}) == 0
+    assert db.stall_assignments.count_documents({"archived_at":{"$exists": False}}) == 2
+    ended = client.delete(f"{STALLS}/records/{old['id']}?reason=Duplicate%20entry",
+                          headers=h(**{"If-Match":version_of(client, old["id"])}))
+    assert ended.status_code == 200, ended.text
+    merged = merge()
+    assert merged.status_code == 200, merged.text
+    archived = db.stall_assignments.find_one({"id":old["id"]})
+    assert archived["archived_at"] and archived["horse_id"] == "Old"
+    assert db.stall_assignments.find_one({"id":kept["id"]})["horse_id"] == "Kept"
+
+
+def test_shared_stall_name_and_configured_id_are_one_place_at_merge(client, db, on):
+    setup_horses(db, "Old", "Kept")
+    assert assign(client, "Spare", "Old").status_code == 200
+    place(client, "Spare", capacity=2)
+    assert assign(client, "Spare", "Kept").status_code == 200
+    merged = client.post("/api/horses/Kept/merge", headers=h(), json={"source_horse_id":"Old","reason":"Duplicate"})
+    assert merged.status_code == 200, merged.text

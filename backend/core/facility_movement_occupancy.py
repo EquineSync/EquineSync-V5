@@ -43,7 +43,7 @@ def _roster_change(before, after):
     return old ^ new
 
 
-def roster_evidence(existing, members, now, data):
+def roster_evidence(existing, members, now, data, *, tracking=True):
     """Preserve when a roster change lost an observation, even if the horse rejoins."""
     if (existing.get("data") or {}).get("status") != "active":
         return existing.get("roster_changes") or []
@@ -64,7 +64,8 @@ def roster_evidence(existing, members, now, data):
     changed_place = location_key(data.get("pasture")) != location_key(existing["data"].get("pasture"))
     changed_legacy_window = history and "end_time" not in history[-1] and any(
         data.get(field) != existing["data"].get(field) for field in ("start_time", "end_time"))
-    if data.get("status") == "active" and (changed_place or changed_legacy_window):
+    still_active = data.get("status") == "active"
+    if (not tracking and not still_active) or (still_active and (changed_place or changed_legacy_window)):
         for horse in _roster_change(None, prior) | _roster_change(None, members):
             stamps[horse] = now
     if prior != members:

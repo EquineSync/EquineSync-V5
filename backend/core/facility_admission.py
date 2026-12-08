@@ -181,7 +181,9 @@ async def check(
 async def check_merge(db, barn, source, target, session):
     """The two current horses will become one. Check their exact approved intervals before linking them."""
     approved = {"barn_id": barn, "state": "approved"}
-    if not await db.facility_placements.find_one(approved, {"_id": 1}, session=session):
+    live = {"barn_id": barn, "archived_at": {"$exists": False}}
+    if (not await db.facility_placements.find_one(approved, {"_id": 1}, session=session)
+            and not await db[fl.ASSIGNMENTS].find_one(live, {"_id": 1}, session=session)):
         return
     current = await location_ids.index(db, barn, unbounded=True, session=session)
     approved["horse_id"] = {"$in": list(current.recorded_ids({source, target}))}
@@ -193,24 +195,41 @@ async def check_merge(db, barn, source, target, session):
             _reject("horse_already_housed")
         ends[row.horse_id] = max(ends.get(row.horse_id, row.end), row.end)
 
-    if not intervals:
-        return
     places = {row["id"]: row async for row in db.facility_locations.find(
         {"barn_id": barn, "id": {"$in": list({r.location_id for r in intervals})}}, session=session)}
     now = datetime.now(timezone.utc)
-    async for row in db[fl.ASSIGNMENTS].find({"barn_id": barn, "archived_at": {"$exists": False}}, session=session):
+    stalls = {source: [], target: []}
+    async for row in db[fl.ASSIGNMENTS].find(live, session=session):
         if not fl._occupying(row):
             continue
         data = row.get("data") or {}
         member = current.stored(row.get("horse_id") or data.get("horse_id"), data.get("horse_name"))
         if member not in (source, target):
             continue
+        stalls[member].append(data)
         began = _assignment_start(row, now)
         for interval in intervals:
             if interval.horse_id != member and interval.end > began:
                 place = places.get(interval.location_id)
                 if not place or not fl._on_location(row, place):
                     _reject("horse_already_housed")
+
+    if not stalls[source] or not stalls[target]:
+        return
+    # Older rows can carry just the stall name. A live configured place joins
+    # those rows to newer rows that already carry its stable location ID.
+    names = {fl.name_key(stall.get("stall_id")) for rows in stalls.values() for stall in rows}
+    configured = {place["name_key"]: place["id"] async for place in db.facility_locations.find(
+        {"barn_id": barn, "live": True, "name_key": {"$in": list(names)}}, {"name_key": 1, "id": 1}, session=session)}
+    distinct = set()
+    for rows in stalls.values():
+        for stall in rows:
+            name = fl.name_key(stall.get("stall_id"))
+            place_id = stall.get("location_id") or configured.get(name)
+            if place_id or name:
+                distinct.add(("id", place_id) if place_id else ("name", name))
+    if len(distinct) > 1:
+        _reject("horse_already_housed")
 
 
 async def check_undated(db, barn, horse, place, assignments, session):

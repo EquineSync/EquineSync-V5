@@ -2345,7 +2345,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 fields["horse_ids"] = None
             if existing.get("move_history"):
                 from core.facility_movement_occupancy import roster_evidence
-                fields["roster_changes"] = roster_evidence(existing, fields.get("horse_ids", existing.get("horse_ids")), now, data)
+                fields["roster_changes"] = roster_evidence(
+                    existing, fields.get("horse_ids", existing.get("horse_ids")), now, data, tracking=False)
         if module_key == "stall-map":
             from core import location_ids
             before = existing.get("data") or {}
