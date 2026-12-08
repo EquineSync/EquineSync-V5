@@ -185,7 +185,8 @@ function Capacity({ result }) {
         result.unavailable_places > 0 && `${count(result.unavailable_places, "place is", "places are")} unavailable and not counted as capacity.`,
         // Only the total is known, not how many places hold them, so the words never count places; and a kind's
         // Taken may itself be "Not shown", so the note doesn't point at it.
-        over > 0 && `${count(over, "stay is", "stays are")} over capacity. A place counts as full, never more.`,
+        over > 0 && `${count(over, "horse is", "horses are")} over capacity. A place counts as full, never more.`,
+        result.horse_index_unreadable === true && "Horses couldn't all be told apart just now, so one may be counted twice.",
       ]} />
     </>
   );

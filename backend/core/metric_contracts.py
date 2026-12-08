@@ -790,7 +790,8 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     its data, read as the current horse through merges (a stay left on a merged profile is the horse it was merged
     into), or for a row with no id the one current horse with its name or barn nickname (location_ids.Index.stored).
     Where that names no current horse (an archived horse, or a name two current horses share), or the index can't be
-    read (a horse record without an id), the row's own key is used, as before: the id in its data, else, under
+    read (a current or merged horse record without an id; said as horse_index_unreadable, and the answer is then
+    incomplete), the row's own key is used, as before: the id in its data, else, under
     FACILITY_FEATURES=location_ids, the id stamped on the row, else its name (fl._horse_key of fl._compared). Both
     halves give keys of one form ("id:..." or "name:..."), so one horse read either way is one horse (reviews 8, 9).
 
@@ -800,8 +801,8 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     more, over usable capacity. Approved dated placements are plans and are not counted, though since #1887 the
     admission check also counts those overlapping from now on toward a place being full (review 8; whether they
     count as taken is the lead's decision). What is beyond a place's capacity is said apart (over_capacity), so an
-    over-full place never cancels out a free one; it counts occupants as #1887's location edit does, a horse's
-    assignments on one place once and a stay with no horse once each (review 9). Horses in and held are kept
+    over-full place never cancels out a free one; it counts horses as #1887's location edit does, a horse the index
+    names once per place and each row it can't name once (reviews 9, 10). Horses in and held are kept
     apart within each kind: a horse that is in a place of a kind counts as in there, not also as held there.
     in_restricted_places counts each horse in or held on a restricted or quarantined place once per kind. A usable
     place with no capacity is counted (places_without_capacity), never read as zero. A stay on an unavailable place
@@ -845,7 +846,7 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     held: Dict[str, set] = {k: set() for k in kinds}
     in_restricted: Dict[str, set] = {k: set() for k in kinds}
     unplaced = unidentified = on_unavailable = 0
-    for row in rows:
+    for index, row in enumerate(rows):
         if not fl._occupying(row):
             continue
         data = row.get("data") or {}
@@ -858,14 +859,15 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
             on_unavailable += 1   # left out, and said once: not also counted as a stay with no horse
             continue
         current = horses.stored(row.get("horse_id") or data.get("horse_id"), data.get("horse_name")) if horses else None
-        horse = "id:" + current if current else fl._horse_key(fl._compared(row))   # one key form either way
+        horse = "id:" + str(current) if current else fl._horse_key(fl._compared(row))   # one key form either way
         if horse is None:
             # The row check counts this stay, so it takes a place here too: one each, as it can't be matched.
             unidentified += 1
-            horse = "row:" + str(row.get("id"))
+            horse = "row:#" + str(index)   # each row its own, an id-less one included
         if status == "active":
             stays_on[place["id"]] = stays_on.get(place["id"], 0) + 1
-            occupants_on.setdefault(place["id"], set()).add(horse)
+            # As #1887's edit counts them: a horse the index names once per place, each row it can't name once.
+            occupants_on.setdefault(place["id"], set()).add(horse if current else "row:#" + str(index))
             hold = str(data.get("status") or "occupied").lower() == "hold"
             (held if hold else occupied)[kind].add(horse)
         else:
@@ -879,7 +881,8 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
     result = {
         "metric": CAPACITY_SNAPSHOT.id, "version": CAPACITY_SNAPSHOT.version, "barn_id": barn_id,
         "as_of": as_of.isoformat(), "time_zone": zone,
-        "complete": not unplaced and not unidentified,
+        "complete": not unplaced and not unidentified and horses is not None,
+        "horse_index_unreadable": horses is None,
         "unplaced_assignments": unplaced, "unidentified_assignments": unidentified,
         "assignments_on_unavailable_places": on_unavailable, "unavailable_places": unavailable,
     }
@@ -946,15 +949,17 @@ CAPACITY_SNAPSHOT = register(MetricContract(
             ("held", "recorded"), ("occupancy_rate", "recorded"), ("restricted_capacity", "recorded"),
             ("in_restricted_places", "recorded"), ("over_capacity", "recorded")),
     unit=("summed capacity (usable; restricted or quarantined), horses (occupied, held, in or held in restricted or "
-          "quarantined places), stays (over capacity), places (without a capacity) and a fraction (rate)"),
+          "quarantined places), horses (over capacity, beyond a place's capacity), places (without a capacity) and a "
+          "fraction (rate)"),
     grain="barn x place kind, at the request time",
     cohort="setup roles (barn management), own active barn only",
     aggregation="ratio",
     numerator=("live occupied or hold assignments on each active place of the kind, each place counted up to its "
-               "capacity (stays beyond a capacity are over_capacity); approved placement plans are not counted"),
+               "capacity (horses beyond a capacity are over_capacity); approved placement plans are not counted"),
     denominator="summed capacity of the kind's active places, only when every one of them has a capacity",
     dedupe_key=("current horse id, merges followed (row id, else data id, else the one current horse by name)",
-                "the row's own id, else its horse name key, when no current horse is named"),
+                "when no current horse is named: the data id, else the stamped id under location_ids, else the horse "
+                "name key; a stay with no horse is its own"),
     date_basis="live records at the request time; a past date is not answered (hold and occupied are edited in place)",
     missingness="no_telemetry_is_null",
     retention="derived on request from live records; nothing is stored",
