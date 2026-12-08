@@ -440,3 +440,83 @@ def test_the_contract_says_planned_placements_are_not_counted():
     assignments only, and says so (review 8, a decision for the lead)."""
     c = mc.CAPACITY_SNAPSHOT
     assert "placement" in c.numerator and "full-place check" not in c.numerator
+
+
+# ---------------- Review 9: one key per horse, occupants over capacity, and identities the index can't read -------
+
+def test_one_horse_read_two_ways_gets_one_key(on_mongo):
+    """A row whose stamped id names an archived horse falls back to the id in its data; the same horse read through
+    the index on another row must land on the same key, so it isn't counted as both in and held."""
+    s1, s2 = place("S1", capacity=1), place("S2", capacity=1)
+    odd = stay("S1", "Comet", horse_id="h_x")
+    odd["horse_id"] = "h_gone"                                         # a direct write: stamped id of an archived horse
+    archived = {**horse("h_gone", "Old"), "archived_at": "2026-10-01T00:00:00+00:00"}
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)} and r["held"] == {"stall": rec(0)}
+    on_mongo([s1, s2], [odd, stay("S2", "Comet", horse_id="h_x", status="hold")], check,
+             horses=[archived, horse("h_x", "Comet")])
+
+
+def test_a_merged_pair_on_a_one_horse_place_is_not_over_capacity(on_mongo):
+    """#1887's location edit lets a place holding a merged pair be set to capacity 1 (it counts horses); the place is
+    full, not over: a horse's stays on one place count once beyond its capacity."""
+    spare = place("Spare", capacity=1)
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)} and r["occupancy_rate"] == {"stall": rec(1.0)}
+        assert r["over_capacity"] == {"stall": rec(0)}
+    on_mongo([spare], [stay("Spare", "Old", horse_id="h_old"), stay("Spare", "Kept", horse_id="h_kept")], check,
+             horses=[horse("h_old", "Old", merged_into="h_kept"), horse("h_kept", "Kept")])
+
+
+def test_two_horses_on_a_one_horse_place_are_still_over_capacity(on_mongo):
+    spare = place("Spare", capacity=1)
+
+    async def check(db, r):
+        assert r["occupancy_rate"] == {"stall": rec(1.0)} and r["over_capacity"] == {"stall": rec(1)}
+    on_mongo([spare], [stay("Spare", "Ada", horse_id="h1"), stay("Spare", "Bea", horse_id="h2")], check,
+             horses=[horse("h1", "Ada"), horse("h2", "Bea")])
+
+
+def test_a_horse_record_without_an_id_never_withholds_the_counts(on_mongo):
+    """The horse index can't be built over a record without an id; the counts are still answered, by each row's own
+    key."""
+    a1 = place("A1", capacity=1)
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)}
+    on_mongo([a1], [stay("A1", "Comet", horse_id="h1")], check,
+             horses=[horse("h1", "Comet"), {"barn_id": BARN, "name": "No id"}])
+
+
+@pytest.mark.parametrize("second", ["id-of-the-archived-horse", "its-name"])
+def test_an_archived_horses_stay_keeps_its_own_key(on_mongo, second):
+    """The index holds current horses only: an archived horse's row keeps its own key, and its name isn't tied to it
+    or to a current horse that shares the name."""
+    a1, a2 = place("A1", capacity=1), place("A2", capacity=1)
+    gone = {**horse("h1", "Comet"), "archived_at": "2026-10-01T00:00:00+00:00"}
+    other = stay("A2", "Comet", horse_id="h2") if second == "id-of-the-archived-horse" else stay("A2", "Comet")
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(2)}
+    on_mongo([a1, a2], [stay("A1", "Comet", horse_id="h1"), other], check,
+             horses=[gone] + ([horse("h2", "Comet")] if second == "id-of-the-archived-horse" else []))
+
+
+def test_a_nickname_names_the_horse(on_mongo):
+    a1, a2 = place("A1", capacity=1), place("A2", capacity=1)
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)}
+    on_mongo([a1, a2], [stay("A1", "Comet Star", horse_id="h1"), stay("A2", "comet")], check,
+             horses=[{**horse("h1", "Comet Star"), "barn_name": "Comet"}])
+
+
+def test_a_shared_name_never_picks_one_of_the_horses(on_mongo):
+    a1, a2 = place("A1", capacity=1), place("A2", capacity=1)
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(2)}
+    on_mongo([a1, a2], [stay("A1", "Comet", horse_id="h1"), stay("A2", "Comet")], check,
+             horses=[horse("h1", "Comet"), horse("h2", "Comet")])
