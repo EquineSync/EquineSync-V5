@@ -27,7 +27,7 @@
  */
 import { api } from "./api";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
-import { TaskCompletionProtection, minimalTaskBody, UNSAVED_TASK } from "./taskCompletionProtection";
+import { TaskCompletionProtection, minimalTaskBody, protectedTaskAction, UNSAVED_TASK } from "./taskCompletionProtection";
 
 const MAX_TASK_AGE = 14 * 24 * 60 * 60 * 1000;
 
@@ -149,7 +149,7 @@ export const load = (context = currentContext) => {
     const held = heldIndex >= 0 && missingIndex <= heldIndex ? events[heldIndex] : null;
     const result = { ...item, ...(synced || held || events[events.length - 1])?.change };
     if (new Set(commands.map(commandSignature)).size > 1) return { ...result, state: "held", error: "Separate inputs use this submission id. Review the retained copies before continuing.", commandCopies: commands };
-    if (result.kind === "task_complete" && (["queued", "syncing"].includes(result.state)
+    if (protectedTaskAction(result.kind) && (["queued", "syncing"].includes(result.state)
         || (result.state === "failed" && isRetryEligible(result))) && Date.now() - Date.parse(result.enqueuedAt) > MAX_TASK_AGE
         && result.confirmedAttempt !== (result.attempts || 0) + 1) {
       return {...result, state: "failed", tooOld: true};
@@ -235,18 +235,19 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   return true;
 };
 
-async function prepareStoredCompletion(id, context) {
+async function prepareStoredTask(id, context) {
   const target = storage();
   for (const record of records(context).filter(row => row.type === "command" && row.id === id)) {
     const item = record.item;
-    if (item.kind !== "task_complete") continue;
+    const action = protectedTaskAction(item.kind);
+    if (!action) continue;
     if (item.protectedBody) {
       await context.protection.unlock(item);
     } else {
       // Historical, already accepted inputs may predate today's producer schema.
       // Seal the *original* body and replace only this immutable command record.
       const taskId = item.meta?.task_id;
-      if (!taskId || item.path !== `/tasks/${taskId}/complete` || item.body?.client_completion_id !== id) throw new Error(UNSAVED_TASK);
+      if (!taskId || item.path !== `/tasks/${taskId}/${action.path}` || item.body?.client_completion_id !== id) throw new Error(UNSAVED_TASK);
       const sealed = await context.protection.seal(item);
       if (currentContext !== context || target.getItem(record.key) == null) return;
       const {key, ...original} = record;
@@ -260,8 +261,8 @@ async function prepareStoredCompletion(id, context) {
 const attemptItem = async (item, context) => {
   if (!sameContext(context, currentContext)) return false;
   // The pass's snapshot can be stale: another tab may have settled this item.
-  if (item.kind === "task_complete" && (!item.body || !item.protectedBody || item.commandCopies)) {
-    try { await prepareStoredCompletion(item.id, context); } catch { return false; }
+  if (protectedTaskAction(item.kind) && (!item.body || !item.protectedBody || item.commandCopies)) {
+    try { await prepareStoredTask(item.id, context); } catch { return false; }
     if (!sameContext(context, currentContext)) return false;
   }
   const latest = load(context).find((entry) => entry.id === item.id);
@@ -300,7 +301,7 @@ const attemptItem = async (item, context) => {
     } else {
       item.state = "synced";
       item.syncedAt = new Date().toISOString();
-      item.result = { id: item.kind === "task_complete" ? data.completion?.id || data.id : data.id, duplicate: Boolean(data.duplicate || data.deduped),
+      item.result = { id: protectedTaskAction(item.kind) ? data.completion?.id || data.id : data.id, duplicate: Boolean(data.duplicate || data.deduped),
                       possible_duplicate_conflict_id: data.possible_duplicate_conflict_id || null };
     }
   } catch (err) {
@@ -377,7 +378,7 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
     id: client_write_id, kind, method, path, body: stamped, meta,
     state: "queued", attempts: 0, nextAttemptAt: 0, enqueuedAt: new Date().toISOString(), error: null,
   };
-  if (kind === "task_complete") {
+  if (protectedTaskAction(kind)) {
     const context = currentContext;
     if (!context) return Promise.reject(new Error(UNSAVED_TASK));
     // Encrypt/commit in capture order. A slower per-task key must not let a
@@ -398,12 +399,12 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
 };
 
 async function enqueueProtectedTask(item, context) {
-  if (context !== currentContext || !item.meta.task_id || item.path !== `/tasks/${item.meta.task_id}/complete`
+  if (context !== currentContext || !item.meta.task_id || item.path !== `/tasks/${item.meta.task_id}/${protectedTaskAction(item.kind).path}`
       || item.method !== "post" || item.body.client_completion_id !== item.id) throw new Error(UNSAVED_TASK);
-  item.body = minimalTaskBody(item.body, item.meta.task_id);
+  item.body = minimalTaskBody(item.body, item.meta.task_id, item.kind);
   const envelope = await context.protection.seal(item);
   if (currentContext !== context) throw new Error(UNSAVED_TASK);
-  if (load().some(entry => entry.id === item.id)) await prepareStoredCompletion(item.id, context);
+  if (load().some(entry => entry.id === item.id)) await prepareStoredTask(item.id, context);
   if (currentContext !== context) throw new Error(UNSAVED_TASK);
   const existing = load().find(entry => entry.id === item.id);
   if (existing) {
@@ -426,7 +427,7 @@ export const reconcileTurnout = async id => {
   const context = currentContext;
   let item = load(context).find(row => row.id === id);
   if (item?.protectedBody && !item.body) {
-    try { await prepareStoredCompletion(id, context); } catch { return false; }
+    try { await prepareStoredTask(id, context); } catch { return false; }
     if (context !== currentContext) return false;
     item = load(context).find(row => row.id === id);
   }

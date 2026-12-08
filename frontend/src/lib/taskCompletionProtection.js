@@ -3,7 +3,15 @@ import {decryptDraft, encryptDraft, importDraftKey} from "./protectedDraftJourna
 
 const ADAPTER = "care_editor_task_completion_queue";
 const SOURCE = "everyday-editor:v1";
-export const UNSAVED_TASK = "This completion was not saved. Keep the form open and try again.";
+export const UNSAVED_TASK = "This task outcome was not saved. Keep the form open and try again.";
+const protectedActions = new Map([
+  ["task_complete", {path: "complete", purpose: "queued_task_completion"}],
+  ["task_skip", {path: "skip", purpose: "queued_task_skip"}],
+]);
+export const protectedTaskAction = kind => protectedActions.get(kind);
+const commandAAD = (binding, item) => ({
+  ...binding, purpose: protectedTaskAction(item.kind).purpose, command_id: item.id, queued_at: item.enqueuedAt,
+});
 const unavailable = () => new Error(UNSAVED_TASK);
 
 // Only the current browser producers' command fields belong in a new entry.
@@ -18,7 +26,10 @@ function scalars(object, fields) {
   }
   return result;
 }
-export function minimalTaskBody(body, taskId) {
+export function minimalTaskBody(body, taskId, kind) {
+  if (kind === "task_skip") {
+    return scalars(body, ["client_completion_id", "completed_at", "refused", "reason", "notes", "turnout_source_version"]);
+  }
   const result = scalars(body, ["client_completion_id", "completed_at", "outcome", "notes", "turnout_source_version"]);
   if (body.payload_actual !== undefined) {
     const actual = body.payload_actual;
@@ -89,10 +100,9 @@ export class TaskCompletionProtection {
   async seal(item) {
     const taskId = item.meta.task_id;
     const {key, binding} = await this.key(taskId);
-    const aad = {...binding, purpose: "queued_task_completion", command_id: item.id, queued_at: item.enqueuedAt};
-    const cipher = await encryptDraft(key, aad, 1, {body: item.body, turnout: Boolean(item.meta.turnout)});
+    const cipher = await encryptDraft(key, commandAAD(binding, item), 1, {body: item.body, turnout: Boolean(item.meta.turnout)});
     if (this.closed) throw unavailable();
-    const envelope = {kind: "task_complete", id: item.id, enqueuedAt: item.enqueuedAt,
+    const envelope = {kind: item.kind, id: item.id, enqueuedAt: item.enqueuedAt,
       meta: {task_id: taskId}, protectedBody: {draft_id: binding.draft_id, revision: 1, ...cipher},
       state: "queued", attempts: 0, nextAttemptAt: 0};
     this.remember(envelope, item.body, item.meta.turnout);
@@ -101,11 +111,11 @@ export class TaskCompletionProtection {
 
   remember(item, body, turnout) {
     this.plain.set(this.cacheKey(item), {body, meta: {...item.meta, ...(turnout ? {turnout: true} : {})},
-      method: "post", path: `/tasks/${item.meta.task_id}/complete`});
+      method: "post", path: `/tasks/${item.meta.task_id}/${protectedTaskAction(item.kind).path}`});
   }
 
   cacheKey(item) {
-    return JSON.stringify([item.id, item.enqueuedAt, item.meta.task_id, item.protectedBody]);
+    return JSON.stringify([item.kind, item.id, item.enqueuedAt, item.meta.task_id, item.protectedBody]);
   }
 
   view(item) {
@@ -118,8 +128,7 @@ export class TaskCompletionProtection {
     if (this.plain.has(this.cacheKey(item))) return;
     const envelope = item.protectedBody;
     const {key, binding} = await this.key(item.meta.task_id, envelope.draft_id);
-    const aad = {...binding, purpose: "queued_task_completion", command_id: item.id, queued_at: item.enqueuedAt};
-    const value = await decryptDraft(key, aad, envelope);
+    const value = await decryptDraft(key, commandAAD(binding, item), envelope);
     if (this.closed || value.body?.client_completion_id !== item.id) throw unavailable();
     this.remember(item, value.body, value.turnout);
   }

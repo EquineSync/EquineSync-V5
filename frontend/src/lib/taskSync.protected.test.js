@@ -2,6 +2,7 @@ import {webcrypto} from "crypto";
 import {TextEncoder, TextDecoder} from "util";
 import {api} from "./api";
 import * as queue from "./writeQueue";
+import {encryptDraft, importDraftKey} from "./protectedDraftJournal";
 import {enqueueComplete, enqueueSkip, enqueueBulkComplete} from "./taskSync";
 jest.mock("./api", () => ({api: {post: jest.fn()}}));
 Object.defineProperty(globalThis, "crypto", {value: webcrypto, configurable: true});
@@ -301,4 +302,22 @@ test("a source-bound turnout skip remains held until its own skip receipt is che
   expect(queue.load()[0]).toMatchObject({state: "synced", result: {id: "turnout-skip-receipt"}});
   expect(api.get.mock.calls[0][0]).toBe("/tasks/fixture-task/completion-receipts/fixture-skip");
   expect(api.post.mock.calls.filter(([path]) => path.endsWith("/skip"))).toHaveLength(1);
+});
+
+test("a completion encrypted with the original completion envelope still reopens on its original route", async () => {
+  const queued = new Date().toISOString();
+  const binding = {adapter: "care_editor_task_completion_queue", subject_id: task, record_id: null,
+    source_version: "everyday-editor:v1", user_id: user.id, barn_id: user.barn_id,
+    draft_id: "fixture-draft", schema_version: 1};
+  const body = {client_completion_id: id, outcome: "done", notes: "original completion"};
+  const cipher = await encryptDraft(await importDraftKey(key), {
+    ...binding, purpose: "queued_task_completion", command_id: id, queued_at: queued
+  }, 1, {body, turnout: false});
+  const item = {kind: "task_complete", id, enqueuedAt: queued, meta: {task_id: task},
+    protectedBody: {draft_id: binding.draft_id, revision: 1, ...cipher}, state: "queued", attempts: 0, nextAttemptAt: 0};
+  localStorage.setItem(queue.__queueStorageKeyForTests() + "original", JSON.stringify({
+    type: "command", id, item, eventId: "original", order: 1}));
+  await queue.processQueue();
+  expect(commands().map(([, submitted]) => submitted)).toEqual([body]);
+  expect(api.post.mock.calls.some(([path]) => path.endsWith("/skip"))).toBe(false);
 });
