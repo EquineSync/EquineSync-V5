@@ -418,3 +418,18 @@ def test_future_reconstructed_roster_stamp_preserves_open_block_at_cutoff():
     a = block("h", "Hill", "2026-12-08T14:00:00Z", horse_ids=[], updated_at="2026-12-08T17:00:00Z")
     b = block("h", "South", "2026-12-08T15:00:00Z")
     assert recorded_occupancy([a, b], [], {"h"}, NOW, ZONE)["unknown"] == 1
+
+
+def test_overnight_observation_has_one_local_expiry_even_when_moved_early_or_after_midnight():
+    from datetime import timedelta
+    # Central standard time. All moves share the same barn-local 06:00 end.
+    end_minute = datetime.fromisoformat("2026-12-09T06:00:00-06:00")
+    early = datetime.fromisoformat("2026-12-08T21:00:00-06:00")
+    for moved in [early, early + timedelta(hours=1), early + timedelta(hours=4)]:
+        row = block("a", "Hill", moved.isoformat())
+        row["move_history"][0].update(start_time="22:00", end_time="06:00")
+        for cutoff in [moved, max(moved, early + timedelta(minutes=59)),
+                       max(moved, early + timedelta(hours=1)), end_minute + timedelta(seconds=59)]:
+            assert recorded_occupancy([row], [], {"a"}, cutoff, ZONE)["locations"] == [{"location":"Hill", "horses":1}]
+        for cutoff in [end_minute + timedelta(minutes=1), end_minute + timedelta(hours=16)]:
+            assert recorded_occupancy([row], [], {"a"}, cutoff, ZONE)["stale"] == 1

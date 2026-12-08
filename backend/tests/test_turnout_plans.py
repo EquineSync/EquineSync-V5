@@ -410,3 +410,51 @@ def test_unrecorded_exit_and_restart_do_not_relocate_the_horse(client, db, on, m
     db.horse_stays.insert_one({"id":"later", "horse_id":"h_comet", "barn_id":BARN, "kind":"arrival",
                                "arrival":{"actual_at":(at + timedelta(microseconds=1)).isoformat(),"location":"Stable"}})
     assert board()["locations"] == [{"location":"Stable","horses":1}]
+
+
+@pytest.mark.parametrize("legacy_current_roster", [False, True])
+@pytest.mark.parametrize("new_roster", ["Duke", "Unresolved"])
+def test_notes_after_link_only_merge_preserve_arrival_and_raw_history(client, db, on, monkeypatch, legacy_current_roster, new_roster):
+    from datetime import datetime, timezone
+
+    manager = h("mgr_tp")
+    created = block(client, "mgr_tp", status="active", start_time="00:00", end_time="23:59").json()
+    record = {"id": created["id"]}
+    history = db.pasture_schedules.find_one(record)["move_history"]
+    assert history[-1]["horse_ids"] == ["h_comet"]
+    db.horses.insert_one({"id": "kept", "name": "Comet", "barn_id": BARN})
+    merged = client.post("/api/horses/kept/merge", headers=manager,
+                         json={"source_horse_id": "h_comet", "reason": "Duplicate profile"})
+    assert merged.status_code == 200, merged.text
+    # Current-only owner acquired the surviving profile after the link-only merge.
+    uid = "current_owner"
+    db.users.insert_one({"id": uid, "email": uid+"@example.test", "full_name": uid, "role": "horse_owner", "barn_id": BARN,
+                         "account_status": "active", "role_status": "active", "email_verified": True})
+    db.horses.update_one({"id":"kept"}, {"$set":{"owner_user_id":uid}})
+    db.barn_location_share_settings.insert_one({"barn_id":BARN, "enabled":True})
+    owner = {"Authorization": f"Bearer {create_token(uid, 'horse_owner', BARN)}"}
+    if legacy_current_roster:
+        db.pasture_schedules.update_one(record, {"$set":{"horse_ids":["kept"]}, "$unset":{"roster_changes":""}})
+    monkeypatch.setenv("HLC_FEATURES", "arrivals")
+    def actual(headers):
+        monkeypatch.setenv("FACILITY_FEATURES", "locations,turnout_plans")
+        r = client.get("/api/barn-location-share", headers=headers)
+        assert r.status_code == 200, r.text
+        return r.json()["planned_occupancy"]["actual"]
+    def edit(**data):
+        monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+        r = client.patch(f"{PASTURE}/records/{created['id']}", headers=manager, json={"data":data})
+        assert r.status_code == 200, r.text
+        row = db.pasture_schedules.find_one(record)
+        assert row["move_history"] == history
+        return row
+    assert actual(owner)["locations"] == []
+    db.horse_stays.insert_one({"id":"later", "kind":"arrival", "barn_id":BARN, "horse_id":"kept", "status":"closed",
+                               "arrival":{"actual_at":datetime.now(timezone.utc).isoformat(), "location":"Stable"}})
+    snapshot = edit(notes="Water checked")
+    assert snapshot["horse_ids"] == ["kept"] and snapshot["roster_changes"] == []
+    for reader in (manager, owner):
+        assert actual(reader)["locations"] == [{"location":"Stable", "horses":1}]
+    changed = edit(horse_names=new_roster)
+    assert "kept" in {v["horse_id"] for v in changed["roster_changes"]}
+    assert actual(owner)["unknown"] == 1

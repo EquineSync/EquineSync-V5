@@ -2,9 +2,9 @@
 
 import re
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from core import barn_clock, care_views, hlc_features, horse_stays, turnout_plans
+from core import barn_clock, hlc_features, horse_stays, location_ids, turnout_plans
 from core.location_ids import key as location_key
 
 
@@ -26,7 +26,24 @@ def _instant(value):
         return None
 
 
-def _roster_change(before, after):
+def _movement_expired(start, end, observed, now, zone):
+    """Keep the recorded location through the last second of its barn-local end minute."""
+    local = observed.astimezone(zone)
+    hour, minute = map(int, end.split(":"))
+    end_clock = hour * 60 + minute
+    end_day = local.date()
+    if start:
+        start_hour, start_minute = map(int, start.split(":"))
+        if end_clock < start_hour * 60 + start_minute and local.hour * 60 + local.minute > end_clock:
+            end_day += timedelta(days=1)
+    end_minute = datetime(end_day.year, end_day.month, end_day.day, hour, minute, tzinfo=zone)
+    # A move in the second occurrence of a repeated hour uses that occurrence's end.
+    if end_day == local.date() and local.fold:
+        end_minute = end_minute.replace(fold=1)
+    return now >= end_minute.astimezone(timezone.utc) + timedelta(minutes=1)
+
+
+def _roster_change(before, after, current=None):
     def members(roster):
         return (
             {h for h in roster if isinstance(h, str) and h}
@@ -40,19 +57,31 @@ def _roster_change(before, after):
         for r in (before, after)
     ):
         return old | new
-    return old ^ new
+    if current is None or old == new:
+        return old ^ new
+    # Compare membership on survivors, but keep the underlying record IDs on evidence.
+    identity = {horse: current(horse) or horse for horse in old | new}
+    changed = {identity[h] for h in old} ^ {identity[h] for h in new}
+    return {horse for horse in old | new if identity[horse] in changed}
 
 
-def roster_evidence(existing, members, now, data, *, tracking=True):
+async def roster_evidence(db, existing, members, now, data, *, tracking=True):
     """Preserve when a roster change lost an observation, even if the horse rejoins."""
     if (existing.get("data") or {}).get("status") != "active":
         return existing.get("roster_changes") or []
     prior = existing.get("horse_ids")
     stamps = {v["horse_id"]: v.get("at") for v in existing.get("roster_changes") or []}
     history = existing.get("move_history") or []
+    observed_members = history[-1].get("horse_ids") if history else None
+    current = None
+    changed_ids = prior and members and prior != members
+    legacy_ids = "roster_changes" not in existing and observed_members and prior and observed_members != prior
+    if changed_ids or legacy_ids:
+        index = await location_ids.index(db, existing["barn_id"], unbounded=True)
+        current = index.current
     if "roster_changes" not in existing:
         if history and history[-1].get("to") == "active":
-            for horse in _roster_change(history[-1].get("horse_ids"), prior):
+            for horse in _roster_change(observed_members, prior, current):
                 stamps[horse] = existing.get("updated_at")
     if history and history[-1].get("to") == "active" and "pasture" in existing["data"]:
         last_move = history[-1]
@@ -69,12 +98,12 @@ def roster_evidence(existing, members, now, data, *, tracking=True):
         for horse in _roster_change(None, prior) | _roster_change(None, members):
             stamps[horse] = now
     if prior != members:
-        for horse in _roster_change(prior, members):
+        for horse in _roster_change(prior, members, current):
             stamps[horse] = now
     return [{"horse_id": horse, "at": at} for horse, at in sorted(stamps.items())]
 
 
-def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases=None):
+def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases=None, current=None):
     aliases = turnout_aliases or {}
 
     def roster(ids):
@@ -141,7 +170,8 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases
             )
             if seen_out:
                 # A changed group provides no new location for horses left out.
-                for horse in last_ids - ids:
+                removed = _roster_change(list(last_ids), list(ids), current)
+                for horse in last_ids & removed:
                     changed = _instant(stamps.get(horse))
                     if (
                         changed
@@ -169,7 +199,7 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases
                     or data.get("status") != "active"
                     or (
                         state != "unknown"
-                        and care_views._turnout_over(start, end, now.astimezone(zone), instant.astimezone(zone).date())
+                        and _movement_expired(start, end, instant, now, zone)
                     )
                 ):
                     state = "stale"
@@ -187,7 +217,7 @@ def recorded_occupancy(blocks, stays, visible_ids, now, zone, *, turnout_aliases
                 observe(horses, move.get("at"), "unknown")
                 seen_out = False
         if seen_out and data.get("status") == "active":
-            uncertain = _roster_change(list(last_ids), roster(block.get("horse_ids")))
+            uncertain = _roster_change(list(last_ids), roster(block.get("horse_ids")), current)
             if (
                 "pasture" in data
                 and active_place
@@ -322,4 +352,5 @@ async def read(db, user, barn, visible_ids, now, identities):
         now,
         await barn_clock.barn_zone(db, barn),
         turnout_aliases=turnout_aliases,
+        current=identities.current,
     )

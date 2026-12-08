@@ -2336,7 +2336,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
             fields["horse_ids"] = horse_ids
             from core.facility_movement_occupancy import roster_evidence
-            fields["roster_changes"] = roster_evidence(existing, horse_ids, now, data)
+            fields["roster_changes"] = await roster_evidence(db, existing, horse_ids, now, data)
             move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
@@ -2345,8 +2345,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 fields["horse_ids"] = None
             if existing.get("move_history"):
                 from core.facility_movement_occupancy import roster_evidence
-                fields["roster_changes"] = roster_evidence(
-                    existing, fields.get("horse_ids", existing.get("horse_ids")), now, data, tracking=False)
+                fields["roster_changes"] = await roster_evidence(
+                    db, existing, fields.get("horse_ids", existing.get("horse_ids")), now, data, tracking=False)
         if module_key == "stall-map":
             from core import location_ids
             before = existing.get("data") or {}
