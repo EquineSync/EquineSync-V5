@@ -24,6 +24,9 @@ export function asReviewed(shown) {
 // An internal note has no owner reader: it is never headed, or reported, as something the owner reads (B12 review F).
 const internalNote = (shown) => Boolean(shown?.visibility) && shown.visibility !== "owner_facing";
 
+// An owner-facing update no one reads yet is not headed, or reported, as read by the owner (#1888, review of the successor).
+const noReaders = (shown) => !internalNote(shown) && !shown?.audience?.length;
+
 export function audienceLine(shown) {
   if (internalNote(shown)) return "An internal note: no owner reads it.";
   return shown?.audience?.length ? `Read by: ${shown.audience.map((person) => person.name).join(", ")}`
@@ -32,13 +35,16 @@ export function audienceLine(shown) {
 
 export function publishedNotice(shown, verb) {
   if (internalNote(shown)) return `${verb === "approve" ? "Approved" : "Published"} as an internal note. No owner reads it.`;
+  if (noReaders(shown)) {
+    return `${verb === "approve" ? "Approved & published" : "Published"}. No one reads this horse's updates yet, so no one was told.`;
+  }
   return verb === "approve" ? "Approved & published to the owner." : "Published to the owner.";
 }
 
 export function PublicationConfirm({ shown, verb, busy, onConfirm, onCancel, testid }) {
   return (
     <div className="mt-3 rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid={testid}>
-      <div className="label-eyebrow mb-1">{internalNote(shown) ? "Internal note" : "The owner will read"}</div>
+      <div className="label-eyebrow mb-1">{internalNote(shown) ? "Internal note" : noReaders(shown) ? "No owner reads this yet" : "The owner will read"}</div>
       <p className="text-equine-ink whitespace-pre-line" data-testid={`${testid}-copy`}>{shown.body}</p>
       <p className="text-equine-inkMuted mt-1" data-testid={`${testid}-audience`}>{audienceLine(shown)}</p>
       <div className="flex gap-2 mt-2">

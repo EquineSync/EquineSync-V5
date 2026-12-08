@@ -36,6 +36,7 @@ function ReviewQueueWorkspace({ user }) {
 
   const [items, setItems] = useState(null);
   const generation = useRef(0);
+  const loads = useRef(0);   // #1888 review: only the latest list reload's answer is applied
   useEffect(() => {
     const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setHorses([]); setBusyRows({}); setNoteFor(null); setConfirm({}); return true; } });
     return () => { generation.current += 1; remove(); };
@@ -53,10 +54,12 @@ function ReviewQueueWorkspace({ user }) {
 
   const load = useCallback(() => {
     const version = generation.current;
+    const mine = ++loads.current;
+    const latest = () => version === generation.current && mine === loads.current;
     return api
       .get("/owner-updates?status=pending_review", requestContext)
-      .then((r) => { if (version === generation.current) setItems(Array.isArray(r.data) ? r.data : []); })
-      .catch(() => { if (version === generation.current) setItems([]); });
+      .then((r) => { if (latest()) setItems(Array.isArray(r.data) ? r.data : []); })
+      .catch(() => { if (latest()) setItems([]); });
   }, [requestContext]);
 
   useEffect(() => {

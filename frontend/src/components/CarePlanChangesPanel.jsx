@@ -128,8 +128,14 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       // Not saved: the editor shows why (a refusal, or a held save to check). The owner's copy may have changed since it
       // was shown, so it is shown again before another save tells the owner.
       if (!result) { if (notify) revise(); return; }
-      toast.success(!notify ? "Care plan changed" : told.owner_audience_user_ids?.length ? "Care plan changed; the owner has been told"
-        : "Care plan changed; no one reads this horse's updates yet, so no one was told");
+      // The receipt says whether the owner was told (#1888): a held earlier save's receipt can answer this one, and telling
+      // the owner may have been refused when it was committed. Without that word, the form's choice stands.
+      const ack = result.data || {};
+      const ownerTold = typeof ack.owner_told === "boolean" ? ack.owner_told : notify;
+      toast.success(!notify && !ownerTold ? "Care plan changed"
+        : !ownerTold ? "Care plan changed; the owner was not told"
+        : told.owner_audience_user_ids?.length === 0 ? "Care plan changed; no one reads this horse's updates yet, so no one was told"
+        : "Care plan changed; the owner has been told");
       revise(); setValue(""); setReason(""); setNotify(false); load();
     } catch (err) {
       const detail = err?.response?.data?.detail;
