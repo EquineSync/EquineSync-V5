@@ -130,12 +130,18 @@ describe("through the real API client", () => {
   beforeEach(() => {
     jest.restoreAllMocks();  // no spies here: every request goes through the client to the adapter
     adapter = api.defaults.adapter;
-    server = { held: new Set(), posts: [], answered: false, listDelay: 0, holdMe: false, meQueue: [], answer: "saved" };
+    server = { held: new Set(), posts: [], answered: false, listDelay: 0, holdMe: false, holdNext: 0, meQueue: [], meReads: 0, answer: "saved" };
     api.defaults.adapter = async (config) => {
       const url = config.url;
       if (url === "/auth/me") {
-        const snapshot = groom([...server.held]);  // what the server holds when the read arrives
-        if (server.holdMe && server.answered) await new Promise((release) => server.meQueue.push(release));
+        server.meReads += 1;
+        // What the server holds when the read arrives, for the account and barn the read was sent with: the other
+        // account holds nothing delegated, nor does the groom in barn B (a delegation is the barn's).
+        const header = (name) => config.headers?.get?.(name) ?? config.headers?.[name];
+        const snapshot = header("Authorization") === "Bearer access-o" ? other
+          : header("X-Active-Barn") === "barn-b" ? groom([]) : groom([...server.held]);
+        if (server.holdNext > 0) { server.holdNext -= 1; await new Promise((release) => server.meQueue.push(release)); }
+        else if (server.holdMe && server.answered) await new Promise((release) => server.meQueue.push(release));
         return reply(config, snapshot);
       }
       if (url === "/delegations") {
@@ -190,5 +196,93 @@ describe("through the real API client", () => {
     await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
     await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
     expect(server.posts).toEqual(["d2", "d3"]);
+  });
+
+  // The lead's B04 on #1870 (known limit 3), as Identity's disposable test found it on 535aec24: the first accept's read
+  // of the signed-in user is held past five seconds, the second offer is accepted once its control is back on, and the
+  // two reads are released in the order they were started. refreshMe kept the first and dropped the second (it keeps
+  // nothing read under an identity version since moved), so the second gate still refused.
+  const settle = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); });
+  const acceptBothPastTheWait = async () => {
+    await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents"));
+    server.holdNext = 2;  // the two accepts' reads of the signed-in user; any later read answers at once
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(server.meQueue.length).toBe(1));
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    const second = await screen.findByTestId("delegation-accept-d3");
+    await waitFor(() => expect(second).not.toBeDisabled());
+    fireEvent.click(second);
+    await waitFor(() => expect(server.meQueue.length).toBe(2));
+  };
+  const releaseInOrder = async () => { for (const release of server.meQueue.splice(0)) { await act(async () => { release(); }); await settle(); } };
+
+  test("two accepts, the first read of the signed-in user held past five seconds and the two released in the order they were started: both gated screens show their capability, and each answer is sent once", async () => {
+    jest.useFakeTimers();
+    try {
+      mountSignedIn();
+      await acceptBothPastTheWait();
+      await releaseInOrder();
+      await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
+      await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
+      await waitFor(() => expect(screen.getByTestId("delegation-d3")).toHaveTextContent("live"));
+      await settle();
+      expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
+      expect(server.posts).toEqual(["d2", "d3"]);
+      expect(server.meQueue).toHaveLength(0);  // every read settled
+      expect(server.meReads).toBe(4);  // the session's own, one for each accept, and one more, alone
+    } finally { jest.useRealTimers(); }
+  });
+
+  // Stale responses: the two reads still out are for the account and barn they were sent with. Neither reaches a session
+  // that has changed since, and the card asks for no read more for it.
+  test("two overlapping reads of the signed-in user that land after another account signed in on this tab put nothing of the former account on it, and no read more is made", async () => {
+    jest.useFakeTimers();
+    try {
+      let session;
+      function Session() { session = useAuth(); return null; }
+      render(<AuthProvider><Session /><Gate /><Gate2 /><CardWhenSignedIn /></AuthProvider>);
+      await acceptBothPastTheWait();
+      act(() => { tokens.set({ token: "access-o", refresh_token: "refresh-o" }); session.setSession(other); });
+      await releaseInOrder();
+      await settle();
+      expect(session.user.id).toBe("o");
+      expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents");
+      expect(screen.getByTestId("gate2")).toHaveTextContent("may not acknowledge a missed check");
+      expect(server.meReads).toBe(3);  // the session's own and the two accepts': none for the account now signed in
+      expect(server.posts).toEqual(["d2", "d3"]);
+    } finally { jest.useRealTimers(); }
+  });
+
+  const toBarnB = () => { localStorage.setItem("equine_active_barn", "barn-b"); window.dispatchEvent(new StorageEvent("storage", { key: "equine_active_barn" })); };
+  const toOther = () => {
+    localStorage.setItem("equine_token", "access-o"); localStorage.setItem("equine_refresh_token", "refresh-o");
+    window.dispatchEvent(new StorageEvent("storage", { key: "equine_token" }));
+  };
+  test.each([
+    ["the active barn changed on another tab", "before", toBarnB, "g", false],
+    ["the active barn changed on another tab", "after", toBarnB, "g", true],
+    ["another account signed in on another tab", "before", toOther, "o", false],
+    ["another account signed in on another tab", "after", toOther, "o", true],
+  ])("two overlapping reads of the signed-in user that land after %s, %s the session is confirmed again, put nothing stale on it, and no read more is made", async (_name, _when, change, who, confirmedFirst) => {
+    jest.useFakeTimers();
+    try {
+      let session;
+      function Session() { session = useAuth(); return null; }
+      render(<AuthProvider><Session /><Gate /><Gate2 /><CardWhenSignedIn /></AuthProvider>);
+      await acceptBothPastTheWait();
+      const stale = server.meQueue.splice(0);
+      if (!confirmedFirst) server.holdNext = 1;  // the session's own read after the change waits until the stale two land
+      act(() => { change(); });
+      await waitFor(() => expect(server.meReads).toBe(4));  // that read has been sent
+      if (confirmedFirst) await waitFor(() => expect(session.user?.id).toBe(who));
+      for (const release of stale) { await act(async () => { release(); }); await settle(); }
+      await releaseInOrder();  // the session's own, if it was held
+      await waitFor(() => expect(session.user?.id).toBe(who));
+      await settle();
+      expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents");
+      expect(screen.getByTestId("gate2")).toHaveTextContent("may not acknowledge a missed check");
+      expect(server.meReads).toBe(4);  // the first session's own, the two accepts', and the new session's own
+      expect(server.posts).toEqual(["d2", "d3"]);
+    } finally { jest.useRealTimers(); }
   });
 });

@@ -37,7 +37,12 @@ beforeEach(() => { mockAuth.current = { user: { id: "me" }, refreshMe: jest.fn()
 
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+// The session and barn the client holds now (lib/api.js sessionIdentity and activeBarn), for the lead's B04 on #1870.
+const mockSession = { userId: "me", barn: null };
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s,
+  sessionIdentity: { get: () => (mockSession.userId ? { userId: mockSession.userId, barnId: "barn" } : null) },
+  activeBarn: { get: () => mockSession.barn } }));
+beforeEach(() => { mockSession.userId = "me"; mockSession.barn = null; });
 import { api } from "../lib/api";
 import { toast } from "sonner";
 import DelegationCard from "./DelegationCard";
@@ -1294,5 +1299,121 @@ test.each([
     await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(refreshMe()).toHaveBeenCalledTimes(1);
+  } finally { jest.useRealTimers(); }
+});
+
+// The lead's B04 on #1870 (known limit 3): a read of the signed-in user that answers after those five seconds, with a
+// second accept sent meanwhile. refreshMe keeps nothing read under an identity version that has since moved, so when
+// the first read landed first, the second accept's read was dropped, and its capability did not reach the gated
+// screens until some later read. Now, when a read is started while another is still out, the card reads the signed-in
+// user once more when all of them are done, alone, so nothing can drop it; and an accept reads the list only after
+// that, still five seconds at most after its own read began.
+const twoOffers = () => listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true })] });
+const respondedTo = () => api.post.mock.calls.map(([url]) => url);
+const savedAccepts = () => api.post.mockImplementation((url) => Promise.resolve({ data: { id: url.split("/")[2], status: "active" } }));
+// Accepts d2, whose read of the signed-in user stays out past five seconds, then d3 once its Accept is back on.
+const acceptBothPastTheWait = async () => {
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+  const before = listed();
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(2));  // sent at once, not held back for the first
+  return before;
+};
+
+test.each([["in the order they were started", [0, 1]], ["the second first", [1, 0]]])(
+  "two accepts, the first read of the signed-in user still out after five seconds: once both reads are done, %s, the signed-in user is read once more, alone, and only then the list", async (_name, order) => {
+    jest.useFakeTimers();
+    try {
+      twoOffers(); savedAccepts();
+      const reads = [deferred(), deferred(), deferred()];
+      let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+      const before = await acceptBothPastTheWait();
+      await act(async () => { reads[order[0]].resolve(null); });
+      await act(async () => {});
+      expect(refreshMe()).toHaveBeenCalledTimes(2);  // not while a read is still out
+      await act(async () => { reads[order[1]].resolve(null); });
+      await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(3));
+      expect(listed()).toBe(before);  // the second accept's list read waits for that read too
+      await act(async () => { reads[2].resolve(null); });
+      await waitFor(() => expect(listed()).toBe(before + 1));
+      await act(async () => {});
+      expect(refreshMe()).toHaveBeenCalledTimes(3);
+      expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+    } finally { jest.useRealTimers(); }
+  });
+
+test("two accepts whose reads of the signed-in user do not overlap read it twice, no more", async () => {
+  twoOffers(); savedAccepts();
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+  await waitFor(() => expect(respondedTo()).toHaveLength(2));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(refreshMe()).toHaveBeenCalledTimes(2);
+  expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+});
+
+test("two accepts, the first read of the signed-in user never answering: the second's read is sent at once, and its list read waits five seconds at most for the first", async () => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => (n++ === 0 ? new Promise(() => {}) : Promise.resolve(null)));
+    const before = await acceptBothPastTheWait();
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(listed()).toBe(before);  // the first could still land and refuse that read
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    expect(refreshMe()).toHaveBeenCalledTimes(2);  // no read more while the first is out
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+    expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+  } finally { jest.useRealTimers(); }
+});
+
+// Stale reads: refreshMe drops a read that lands after the session changed. The read once more is asked for only for
+// the account and barn the reads were started in, and only while the card is shown.
+test.each([
+  ["another account has signed in", () => { mockSession.userId = "other"; }],
+  ["the active barn has changed", () => { mockSession.barn = "barn-b"; }],
+  ["the session is being confirmed again", () => { mockSession.userId = null; }],
+])("two overlapping reads of the signed-in user that land after %s are not followed by another", async (_name, change) => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+    const before = await acceptBothPastTheWait();
+    change();
+    await act(async () => { reads[0].resolve(null); });
+    await act(async () => { reads[1].resolve(null); });
+    await waitFor(() => expect(listed()).toBe(before + 1));  // the second accept waits no longer
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(2);
+  } finally { jest.useRealTimers(); }
+});
+
+test("two overlapping reads of the signed-in user that land after the card has gone are not followed by another", async () => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++].promise);
+    const { unmount } = render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(2));
+    unmount();
+    await act(async () => { reads[0].resolve(null); });
+    await act(async () => { reads[1].resolve(null); });
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(2);
   } finally { jest.useRealTimers(); }
 });
