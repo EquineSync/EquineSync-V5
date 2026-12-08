@@ -1269,6 +1269,55 @@ def test_trainer_allowance_trace_follows_current_assignment(ctx, changed_field):
     assert not listed("trainer").get("allowance_uses")
 
 
+@pytest.mark.parametrize("field", ["substitute_rider_id", "substitute_trainer_id"])
+def test_trainer_history_rechecks_assignment_after_listing(ctx, monkeypatch, field):
+    from core import lesson_coverage_safety as coverage
+
+    ctx.agreement()
+    lesson = ctx.lesson("2026-03-02T10:00:00-06:00")
+    ok(ctx.complete(lesson))
+    original = coverage.status
+
+    async def reassign_during_status(db, user, row):
+        status = await original(db, user, row)
+        if row["id"] == lesson:
+            await db.lessons.update_one({"id": lesson}, {"$set": {field: ctx.key + "-replacement"}})
+        return status
+
+    monkeypatch.setattr(coverage, "status", reassign_during_status)
+    row, = [r for r in ok(ctx.call("GET", "/lessons")) if r["id"] == lesson]
+    assert not row.get("allowance_uses")
+
+
+def test_family_balance_withholds_period_when_barn_profile_read_fails(ctx, monkeypatch):
+    from pymongo.errors import AutoReconnect
+    from core import own_lessons, tenancy
+
+    class BoundaryClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 4, 1, 4, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(own_lessons, "datetime", BoundaryClock)
+    ctx.agreement(count=2, period="monthly", through="2099-12-31")
+
+    def allowance():
+        workspace = ok(ctx.call("GET", "/my-lessons", role="rider"))
+        row, = [r for r in workspace["allowances"] if r["kind"] == "contract_allowance"]
+        return row
+
+    assert allowance()["current_period"]["end"] == "2026-03-31"
+    ctx.db.barns.update_one({"id": ctx.barn}, {"$unset": {"timezone": ""}})
+    assert allowance()["current_period"]["end"] == "2026-04-30"
+    ctx.db.barns.update_one({"id": ctx.barn}, {"$set": {"timezone": ZONE}})
+
+    async def unavailable(*args, **kwargs):
+        raise AutoReconnect("Synthetic profile read failure")
+
+    monkeypatch.setattr(tenancy, "find_barn_doc", unavailable)
+    assert "current_period" not in allowance()
+
+
 @pytest.mark.parametrize("after_winner", ["authorized", "withdrawn", "different_rider"])
 def test_group_late_cancel_replay_checks_current_family_authority(ctx, monkeypatch, after_winner):
     from core import lesson_client_cancel, lesson_openings
