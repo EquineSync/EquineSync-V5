@@ -756,8 +756,8 @@ def test_an_owner_dated_before_the_update_still_reads_it_while_holding_a_lease_t
         assert await _listed(as_, "own2") == ["older"] and await _single(as_, "own2", "older") == 200
     _scenario(check)
 
-def test_an_unreadable_ownership_record_does_not_hide_the_lease_that_proves_the_reader(monkeypatch):
-    """Each source of evidence is read on its own: an ownership record that cannot be read proves nothing, and the lease
+def test_a_failing_ownership_source_does_not_hide_the_lease_that_proves_the_reader(monkeypatch):
+    """Each source of evidence is read on its own: when the ownership source fails, it proves nothing, and the lease
     active at publication still proves the lessee. The owner it alone proved no longer reads the update."""
     async def check(db, as_):
         from core import owner_update_publication as publication
@@ -1046,11 +1046,12 @@ def test_an_owner_added_without_a_dated_record_after_the_last_change_of_hands_is
 
 
 @pytest.mark.parametrize("earlier_names_them", [True, False])
-def test_an_owner_dated_from_an_earlier_change_of_hands_is_proven_only_when_that_change_names_them(earlier_names_them):
-    """A co-owner who bought the other out is dated from where their ownership began, before the last change. That earlier
-    change dates them only if it names them as its new owner. If it names someone else, it left that person the sole
-    owner, so the co-owner was added afterwards with no date: an update published between the two changes is withheld
-    from them."""
+def test_an_owner_reads_an_older_update_only_if_the_change_of_hands_then_in_effect_names_them(earlier_names_them):
+    """Every change of hands leaves its new owner the horse's sole owner, so the owners when an update was published are
+    the new owner of the change then in effect and whoever was added since, with no date. own2 bought own out on 15 Nov.
+    The update of 1 Nov reads for own2 only if the change in effect then (1 Sep) names them: if it names someone else,
+    own2 was added afterwards with no date. The update of 20 Nov, published after own2 bought own out, reads for them
+    either way (the independent review of 397fa65b)."""
     first, second = "2026-09-01T00:00:00+00:00", "2026-11-15T00:00:00+00:00"
 
     async def check(db, as_):
@@ -1062,10 +1063,83 @@ def test_an_owner_dated_from_an_earlier_change_of_hands_is_proven_only_when_that
              "from_owner_people": ["own", "own2"], "to_owner_user_id": "own2"}])   # own2 bought own out
         await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "own2", "ownership_transfer_last_id": "tr-second",
                                                            "ownership_transfer_last_at": second}})
-        await db.owner_updates.insert_one(_older("older", NOV_1))   # between the two changes
+        await db.owner_updates.insert_many([_older("older", NOV_1),                          # between the two changes
+                                            _older("after", "2026-11-20T10:00:00+00:00")])   # after the buyout
         older = await db.owner_updates.find_one({"id": "older"}, {"_id": 0})
+        after = await db.owner_updates.find_one({"id": "after"}, {"_id": 0})
         assert await publication.reaches(db, older, ["own2"], {}) is earlier_names_them
-        assert await _listed(as_, "own2") == (["older"] if earlier_names_them else [])
+        assert await publication.reaches(db, after, ["own2"], {}) is True
+        assert await _listed(as_, "own2") == (["after", "older"] if earlier_names_them else ["after"])
+        assert await _single(as_, "own2", "after") == 200
+    _scenario(check)
+
+
+def test_an_owner_who_sold_the_horse_and_bought_it_back_reads_nothing_published_while_another_owned_it():
+    """own2 bought the horse on 1 Sep, sold it to own on 1 Oct, was added back with no date, and bought own out on 15 Nov.
+    The before-lists show own2 as an owner at every change since 1 Sep, but the sale of 1 Oct left own the sole owner,
+    so the update of 15 Oct is withheld from own2. The update of 15 Sep, published while own2 owned the horse, reads for
+    them, and so does the one of 20 Nov (the independent review of 397fa65b)."""
+    bought, sold, back = "2026-09-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00", "2026-11-15T00:00:00+00:00"
+
+    async def check(db, as_):
+        from core import owner_update_publication as publication
+        await db.horse_transfer_requests.insert_many([
+            {"id": "tr-bought", "horse_id": "h1", "status": "accepted", "accepted_at": bought,
+             "from_owner_people": ["earlier-owner"], "to_owner_user_id": "own2"},
+            {"id": "tr-sold", "horse_id": "h1", "status": "accepted", "accepted_at": sold,
+             "from_owner_people": ["own2"], "to_owner_user_id": "own"},
+            {"id": "tr-back", "horse_id": "h1", "status": "accepted", "accepted_at": back,
+             "from_owner_people": ["own", "own2"], "to_owner_user_id": "own2"}])
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "own2", "ownership_transfer_last_id": "tr-back",
+                                                           "ownership_transfer_last_at": back}})
+        await db.owner_updates.insert_many([_older("while-theirs", "2026-09-15T10:00:00+00:00"),
+                                            _older("while-another", "2026-10-15T10:00:00+00:00"),
+                                            _older("since", "2026-11-20T10:00:00+00:00")])
+        while_another = await db.owner_updates.find_one({"id": "while-another"}, {"_id": 0})
+        assert await publication.reaches(db, while_another, ["own2"], {}) is False
+        assert await _single(as_, "own2", "while-another") == 404
+        assert await _listed(as_, "own2") == ["since", "while-theirs"]
+    _scenario(check)
+
+
+class _FlakyOnce:
+    """The test database, except that the first read of a change of hands' new owner fails."""
+
+    def __init__(self, db):
+        self._db, self.failed = db, False
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def __getitem__(self, name):
+        collection, outer = self._db[name], self
+
+        class Collection:
+            def __getattr__(self, attr):
+                return getattr(collection, attr)
+
+            async def find_one(self, query, projection=None, *args, **kwargs):
+                if not outer.failed and isinstance(projection, dict) and "to_owner_user_id" in projection:
+                    outer.failed = True
+                    raise RuntimeError("a brief read failure")
+                return await collection.find_one(query, projection, *args, **kwargs)
+        return Collection()
+
+
+def test_a_failed_read_of_the_last_change_is_tried_again_for_the_next_reader():
+    """One request decides many readers with one cache. A read of the last change of hands that fails withholds the
+    update from the reader it was read for, and is read again for the next reader, not remembered as naming nobody (the
+    independent review of 397fa65b)."""
+    async def check(db, as_):
+        from core import owner_update_publication as publication
+        stamp = await _sell(as_, db)
+        await db.owner_updates.insert_one(_older("older", _after(stamp, seconds=1)))
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["other_own"]}})
+        older = await db.owner_updates.find_one({"id": "older"}, {"_id": 0})
+        flaky, cache = _FlakyOnce(db), {}
+        assert await publication.reaches(flaky, older, ["other_own"], cache) is False
+        assert flaky.failed   # the read for other_own failed
+        assert await publication.reaches(flaky, older, ["own2"], cache) is True   # read again: it names own2
     _scenario(check)
 
 

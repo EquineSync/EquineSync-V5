@@ -663,10 +663,10 @@ def test_every_owner_field_is_read_the_same_way_for_a_guardian(field, value):
 def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks():
     """A guardian's copy names each ward who may read the update on their own: it was published to that ward, and the
     previous owner's fence lets that ward read it. One ward passing one check and another ward the other is not enough.
-    Tia owned Halo through the last change of hands (1 Sep), so the fence lets her read what was billed before it; her
-    lease from 20 Jul is what dates her, so nothing dated shows she was sent the bill of 15 Jul (its delivery record
-    names her, which alone proves nothing). Sam leased Halo from 1 Jul and bought it at that change, so the fence hides
-    what was billed before it from him."""
+    Tia owned Halo before the last change of hands (1 Sep), and was added back after it with no date, so the fence lets
+    her read what was billed before it; her lease from 20 Jul is what dates her, so nothing dated shows she was sent the
+    bill of 15 Jul (its delivery record names her, which alone proves nothing). Sam leased Halo from 1 Jul and bought it
+    at that change, which left him the sole owner, so the fence hides what was billed before it from him."""
     sold, before, since = "2026-09-01T00:00:00+00:00", "2026-08-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"
     earlier = "2026-07-15T00:00:00+00:00"
 
@@ -679,7 +679,7 @@ def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks
             "id": "lease-kid", "horse_id": "h1", "barn_id": BARN, "grant_type": "lessee", "grantee_user_id": "kid",
             "status": "active", "activated_at": "2026-07-20T00:00:00+00:00", "ends_at": None,
             "history": [{"at": "2026-07-20T00:00:00+00:00", "event": "granted"}]})
-        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["sib"],
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "sib", "secondary_owner_ids": ["kid"],   # Tia added back
                                                            "ownership_transfer_last_id": "tr-h1",
                                                            "ownership_transfer_last_at": sold}})
         await db.horse_access_grants.insert_one({   # Sam's lease, active when the older update was published
