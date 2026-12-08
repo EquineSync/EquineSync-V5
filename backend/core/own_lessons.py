@@ -6,6 +6,7 @@ Only already recorded package credits and accepted contract allowances are shown
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
+from pymongo.errors import PyMongoError
 
 from core import barn_clock, billing_responsibility as br, lesson_allowance, lesson_arena, lesson_outcome, package_terms, rider_access
 from core.billing_projection import project_package_purchase
@@ -160,7 +161,12 @@ async def workspace(db, user):
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
         {'versions': {'$elemMatch': {'beneficiary.kind': 'student', 'beneficiary.id': {'$in': list(student_riders)}}}}
     ]}), {'_id': 0}).to_list(None)
-    zone = await barn_clock.barn_zone(db, resolve_barn_id(user)) if lesson_allowance.on() else None
+    zone = None
+    if agreements and lesson_allowance.on():
+        try:
+            zone = await lesson_allowance.allowance_zone(db, user)
+        except PyMongoError:
+            pass  # Keep the existing terms view when the allowance clock is unavailable.
     day = datetime.now(timezone.utc).astimezone(zone).date() if zone else date.today()
     today = day.isoformat()
     for row in agreements:

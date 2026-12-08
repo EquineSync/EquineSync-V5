@@ -1591,19 +1591,25 @@ def test_a_retry_that_read_the_lesson_before_its_own_cancel_committed_is_a_repla
     monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
     c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
     lesson = c.lesson(_soon(2))
-    original, reads = lesson_client_cancel._family_lesson, []
+    original = lesson_client_cancel._family_lesson
+    snapshot = c.stored(lesson)
+    stale_admission = False
 
     async def old_read_on_retry(db, user, lesson_id):
-        if reads:
-            return dict(reads[0])  # read before the first cancel committed
-        row = await original(db, user, lesson_id)
-        reads.append(dict(row))
-        return row
+        nonlocal stale_admission
+        current = await original(db, user, lesson_id)
+        if stale_admission:
+            stale_admission = False
+            return dict(snapshot)
+        return current
+
     monkeypatch.setattr(lesson_client_cancel, "_family_lesson", old_read_on_retry)
     request = {"request_id": "cancel-" + uuid4().hex}
     assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
+    stale_admission = True
     assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
     assert len(c.uses(lesson_id=lesson)) == 1
+    stale_admission = True
     refused(c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider"), "lesson_changed")
 
 
