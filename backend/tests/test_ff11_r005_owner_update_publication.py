@@ -1739,3 +1739,323 @@ def test_a_care_plan_save_retried_publishes_once_and_delivers_at_most_once_to_ea
         assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
         assert await _single(as_, "own3", update_id) == 404
     _scenario(check, email=True, ledger=True)
+
+
+# ---------------- Part C: the B12 correction of 8 Dec 2026 (#1864, comment 7513408431) ----------------
+# "Bind publisher authority and lease eligibility to the committed publication on the applicable owner-update and
+# care-plan paths. Preserve current-authority refusal and deterministic permitted controls. Filter the staff list and
+# direct staff read for a publisher removed from the horse, including receipt visibility; retain eligible staff and
+# guardian/owner controls." Each window below is entered deterministically, by a hook on the step that runs there.
+
+def _at_the_readers_read(monkeypatch, act):
+    """Run ``act(db, at)`` once, after the publication time ``at`` is taken and before its readers are read: at the
+    readers' read itself, which comes after the change-of-hands check of that time on both publishing paths. Returns
+    the list ``act``'s results are appended to."""
+    from core import owner_update_publication as publication
+    real_check, real_read, timed, done = publication.changed_hands_after, publication.audience_at_publish, [], []
+
+    def checked(horse, at):
+        timed.append(at)
+        return real_check(horse, at)
+
+    async def read(db, horse, *args, **kwargs):
+        if timed and not done:
+            done.append(await act(db, timed[-1]))
+        return await real_read(db, horse, *args, **kwargs)
+    monkeypatch.setattr(publication, "changed_hands_after", checked)
+    monkeypatch.setattr(publication, "audience_at_publish", read)
+    return done
+
+
+def _after_the_authority_check(monkeypatch, act):
+    """Run ``act(db)`` once, after the publisher's authority was checked and before the publication is written: at the
+    sender stamp (core/owner_update_readers.stamp), which both publishing paths take after their checks, for an internal
+    note too."""
+    from core import owner_update_readers
+    real, done = owner_update_readers.stamp, []
+
+    async def stamp(db, *args, **kwargs):
+        if not done:
+            done.append(await act(db))
+        return await real(db, *args, **kwargs)
+    monkeypatch.setattr(owner_update_readers, "stamp", stamp)
+    return done
+
+
+def _inside_the_commit(monkeypatch, act):
+    """Run ``act(db)`` once, inside the transaction that commits the publication, after it has read the horse and before
+    it holds it (core/owner_update_publication._hold): the write lands on the horse the transaction has already read,
+    as a concurrent request's would. Not run where nothing commits that way."""
+    from core import owner_update_publication as publication
+    real, done = getattr(publication, "_hold", None), []
+
+    async def hold(db, *args, **kwargs):
+        if not done:
+            done.append(await act(db))
+        return await real(db, *args, **kwargs)
+    monkeypatch.setattr(publication, "_hold", hold, raising=False)
+    return done
+
+
+async def _lease_runs_out(db, uid, at):
+    """The lessee's lease ends at ``at``, by its own end date, before the expiry pass has run: its grant still reads
+    active and the horse still lists them, but it no longer makes them a lessee (core/leasee_grants.effective_status)."""
+    await db.horse_access_grants.update_one({"id": f"lease-{uid}"}, {"$set": {"ends_at": at}})
+
+
+def _before_the_saves_publication_time(monkeypatch, act):
+    """Run ``act(db)`` once in the care-plan save after its owner-copy check and before its publication time is taken:
+    at the C72 save gate (core/care_ledger_turnout.gate_save), which sits between them."""
+    from core import care_ledger_turnout
+    real, done = care_ledger_turnout.gate_save, []
+
+    async def gate(db, *args, **kwargs):
+        if not done:
+            done.append(await act(db))
+        return await real(db, *args, **kwargs)
+    monkeypatch.setattr(care_ledger_turnout, "gate_save", gate)
+    return done
+
+
+async def _lease_again(db, uid, activated_at, horse="h1"):
+    """A new lease for the same person, active from ``activated_at``, as an activation writes it."""
+    await db.horses.update_one({"id": horse}, {"$addToSet": {"lessee_user_ids": uid}})
+    await db.horse_access_grants.insert_one({
+        "id": f"lease-{uid}-again", "horse_id": horse, "barn_id": BARN, "grant_type": "lessee", "status": "active",
+        "grantee_user_id": uid, "starts_at": activated_at, "activated_at": activated_at, "revoked_at": None,
+        "ends_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
+        "history": [{"at": activated_at, "event": "granted", "actor_user_id": "own", "status": "active"}]})
+
+
+def _horse_unchanged(before, after):
+    assert after == before, "the horse document changed: " + str(
+        {k: (before.get(k), after.get(k)) for k in set(before) | set(after) if before.get(k) != after.get(k)})
+
+
+async def _nothing_published(db, as_, update_id, status):
+    doc = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+    assert doc["status"] == status and "publication" not in doc and doc.get("published_at") is None, doc
+    await as_.drain()
+    assert await _events(db, update_id) == [] and as_.sent == []
+
+
+@pytest.mark.parametrize("dated", ["after", "at"])
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_a_lease_begun_after_the_publication_time_does_not_make_a_reader(monkeypatch, verb, dated):
+    """CodeRabbit on 2ad8c12f, "Capture lease eligibility at the recorded publication time". The lessee's lease ran out
+    after the preview showed them; in the window between the publication time and the read of its readers a new lease of
+    theirs begins. Dated after the publication time, it does not make them a reader then: the readers are no longer the
+    ones shown, and nothing is published or sent. The permitted control: a lease written in that window but active from
+    the publication time ("A lease already active at the chosen publication time should still qualify") still does, and
+    the update is published to them as shown."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        draft = await _draft(as_) if verb == "publish" else await _submitted(as_)
+        shown = await _preview(as_, "mgr", draft["id"])
+        assert shown["audience_user_ids"] == READERS
+        await _lease_runs_out(db, "les", _ago(seconds=2))
+
+        async def relet(db_, at):
+            began = _after(at, milliseconds=1) if dated == "after" else at
+            await _lease_again(db_, "les", began)
+            return began
+        done = _at_the_readers_read(monkeypatch, relet)
+        out = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/{verb}", json=_reviewed(shown, "pub-relet"))
+        assert len(done) == 1, "the window was never entered"
+        if dated == "after":
+            assert out.status_code == 409, out.text
+            assert out.json()["detail"] == "Who reads this update changed since you reviewed it. Review it again before publishing."
+            await _nothing_published(db, as_, draft["id"], "draft" if verb == "publish" else "pending_review")
+            assert await _single(as_, "les", draft["id"]) == 404
+        else:
+            assert out.status_code == 200, out.text
+            assert out.json()["publication"]["audience_user_ids"] == READERS
+            await as_.drain()
+            assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("dated", ["after", "at"])
+def test_a_lease_begun_after_the_care_plan_saves_publication_time_does_not_make_a_reader(monkeypatch, dated):
+    """The same window on the care-plan save that tells the owner: the lease that made them a reader when the owner
+    preview was shown and the save's copy was checked runs out before the save's publication time, and a new one begins
+    after that time is taken and before its readers are read. Dated after that time, the save is refused before it writes anything, and nothing is published or sent; dated
+    from that time, the owner is told as the preview showed."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        shown = await _care_preview(as_)
+        assert shown["audience_user_ids"] == READERS
+        ran_out = _before_the_saves_publication_time(monkeypatch, lambda db_: _lease_runs_out(
+            db_, "les", datetime.now(timezone.utc).isoformat()))
+        done = _at_the_readers_read(monkeypatch, lambda db_, at: _lease_again(
+            db_, "les", _after(at, milliseconds=1) if dated == "after" else at))
+        out = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown))
+        assert len(ran_out) == 1, "the lease never ran out between the copy check and the publication time"
+        if dated == "after":
+            assert out.status_code == 409, out.text
+            assert await db.owner_updates.count_documents({}) == 0 and await db.care_plan_changes.count_documents({}) == 0
+            await as_.drain()
+            assert as_.sent == []
+        else:
+            assert out.status_code == 200, out.text
+            update = await db.owner_updates.find_one({"id": out.json()["owner_update_id"]}, {"_id": 0})
+            assert update["audience_user_ids"] == READERS
+            await as_.drain()
+            assert sorted(as_.sent) == [(uid, update["id"]) for uid in READERS]
+        assert len(done) == 1, "the window was never entered"
+    _scenario(check, email=True, ledger=True)
+
+
+@pytest.mark.parametrize("lost, refusal", [("removed", 404), ("reassigned", 403)])
+@pytest.mark.parametrize("verb, visibility", [("publish", "owner_facing"), ("approve", "owner_facing"),
+                                              ("publish", "internal")])
+def test_a_publisher_who_loses_authority_before_the_publication_is_written_publishes_nothing(
+        monkeypatch, verb, visibility, lost, refusal):
+    """CodeRabbit on 2ad8c12f, "Enforce publisher authority when the update is written". The horse's own trainer is
+    checked and may publish; before the publication is written the owner removes them from the horse (FD-27), or they
+    are no longer its trainer. The publication is committed only while they may publish it, an internal note's too: the
+    refusal any publication by them gets now (the horse's own 404, or 403), nothing published and nothing sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        extra = {} if visibility == "owner_facing" else {"visibility": "internal"}
+        draft = await _draft(as_, author="mgr", **extra)
+        if verb == "approve":
+            assert (await as_("mgr").post(f"/api/owner-updates/{draft['id']}/submit")).status_code == 200
+        shown = await _preview(as_, "tr_own", draft["id"])
+
+        async def lose(db_):
+            change = {"removed_custodian_user_ids": ["tr_own"]} if lost == "removed" else {"trainer_id": "tr_other"}
+            await db_.horses.update_one({"id": "h1"}, {"$set": change})
+        done = _after_the_authority_check(monkeypatch, lose)
+        out = await as_("tr_own").post(f"/api/owner-updates/{draft['id']}/{verb}", json=_reviewed(shown, "pub-lost"))
+        assert len(done) == 1, "the window was never entered"
+        assert out.status_code == refusal, out.text
+        assert "publication" not in out.text
+        await _nothing_published(db, as_, draft["id"], "draft" if verb == "publish" else "pending_review")
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("lost, refusal", [("removed", 404), ("reassigned", 403)])
+@pytest.mark.parametrize("verb", ["publish", "approve"])
+def test_authority_lost_while_the_publication_commits_publishes_nothing(monkeypatch, verb, lost, refusal):
+    """The same loss, landing inside the transaction that commits the publication, after it read the horse: the
+    publication's hold on the horse conflicts with that write, the transaction runs again on the horse as it is now, and
+    the publisher is refused as above. Nothing is published or sent."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        draft = await _draft(as_, author="mgr") if verb == "publish" else await _submitted(as_, author="mgr")
+        shown = await _preview(as_, "tr_own", draft["id"])
+
+        async def lose(db_):
+            change = {"removed_custodian_user_ids": ["tr_own"]} if lost == "removed" else {"trainer_id": "tr_other"}
+            await db_.horses.update_one({"id": "h1"}, {"$set": change})
+        done = _inside_the_commit(monkeypatch, lose)
+        out = await as_("tr_own").post(f"/api/owner-updates/{draft['id']}/{verb}", json=_reviewed(shown, "pub-commit"))
+        assert len(done) == 1, "the commit's hold on the horse was never reached"
+        assert out.status_code == refusal, out.text
+        await _nothing_published(db, as_, draft["id"], "draft" if verb == "publish" else "pending_review")
+    _scenario(check, email=True)
+
+
+@pytest.mark.parametrize("where", ["after_the_authority_check", "inside_the_commit"])
+def test_a_manager_removed_before_the_care_plan_publication_is_committed_tells_no_one(monkeypatch, where):
+    """The care-plan save: barn management is checked and may tell the owner; before the owner update is committed the
+    owner removes the manager from the horse (FD-27), either before that commit reads the horse or after. The owner
+    update is never committed or sent, and the manager gets the horse's own 404. The change the save already recorded
+    stays as a change the owner was not told about."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        shown = await _care_preview(as_)
+
+        async def remove(db_):
+            await db_.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["mgr"]}})
+        done = (_after_the_authority_check if where == "after_the_authority_check" else _inside_the_commit)(monkeypatch, remove)
+        out = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown))
+        assert len(done) == 1, "the window was never entered"
+        assert out.status_code == 404, out.text
+        assert out.json()["detail"] == "Horse not found"
+        assert await db.owner_updates.count_documents({}) == 0
+        change = await db.care_plan_changes.find_one({}, {"_id": 0})
+        assert change is not None and not change.get("owner_update_id")
+        await as_.drain()
+        assert as_.sent == [] and await db.task_events.count_documents({"payload_snapshot.owner_update_id": {"$exists": True}}) == 0
+    _scenario(check, email=True, ledger=True)
+
+
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_an_unrelated_change_to_the_horse_while_the_publication_commits_still_publishes_it(monkeypatch, path):
+    """The permitted control: a change to the horse that takes no one's authority away (its name) lands inside the
+    commit, after it read the horse. The commit runs again and publishes as reviewed, to the readers shown, once each;
+    the horse keeps the change and carries nothing of the publication's hold."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+
+        async def rename(db_):
+            await db_.horses.update_one({"id": "h1"}, {"$set": {"name": "Mercury Rising"}})
+        if path == "care_plan":
+            shown = await _care_preview(as_)
+            done = _inside_the_commit(monkeypatch, rename)
+            out = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(shown))
+            update_id = (out.json() or {}).get("owner_update_id") if out.status_code == 200 else None
+        else:
+            draft = await _draft(as_) if path == "publish" else await _submitted(as_)
+            shown = await _preview(as_, "mgr", draft["id"])
+            done = _inside_the_commit(monkeypatch, rename)
+            out = await as_("mgr").post(f"/api/owner-updates/{draft['id']}/{path}", json=_reviewed(shown, "pub-rename"))
+            update_id = draft["id"]
+        assert len(done) == 1, "the commit's hold on the horse was never reached"
+        assert out.status_code == 200, out.text
+        update = await db.owner_updates.find_one({"id": update_id}, {"_id": 0})
+        assert update["status"] == "published" and update["publication"]["audience_user_ids"] == READERS
+        await as_.drain()
+        assert sorted(as_.sent) == [(uid, update_id) for uid in READERS]
+        horse = await db.horses.find_one({"id": "h1"}, {"_id": 0})
+        assert horse["name"] == "Mercury Rising" and not [k for k in horse if "guard" in k or "hold" in k], horse
+    _scenario(check, email=True, ledger=True)
+
+
+@pytest.mark.parametrize("path", ["publish", "approve", "care_plan"])
+def test_committing_a_publication_leaves_the_horse_as_it_was(path):
+    """The commit holds the horse only for its own length: the horse's record afterwards is exactly what it was, so an
+    editor open on the horse (whose source includes the horse's record) is not made stale by a publication."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        before = await db.horses.find_one({"id": "h1"}, {"_id": 0})
+        if path == "care_plan":
+            out = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=_care_told(await _care_preview(as_)))
+        else:
+            draft = await _draft(as_) if path == "publish" else await _submitted(as_)
+            out = await _publish(as_, "mgr", draft["id"]) if path == "publish" else await _approve(as_, "mgr", draft["id"])
+        assert out.status_code == 200, out.text
+        _horse_unchanged(before, await db.horses.find_one({"id": "h1"}, {"_id": 0}))
+    _scenario(check, email=True, ledger=True)
+
+
+@pytest.mark.parametrize("removed, eligible", [("tr_own", "mgr"), ("mgr", "tr_own")])
+def test_a_publisher_the_owner_removed_reads_neither_the_update_nor_its_receipt_as_staff(removed, eligible):
+    """FD-27, the independent review's finding 4 on 92176084: someone who published an update and was then removed from
+    the horse by its owner is refused it on the staff list (with or without the horse named) and on the update itself,
+    with the horse's own 404, so its publication receipt is not shown to them either. Their other horse's updates still
+    read. The controls: staff still allowed on the horse read the update and its receipt, and the owner and the lessee
+    read it as before, without the receipt."""
+    async def check(db, as_):
+        await _everyone_on_the_horse(db, as_)
+        published = await _published(as_, publisher=removed)
+        elsewhere = await _published(as_, publisher=removed, horse="h2")
+        await db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": [removed]}})
+        assert await _single(as_, removed, published["id"]) == 404
+        assert (await as_(removed).get(f"/api/owner-updates/{published['id']}")).json()["detail"] == "Owner update not found"
+        listed = await as_(removed).get("/api/owner-updates")
+        assert listed.status_code == 200, listed.text
+        assert [row["id"] for row in listed.json()] == [elsewhere["id"]]
+        named = await as_(removed).get("/api/owner-updates", params={"horse_id": "h1"})
+        assert named.status_code == 200 and named.json() == [], named.text
+        assert await _single(as_, removed, elsewhere["id"]) == 200
+        # The controls.
+        staff = await as_(eligible).get(f"/api/owner-updates/{published['id']}")
+        assert staff.status_code == 200 and staff.json()["publication"]["published_by"] == removed, staff.text
+        assert published["id"] in [row["id"] for row in (await as_(eligible).get("/api/owner-updates")).json()]
+        for reader in ("own", "les"):
+            read = await as_(reader).get(f"/api/owner-updates/{published['id']}")
+            assert read.status_code == 200 and "publication" not in read.json(), (reader, read.text)
+    _scenario(check, email=True)
