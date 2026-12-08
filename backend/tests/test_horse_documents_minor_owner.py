@@ -445,9 +445,30 @@ def test_a_guardian_reads_no_reason_told_before_their_ward_joined_the_owner_reco
         **change, "notify_owner": True, "owner_copy": shown.json()["body"],
         "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
     assert saved.status_code == 200, saved.text
-    assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == ["rec_x"]
+    # #1888 (owner-record recipients, r4841719349): a record is the people linked to it at publication, never its own
+    # id. No one was linked then, so the update was published to no one.
+    assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == []
     db.owners.update_one({"id": "rec_x"}, {"$push": {"user_ids": world["owner_id"]}})   # the minor joins the record now
     assert _reason_read_by(client, world, headers) is None
+
+
+def test_a_guardian_reads_the_reason_told_while_their_ward_was_on_the_owner_record(client, world):
+    # The positive control for the test above: the minor was linked to the owner record when the owner was told, so the
+    # update was published to them and their guardian reads the reason.
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    db.owners.insert_one({"id": "rec_x", "barn_id": world["bid"], "user_ids": [world["owner_id"]]})
+    db.horses.update_one({"id": hid}, {"$set": {"owner_id": "rec_x"}})
+    change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10"}
+    shown = client.post(f"/api/horse-ledger/{hid}/care-plan-changes/owner-preview", json=change, headers=world["mgr"])
+    assert shown.status_code == 200, shown.text
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={
+        **change, "notify_owner": True, "owner_copy": shown.json()["body"],
+        "owner_reviewed_version": shown.json()["reviewed_version"], "owner_audience_user_ids": shown.json()["audience_user_ids"]})
+    assert saved.status_code == 200, saved.text
+    assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == [world["owner_id"]]
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
 
 
 # ---------------- From CodeRabbit's first review of A (d4ea9ecf, 7 Dec 2026) ----------------
