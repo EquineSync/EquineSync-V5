@@ -265,6 +265,11 @@ def test_delegations_that_name_each_other_grant_nothing_and_the_check_ends(db):
     assert _holds(db, "groom_d", "stall_rest:manage", "h_open") is False
 
 
+def test_a_delegation_naming_a_capability_that_cannot_be_delegated_grants_nothing(db):
+    delegate(db, "mgr_other", "groom_d", ("barn:manage",))   # never stored by grant, which refuses it
+    assert _holds(db, "groom_d", "barn:manage", "h_open") is False
+
+
 def test_a_person_with_no_id_or_an_unknown_capability_holds_nothing(db):
     from core import delegation
     from test_provider_recommendations_orders import _core
