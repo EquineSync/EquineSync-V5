@@ -1354,6 +1354,45 @@ def test_group_late_cancel_replay_checks_current_family_authority(ctx, monkeypat
     assert ctx.uses(lesson_id=lesson) == committed
 
 
+def test_reassignment_during_vacancy_reconciliation_refuses_cancel_receipt_and_retry(ctx, monkeypatch):
+    from core import lesson_group_vacancies, lesson_openings
+
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, 2)
+    lesson = lessons[0]
+    other = ctx.key + "-unrelated-rider"
+    ctx.db.riders.insert_one({"barn_id": ctx.barn, "id": other, "full_name": "Other synthetic rider",
+                              "status": "active", "minor_status": "adult"})
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+    reconcile = lesson_group_vacancies.reconcile_safely
+
+    async def reconcile_and_reassign(database, row, operations_router):
+        await reconcile(database, row, operations_router)
+        result = await database.lessons.update_one(
+            {"id": lesson, "barn_id": ctx.barn, "rider_id": ctx.rider, "status": "cancelled"},
+            {"$set": {"rider_id": other}},
+        )
+        assert result.modified_count == 1
+
+    monkeypatch.setattr(lesson_group_vacancies, "reconcile_safely", reconcile_and_reassign)
+    path = f"/my-lessons/{lesson}/cancel"
+    request = {"request_id": ctx.key + "-reassigned-cancel"}
+    event = {"barn_id": ctx.barn, "record_id": lesson, "event_type": "lesson.cancelled"}
+    for _ in range(2):
+        response = ctx.call("POST", path, request, role="rider")
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Rider not found"}
+        saved = ctx.stored(lesson)
+        assert (saved["rider_id"], saved["status"], saved["cancelled_by_user_id"]) == (other, "cancelled", ctx.payer)
+        history, = saved["actuals_history"]
+        assert (history["request_id"], history["attendance"]) == (request["request_id"], "late_cancel")
+        assert ctx.db.lesson_training_events.count_documents(event) == 1
+        use, = ctx.uses(lesson_id=lesson)
+        assert (use["id"], use["rider_id"], use["agreement_id"], use["version"], use["state"], use["unit_quarters"]) == (
+            saved["allowance_use_id"], ctx.rider, agreement, 1, "used", 2,
+        )
+
+
 def test_a_group_late_cancel_uses_neither_private_allowance_nor_ordinary_package(ctx, monkeypatch):
     from core import lesson_openings
 
