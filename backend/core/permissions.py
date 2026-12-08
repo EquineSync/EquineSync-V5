@@ -206,19 +206,26 @@ def can(user: Dict[str, Any], capability: str) -> bool:
 
 def require(user: Dict[str, Any], capability: str) -> None:
     if not has_capability(user, capability):
-        refuse(user, capability)
+        message = _DENY_MESSAGES.get(capability, "Insufficient permissions")
+        # Phase 5B: emit a fire-and-forget `permission.denied` audit event for the
+        # centralized capability gates. Behavior-identical — same 403, same message;
+        # the audit write never blocks or alters this denial.
+        try:
+            from core.audit import record_denial
+            record_denial(user, capability, message)
+        except Exception:  # pragma: no cover - audit must never break require()
+            pass
+        raise HTTPException(status_code=403, detail=message)
 
 
 def refuse(user: Dict[str, Any], capability: str) -> None:
-    """``require``'s refusal, for a check that also asks about the record (``core.delegation.require_for_horse``)."""
+    """``require``'s refusal, word for word and with the same denial audit, for a check that also asks about the
+    record (``core.delegation.require_for_horse``). ``require`` keeps its own: RF1's source proof reads it there."""
     message = _DENY_MESSAGES.get(capability, "Insufficient permissions")
-    # Phase 5B: emit a fire-and-forget `permission.denied` audit event for the
-    # centralized capability gates. Behavior-identical — same 403, same message;
-    # the audit write never blocks or alters this denial.
     try:
         from core.audit import record_denial
         record_denial(user, capability, message)
-    except Exception:  # pragma: no cover - audit must never break require()
+    except Exception:  # pragma: no cover - audit must never break a refusal
         pass
     raise HTTPException(status_code=403, detail=message)
 
