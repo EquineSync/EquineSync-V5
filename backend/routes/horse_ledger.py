@@ -1186,6 +1186,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # On a change whose telling the owner was refused when it was committed (#1888): it stays a change the owner was not
     # told about, and its claimed editor command completes as one.
     OWNER_UPDATE_REFUSED = "owner_update_refused_at"
+    # The claimed editor command a change carries out, stamped for its recovery (#1888, carried): internal, so no answer
+    # or history returns it.
+    STAFF_HIDDEN = {"editor_command_id": 0}
     _UNFINISHED = {"code": "care_plan_change_unfinished", "message":
                    "Your earlier save of this change is still being recorded, or stopped before the owner was told. "
                    "Check the care-plan history and the owner updates before saving it again."}
@@ -1205,7 +1208,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if change.get("owner_update_id") != update["id"]:
             await db.care_plan_changes.update_one({**query, "owner_update_id": None},
                                                   {"$set": {"owner_update_id": update["id"]}})
-        fresh = await db.care_plan_changes.find_one(query, {"_id": 0})
+        fresh = await db.care_plan_changes.find_one(query, {"_id": 0, **STAFF_HIDDEN})
         if not fresh or fresh.get("owner_update_id") != update["id"]:
             raise HTTPException(409, dict(_UNFINISHED))
         from core import owner_update_email as oue
@@ -1446,6 +1449,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     logging.getLogger(__name__).exception("owner update email event failed for update=%s", update_doc["id"])
             await care_editor_commands.update_one(db, "care_plan_changes", {"id": change["id"]}, {"$set": {"owner_update_id": update_doc["id"]}})
         change.pop("_id", None)
+        for field in STAFF_HIDDEN:
+            change.pop(field, None)
         return change
 
     @router.get("/horse-ledger/{horse_id}/care-plan-changes")
@@ -1460,7 +1465,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")
         if not owner_view and not barn_scope.is_barn_staff(user):
             raise HTTPException(404, "Horse not found")  # audit finding 18: full rows are the staff's
-        rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+        rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0, **STAFF_HIDDEN}).sort("created_at", -1).to_list(200)
         if not owner_view:
             return {"owner_view": False, "changes": rows}
         # Founder, 31 Oct 2026 15:21Z: the owner sees every care-plan change and every field it touched.
@@ -3527,6 +3532,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         editors.register_source(router, db, get_current_user, name)
     async def validate_profile_editor(body, user, context):
         _validate_care_profile_body(body.get("sections") if context["adapter"] == "care_editor_plan_change" else body)
+        if context["adapter"] == "care_editor_plan_change" and not body.get("effective_date"):
+            # The effective date (#1888, r4841719280), on the saved editor: with none given, the day this command was
+            # checked, read once here before it is claimed and carried into the save it runs (the same body), so the
+            # copy checked below, the copy published and the change saved name one day even if the save passes midnight.
+            body["effective_date"] = datetime.now(timezone.utc).isoformat()[:10]
         if context["adapter"] == "care_editor_plan_change" and not str(body.get("reason") or "").strip(): raise HTTPException(422, "A reason is required.")
         if context["adapter"] == "care_editor_profile" and set(body) != {context["record_id"]}: raise HTTPException(422, "This draft belongs to a different care section.")
         # FF-08-R002: a plan editor's draft is checked here, before its command is claimed, so a refusal is a
