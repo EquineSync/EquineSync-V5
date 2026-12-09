@@ -1,0 +1,85 @@
+// FF-26-R006, the recipient's side: GET /me/document-handoffs, in the shape core/provider_document_handoffs returns.
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
+import DocumentHandoffsReceived from "./DocumentHandoffsReceived";
+import { api } from "../lib/api";
+import { openProtectedFile } from "../lib/openProtectedFile";
+
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
+const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
+jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "o1", role: "owner" } }) }));
+jest.mock("../lib/openProtectedFile", () => ({ openProtectedFile: jest.fn() }));
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
+
+const READ = "/me/document-handoffs";
+const handoff = (over = {}) => ({
+  id: "pdh1", horse_id: "h1", horse_name: "Comet", provider_user_id: "p1", provider_name: "Dr Vale",
+  purpose: "care_instructions", purpose_note: "Box rest for a week", created_at: "2026-12-08T10:00:00+00:00",
+  documents: [{ id: "d1", kind: "vet_report", title: "Lameness work-up", filename: "workup.pdf", mime_type: "application/pdf", byte_size: 1200 }],
+  ...over,
+});
+const refused = (status) => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail: "x" } } });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+beforeEach(() => { jest.clearAllMocks(); });
+
+describe("where the switch is off, or nothing was handed over, nothing new shows", () => {
+  test.each([
+    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404))],
+    ["a server error", () => Promise.reject(refused(500))],
+    ["a lost connection", () => Promise.reject(new Error("Network Error"))],
+    ["an answer that is not a list", () => Promise.resolve({ data: {} })],
+    ["no handoffs", () => Promise.resolve({ data: { items: [] } })],
+    ["handoffs only for another horse", () => Promise.resolve({ data: { items: [handoff({ horse_id: "h2" })] } })],
+  ])("%s shows nothing", async (_, answer) => {
+    api.get.mockImplementation(answer);
+    const { container } = render(<DocumentHandoffsReceived horseId="h1" />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(READ, {}));
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+test("a handoff says what it is for, who it is from and what is in it; Open reads the document through the handoff", async () => {
+  api.get.mockResolvedValue({ data: { items: [handoff(), handoff({ id: "pdh2", horse_id: "h2", horse_name: "Dart" })] } });
+  openProtectedFile.mockResolvedValue(undefined);
+  render(<DocumentHandoffsReceived horseId="h1" testid="owner-document-handoffs" />);
+  const section = await screen.findByTestId("owner-document-handoffs");
+  expect(within(section).queryByTestId("owner-document-handoffs-pdh2")).toBeNull();
+  const row = within(section).getByTestId("owner-document-handoffs-pdh1");
+  expect(row).toHaveTextContent("Care instructions: Box rest for a week");
+  expect(row).toHaveTextContent("From Dr Vale");
+  expect(row).not.toHaveTextContent("Comet");   // the horse is the one on screen
+  expect(row).toHaveTextContent("Lameness work-up · Vet report");
+  fireEvent.click(within(row).getByTestId("owner-document-handoffs-open-pdh1-d1"));
+  await waitFor(() => expect(openProtectedFile).toHaveBeenCalledWith(
+    "/me/document-handoffs/pdh1/documents/d1/download", "workup.pdf", expect.objectContaining({ requestConfig: {} })));
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("without a horse every handoff shows, each naming its horse", async () => {
+  api.get.mockResolvedValue({ data: { items: [handoff(), handoff({ id: "pdh2", horse_id: "h2", horse_name: "Dart", purpose: "other", purpose_note: "Insurance form" })] } });
+  render(<DocumentHandoffsReceived />);
+  expect(await screen.findByTestId("document-handoffs-received-pdh1")).toHaveTextContent("From Dr Vale · Comet");
+  expect(screen.getByTestId("document-handoffs-received-pdh2")).toHaveTextContent("Other: Insurance form");
+  expect(screen.getByTestId("document-handoffs-received-pdh2")).toHaveTextContent("From Dr Vale · Dart");
+});
+
+test("a handoff whose documents can no longer be opened says so and offers nothing to open", async () => {
+  api.get.mockResolvedValue({ data: { items: [handoff({ documents: [] })] } });
+  render(<DocumentHandoffsReceived horseId="h1" />);
+  expect(await screen.findByTestId("document-handoffs-received-none-pdh1")).toHaveTextContent("The documents in this handoff can no longer be opened.");
+  expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+});
+
+test("a document that cannot be opened says so and the list is read again", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockResolvedValueOnce({ data: { items: [] } });
+  openProtectedFile.mockRejectedValueOnce(refused(404));
+  render(<DocumentHandoffsReceived horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This document could not be opened. The list has been read again."));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByTestId("document-handoffs-received")).toBeNull());   // withdrawn meanwhile
+});

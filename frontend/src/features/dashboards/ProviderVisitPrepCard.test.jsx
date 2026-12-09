@@ -1,0 +1,203 @@
+// FF-26-R004, the provider's side: templates and applied visit prep (routes/provider_visit_prep.py).
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
+import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
+import { api } from "../../lib/api";
+
+jest.mock("../../lib/api", () => ({ ...jest.requireActual("../../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
+const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
+jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
+
+const TEMPLATES = "/service-provider/visit-prep/templates";
+const LISTS = "/service-provider/visit-prep";
+const PEOPLE = "/service-provider/messages/recipients";
+const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Dart" }];
+const template = (over = {}) => ({ id: "pvpt1", name: "Farrier visit", items: [
+  { key: "i1", label: "Bring him in", kind: "task" },
+  { key: "i2", label: "Any lameness?", kind: "readiness" },
+  { key: "i3", label: "No bute the day before", kind: "reminder" },
+], ...over });
+const applied = (over = {}) => ({ id: "pvpl1", template_name: "Farrier visit", horse_id: "h1", horse_name: "Comet", day: "2026-12-14",
+  tasks: [{ key: "i1", label: "Bring him in", assignee_user_id: "o1", outcome: "not_needed", note: null, recorded_by: "o1", recorded_at: "2026-12-14T07:00:00+00:00" }],
+  readiness: [{ key: "i2", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null }],
+  reminders: [{ key: "i3", label: "No bute the day before" }], ...over });
+const PEOPLE_H1 = [
+  { user_id: "o1", name: "Olive Owner", role: "owner", relation: "owner" },
+  { user_id: "g1", name: "Gail Guardian", role: "owner", relation: "guardian_of_owner" },
+  { user_id: "m1", name: "Mo Manager", role: "barn_manager", relation: "barn_staff" },
+];
+const refused = (status, detail = "x") => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+function serve({ templates = [template()], lists = [applied()], people = PEOPLE_H1 } = {}) {
+  api.get.mockImplementation((url) => {
+    if (url === TEMPLATES) return Promise.resolve({ data: { items: templates } });
+    if (url === LISTS) return Promise.resolve({ data: { items: lists } });
+    if (url === PEOPLE) return typeof people === "function" ? people() : Promise.resolve({ data: { recipients: people } });
+    return Promise.reject(refused(404));
+  });
+}
+const peopleReads = () => api.get.mock.calls.filter(([url]) => url === PEOPLE);
+const show = (props = {}) => render(<ProviderVisitPrepCard granted messagingGranted horses={HORSES} {...props} />);
+
+beforeEach(() => { jest.clearAllMocks(); });
+
+describe("where the plan or the switch leaves it off, nothing new shows", () => {
+  test("without the client notes capability nothing is asked for", async () => {
+    serve();
+    const { container } = show({ granted: false });
+    await settle();
+    expect(api.get).not.toHaveBeenCalled();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  test.each([
+    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404))],
+    ["a refusal", () => Promise.reject(refused(403))],
+    ["a server error", () => Promise.reject(refused(500))],
+    ["a lost connection", () => Promise.reject(new Error("Network Error"))],
+    ["an answer that is not a list", () => Promise.resolve({ data: {} })],
+  ])("%s on the first read shows nothing", async (_, answer) => {
+    api.get.mockImplementation(answer);
+    const { container } = show();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(TEMPLATES, {}));
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+test("the card says who sees a list and that nothing is notified; applied lists say where each item stands", async () => {
+  serve();
+  show();
+  const card = await screen.findByTestId("provider-visit-prep");
+  expect(card).toHaveTextContent("Nobody is notified, and it never changes the barn's care tasks.");
+  const row = within(card).getByTestId("provider-visit-prep-list-pvpl1");
+  expect(row).toHaveTextContent("Comet · for");
+  expect(within(row).getByTestId("provider-visit-prep-item-pvpl1-i1")).toHaveTextContent("Bring him in · Task · Not needed, recorded");
+  expect(within(row).getByTestId("provider-visit-prep-item-pvpl1-i2")).toHaveTextContent("Any lameness? · Question · Not answered yet");
+  expect(within(row).getByTestId("provider-visit-prep-item-pvpl1-i3")).toHaveTextContent("No bute the day before · Reminder");
+  expect(peopleReads()).toHaveLength(0);
+});
+
+test("with no templates the card offers only a new one", async () => {
+  serve({ templates: [], lists: [] });
+  show();
+  expect(await screen.findByTestId("provider-visit-prep-no-templates")).toHaveTextContent("Save a template to apply it to a horse.");
+  expect(screen.getByTestId("provider-visit-prep-none")).toHaveTextContent("No visit prep applied yet.");
+  expect(screen.queryByTestId("provider-visit-prep-apply-form")).toBeNull();
+});
+
+test("a template is saved with its items and can then be applied", async () => {
+  serve({ templates: [], lists: [] });
+  api.post.mockResolvedValueOnce({ data: template({ id: "pvpt9", name: "Dentist" }) });
+  show();
+  const form = await screen.findByTestId("provider-visit-prep-template-form");
+  const save = within(form).getByTestId("provider-visit-prep-template-save");
+  expect(save).toBeDisabled();
+  fireEvent.change(within(form).getByLabelText("Template name"), { target: { value: " Dentist " } });
+  fireEvent.change(within(form).getByLabelText("Item 1"), { target: { value: " Halter on " } });
+  fireEvent.click(within(form).getByRole("button", { name: "Add an item" }));
+  expect(save).toBeDisabled();   // every item needs words
+  fireEvent.change(within(form).getByLabelText("Item 2"), { target: { value: "Sedation planned?" } });
+  fireEvent.change(within(within(form).getByTestId("provider-visit-prep-template-item-1")).getByLabelText("Kind of item"), { target: { value: "readiness" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(TEMPLATES,
+    { name: "Dentist", items: [{ label: "Halter on", kind: "task" }, { label: "Sedation planned?", kind: "readiness" }] }, {}));
+  expect(await screen.findByRole("option", { name: "Dentist" })).toBeInTheDocument();
+  expect(toast.success).toHaveBeenCalledWith("Template saved.");
+  expect(within(form).getByLabelText("Template name")).toHaveValue("");
+});
+
+test("a template with tasks is applied with a person for each task, chosen from those messaging lists, guardians left out", async () => {
+  serve({ lists: [] });
+  api.post.mockResolvedValueOnce({ data: applied({ id: "pvpl9", tasks: [{ ...applied().tasks[0], outcome: null, recorded_at: null }] }) });
+  show();
+  const form = await screen.findByTestId("provider-visit-prep-apply-form");
+  const add = within(form).getByTestId("provider-visit-prep-apply");
+  fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+  expect(peopleReads()).toHaveLength(0);   // no horse yet
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(PEOPLE, { params: { horse_id: "h1" } }));
+  const who = await within(form).findByTestId("provider-visit-prep-assign-i1");
+  expect(within(who).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a person", "Olive Owner (owner)", "Mo Manager (barn staff)"]);
+  fireEvent.change(within(form).getByLabelText("Day of the visit"), { target: { value: "2026-12-14" } });
+  expect(add).toBeDisabled();   // the task has nobody yet
+  fireEvent.change(who, { target: { value: "o1" } });
+  expect(add).toBeEnabled();
+  fireEvent.click(add);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(LISTS,
+    { template_id: "pvpt1", horse_id: "h1", day: "2026-12-14", assignments: { i1: "o1" } }, {}));
+  expect(await screen.findByTestId("provider-visit-prep-list-pvpl9")).toBeInTheDocument();
+  expect(toast.success).toHaveBeenCalledWith("Visit prep added for Comet.");
+  expect(peopleReads()).toHaveLength(1);
+});
+
+test("without the messaging capability a template with tasks cannot be applied, and nobody is looked up", async () => {
+  serve();
+  show({ messagingGranted: false });
+  const form = await screen.findByTestId("provider-visit-prep-apply-form");
+  fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  fireEvent.change(within(form).getByLabelText("Day of the visit"), { target: { value: "2026-12-14" } });
+  expect(within(form).getByTestId("provider-visit-prep-no-messaging")).toHaveTextContent("your plan does not include now, so it cannot be applied here.");
+  expect(within(form).getByTestId("provider-visit-prep-apply")).toBeDisabled();
+  await settle();
+  expect(peopleReads()).toHaveLength(0);
+});
+
+test("a template with no tasks is applied without looking anybody up", async () => {
+  const quiet = template({ id: "pvpt2", name: "Questions only", items: [{ key: "i1", label: "Any lameness?", kind: "readiness" }] });
+  serve({ templates: [quiet], lists: [] });
+  api.post.mockResolvedValueOnce({ data: applied({ id: "pvpl8", tasks: [] }) });
+  show({ messagingGranted: false });
+  const form = await screen.findByTestId("provider-visit-prep-apply-form");
+  fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt2" } });
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h2" } });
+  fireEvent.change(within(form).getByLabelText("Day of the visit"), { target: { value: "2026-12-15" } });
+  fireEvent.click(within(form).getByTestId("provider-visit-prep-apply"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(LISTS, { template_id: "pvpt2", horse_id: "h2", day: "2026-12-15", assignments: {} }, {}));
+  expect(peopleReads()).toHaveLength(0);
+});
+
+test("when the people cannot be read the form says so and can ask again", async () => {
+  let fail = true;
+  serve({ people: () => (fail ? Promise.reject(refused(502)) : Promise.resolve({ data: { recipients: PEOPLE_H1 } })) });
+  show();
+  const form = await screen.findByTestId("provider-visit-prep-apply-form");
+  fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  const failed = await within(form).findByTestId("provider-visit-prep-people-failed");
+  fail = false;
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  expect(await within(form).findByTestId("provider-visit-prep-assign-i1")).toBeInTheDocument();
+  expect(peopleReads()).toHaveLength(2);
+});
+
+test("a horse nobody can be assigned on says so", async () => {
+  serve({ people: [{ user_id: "g1", name: "Gail Guardian", role: "owner", relation: "guardian_of_owner" }] });
+  show();
+  const form = await screen.findByTestId("provider-visit-prep-apply-form");
+  fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  expect(await within(form).findByTestId("provider-visit-prep-nobody"))
+    .toHaveTextContent("Nobody connected to this horse can be assigned a task, so this template cannot be applied to it.");
+});
+
+test("a refused apply shows the server's words; one with no answer reads the card again", async () => {
+  serve({ templates: [template({ items: [{ key: "i1", label: "Any lameness?", kind: "readiness" }] })], lists: [] });
+  api.post.mockRejectedValueOnce(refused(404, "Template not found")).mockRejectedValueOnce(new Error("Network Error"));
+  show();
+  const form = await screen.findByTestId("provider-visit-prep-apply-form");
+  fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  fireEvent.change(within(form).getByLabelText("Day of the visit"), { target: { value: "2026-12-01" } });
+  fireEvent.click(within(form).getByTestId("provider-visit-prep-apply"));
+  expect(await within(form).findByTestId("provider-visit-prep-apply-error")).toHaveTextContent("Template not found");
+  const reads = api.get.mock.calls.filter(([url]) => url === TEMPLATES).length;
+  fireEvent.click(within(form).getByTestId("provider-visit-prep-apply"));
+  await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-apply-error"))
+    .toHaveTextContent("No answer came back, so your visit prep has been read again. Check whether this was saved before saving again."));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === TEMPLATES)).toHaveLength(reads + 1));
+});

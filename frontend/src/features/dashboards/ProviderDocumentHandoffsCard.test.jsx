@@ -1,0 +1,204 @@
+// FF-26-R006, the provider's side: handing documents to named people (routes/provider_documents.py).
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { toast } from "sonner";
+import ProviderDocumentHandoffsCard from "./ProviderDocumentHandoffsCard";
+import { api } from "../../lib/api";
+
+jest.mock("../../lib/api", () => ({ ...jest.requireActual("../../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
+const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
+jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
+
+const HANDOFFS = "/service-provider/document-handoffs";
+const DOCUMENTS = "/service-provider/documents";
+const PEOPLE = "/service-provider/messages/recipients";
+const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Dart" }];
+const handoff = (over = {}) => ({ id: "pdh1", horse_id: "h1", horse_name: "Comet", barn_id: "b1", purpose: "visit_results",
+  purpose_note: null, document_ids: ["d1", "d2"], recipient_user_ids: ["o1"], status: "active",
+  created_at: "2026-12-08T10:00:00+00:00", withdrawn_at: null, ...over });
+const doc = (id, over = {}) => ({ id, horse_id: "h1", kind: "vet_report", title: `Report ${id}`, filename: `${id}.pdf`, status: "uploaded",
+  archived_at: null, ...over });
+const DOCS_H1 = [doc("d1"), doc("d2", { kind: "invoice_attachment" }), doc("d3", { status: "pending" }), doc("d4", { title: null, filename: "farrier.pdf" })];
+const PEOPLE_H1 = [
+  { user_id: "o1", name: "Olive Owner", role: "owner", relation: "owner" },
+  { user_id: "g1", name: "Gail Guardian", role: "owner", relation: "guardian_of_owner" },
+  { user_id: "t1", name: "Tess Trainer", role: "trainer", relation: "trainer" },
+];
+const refused = (status, detail = "x") => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+function serve({ handoffs = [handoff()], documents = () => Promise.resolve({ data: { items: DOCS_H1 } }), people = PEOPLE_H1 } = {}) {
+  api.get.mockImplementation((url, config) => {
+    if (url === HANDOFFS) return Promise.resolve({ data: { items: handoffs, purposes: [] } });
+    if (url === DOCUMENTS) return documents(config?.params?.horse_id);
+    if (url === PEOPLE) return Promise.resolve({ data: { recipients: people } });
+    return Promise.reject(refused(404));
+  });
+}
+const reads = (path) => api.get.mock.calls.filter(([url]) => url === path);
+const show = (props = {}) => render(<ProviderDocumentHandoffsCard granted messagingGranted horses={HORSES} {...props} />);
+
+beforeEach(() => { jest.clearAllMocks(); });
+
+describe("where the plan or the switch leaves it off, nothing new shows", () => {
+  test("without the document uploads capability nothing is asked for", async () => {
+    serve();
+    const { container } = show({ granted: false });
+    await settle();
+    expect(api.get).not.toHaveBeenCalled();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  test.each([
+    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404))],
+    ["a refusal", () => Promise.reject(refused(403))],
+    ["a server error", () => Promise.reject(refused(500))],
+    ["a lost connection", () => Promise.reject(new Error("Network Error"))],
+    ["an answer that is not a list", () => Promise.resolve({ data: {} })],
+  ])("%s on the first read shows nothing", async (_, answer) => {
+    api.get.mockImplementation(answer);
+    const { container } = show();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(HANDOFFS, {}));
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+    expect(reads(DOCUMENTS)).toHaveLength(0);
+  });
+});
+
+test("the card lists handoffs with words for their status, and reads no documents until a horse is chosen", async () => {
+  serve({ handoffs: [handoff(), handoff({ id: "pdh2", horse_name: "Dart", purpose: "other", purpose_note: "Insurance form",
+    document_ids: ["d9"], recipient_user_ids: ["o1", "t1"], status: "withdrawn", withdrawn_at: "2026-12-09T10:00:00+00:00" })] });
+  show();
+  const card = await screen.findByTestId("provider-document-handoffs");
+  expect(card).toHaveTextContent("Nobody is notified.");
+  const active = within(card).getByTestId("provider-document-handoff-pdh1");
+  expect(active).toHaveTextContent("Comet · Visit results");
+  expect(active).toHaveTextContent("2 documents · to 1 person");
+  expect(within(active).getByTestId("provider-document-handoff-status-pdh1")).toHaveTextContent("Active");
+  expect(within(active).getByTestId("provider-document-handoff-withdraw-pdh1")).toBeInTheDocument();
+  const gone = within(card).getByTestId("provider-document-handoff-pdh2");
+  expect(gone).toHaveTextContent("Dart · Other: Insurance form");
+  expect(gone).toHaveTextContent("1 document · to 2 people");
+  expect(within(gone).getByTestId("provider-document-handoff-status-pdh2")).toHaveTextContent(/^Withdrawn /);
+  expect(within(gone).queryByRole("button")).toBeNull();
+  expect(reads(DOCUMENTS)).toHaveLength(0);
+  expect(reads(PEOPLE)).toHaveLength(0);
+});
+
+test("with no handoffs the card says so", async () => {
+  serve({ handoffs: [] });
+  show();
+  expect(await screen.findByTestId("provider-document-handoffs-none")).toHaveTextContent("No documents handed off yet.");
+});
+
+test("choosing a horse offers only its uploaded documents and the people messaging lists, guardians left out", async () => {
+  serve({ handoffs: [] });
+  api.post.mockResolvedValueOnce({ data: handoff({ id: "pdh9", document_ids: ["d1", "d4"], recipient_user_ids: ["t1"], purpose: "other", purpose_note: "Shoeing notes" }) });
+  show();
+  const form = await screen.findByTestId("provider-document-handoff-form");
+  const submit = within(form).getByTestId("provider-document-handoff-submit");
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(DOCUMENTS, { params: { horse_id: "h1" } }));
+  expect(api.get).toHaveBeenCalledWith(PEOPLE, { params: { horse_id: "h1" } });
+  const docs = await within(form).findByTestId("provider-document-handoff-documents");
+  expect(within(docs).getAllByRole("checkbox").map((box) => box.parentElement.textContent)).toEqual(["Report d1", "farrier.pdf"]);
+  const people = await within(form).findByTestId("provider-document-handoff-recipients");
+  expect(within(people).getAllByRole("checkbox").map((box) => box.parentElement.textContent)).toEqual(["Olive Owner (owner)", "Tess Trainer (trainer)"]);
+  fireEvent.click(within(docs).getByRole("checkbox", { name: "Report d1" }));
+  fireEvent.click(within(docs).getByRole("checkbox", { name: "farrier.pdf" }));
+  fireEvent.click(within(people).getByRole("checkbox", { name: "Tess Trainer (trainer)" }));
+  fireEvent.change(within(form).getByLabelText("What they are for"), { target: { value: "other" } });
+  expect(submit).toBeDisabled();   // "Other" needs words
+  fireEvent.change(within(form).getByLabelText("Say what they are for"), { target: { value: " Shoeing notes " } });
+  expect(submit).toBeEnabled();
+  fireEvent.click(submit);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(HANDOFFS, { horse_id: "h1", document_ids: ["d1", "d4"],
+    recipient_user_ids: ["t1"], purpose: "other", purpose_note: "Shoeing notes" }, {}));
+  expect(await screen.findByTestId("provider-document-handoff-pdh9")).toHaveTextContent("Comet · Other: Shoeing notes");
+  expect(toast.success).toHaveBeenCalledWith("Documents handed off for Comet.");
+  expect(within(form).getByLabelText("Horse")).toHaveValue("");
+});
+
+test("an answer about a horse no longer chosen is not shown", async () => {
+  const held = {};
+  serve({ handoffs: [], documents: (horse) => new Promise((resolve) => { held[horse] = resolve; }) });
+  show();
+  const form = await screen.findByTestId("provider-document-handoff-form");
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h2" } });
+  await act(async () => { held.h2({ data: { items: [doc("d7", { horse_id: "h2", title: "Dart's report" })] } }); });
+  await act(async () => { held.h1({ data: { items: DOCS_H1 } }); });
+  const docs = within(form).getByTestId("provider-document-handoff-documents");
+  expect(within(docs).getAllByRole("checkbox").map((box) => box.parentElement.textContent)).toEqual(["Dart's report"]);
+});
+
+test("a horse with no documents to hand off, or whose documents cannot be read, says so", async () => {
+  let fail = true;
+  serve({ handoffs: [], documents: (horse) => (horse === "h2" ? Promise.resolve({ data: { items: [] } })
+    : fail ? Promise.reject(refused(502)) : Promise.resolve({ data: { items: DOCS_H1 } })) });
+  show();
+  const form = await screen.findByTestId("provider-document-handoff-form");
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h2" } });
+  expect(await within(form).findByTestId("provider-document-handoff-no-documents"))
+    .toHaveTextContent("You have no uploaded documents on this horse that can be handed off.");
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  const failed = await within(form).findByTestId("provider-document-handoff-documents-failed");
+  fail = false;
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  expect(await within(form).findByRole("checkbox", { name: "Report d1" })).toBeInTheDocument();
+});
+
+test("without the messaging capability nobody can be named, so nothing can be handed off", async () => {
+  serve({ handoffs: [] });
+  show({ messagingGranted: false });
+  const form = await screen.findByTestId("provider-document-handoff-form");
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  expect(await within(form).findByTestId("provider-document-handoff-no-messaging"))
+    .toHaveTextContent("which your plan does not include now, so documents cannot be handed off here.");
+  await settle();
+  expect(reads(PEOPLE)).toHaveLength(0);
+  expect(within(form).getByTestId("provider-document-handoff-submit")).toBeDisabled();
+});
+
+test("a refused handoff shows the server's words; one with no answer reads the card again", async () => {
+  serve({ handoffs: [] });
+  api.post.mockRejectedValueOnce(refused(409, "A recipient's account is not active.")).mockRejectedValueOnce(new Error("Network Error"));
+  show();
+  const form = await screen.findByTestId("provider-document-handoff-form");
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  fireEvent.click(await within(form).findByRole("checkbox", { name: "Report d1" }));
+  fireEvent.click(await within(form).findByRole("checkbox", { name: "Olive Owner (owner)" }));
+  fireEvent.change(within(form).getByLabelText("What they are for"), { target: { value: "certificate" } });
+  fireEvent.click(within(form).getByTestId("provider-document-handoff-submit"));
+  expect(await within(form).findByTestId("provider-document-handoff-error")).toHaveTextContent("A recipient's account is not active.");
+  const before = reads(HANDOFFS).length;
+  fireEvent.click(within(form).getByTestId("provider-document-handoff-submit"));
+  await waitFor(() => expect(within(form).getByTestId("provider-document-handoff-error"))
+    .toHaveTextContent("No answer came back, so your handoffs have been read again. Check whether this was saved before saving again."));
+  await waitFor(() => expect(reads(HANDOFFS)).toHaveLength(before + 1));
+});
+
+test("withdrawing asks first, then shows the handoff as withdrawn", async () => {
+  serve();
+  api.post.mockResolvedValueOnce({ data: handoff({ status: "withdrawn", withdrawn_at: "2026-12-09T10:00:00+00:00" }) });
+  show();
+  fireEvent.click(await screen.findByTestId("provider-document-handoff-withdraw-pdh1"));
+  const confirm = screen.getByTestId("provider-document-handoff-confirm-pdh1");
+  expect(confirm).toHaveTextContent("Its recipients will no longer see it or open its documents here, and it cannot be undone.");
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(within(confirm).getByTestId("provider-document-handoff-withdraw-yes-pdh1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${HANDOFFS}/pdh1/withdraw`, {}, {}));
+  await waitFor(() => expect(screen.getByTestId("provider-document-handoff-status-pdh1")).toHaveTextContent(/^Withdrawn /));
+  expect(screen.queryByTestId("provider-document-handoff-withdraw-pdh1")).toBeNull();
+});
+
+test("a withdraw the server refuses says why and keeps the handoff as it was", async () => {
+  serve();
+  api.post.mockRejectedValueOnce(refused(409, "This handoff changed. Reload it and try again."));
+  show();
+  fireEvent.click(await screen.findByTestId("provider-document-handoff-withdraw-pdh1"));
+  fireEvent.click(screen.getByTestId("provider-document-handoff-withdraw-yes-pdh1"));
+  expect(await screen.findByTestId("provider-document-handoff-error-pdh1")).toHaveTextContent("This handoff changed. Reload it and try again.");
+  expect(screen.getByTestId("provider-document-handoff-status-pdh1")).toHaveTextContent("Active");
+});
