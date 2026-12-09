@@ -196,6 +196,7 @@ def test_a_stale_change_the_change_since_makes_impossible_still_says_what_change
     after_result = _reschedule(client, vid, 0)
     assert after_result.json()["detail"] == _changed(
         ["results"], "This visit changed since you loaded it (a result was recorded). Reload and try again.")
+    assert _cancel(client, vid, 0).json()["detail"]["changed_fields"] == ["results"]
     assert result(client, vid, 1, corrects_version=1, outcome="partial", remaining_work="Booster").status_code == 200
     other_tab = result(client, vid, 1, corrects_version=1, outcome="deferred", remaining_work="Next week")
     assert other_tab.json()["detail"]["changed_fields"] == ["results"]

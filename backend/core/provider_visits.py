@@ -379,6 +379,13 @@ async def _write(db, row: Dict[str, Any], expected_revision: int, update: Dict[s
     return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 
 
+async def _over(db, row: Dict[str, Any], expected_revision: int) -> None:
+    """With the switch on, a change sent over an earlier revision is refused saying what changed since, before any reason
+    the visit as it is now gives for refusing it (a result recorded, a cancel), which a stale change would otherwise get."""
+    if operations_enabled() and row.get("revision") != expected_revision:
+        raise HTTPException(409, await _stale(db, row["id"], expected_revision))
+
+
 async def _stale(db, visit_id: str, expected_revision: int) -> Dict[str, Any]:
     """The fields changed after ``expected_revision``, or None where a revision since kept no record of them."""
     now = await db[COLLECTION].find_one({"id": visit_id}, {"_id": 0, "revision": 1, "change_log": 1}) or {}
@@ -395,6 +402,7 @@ async def _stale(db, visit_id: str, expected_revision: int) -> Dict[str, Any]:
 async def reschedule(db, user: Dict[str, Any], visit_id: str, *, timing: Dict[str, Any], reason: Optional[str],
                      expected_revision: int) -> Dict[str, Any]:
     row = await _own(db, user, visit_id)
+    await _over(db, row, expected_revision)
     if row.get("status") != "planned" or row.get("results"):
         raise HTTPException(409, "Only a planned visit with no recorded results can be rescheduled.")
     await _granted_horses(db, user, row["horse_ids"])
@@ -408,6 +416,7 @@ async def reschedule(db, user: Dict[str, Any], visit_id: str, *, timing: Dict[st
 async def cancel(db, user: Dict[str, Any], visit_id: str, *, reason: Optional[str],
                  expected_revision: int) -> Dict[str, Any]:
     row = await _own(db, user, visit_id)
+    await _over(db, row, expected_revision)
     if row.get("status") != "planned" or row.get("results"):
         raise HTTPException(409, "Only a planned visit with no recorded results can be cancelled.")
     return await _write(db, row, expected_revision, {"$set": {
@@ -430,6 +439,7 @@ async def record_result(db, user: Dict[str, Any], visit_id: str, *, horse_id: st
         if operations_enabled():   # returned only to a provider who may still record for this horse
             await require_provider_horse_access(db, user, horse_id)
         return row, False
+    await _over(db, row, expected_revision)   # after a replay: a replay carries the revision it was first sent over
     if row.get("status") == "cancelled":
         raise HTTPException(409, "This visit was cancelled.")
     if horse_id not in row["horse_ids"]:
