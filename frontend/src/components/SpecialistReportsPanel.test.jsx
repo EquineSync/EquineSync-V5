@@ -756,7 +756,7 @@ describe("recording", () => {
     expect(api.post.mock.calls[0][1]).toMatchObject({ sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 15" });
   });
 
-  // A form's "now" default is sent as the moment it stood for while its field still shows it. Each form here opens while
+  // A form's "now" default is sent as the minute it stood for while its field still shows it. Each form here opens while
   // the device is an hour further west than when it saves, as after a time zone change; read back from the field, the
   // time would move an hour.
   const opensInAnotherZone = (button) => {
@@ -780,7 +780,7 @@ describe("recording", () => {
       fireEvent.change(within(form).getByLabelText("Given by"), { target: { value: "Dr Vale" } });
       fireEvent.change(within(form).getByLabelText("Their role"), { target: { value: "State vet" } });
     }],
-  ])("an untouched time on %s is the moment its form opened", async (_, key, testid, field, fill) => {
+  ])("an untouched time on %s is the minute its form opened", async (_, key, testid, field, fill) => {
     as("admin");
     serve(Promise.resolve({ data: [report()] }));
     api.post.mockResolvedValueOnce({ data: { report: report({ version: 5 }), replayed: false } });
@@ -793,7 +793,7 @@ describe("recording", () => {
     expect(api.post.mock.calls[0][1][field]).toBe("2026-12-09T08:00:00.000Z");
   });
 
-  test("an untouched time on a new report is the moment its form opened", async () => {
+  test("an untouched time on a new report is the minute its form opened", async () => {
     as("admin");
     serve(Promise.resolve({ data: [] }));
     api.post.mockResolvedValueOnce({ data: { report: report({ id: "sir_9" }), replayed: false } });
