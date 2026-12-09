@@ -137,9 +137,9 @@ function closureWords(closure) {
 
 // Barn leads read the barn's own setting (barn.on: null until a read has answered). Other staff cannot read it and learn
 // it is off only from the server's refusal, so the form says so before they need it. A lead refused as off reads the
-// setting again, so an "off" refusal and an "on" setting never show side by side; if that read fails, the settings say
-// they may be out of date, and the refusal stays.
-function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
+// setting again, so once that read answers an "off" refusal and an "on" setting never show side by side; if that read
+// fails, the settings say they may be out of date, and the refusal stays.
+function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
   const reads = lead && barn.on !== null;
   const barnOn = reads ? barn.on : null;
   const { form, set, reset, operation } = useOperationForm({ horse_id: "", urgency: "routine", message: "" });
@@ -147,12 +147,10 @@ function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
   const [error, setError] = useState(null);
   const [answer, setAnswer] = useState(null);
   const [refusedOff, setRefusedOff] = useState(null);
-  // A lead's "off" refusal is stamped with the settings read it came under; a later read that says on retires it in the
-  // same render, so the form never shows next to a refusal that no longer holds.
+  // A lead's "off" refusal is stamped with the newest settings request started when it arrives (seq). Only an answer to
+  // a request started after it, saying on, retires it, in the same render that shows that answer.
   const [offRefusal, setOffRefusal] = useState(null);
-  const offStill = offRefusal && !(barn.on && barn.reads > offRefusal.reads);
-  const readsNow = useRef(barn.reads);   // the read standing when a refusal arrives, not when Send was pressed
-  useEffect(() => { readsNow.current = barn.reads; }, [barn.reads]);
+  const offStill = offRefusal && !(barn.on && barn.seq > offRefusal.seq);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setError(null); setOffRefusal(null);
@@ -162,7 +160,7 @@ function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
       reset();
     } catch (err) {
       if (err?.response?.data?.detail?.code === "need_help_off") {
-        if (lead) { setOffRefusal({ text: err.response.data.detail.message, reads: readsNow.current }); onRefusedOff(); }   // the reread shows the off view
+        if (lead) { setOffRefusal({ text: err.response.data.detail.message, seq: seq.current }); onRefusedOff(); }   // the reread shows the off view
         else setRefusedOff(err.response.data.detail.message);
       } else setError(errorText(err, "That did not go through. Try again, or contact your manager directly."));
     } finally {
@@ -366,26 +364,27 @@ function HelpRequests({ horseNames, me, management }) {
   );
 }
 
-function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
+function HelpSettings({ management, seq, onLoaded, onFailed, reloadKey }) {
   const [state, setState] = useState({ loading: true, data: null, error: null, stale: false });
   const [staff, setStaff] = useState(null);
-  // Reads and saves are numbered as they start. An answer shows only if it is newer than the one showing, so an older
-  // answer never replaces a newer one, and a failure that is not the newest leaves a good answer alone.
-  const latest = useRef(0);
+  // Reads and saves are numbered as they start (seq, which the page shares with the Ask form). An answer shows only if
+  // it is newer than the one showing, so an older answer never replaces a newer one, and a failure that is not the
+  // newest leaves a good answer alone.
+  const latest = seq;
   const shown = useRef(0);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
-  const apply = useCallback((data) => {
+  const apply = useCallback((data, mine) => {
     setState({ loading: false, data, error: null, stale: false });
-    onLoaded(data);
+    onLoaded(data, mine);
     setForm({ on: Boolean(data.need_help_enabled), ids: (data.recipients || []).map((p) => p.user_id),
       phone: data.emergency_phone?.display || "" });
   }, [onLoaded]);
   const show = useCallback((mine, data) => {
     if (mine <= shown.current) return false;
     shown.current = mine;
-    apply(data);
+    apply(data, mine);
     return true;
   }, [apply]);
   const load = useCallback(() => {
@@ -424,8 +423,9 @@ function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
       const mine = ++latest.current;
       const r = await api.put(SETTINGS, { need_help_enabled: form.on, recipient_user_ids: form.ids,
         ...(numberOffered ? { emergency_phone: form.phone.trim() || null } : {}) });
-      // A read that started after this save may already show; read again so what shows is after the save.
-      if (typeof r?.data?.need_help_enabled !== "boolean" || !show(mine, r.data)) load();
+      // A read that started after this save may have been answered before it, and may answer after it: either way,
+      // read again so what shows is from after the save.
+      if (typeof r?.data?.need_help_enabled !== "boolean" || !show(mine, r.data) || latest.current > mine) load();
       setNote("Saved.");
     } catch (err) {
       setNote(errorText(err, "The settings could not be saved. Try again."));
@@ -487,7 +487,10 @@ export default function CareNeedHelp() {
   const [probe, setProbe] = useState(null);
   const available = probe ? probe.available : null;
   const [horses, setHorses] = useState([]);
-  const [barn, setBarn] = useState({ on: null, reads: 0, failed: false });
+  // The barn's setting as a lead last read it, numbered with the read or save it came from. A lead's "off" refusal is
+  // stamped with the newest number started when it arrives, so only an answer to a later read retires it.
+  const [barn, setBarn] = useState({ on: null, seq: 0, failed: false });
+  const settingsSeq = useRef(0);
   const [reloadKey, setReloadKey] = useState(0);
   const [asked, setAsked] = useState(0);
   useEffect(() => {
@@ -496,7 +499,7 @@ export default function CareNeedHelp() {
     return () => { live = false; };
   }, [asked]);
   const askAgain = () => { setProbe(null); setAsked((n) => n + 1); };
-  const onSettings = useCallback((data) => setBarn((b) => ({ on: Boolean(data?.need_help_enabled), reads: b.reads + 1, failed: false })), []);
+  const onSettings = useCallback((data, mine) => setBarn({ on: Boolean(data?.need_help_enabled), seq: mine, failed: false }), []);
   const onSettingsFailed = useCallback(() => setBarn((b) => ({ ...b, failed: true })), []);
   const readSettingsAgain = useCallback(() => setReloadKey((n) => n + 1), []);
   useEffect(() => {
@@ -531,10 +534,10 @@ export default function CareNeedHelp() {
           ))
           : (
             <>
-              <AskForHelp horses={pickable} lead={lead} barn={barn} management={management} onRefusedOff={readSettingsAgain} />
+              <AskForHelp horses={pickable} lead={lead} barn={barn} seq={settingsSeq} management={management} onRefusedOff={readSettingsAgain} />
               <DirectContact horses={pickable} />
               {lead ? <HelpRequests horseNames={horseNames} me={user?.id} management={management} /> : null}
-              {lead ? <HelpSettings management={management} onLoaded={onSettings} onFailed={onSettingsFailed} reloadKey={reloadKey} /> : null}
+              {lead ? <HelpSettings management={management} seq={settingsSeq} onLoaded={onSettings} onFailed={onSettingsFailed} reloadKey={reloadKey} /> : null}
             </>
           )}
     </div>

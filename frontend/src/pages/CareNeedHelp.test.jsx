@@ -389,7 +389,7 @@ describe("a barn lead's form follows the barn's setting", () => {
       : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
     ask();
     await waitFor(() => expect(land).toBeDefined());
-    api.put.mockRejectedValue({ response: { status: 422, data: { detail: "Name at least one current admin, manager or trainer." } } });
+    api.put.mockRejectedValue({ response: { status: 422, data: { detail: "Name at least one current admin, manager or trainer to receive help requests" } } });
     fireEvent.click(screen.getByTestId("care-help-settings-save"));
     expect(await screen.findByText(/Name at least one current admin/)).toBeInTheDocument();
     await act(async () => { land({ data: settings({ need_help_enabled: false }) }); });
@@ -408,14 +408,87 @@ describe("a barn lead's form follows the barn's setting", () => {
     api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
     fireEvent.click(screen.getByTestId("care-help-settings-save"));
     await waitFor(() => expect(saved).toBeDefined());
-    api.get.mockImplementation((url) => (url === "/care-help/settings" ? Promise.reject({ response: { status: 502, data: {} } })
+    let failing = true;
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? (failing ? Promise.reject({ response: { status: 502, data: {} } }) : Promise.resolve({ data: settings() }))
       : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
     ask();
     expect(await screen.findByTestId("care-help-settings-stale")).toBeInTheDocument();
+    failing = false;   // the read after the save (a read started after it failed) answers
     await act(async () => { saved({ data: settings() }); });
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
     expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+  });
+
+  test("a save answered after a newer read reads again, so what shows is from after the save", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(saved).toBeDefined());
+    let setting = settings({ need_help_enabled: false });   // the server read before the save landed
+    api.get.mockImplementation((url) => Promise.resolve({ data: url === "/care-help/settings" ? setting : url === "/horses" ? HORSES : [] }));
+    ask();
+    await waitFor(() => expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is off."));
+    const reads = () => api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
+    const before = reads();
+    setting = settings();
+    await act(async () => { saved({ data: settings() }); });
+    await waitFor(() => expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on."));
+    expect(reads()).toBe(before + 1);
+    expect(screen.getByText("Saved.")).toBeInTheDocument();
+  });
+
+  test("a read that started after a save and answers after it is read again, so it cannot undo the save", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(saved).toBeDefined());
+    const lands = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { lands.push(resolve); })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    await waitFor(() => expect(lands.length).toBe(1));   // the refusal's read, which the server answers before the save lands
+    await act(async () => { saved({ data: settings() }); });
+    await waitFor(() => expect(lands.length).toBe(2));   // the save reads again
+    await act(async () => { lands[0]({ data: settings({ need_help_enabled: false }) }); });
+    await act(async () => { lands[1]({ data: settings() }); });
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(screen.queryByTestId("care-help-off")).toBeNull();
+  });
+
+  test("an \"on\" answer to a save sent before a refusal does not retire the refusal", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(saved).toBeDefined());
+    const lands = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { lands.push(resolve); })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    await waitFor(() => expect(lands.length).toBe(1));
+    await act(async () => { saved({ data: settings() }); });
+    expect(screen.getByTestId("care-help-ask-error")).toHaveTextContent("Need help is off for this barn. Record the exception");
+    await act(async () => { lands.forEach((land) => land({ data: settings() })); });   // reads started after the refusal say on
+    expect(screen.getByTestId("care-help-ask-error")).toHaveTextContent("Your last request was not sent. Need help is on now: send it again.");
   });
 
   test("a refusal is weighed against the setting read when it arrives, not when Send was pressed", async () => {
@@ -435,8 +508,11 @@ describe("a barn lead's form follows the barn's setting", () => {
     await waitFor(() => expect(lands.length).toBe(1));   // the first refusal's re-read is on its way
     ask();
     await waitFor(() => expect(refuse).toBeDefined());
-    await act(async () => { lands[0]({ data: settings() }); });   // that read says on
-    await act(async () => { refuse(); });   // then the second request is refused as off
+    await act(async () => {   // that read says on, and then the second request is refused as off, in one go
+      lands[0]({ data: settings() });
+      await Promise.resolve();
+      refuse();
+    });
     expect(screen.getByTestId("care-help-ask-error")).toHaveTextContent("Need help is off for this barn. Record the exception");
   });
 
