@@ -23,6 +23,7 @@ import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import StallRestPanel from "../components/StallRestPanel";
 import HorseFeedPanel from "../components/HorseFeedPanel";
+import CarePreparationsPanel from "../components/CarePreparationsPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import HorseIdentityEdit from "../components/HorseIdentityEdit";
 import CareLedgerTab from "./CareLedgerTab";
@@ -325,7 +326,8 @@ function HorseProfileBody({id,user}) {
         {user?.id && <TrainingProgramOwnerUpdates horseId={id} refreshVersion={publicationRevision} silentInitialRefusal />}
         <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
       </>}
-      {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
+      {tab === "Feed" && <><HorseFeedPanel key={id} horseId={id} canManage={canManage} />
+        <CarePreparationsPanel key={`prep-${id}`} horseId={id} role={user?.role} /></>}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
         {["admin", "barn_manager"].includes(user?.role) && (

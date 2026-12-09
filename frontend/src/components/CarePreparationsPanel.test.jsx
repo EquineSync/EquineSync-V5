@@ -1,0 +1,135 @@
+import React from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import CarePreparationsPanel from "./CarePreparationsPanel";
+import { api } from "../lib/api";
+
+// FF-09-R002: preparation records (core/care_preparations.py), in a horse's Feed tab. The list route exists only
+// where CARE_PREPARATION_ENABLED is on; anywhere else the panel shows nothing.
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDateTime: (v) => `at ${v}` }));
+
+const LIST = "/horses/h1/care-preparations";
+const ROW = { id: "prep_1", horse_id: "h1", outcome: "partial", reason: "Out of alfalfa", prepared_at: "2026-12-09T06:00:00+00:00",
+  prepared_by_name: "Gale Groom", items: [{ kind: "hay", item: "Timothy", quantity: 2, unit: "flakes" }],
+  checklist: [{ item: "Water bucket clean", result: "fail" }], administration_recorded: false };
+
+const show = (role = "groom") => render(<CarePreparationsPanel horseId="h1" role={role} />);
+const fill = (i, { kind, item, quantity, unit }) => {
+  const row = screen.getByTestId(`care-prep-item-${i}`);
+  if (kind) fireEvent.change(within(row).getByLabelText("Kind"), { target: { value: kind } });
+  fireEvent.change(within(row).getByLabelText("Item"), { target: { value: item } });
+  fireEvent.change(within(row).getByLabelText("Amount"), { target: { value: quantity } });
+  fireEvent.change(within(row).getByLabelText("Unit"), { target: { value: unit } });
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+});
+
+describe("where the switch is off nothing new shows", () => {
+  test.each([
+    ["the route is not mounted", 404, "Not Found"],
+    ["the reader is not barn staff here", 403, "Barn staff record preparations"],
+  ])("shows nothing when %s", async (_name, status, detail) => {
+    api.get.mockRejectedValue({ response: { status, data: { detail } } });
+    const { container } = show();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(LIST));
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    expect(screen.queryByTestId("care-prep-panel")).toBeNull();
+  });
+
+  test.each(["horse_owner", "veterinarian", "rider", undefined])("asks nothing for a %s", (role) => {
+    const { container } = render(<CarePreparationsPanel horseId="h1" role={role} />);   // no default role here
+    expect(api.get).not.toHaveBeenCalled();
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("staff read and record preparations", () => {
+  test("each preparation shows how it went, who and when, what was made ready, its checks and why", async () => {
+    api.get.mockResolvedValue({ data: [ROW] });
+    show();
+    const row = await screen.findByTestId("care-prep-prep_1");
+    expect(row).toHaveTextContent("Partly prepared · at 2026-12-09T06:00:00+00:00 · Gale Groom");
+    expect(row).toHaveTextContent("Hay: Timothy, 2 flakes");
+    expect(row).toHaveTextContent("Check: Water bucket clean, Failed");
+    expect(row).toHaveTextContent("Why: Out of alfalfa");
+    expect(screen.getByTestId("care-prep-panel")).toHaveTextContent("A preparation is not feeding");
+  });
+
+  test("an empty list says so and offers to record one", async () => {
+    api.get.mockResolvedValue({ data: [] });
+    show("working_student");
+    expect(await screen.findByTestId("care-prep-empty")).toHaveTextContent("No preparations recorded yet.");
+    expect(screen.getByTestId("care-prep-add")).toBeInTheDocument();
+  });
+
+  test("a prepared record sends what was made ready, and the list is read again", async () => {
+    api.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [ROW] });
+    api.post.mockResolvedValue({ data: { preparation: ROW, replayed: false } });
+    show();
+    fireEvent.click(await screen.findByTestId("care-prep-add"));
+    expect(screen.queryByTestId("care-prep-reason")).toBeNull();   // a full preparation needs no reason
+    const save = screen.getByTestId("care-prep-save");
+    expect(save).toBeDisabled();
+    fill(0, { kind: "feed", item: "Senior feed", quantity: "1.5", unit: "scoops" });
+    fireEvent.click(screen.getByRole("button", { name: "Add a check" }));
+    fireEvent.change(within(screen.getByTestId("care-prep-check-0")).getByLabelText("Check"), { target: { value: "Bucket clean" } });
+    fireEvent.change(screen.getByTestId("care-prep-when"), { target: { value: "2026-12-09T06:15" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    const [url, body] = api.post.mock.calls[0];
+    expect(url).toBe("/care-preparations");
+    expect(body).toEqual({ operation_id: expect.stringMatching(/^prep-[A-Za-z0-9-]+$/), horse_id: "h1", outcome: "prepared", reason: null,
+      items: [{ kind: "feed", item: "Senior feed", quantity: 1.5, unit: "scoops" }],
+      checklist: [{ item: "Bucket clean", result: "pass" }], prepared_at: new Date(2026, 11, 9, 6, 15).toISOString() });
+    expect(await screen.findByTestId("care-prep-prep_1")).toBeInTheDocument();
+    expect(screen.queryByTestId("care-prep-form")).toBeNull();
+  });
+
+  test("not prepared asks why and sends no items", async () => {
+    api.get.mockResolvedValue({ data: [] });
+    api.post.mockResolvedValue({ data: { preparation: ROW, replayed: false } });
+    show("trainer");
+    fireEvent.click(await screen.findByTestId("care-prep-add"));
+    fireEvent.change(screen.getByTestId("care-prep-outcome"), { target: { value: "not_prepared" } });
+    expect(screen.queryByTestId("care-prep-item-0")).toBeNull();
+    expect(screen.getByTestId("care-prep-save")).toBeDisabled();
+    fireEvent.change(screen.getByTestId("care-prep-reason"), { target: { value: "  Horse away at a show  " } });
+    fireEvent.click(screen.getByTestId("care-prep-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post.mock.calls[0][1]).toMatchObject({ outcome: "not_prepared", reason: "Horse away at a show", items: [] });
+  });
+
+  test("an amount the server would refuse keeps the save off", async () => {
+    api.get.mockResolvedValue({ data: [] });
+    show();
+    fireEvent.click(await screen.findByTestId("care-prep-add"));
+    fill(0, { item: "Hay", quantity: "0", unit: "flakes" });
+    expect(screen.getByTestId("care-prep-save")).toBeDisabled();
+    fill(0, { item: "Hay", quantity: "100001", unit: "flakes" });
+    expect(screen.getByTestId("care-prep-save")).toBeDisabled();
+    fill(0, { item: "Hay", quantity: "3", unit: "flakes" });
+    expect(screen.getByTestId("care-prep-save")).toBeEnabled();
+  });
+
+  test("a refusal shows the server's words; a retry of the same details is the same record, changed details a new one", async () => {
+    api.get.mockResolvedValue({ data: [] });
+    api.post
+      .mockRejectedValueOnce({ response: { status: 422, data: { detail: "A preparation cannot be recorded for a future time" } } })
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce({ data: { preparation: ROW, replayed: false } });
+    show();
+    fireEvent.click(await screen.findByTestId("care-prep-add"));
+    fill(0, { item: "Hay", quantity: "3", unit: "flakes" });
+    fireEvent.click(screen.getByTestId("care-prep-save"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("A preparation cannot be recorded for a future time");
+    fireEvent.click(screen.getByTestId("care-prep-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The preparation could not be saved.");
+    expect(api.post.mock.calls[1][1].operation_id).toBe(api.post.mock.calls[0][1].operation_id);
+    fireEvent.change(screen.getByTestId("care-prep-when"), { target: { value: "2026-12-09T05:00" } });
+    fireEvent.click(screen.getByTestId("care-prep-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+    expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+  });
+});
