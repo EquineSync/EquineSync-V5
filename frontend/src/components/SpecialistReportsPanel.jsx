@@ -26,11 +26,11 @@ const errorText = (e, fallback) => {
   return detail?.message || fallback;
 };
 const newOperation = () => `sir-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-const localNow = () => {
-  const d = new Date();
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
-};
+// A local date-time field's value for an instant, worked out on the instant itself: moving the local clock's minutes
+// instead would land an hour out on the morning the clocks change.
+const localInput = (ms) => (Number.isFinite(ms)
+  ? new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
+const localNow = () => localInput(Date.now());
 const valid = (local) => Boolean(local) && Number.isFinite(new Date(local).getTime());
 const instant = (local) => (valid(local) ? new Date(local).toISOString() : null);
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -238,11 +238,12 @@ function PlannedMoveForm({ report, names, onSaved, onStale, onClose }) {
 function HandoffForm({ report, onSaved, onStale, onClose }) {
   const current = report.handoff;
   const states = HANDOFF_ORDER.slice(current ? HANDOFF_ORDER.indexOf(current.state) : 0);
-  const e = useEntry({ report, path: "handoff", onSaved, onStale, initial: () => ({
-    authority_name: current?.authority_name || "", state: states[0], channel: current?.channel || "",
-    sent_at: current?.sent_at ? localFrom(current.sent_at) : "", evidence_ref: current?.evidence_ref || "",
-    acknowledged_at: current?.acknowledged_at ? localFrom(current.acknowledged_at) : "",
-    acknowledgement_ref: current?.acknowledgement_ref || "" }) });
+  const e = useEntry({ report, path: "handoff", onSaved, onStale, initial: () => {
+    const shown = { sent_at: localFrom(current?.sent_at), acknowledged_at: localFrom(current?.acknowledged_at) };
+    return { authority_name: current?.authority_name || "", state: states[0], channel: current?.channel || "",
+      sent_at: shown.sent_at, evidence_ref: current?.evidence_ref || "", acknowledged_at: shown.acknowledged_at,
+      acknowledgement_ref: current?.acknowledgement_ref || "", shown };
+  } });
   const handoffNow = JSON.stringify(current || null);
   const seenHandoff = useRef(handoffNow);
   const { restart } = e;
@@ -257,9 +258,10 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const ready = e.form.authority_name.trim()
     && (!sent || (e.form.channel.trim() && valid(e.form.sent_at) && e.form.evidence_ref.trim()))
     && (!acked || (valid(e.form.acknowledged_at) && e.form.acknowledgement_ref.trim()));
-  // A recorded time is sent back as it was while its field still shows it (the fields show only minutes, and a local
-  // time can name two instants when the clocks go back), so only a time the person changed is read from the field.
-  const keep = (k) => (current?.[k] && e.form[k] === localFrom(current[k]) ? current[k] : instant(e.form[k]));
+  // A recorded time is sent back as it was while its field still shows what the form opened with (the fields show only
+  // minutes, a local time can name two instants when the clocks go back, and the device's time zone can change while
+  // the form is open), so only a time the person changed is read from the field.
+  const keep = (k) => (current?.[k] && e.form[k] === e.form.shown?.[k] ? current[k] : instant(e.form[k]));
   const sentAt = keep("sent_at");
   const ackedAt = keep("acknowledged_at");
   const body = { authority_name: e.form.authority_name.trim(), state: chosen,
@@ -307,10 +309,7 @@ function sameValue(key, a, b) {
 }
 
 function localFrom(iso) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
+  return iso ? localInput(Date.parse(iso)) : "";
 }
 
 // A new report has no version to protect it, so its operation id is the only guard against saving it twice. The id is

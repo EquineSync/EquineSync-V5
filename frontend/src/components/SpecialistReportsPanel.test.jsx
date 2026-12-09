@@ -706,14 +706,15 @@ describe("recording", () => {
 
   test("a time put back as it was is the same time: the recorded handoff is still not offered again", async () => {
     as("admin");
-    const sentNow = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14" };
+    // Recorded to the second: the field shows only minutes, so only the recorded value itself is the same time.
+    const sentNow = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-12-09T08:00:30+00:00", evidence_ref: "Sent mail 14" };
     serve(Promise.resolve({ data: [report({ handoff: sentNow })] }));
     show();
     fireEvent.click(await screen.findByTestId("specialist-open-handoff"));
     const form = screen.getByTestId("specialist-handoff-form");
     const when = within(form).getByLabelText("When it was sent");
     const was = when.value;
-    fireEvent.change(when, { target: { value: `2026-12-08${was.slice(10)}` } });   // a day earlier, in any time zone
+    fireEvent.change(when, { target: { value: `2025${was.slice(4)}` } });   // a year earlier, in any time zone
     expect(within(form).getByRole("button", { name: "Save" })).toBeEnabled();
     fireEvent.change(when, { target: { value: was } });
     expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
@@ -732,6 +733,27 @@ describe("recording", () => {
     expect(await within(form).findByRole("alert"))
       .toHaveTextContent("That conflicts with the report as it now stands, so it is being read again. Check the latest entries.");
     await waitFor(() => expect(reads).toBe(2));
+  });
+
+  // Jest gives each test file its own process.env, so TZ cannot be changed here; the device's offset is moved instead.
+  test("a time zone change while the form is open does not change an untouched recorded time", async () => {
+    as("admin");
+    const sentNow = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14" };
+    serve(Promise.resolve({ data: [report({ handoff: sentNow })] }));
+    api.post.mockResolvedValueOnce({ data: { report: report({ version: 7 }), replayed: false } });
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-handoff"));
+    const form = screen.getByTestId("specialist-handoff-form");
+    const real = Date.prototype.getTimezoneOffset;
+    const moved = jest.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(function offset() { return real.call(this) + 60; });
+    try {
+      fireEvent.change(within(form).getByLabelText("Proof of sending (a reference)"), { target: { value: "Sent mail 15" } });
+      fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    } finally {
+      moved.mockRestore();
+    }
+    expect(api.post.mock.calls[0][1]).toMatchObject({ sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 15" });
   });
 
   test("a draft handoff sends nothing about a send", async () => {
