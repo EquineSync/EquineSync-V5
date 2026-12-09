@@ -440,8 +440,16 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
       }
       setNote("Saved.");
     } catch (err) {
-      if (live.current) setNote(errorText(err, "The settings could not be saved. Try again."));
-      else onGone();   // with no answer it may still have been written: the card that shows the setting reads it
+      // With no answer the save may still have been written, so what the server holds is read again: by this card, or
+      // by the card that replaced it. Reads already on their way may have been answered before the write, so they are
+      // set aside; if the new read fails, what shows stays, marked as possibly out of date.
+      if (!live.current) onGone();
+      else if (err?.response) setNote(errorText(err, "The settings could not be saved. Try again."));
+      else {
+        shown.current = Math.max(shown.current, latest.current);
+        load();
+        setNote("No answer came back, so this may or may not have been saved. The settings are being read again: check them before saving again.");
+      }
     } finally {
       if (live.current) setBusy(false);
     }

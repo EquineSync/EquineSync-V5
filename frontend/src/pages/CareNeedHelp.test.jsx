@@ -533,6 +533,55 @@ describe("a barn lead's form follows the barn's setting", () => {
     expect(screen.getByTestId("care-help-settings-stale")).toBeInTheDocument();
   });
 
+  test("a save that gets no answer says it may have been saved and reads the settings again, setting aside reads already on their way", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    await show();
+    await screen.findByTestId("care-help-settings-state");
+    const base = api.get.getMockImplementation();
+    const pending = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); }) : base(url)));
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    ask();   // a refusal's re-read is on its way when the save starts
+    await waitFor(() => expect(pending).toHaveLength(1));
+    api.put.mockRejectedValue(new Error("Network Error"));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("No answer came back, so this may or may not have been saved. The settings are being read again: check them before saving again.")).toBeInTheDocument();
+    expect(screen.queryByText("The settings could not be saved. Try again.")).toBeNull();
+    expect(pending).toHaveLength(2);
+    await act(async () => { pending[0].resolve({ data: settings({ need_help_enabled: false }) }); });   // read before the save landed
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(screen.queryByTestId("care-help-off")).toBeNull();
+    await act(async () => { pending[1].resolve({ data: settings({ recipient_user_ids: ["m1"], recipients: [{ user_id: "m1", name: "Saved Recipient", role: "barn_manager" }] }) }); });
+    expect(screen.getByTestId("care-help-settings")).toHaveTextContent("Saved Recipient");
+    expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
+  });
+
+  test("of several reads on their way, the newest failing marks any older answer, whichever older read fails in between", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    await show();
+    await screen.findByTestId("care-help-settings-state");
+    const base = api.get.getMockImplementation();
+    const pending = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); }) : base(url)));
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    for (const n of [1, 2, 3]) {   // three refusals, each reading the settings again
+      ask();
+      await waitFor(() => expect(pending).toHaveLength(n));
+      await waitFor(() => expect(screen.getByTestId("care-help-ask-send")).toBeEnabled());
+    }
+    await act(async () => { pending[2].reject({ response: { status: 502, data: {} } }); });   // the newest fails
+    await act(async () => { pending[0].reject({ response: { status: 502, data: {} } }); });   // then the oldest
+    await act(async () => { pending[1].resolve({ data: settings() }); });
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(screen.getByTestId("care-help-settings-stale")).toBeInTheDocument();
+  });
+
   test("a save that gets no answer after its settings card has gone is read again by the card that replaced it", async () => {
     mockUser = person("barn_manager", "m1");
     serve();
