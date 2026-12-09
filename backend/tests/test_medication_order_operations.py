@@ -65,11 +65,22 @@ def test_with_the_switch_off_the_probe_answers_as_today(client, barn, monkeypatc
     assert answer.status_code == 200 and "operations" not in answer.json()
 
 
-def test_the_probe_says_the_form_keeps_its_request_where_the_switch_is_on(client, ops, monkeypatch):
-    monkeypatch.setenv(orders.QUICK_ENTRY_ENV, "1")
-    ask = lambda uid, role: client.get("/api/care/order-entry", params={"horse_id": "h_adult"}, headers=_headers(uid, role)).json()
-    assert ask("manager", "barn_manager")["operations"] is True
-    assert ask("groom", "groom") == {"can_order": False}   # a refusal says nothing more
+def _ask(client, uid="manager", role="barn_manager"):
+    return client.get("/api/care/order-entry", params={"horse_id": "h_adult"}, headers=_headers(uid, role)).json()
+
+
+def test_the_probe_says_the_form_keeps_its_request_where_the_switch_is_on(client, drafts):
+    assert _ask(client)["operations"] is True
+    assert _ask(client, "groom", "groom") == {"can_order": False}   # a refusal says nothing more
+
+
+@pytest.mark.parametrize("setting,value", [("INPUT_RECOVERY_ENABLED", "false"), ("INPUT_RECOVERY_KEYRING_JSON", "{}")])
+def test_without_working_private_drafts_the_form_is_offered_as_before(client, drafts, monkeypatch, setting, value):
+    """The form keeps its save in a private draft before sending it; where drafts aren't configured it would never send.
+    So it isn't told to: it works as it does with the switch off. The write still honours a request id."""
+    monkeypatch.setenv(setting, value)
+    answer = _ask(client)
+    assert answer["can_order"] is True and "operations" not in answer
 
 
 # --- one order per request -------------------------------------------------------------------------------------------
@@ -87,11 +98,33 @@ def test_a_retry_returns_the_one_original_order(client, ops, uid, role, horse):
     assert ops.medications.count_documents({}) == 1 and _audits(ops) == 1
     stored = ops.medications.find_one({"id": first.json()["id"]}, {"_id": 0})
     assert stored["request_id"] == RID and stored["created_by_user_id"] == uid
+    assert "request_fingerprint" not in stored and "request_fingerprint" not in first.json()   # the order is its own proof
 
 
 def test_a_retry_with_the_same_words_entered_differently_is_the_same_order(client, ops):
     first = _post(client, "manager", "barn_manager", route="IV")
     again = _post(client, "manager", "barn_manager", route=" IV ", dosage=" 1 g ")
+    assert again.status_code == 200, again.text
+    assert again.json() == first.json() and ops.medications.count_documents({}) == 1
+
+
+def test_a_retry_spanning_a_stricter_dose_rule_still_returns_its_order(client, ops, monkeypatch):
+    """A save sent before a deploy and retried after it is the same save: the order it made is found before today's dose
+    rule is applied, and the rule still decides every new order."""
+    import re
+    first = _post(client, "manager", "barn_manager")
+    monkeypatch.setattr(orders, "MEDICATION_DOSAGE_RE", re.compile(r"^\s*\d+\s*mg\s*$", re.IGNORECASE))
+    again = _post(client, "manager", "barn_manager")
+    assert again.status_code == 200, again.text
+    assert again.json() == first.json()
+    assert _post(client, "manager", "barn_manager", request_id="order-retry-0002").status_code == 422
+    assert ops.medications.count_documents({}) == 1
+
+
+def test_a_retry_spanning_a_new_order_field_still_returns_its_order(client, ops, monkeypatch):
+    first = _post(client, "manager", "barn_manager")
+    monkeypatch.setattr(orders, "ORDER_FIELDS", orders.ORDER_FIELDS + ("given_by",))
+    again = _post(client, "manager", "barn_manager")
     assert again.status_code == 200, again.text
     assert again.json() == first.json() and ops.medications.count_documents({}) == 1
 
@@ -144,7 +177,7 @@ def test_the_same_request_id_for_another_order_is_refused(client, ops, change):
     horse = change.pop("horse", "h_adult")
     refused = _post(client, "manager", "barn_manager", horse=horse, **change)
     assert refused.status_code == 409, refused.text
-    assert refused.json()["detail"] == orders.REQUEST_REUSED
+    assert refused.json()["detail"] == {"code": "medication_request_reused", "message": orders.REQUEST_REUSED}
     assert first.json()["id"] not in refused.text
     assert ops.medications.count_documents({}) == 1 and _audits(ops) == 1
     assert ops.medications.find_one({"id": first.json()["id"]}, {"_id": 0})["dosage"] == "1 g"
@@ -155,7 +188,8 @@ def test_a_retry_after_the_horse_moved_barns_is_refused_not_repeated(client, ops
     assert first.status_code == 200, first.text
     ops.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": "barn_c103_b"}})
     refused = _post(client, "adult", "horse_owner")
-    assert (refused.status_code, refused.json()["detail"]) == (409, orders.REQUEST_OTHER_BARN)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN})
     assert first.json()["id"] not in refused.text and ops.medications.count_documents({}) == 1
 
 
@@ -184,13 +218,13 @@ def _core(db, *calls, wrap=None):
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
         handle = wrap(mongo[db.name]) if wrap else mongo[db.name]
         try:
-            async def one(actor, request_id):
+            async def one(actor, request_id, fields=ORDER):
                 try:
-                    return await orders.create_medication_order(handle, actor, horse={"id": "h_adult"}, fields=dict(ORDER),
+                    return await orders.create_medication_order(handle, actor, horse={"id": "h_adult"}, fields=dict(fields),
                                                                 request_id=request_id)
                 except Exception as error:   # noqa: BLE001 - a refusal or a crash is an outcome the test reads
                     return error
-            return await asyncio.gather(*(one(actor, request_id) for actor, request_id in calls))
+            return await asyncio.gather(*(one(*call) for call in calls))
         finally:
             mongo.close()
     return asyncio.run(go())
@@ -203,6 +237,18 @@ def test_two_retries_at_once_make_one_order(client, ops):
     outcomes = _core(ops, *[(MANAGER, RID)] * 4)
     assert all(isinstance(o, dict) for o in outcomes), outcomes
     assert len({o["id"] for o in outcomes}) == 1
+    assert ops.medications.count_documents({}) == 1 and _audits(ops) == 1
+
+
+def test_two_different_orders_at_once_under_one_request_id_make_one(client, ops):
+    outcomes = _core(ops, (MANAGER, RID, ORDER), (MANAGER, RID, {**ORDER, "dosage": "2 g"}),
+                     (MANAGER, RID, ORDER), (MANAGER, RID, {**ORDER, "dosage": "2 g"}))
+    made = [o for o in outcomes if isinstance(o, dict)]
+    refused = [o for o in outcomes if not isinstance(o, dict)]
+    assert made and refused, outcomes
+    assert len({o["id"] for o in made}) == 1 and len({o["dosage"] for o in made}) == 1
+    assert all(isinstance(o, HTTPException) and o.status_code == 409 and o.detail["code"] == "medication_request_reused"
+               for o in refused), refused
     assert ops.medications.count_documents({}) == 1 and _audits(ops) == 1
 
 
@@ -299,9 +345,24 @@ def test_no_draft_where_the_write_would_be_refused(client, drafts, uid, role, ho
 
 
 @pytest.mark.parametrize("switch", [OPERATIONS_ENV, orders.QUICK_ENTRY_ENV])
-def test_no_draft_while_either_switch_is_off(client, drafts, monkeypatch, switch):
+def test_no_draft_while_either_switch_is_off_and_the_answer_is_as_before(client, drafts, monkeypatch, switch):
     monkeypatch.delenv(switch)
-    assert _open(client, "manager", "barn_manager").status_code == 404
+    refused = _open(client, "manager", "barn_manager")
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "recovery_adapter_unknown")   # as an unknown form
+    assert drafts.private_input_recovery.count_documents({}) == 0
+
+
+def test_c55_off_the_draft_follows_barn_staff_as_the_write_does(client, drafts, monkeypatch):
+    monkeypatch.delenv(orders.AUTHORS_ENV)
+    assert _open(client, "groom", "groom").status_code == 200
+    assert _open(client, "adult", "horse_owner").status_code == 404
+
+
+def test_no_draft_in_a_barn_dunning_holds_read_only(client, drafts, monkeypatch):
+    from core import dunning
+    monkeypatch.setattr(dunning, "read_only_enabled", lambda: True)
+    drafts.barns.update_one({"id": BARN}, {"$set": {"dunning_read_only": True}})
+    assert _open(client, "manager", "barn_manager").status_code in (403, 404)
     assert drafts.private_input_recovery.count_documents({}) == 0
 
 
