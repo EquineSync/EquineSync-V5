@@ -2335,12 +2335,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
             fields["horse_ids"] = horse_ids
+            from core.facility_movement_occupancy import roster_evidence
+            fields["roster_changes"] = await roster_evidence(db, existing, horse_ids, now, data)
             move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
             if move:  # the actual location history of a carried-out plan
                 fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
-        elif module_key == "pasture-schedule" and "horse_ids" in existing and \
-                data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
-            fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
+        elif module_key == "pasture-schedule":
+            if "horse_ids" in existing and data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
+                fields["horse_ids"] = None
+            if existing.get("move_history"):
+                from core.facility_movement_occupancy import roster_evidence
+                fields["roster_changes"] = await roster_evidence(
+                    db, existing, fields.get("horse_ids", existing.get("horse_ids")), now, data, tracking=False)
         if module_key == "stall-map":
             from core import location_ids
             before = existing.get("data") or {}
@@ -2578,17 +2584,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         stalls = await db.stall_assignments.find(q, {"_id": 0}).sort("data.stall_id", 1).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).sort("data.start_time", 1).to_list(500)
         owner_view = role in ("horse_owner", "parent")
-        # FD-2026-09-09-24 and FF-18-R003: an owner or guardian sees their own horses on the board, not every
-        # horse in the barn. Rows are matched to horses by id (core.location_ids: a stored id, else a typed name or
-        # barn nickname exactly one current horse goes by), so a row that can't be tied to one horse goes to no
-        # owner rather than to two. Same rule as the owner portal for "their own": horses linked to the reader as
-        # owner, guardian, rider or lessee. A guardian known only through a guardian-student link is not resolved
-        # here (nor in the portal). Staff see every row; location_ids also shows them same-named horses apart.
-        from core import location_ids
-        ids = await location_ids.index(db, barn_id)
-        visible_ids = (set(await _owned_horse_ids_for_user(db, user, barn_id)) & ids.ids) if owner_view else None
-        return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
-                                       ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
+        from core import facility_placements, location_ids
+        placements_on = facility_locations.enabled()
+        ids = await location_ids.index(db, barn_id, unbounded=True)
+        visible_ids = None
+        if owner_view:
+            visible_ids = await facility_placements.board_horse_ids(db, user, barn_id, ids.ids)
+        payload = _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
+                                          ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
+        if placements_on:
+            payload["planned_occupancy"] = await facility_placements.board(
+                db, user, barn_id, visible_ids if owner_view else ids.ids,
+                bool(payload["stalls"] or payload["pastures"]), ids)
+        return payload
 
     @router.post("/arena-schedule-share")
     async def update_arena_schedule_share(body: ArenaScheduleShareIn, user=Depends(get_current_user)):
