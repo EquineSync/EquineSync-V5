@@ -634,8 +634,8 @@ describe("recording", () => {
     expect(within(select).getAllByRole("option").map((o) => o.value)).toEqual(["acknowledged"]);
     expect(within(form).getByRole("alert")).toHaveTextContent("The recorded handoff changed, so the form now starts from it. If it shows what you entered, your save went through");
     // What was typed for the old state is gone: the form shows the handoff as recorded.
-    const recorded = new Date(sentNow.sent_at);
-    recorded.setMinutes(recorded.getMinutes() - recorded.getTimezoneOffset());
+    const at = Date.parse(sentNow.sent_at);
+    const recorded = new Date(at - new Date(at).getTimezoneOffset() * 60000);
     expect(within(form).getByLabelText("Authority")).toHaveValue("State vet office");
     expect(within(form).getByLabelText("How it was sent")).toHaveValue("email");
     expect(within(form).getByLabelText("When it was sent")).toHaveValue(recorded.toISOString().slice(0, 16));
@@ -754,6 +754,56 @@ describe("recording", () => {
       moved.mockRestore();
     }
     expect(api.post.mock.calls[0][1]).toMatchObject({ sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 15" });
+  });
+
+  // A form's "now" default is sent as the moment it stood for while its field still shows it. Each form here opens while
+  // the device is an hour further west than when it saves, as after a time zone change; read back from the field, the
+  // time would move an hour.
+  const opensInAnotherZone = (button) => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-09T08:00:40Z"));
+    const real = Date.prototype.getTimezoneOffset;
+    const moved = jest.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(function offset() { return real.call(this) + 60; });
+    try { fireEvent.click(button); } finally { moved.mockRestore(); clock.mockRestore(); }
+  };
+  const places = (form) => {
+    fireEvent.change(within(form).getByLabelText("From"), { target: { value: "Barn A" } });
+    fireEvent.change(within(form).getByLabelText("To"), { target: { value: "Isolation box" } });
+  };
+  test.each([
+    ["an observation", "observation", "specialist-observation-form", "observed_at",
+      (form) => fireEvent.change(within(form).getByLabelText("What you saw, in your own words"), { target: { value: "Coughing" } })],
+    ["a move", "move", "specialist-move-form", "performed_at", places],
+    ["a planned move", "plan", "specialist-plan-form", "planned_for", places],
+    ["an instruction", "instruction", "specialist-instruction-form", "issued_at", (form) => {
+      fireEvent.change(within(form).getByTestId("specialist-instruction-kind"), { target: { value: "movement" } });
+      fireEvent.change(within(form).getByLabelText("The instruction"), { target: { value: "No moves off the farm" } });
+      fireEvent.change(within(form).getByLabelText("Given by"), { target: { value: "Dr Vale" } });
+      fireEvent.change(within(form).getByLabelText("Their role"), { target: { value: "State vet" } });
+    }],
+  ])("an untouched time on %s is the moment its form opened", async (_, key, testid, field, fill) => {
+    as("admin");
+    serve(Promise.resolve({ data: [report()] }));
+    api.post.mockResolvedValueOnce({ data: { report: report({ version: 5 }), replayed: false } });
+    show();
+    opensInAnotherZone(await screen.findByTestId(`specialist-open-${key}`));
+    const form = screen.getByTestId(testid);
+    fill(form);
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post.mock.calls[0][1][field]).toBe("2026-12-09T08:00:00.000Z");
+  });
+
+  test("an untouched time on a new report is the moment its form opened", async () => {
+    as("admin");
+    serve(Promise.resolve({ data: [] }));
+    api.post.mockResolvedValueOnce({ data: { report: report({ id: "sir_9" }), replayed: false } });
+    show();
+    opensInAnotherZone(await screen.findByTestId("specialist-start"));
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke from the hay loft" } });
+    fireEvent.change(screen.getByTestId("specialist-new-locations"), { target: { value: "Hay loft" } });
+    fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post.mock.calls[0][1].observed_at).toBe("2026-12-09T08:00:00.000Z");
   });
 
   test("a draft handoff sends nothing about a send", async () => {

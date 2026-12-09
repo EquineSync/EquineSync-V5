@@ -30,7 +30,15 @@ const newOperation = () => `sir-${Date.now().toString(36)}-${Math.random().toStr
 // instead would land an hour out on the morning the clocks change.
 const localInput = (ms) => (Number.isFinite(ms)
   ? new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
-const localNow = () => localInput(Date.now());
+// A time a form opens with (its "now" default, to the minute, or a time already recorded) and the instant it stands for.
+// While the field still shows it, that instant is sent: read back from the field it would lose any seconds, and a form
+// opened in the hour the clocks go back, or kept open across a time zone change, would move it.
+const nowDefault = () => {
+  const ms = Math.floor(Date.now() / 60000) * 60000;
+  return { shown: localInput(ms), at: new Date(ms).toISOString() };
+};
+const fromField = (form, key) => (form.opened?.[key] && form[key] === form.opened[key].shown
+  ? form.opened[key].at : instant(form[key]));
 const valid = (local) => Boolean(local) && Number.isFinite(new Date(local).getTime());
 const instant = (local) => (valid(local) ? new Date(local).toISOString() : null);
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -118,11 +126,14 @@ function HorsePicks({ ids, names, value, onChange, testid }) {
 }
 
 function ObservationForm({ report, onSaved, onStale, onClose }) {
-  const e = useEntry({ report, path: "observations", initial: () => ({ observed_at: localNow(), observation: "" }), onSaved, onStale });
+  const e = useEntry({ report, path: "observations", onSaved, onStale, initial: () => {
+    const now = nowDefault();
+    return { observed_at: now.shown, observation: "", opened: { observed_at: now } };
+  } });
   return (
     <Shell title="Add an observation" testid="specialist-observation-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={valid(e.form.observed_at) && e.form.observation.trim()}
-      onSubmit={() => e.send({ observed_at: instant(e.form.observed_at), observation: e.form.observation.trim() })}>
+      onSubmit={() => e.send({ observed_at: fromField(e.form, "observed_at"), observation: e.form.observation.trim() })}>
       <label className={label}>When you saw it
         <input type="datetime-local" className={input} value={e.form.observed_at} onChange={e.set("observed_at")} /></label>
       <label className={label}>What you saw, in your own words
@@ -134,13 +145,17 @@ function ObservationForm({ report, onSaved, onStale, onClose }) {
 function PerformedMoveForm({ report, names, onSaved, onStale, onClose }) {
   const ids = named(report.affected_horse_ids, names);
   const e = useEntry({ report, path: "performed-moves", onSaved, onStale,
-    initial: () => ({ horse_id: ids[0] || "", from_location: "", to_location: "", performed_at: localNow(), planned_move_id: "" }) });
+    initial: () => {
+      const now = nowDefault();
+      return { horse_id: ids[0] || "", from_location: "", to_location: "", performed_at: now.shown, planned_move_id: "",
+        opened: { performed_at: now } };
+    } });
   const plans = (report.planned_moves || []).filter((p) => p.horse_id === e.form.horse_id);
   return (
     <Shell title="Record a move you made yourself" testid="specialist-move-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.performed_at)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
-        performed_at: instant(e.form.performed_at), planned_move_id: e.form.planned_move_id || null })}>
+        performed_at: fromField(e.form, "performed_at"), planned_move_id: e.form.planned_move_id || null })}>
       <p className="text-[12px] text-equine-inkMuted">You are recorded as the person who moved the horse.</p>
       <label className={label}>Horse
         <select className={input} value={e.form.horse_id} onChange={(ev) => { e.set("horse_id")(ev); e.set("planned_move_id")(""); }}>
@@ -164,8 +179,11 @@ function PerformedMoveForm({ report, names, onSaved, onStale, onClose }) {
 function InstructionForm({ report, names, onSaved, onStale, onClose }) {
   const affected = named(report.affected_horse_ids, names);
   const e = useEntry({ report, path: "instructions", onSaved, onStale,   // a report naming no horse starts on a movement
-    initial: () => ({ kind: affected.length ? "restriction_start" : "movement", text: "", issued_by_name: "", issued_by_role: "",
-      issued_at: localNow(), instruction_ref: "", horse_ids: [] }) });
+    initial: () => {
+      const now = nowDefault();
+      return { kind: affected.length ? "restriction_start" : "movement", text: "", issued_by_name: "", issued_by_role: "",
+        issued_at: now.shown, instruction_ref: "", horse_ids: [], opened: { issued_at: now } };
+    } });
   const restricted = named(Object.entries(report.restrictions || {}).filter(([, r]) => r.restricted).map(([id]) => id), names);
   // A restriction needs a horse the reader can choose: starting one, a horse on this report; ending one, a horse under one.
   // A kind already chosen stays (a reload may have taken its horses away): it is never swapped for another without a word.
@@ -181,7 +199,7 @@ function InstructionForm({ report, names, onSaved, onStale, onClose }) {
       hint={needsHorses && !horses.length ? (choices.length ? "A restriction needs at least one horse chosen below."
         : "No horse you can choose fits this kind any more (see the report above). Cancel, or choose another kind.") : null}
       onSubmit={() => e.send({ kind, text: e.form.text.trim(), issued_by_name: e.form.issued_by_name.trim(),
-        issued_by_role: e.form.issued_by_role.trim(), issued_at: instant(e.form.issued_at),
+        issued_by_role: e.form.issued_by_role.trim(), issued_at: fromField(e.form, "issued_at"),
         instruction_ref: e.form.instruction_ref.trim() || null, horse_ids: horses })}>
       <p className="text-[12px] text-equine-inkMuted">Enter it as the qualified person gave it. It is recorded as entered by you.</p>
       <label className={label}>Kind
@@ -209,12 +227,16 @@ function InstructionForm({ report, names, onSaved, onStale, onClose }) {
 function PlannedMoveForm({ report, names, onSaved, onStale, onClose }) {
   const ids = named(report.affected_horse_ids, names);
   const e = useEntry({ report, path: "planned-moves", onSaved, onStale,
-    initial: () => ({ horse_id: ids[0] || "", from_location: "", to_location: "", planned_for: localNow(), instruction_id: "" }) });
+    initial: () => {
+      const now = nowDefault();
+      return { horse_id: ids[0] || "", from_location: "", to_location: "", planned_for: now.shown, instruction_id: "",
+        opened: { planned_for: now } };
+    } });
   return (
     <Shell title="Plan a move" testid="specialist-plan-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.planned_for)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
-        planned_for: instant(e.form.planned_for), instruction_id: e.form.instruction_id || null })}>
+        planned_for: fromField(e.form, "planned_for"), instruction_id: e.form.instruction_id || null })}>
       <p className="text-[12px] text-equine-inkMuted">A plan is not a move. Whoever moves the horse records the move themselves, and can link it to this plan.</p>
       <label className={label}>Horse
         <select className={input} value={e.form.horse_id} onChange={e.set("horse_id")}>
@@ -239,10 +261,12 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const current = report.handoff;
   const states = HANDOFF_ORDER.slice(current ? HANDOFF_ORDER.indexOf(current.state) : 0);
   const e = useEntry({ report, path: "handoff", onSaved, onStale, initial: () => {
-    const shown = { sent_at: localFrom(current?.sent_at), acknowledged_at: localFrom(current?.acknowledged_at) };
+    // A recorded time is sent back as it was while its field still shows it (fromField).
+    const recorded = (k) => (current?.[k] ? { shown: localFrom(current[k]), at: current[k] } : null);
+    const opened = { sent_at: recorded("sent_at"), acknowledged_at: recorded("acknowledged_at") };
     return { authority_name: current?.authority_name || "", state: states[0], channel: current?.channel || "",
-      sent_at: shown.sent_at, evidence_ref: current?.evidence_ref || "", acknowledged_at: shown.acknowledged_at,
-      acknowledgement_ref: current?.acknowledgement_ref || "", shown };
+      sent_at: opened.sent_at?.shown || "", evidence_ref: current?.evidence_ref || "",
+      acknowledged_at: opened.acknowledged_at?.shown || "", acknowledgement_ref: current?.acknowledgement_ref || "", opened };
   } });
   const handoffNow = JSON.stringify(current || null);
   const seenHandoff = useRef(handoffNow);
@@ -258,12 +282,9 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const ready = e.form.authority_name.trim()
     && (!sent || (e.form.channel.trim() && valid(e.form.sent_at) && e.form.evidence_ref.trim()))
     && (!acked || (valid(e.form.acknowledged_at) && e.form.acknowledgement_ref.trim()));
-  // A recorded time is sent back as it was while its field still shows what the form opened with (the fields show only
-  // minutes, a local time can name two instants when the clocks go back, and the device's time zone can change while
-  // the form is open), so only a time the person changed is read from the field.
-  const keep = (k) => (current?.[k] && e.form[k] === e.form.shown?.[k] ? current[k] : instant(e.form[k]));
-  const sentAt = keep("sent_at");
-  const ackedAt = keep("acknowledged_at");
+  // The fields show only minutes, so a recorded time read back from its field would lose its seconds and could move.
+  const sentAt = fromField(e.form, "sent_at");
+  const ackedAt = fromField(e.form, "acknowledged_at");
   const body = { authority_name: e.form.authority_name.trim(), state: chosen,
     channel: sent ? e.form.channel.trim() : null, sent_at: sent ? sentAt : null,
     evidence_ref: sent ? e.form.evidence_ref.trim() : null,
@@ -320,8 +341,11 @@ function localFrom(iso) {
 // with a new id, in case it is a different report.
 function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onUncertain, onCreated, onSavedEarlier, onClose }) {
   const names = Object.fromEntries(horses.map((h) => [h.id, h.name]));
-  const [form, setFormState] = useState(() => ({ kind: "disease_biosecurity", observed_at: localNow(), observation: "",
-    horse_ids: [], locations: "" }));
+  const [form, setFormState] = useState(() => {
+    const now = nowDefault();
+    return { kind: "disease_biosecurity", observed_at: now.shown, observation: "", horse_ids: [], locations: "",
+      opened: { observed_at: now } };
+  });
   // The incident's horse is chosen to start with, once its name is known (the horse list may arrive after the form opens).
   const knowsHorse = Boolean(horseId && names[horseId]);
   const preset = useRef(false);
@@ -342,7 +366,7 @@ function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onU
     setBusy(true); setError(null);
     try {
       const r = await api.post("/specialist-incidents", { operation_id: operation, incident_id: incidentId, kind: form.kind,
-        observed_at: instant(form.observed_at), observation: form.observation.trim(), affected_horse_ids: form.horse_ids,
+        observed_at: fromField(form, "observed_at"), observation: form.observation.trim(), affected_horse_ids: form.horse_ids,
         affected_locations: places });
       onAnswered();
       onCreated(r.data.report);
