@@ -22,8 +22,9 @@ jest.mock("../../lib/api", () => ({
   fmtDateTime: (s) => (s ? String(s).slice(0, 16) : "—"),
 }));
 // The reader's local calendar day (lib/invoiceLocalDate), which the use check sends when its date is empty and the
-// record's end date is judged against. After every fixture's own dates (the newest is 3 Dec), so the server's
-// answers below are ones it gives, and before any real day this runs on, so a UTC date in its place shows.
+// record's end date is judged against. After every fixture's own dates (the newest is 3 Dec), so the use check's
+// answers for an empty date are ones the server gives these records, and before any real day this runs on, so a
+// UTC date in its place shows. Revocations recorded during a test are stamped that day, as the server stamps them.
 const TODAY = "2026-12-05";
 jest.mock("../../lib/invoiceLocalDate", () => ({ localInvoiceDate: () => "2026-12-05" }));
 let mockUser;
@@ -45,7 +46,7 @@ const active = (over = {}) => row({ status: "active", subject_signature: signed(
 const inForce = (over = {}) => detail({ ...active(), in_force: true, missing: [], ...over });
 // core.testimonial_consents._revocation: every revoked record carries one.
 const revocation = (over = {}) => ({ by: "u-ada", role: "subject", reason: null, at: "2026-12-03T09:00:00+00:00", ...over });
-const PHONED = revocation({ by: "es-staff", role: "staff", reason: "Phoned 4 Dec" });
+const PHONED = revocation({ by: "es-staff", role: "staff", reason: "Phoned 4 Dec", at: `${TODAY}T12:00:00+00:00` });
 const detail = (over = {}) => ({ ...row(), in_force: false, missing: ["the person's signature on these terms"], ...over });
 const refused = (status, text, headers) => Object.assign(new Error(text || "refused"), { response: { status, data: text ? { detail: text } : {}, headers: headers || {} } });
 const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
@@ -398,7 +399,7 @@ describe("the use check's answer", () => {
     submit();
     await waitFor(() => expect(result()).toHaveTextContent("Covered by this consent"));
     // The person revoked on their own Settings page meanwhile; the reload shows that.
-    shown = inForce({ status: "revoked", in_force: false, revocation: revocation() });
+    shown = inForce({ status: "revoked", in_force: false, revocation: revocation({ at: `${TODAY}T11:00:00+00:00` }) });
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
     api.post.mockRejectedValueOnce(refused(409, "This consent is not in force or waiting."));
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
@@ -445,7 +446,7 @@ describe("the use check's answer", () => {
 });
 
 describe("recording a request", () => {
-  const fill = async ({ incentive = "none" } = {}) => {
+  const fill = async ({ incentive = "none", endsOn = "2027-06-30" } = {}) => {
     fireEvent.click(await screen.findByTestId("admin-testimonial-consents-new"));
     fireEvent.change(screen.getByTestId("admin-testimonial-consents-search"), { target: { value: " ada " } });
     fireEvent.click(screen.getByTestId("admin-testimonial-consents-search-submit"));
@@ -455,7 +456,7 @@ describe("recording a request", () => {
     fireEvent.click(screen.getByLabelText("Written quote"));
     fireEvent.click(screen.getByLabelText("Website"));
     fireEvent.change(screen.getByLabelText("Audience"), { target: { value: "Boarders" } });
-    fireEvent.change(screen.getByLabelText(/Ends on/), { target: { value: "2027-06-30" } });
+    fireEvent.change(screen.getByLabelText(/Ends on/), { target: { value: endsOn } });
     if (incentive === "non_monetary") fireEvent.click(screen.getByLabelText("Non-monetary"));
   };
   const listAnd = (extra = {}) => serve({ [ROUTE]: { items: [] }, "/admin/portal/users": { items: [{ id: "u-ada", full_name: "Ada Rider", email: "ada@example.test" }] }, ...extra });
@@ -501,13 +502,14 @@ describe("recording a request", () => {
   });
 
   test.each([
-    [422, "ends_on is a date (YYYY-MM-DD) after today."],
-    [404, "Person not found"],
-  ])("a %i refusal keeps the form and shows the server's words", async (status, text) => {
+    // An end date already past is what the server refuses with these words (core._end_date).
+    [422, "ends_on is a date (YYYY-MM-DD) after today.", "2026-12-01"],
+    [404, "Person not found", undefined],
+  ])("a %i refusal keeps the form and shows the server's words", async (status, text, endsOn) => {
     listAnd();
     api.post.mockRejectedValueOnce(refused(status, text));
     page();
-    await fill();
+    await fill({ endsOn });
     fireEvent.click(screen.getByTestId("admin-testimonial-consents-save"));
     expect(await screen.findByTestId("admin-testimonial-consents-form-notice")).toHaveTextContent(text);
     expect(screen.getByTestId("admin-testimonial-consents-person")).toBeInTheDocument();
