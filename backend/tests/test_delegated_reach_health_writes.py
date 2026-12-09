@@ -322,6 +322,22 @@ def test_the_reach_refusal_comes_before_the_correction_rules(client, db, reach, 
         assert refused(response), response.text
 
 
+def test_the_reach_refusal_comes_before_the_correction_rules_for_a_delegate_outside_the_staff(
+        client, db, reach, monkeypatch):
+    # The correction rules lets barn management through, so only someone outside the barn's staff shows which comes
+    # first: the reach refusal, never "not yours".
+    monkeypatch.setenv("HLC_FEATURES", "clinical_corrections")
+    delegate(db, "mgr_removed", "owner_f")
+    for response in (archive(client, "injury-tracking", "injury-tracking-comet", "owner_f"),
+                     edit(client, "injury-tracking", "injury-tracking-comet", "owner_f", notes="changed")):
+        assert refused(response), response.text
+    assert row(db, "injury-tracking", "injury-tracking-comet").get("archived_at") is None
+    # Where the delegator does reach the horse, the delegation gets past the reach, and the correction rules answer.
+    from core.clinical_corrections import NOT_YOURS
+    response = archive(client, "injury-tracking", "injury-tracking-dasher", "owner_f")
+    assert response.status_code == 403 and response.json()["detail"] == NOT_YOURS, response.text
+
+
 def test_the_reach_refusal_comes_before_the_dose_hold(client, db, reach, monkeypatch):
     from fastapi import HTTPException
     import routes.backlog as backlog
