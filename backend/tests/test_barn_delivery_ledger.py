@@ -60,12 +60,24 @@ def _project(row, projection):
     others = {key: value for key, value in projection.items() if key != "_id"}
     if len(set(others.values())) > 1:
         raise AssertionError(f"MongoDB refuses inclusion mixed with exclusion: {projection!r}")
-    if others and not any(others.values()):
+    if not any(others.values()) and (others or not projection["_id"]):
         return {key: value for key, value in row.items() if projection.get(key, 1)}
     kept = {key: value for key, value in row.items() if others.get(key)}
     if projection.get("_id", 1) and "_id" in row:
         kept["_id"] = row["_id"]
     return kept
+
+
+def test_the_projecting_store_returns_what_mongodb_returns():
+    row = {"_id": "k", "a": 1, "b": 2}
+    assert _project(row, {"_id": 0}) == {"a": 1, "b": 2}
+    assert _project(row, {"_id": 1}) == {"_id": "k"}
+    assert _project(row, {"_id": 0, "a": 1}) == {"a": 1}
+    assert _project(row, {"a": 1}) == {"_id": "k", "a": 1}
+    assert _project(row, {"a": 0}) == {"_id": "k", "b": 2}
+    for shape in ({"a.b": 1}, {"$slice": 1}, {"a": 1, "b": 0}, ["a"]):
+        with pytest.raises(AssertionError):
+            _project(row, shape)
 
 
 class _ProjectedCursor:
@@ -448,7 +460,7 @@ def test_a_disabled_email_adapter_is_reported_unavailable_and_sent_once_by_a_lat
     assert asyncio.run(notifications._ledgered_email(db, event, delivery, None)) == "not_configured"
     quiet = _events(_client(db, MANAGER).get(URL))["ev-quiet"]
     assert quiet["email"]["states"] == {"not_configured": 1, "deferred": 1}
-    # The event is still being tried, so the card's step is the next pass, not "not tried again".
+    # The event is still being tried, so the card's step is a later pass, not "not tried again".
     assert quiet["dispatch"]["state"] == "waiting_quiet_hours"
     sent = []
 
