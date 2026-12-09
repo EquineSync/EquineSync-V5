@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { api, fmtDateTime } from "../lib/api";
 import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
 import { useAuth } from "../context/AuthContext";
-import { careHelpAvailable, careHelpKnownAbsent, LEAD_ROLES, MANAGEMENT_ROLES, SETTINGS } from "../lib/careHelp";
+import { careHelpAvailable, careHelpKnownAbsent, careHelpRefusal, LEAD_ROLES, MANAGEMENT_ROLES, SETTINGS } from "../lib/careHelp";
 
 // FF-09-R006 / FF-41-R003: staff ask for help, record a direct contact, and barn leads follow each request
 // (core/care_help.py). Every state shown is the server's. A notice in someone's inbox is said to be just that: nobody
@@ -102,7 +102,7 @@ function Answer({ answer, onClosed }) {
       {answer.direct_contact ? (
         <p data-testid="care-help-direct-contact">
           {answer.direct_contact.length
-            ? `Not every recipient is confirmed to have it. Contact them directly: ${names(answer.direct_contact)}.`
+            ? `Not every inbox notice was confirmed written. Contact them directly: ${names(answer.direct_contact)}.`
             : "Contact your manager directly, then record that contact below."}
         </p>
       ) : null}
@@ -135,25 +135,33 @@ function closureWords(closure) {
   return `${CLOSURE[closure.kind] || closure.kind}, by ${closure.by?.name || "someone"}, ${fmtDateTime(closure.at)}: ${closure.outcome}`;
 }
 
-// Barn leads read the barn's own setting (barnOn: null until it loads). Other staff cannot read it and learn it is off
-// only from the server's refusal, so the form says so before they need it.
-function AskForHelp({ horses, reads, barnOn, management }) {
+// Barn leads read the barn's own setting (barn.on: null until a read has answered). Other staff cannot read it and learn
+// it is off only from the server's refusal, so the form says so before they need it. A lead refused as off reads the
+// setting again, so the page never shows the form and an "on" setting side by side.
+function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
+  const reads = lead && barn.on !== null;
+  const barnOn = reads ? barn.on : null;
   const { form, set, reset, operation } = useOperationForm({ horse_id: "", urgency: "routine", message: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [answer, setAnswer] = useState(null);
   const [refusedOff, setRefusedOff] = useState(null);
-  useEffect(() => { if (barnOn) setRefusedOff(null); }, [barnOn]);   // turned on here since the refusal
+  // A lead's "off" refusal is stamped with the settings read it came under; a later read that says on retires it in the
+  // same render, so the form never shows next to a refusal that no longer holds.
+  const [offRefusal, setOffRefusal] = useState(null);
+  const offStill = offRefusal && !(barn.on && barn.reads > offRefusal.reads);
   const submit = async (e) => {
     e.preventDefault();
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setOffRefusal(null);
     try {
       const r = await api.post(REQUESTS, { operation_id: operation, ...form });
       setAnswer(r.data);
       reset();
     } catch (err) {
-      if (err?.response?.data?.detail?.code === "need_help_off") setRefusedOff(err.response.data.detail.message);
-      else setError(errorText(err, "That did not go through. Try again, or contact your manager directly."));
+      if (err?.response?.data?.detail?.code === "need_help_off") {
+        if (lead) { setOffRefusal({ text: err.response.data.detail.message, reads: barn.reads }); onRefusedOff(); }   // the reread shows the off view
+        else setRefusedOff(err.response.data.detail.message);
+      } else setError(errorText(err, "That did not go through. Try again, or contact your manager directly."));
     } finally {
       setBusy(false);
     }
@@ -161,7 +169,15 @@ function AskForHelp({ horses, reads, barnOn, management }) {
   const off = barnOn === false ? (management
     ? "Need help is off for this barn. Turn it on in Need help settings below."
     : "Need help is off for this barn; barn management turns it on. Contact your manager directly, then record that contact below.")
-    : refusedOff;
+    : lead ? null : refusedOff;
+  if (lead && barn.on === null && !barn.failed) {
+    return (
+      <section className="space-y-3" data-testid="care-help-ask">
+        <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
+        <p className="text-[13px] text-equine-inkMuted">Checking whether Need help is on for this barn…</p>
+      </section>
+    );
+  }
   if (off) {
     return (
       <section className="space-y-3" data-testid="care-help-ask">
@@ -193,7 +209,7 @@ function AskForHelp({ horses, reads, barnOn, management }) {
           <textarea className={input} value={form.message} onChange={set("message")} required maxLength={1000}
             data-testid="care-help-message" />
         </label>
-        {error ? <p role="alert" className="text-equine-inkMuted text-[13px]" data-testid="care-help-ask-error">{error}</p> : null}
+        {error || offStill ? <p role="alert" className="text-equine-inkMuted text-[13px]" data-testid="care-help-ask-error">{error || offRefusal.text}</p> : null}
         <div><button type="submit" className={button} disabled={busy || !form.horse_id || !form.message.trim()}
           data-testid="care-help-ask-send">Ask for help</button></div>
       </form>
@@ -343,23 +359,27 @@ function HelpRequests({ horseNames, me, management }) {
   );
 }
 
-function HelpSettings({ management, onLoaded }) {
+function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
   const [state, setState] = useState({ loading: true, data: null, error: null });
   const [staff, setStaff] = useState(null);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
+  const apply = useCallback((data) => {
+    setState({ loading: false, data, error: null });
+    onLoaded(data);
+    setForm({ on: Boolean(data.need_help_enabled), ids: (data.recipients || []).map((p) => p.user_id),
+      phone: data.emergency_phone?.display || "" });
+  }, [onLoaded]);
   const load = useCallback(() => {
     api.get(SETTINGS)
-      .then((r) => {
-        setState({ loading: false, data: r.data, error: null });
-        onLoaded(r.data);
-        setForm({ on: Boolean(r.data.need_help_enabled), ids: (r.data.recipients || []).map((p) => p.user_id),
-          phone: r.data.emergency_phone?.display || "" });
-      })
-      .catch((e) => setState({ loading: false, data: null, error: errorText(e, "Need help settings could not be loaded.") }));
-  }, [onLoaded]);
-  useEffect(() => { load(); }, [load]);
+      .then((r) => apply(r.data))
+      .catch((e) => {
+        onFailed();
+        setState((s) => (s.data ? s : { loading: false, data: null, error: errorText(e, "Need help settings could not be loaded.") }));
+      });
+  }, [apply, onFailed]);
+  useEffect(() => { load(); }, [load, reloadKey]);
   useEffect(() => {
     if (!management) return;
     api.get("/staff-portal/staff-directory")
@@ -378,10 +398,10 @@ function HelpSettings({ management, onLoaded }) {
     e.preventDefault();
     setBusy(true); setNote(null);
     try {
-      await api.put(SETTINGS, { need_help_enabled: form.on, recipient_user_ids: form.ids,
+      const r = await api.put(SETTINGS, { need_help_enabled: form.on, recipient_user_ids: form.ids,
         ...(numberOffered ? { emergency_phone: form.phone.trim() || null } : {}) });
+      if (r?.data && typeof r.data.need_help_enabled === "boolean") apply(r.data); else load();
       setNote("Saved.");
-      load();
     } catch (err) {
       setNote(errorText(err, "The settings could not be saved. Try again."));
     } finally {
@@ -436,7 +456,8 @@ export default function CareNeedHelp() {
   const { user } = useAuth();
   const [available, setAvailable] = useState(null);
   const [horses, setHorses] = useState([]);
-  const [barnOn, setBarnOn] = useState(null);
+  const [barn, setBarn] = useState({ on: null, reads: 0, failed: false });
+  const [reloadKey, setReloadKey] = useState(0);
   const [asked, setAsked] = useState(0);
   useEffect(() => {
     let live = true;
@@ -444,7 +465,9 @@ export default function CareNeedHelp() {
     return () => { live = false; };
   }, [asked]);
   const askAgain = () => { setAvailable(null); setAsked((n) => n + 1); };
-  const onSettings = useCallback((data) => setBarnOn(Boolean(data?.need_help_enabled)), []);
+  const onSettings = useCallback((data) => setBarn((b) => ({ on: Boolean(data?.need_help_enabled), reads: b.reads + 1, failed: false })), []);
+  const onSettingsFailed = useCallback(() => setBarn((b) => ({ ...b, failed: true })), []);
+  const readSettingsAgain = useCallback(() => setReloadKey((n) => n + 1), []);
   useEffect(() => {
     if (!available) return;
     api.get("/horses", withMergedHorses())
@@ -465,7 +488,11 @@ export default function CareNeedHelp() {
       {available === null ? <p className="text-equine-inkMuted">Loading…</p>
         : !available ? (careHelpKnownAbsent()
           ? <p className="text-equine-inkMuted" data-testid="care-help-unavailable">Need help is not available here.</p>
-          : (
+          : careHelpRefusal() ? (
+            <p role="alert" className="text-equine-inkMuted" data-testid="care-help-refused">
+              {`${careHelpRefusal().replace(/\.$/, "")}. Contact your manager directly.`}
+            </p>
+          ) : (
             <div className="space-y-2" data-testid="care-help-unreachable">
               <p role="alert" className="text-equine-inkMuted">Need help could not be reached. Try again, or contact your manager directly.</p>
               <button type="button" className={button} onClick={askAgain}>Try again</button>
@@ -473,10 +500,10 @@ export default function CareNeedHelp() {
           ))
           : (
             <>
-              <AskForHelp horses={pickable} reads={lead} barnOn={barnOn} management={management} />
+              <AskForHelp horses={pickable} lead={lead} barn={barn} management={management} onRefusedOff={readSettingsAgain} />
               <DirectContact horses={pickable} />
               {lead ? <HelpRequests horseNames={horseNames} me={user?.id} management={management} /> : null}
-              {lead ? <HelpSettings management={management} onLoaded={onSettings} /> : null}
+              {lead ? <HelpSettings management={management} onLoaded={onSettings} onFailed={onSettingsFailed} reloadKey={reloadKey} /> : null}
             </>
           )}
     </div>

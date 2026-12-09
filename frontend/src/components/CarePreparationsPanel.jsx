@@ -134,13 +134,14 @@ function PreparationForm({ horseId, onSaved, onCancel }) {
       {error ? <p role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={button} disabled={busy || !ready} data-testid="care-prep-save">Save the preparation</button>
-        <button type="button" className={button} onClick={onCancel} data-testid="care-prep-cancel">Cancel</button>
+        <button type="button" className={button} onClick={onCancel} disabled={busy} data-testid="care-prep-cancel">Cancel</button>
       </div>
     </form>
   );
 }
 
-export default function CarePreparationsPanel({ horseId, role }) {
+// merged: the profile was merged into another; its preparations are shown, but nothing new is recorded on it.
+export default function CarePreparationsPanel({ horseId, role, merged = false }) {
   const staff = PREPARATION_ROLES.includes(role);
   // Shown only once the list has been read: a failure before that (a 404 where the switch is off, a refusal, or a
   // server that did not answer) shows nothing, so nothing new appears where preparations are off.
@@ -150,7 +151,7 @@ export default function CarePreparationsPanel({ horseId, role }) {
     if (!staff) return;
     api.get(`/horses/${horseId}/care-preparations`)
       .then((r) => setState((s) => (Array.isArray(r?.data) ? { seen: true, rows: r.data, error: null } : s)))
-      .catch((e) => setState((s) => (s.seen ? { ...s, error: errorText(e, "Preparations could not be read again. Reload the page.") } : s)));
+      .catch(() => setState((s) => (s.seen ? { ...s, error: "Preparations could not be read again. Reload the page." } : s)));
   }, [horseId, staff]);
   useEffect(() => { load(); }, [load]);
   if (!staff || !state.seen) return null;
@@ -162,7 +163,8 @@ export default function CarePreparationsPanel({ horseId, role }) {
       </p>
       {state.error ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
       {adding ? <PreparationForm horseId={horseId} onSaved={() => { setAdding(false); load(); }} onCancel={() => setAdding(false)} />
-        : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}
+        : merged ? <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-merged">This profile was merged into another; record new preparations there.</p>
+          : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}
       {!state.rows.length ? <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p> : (
             <ul className="grid gap-2">
               {state.rows.map((p) => (

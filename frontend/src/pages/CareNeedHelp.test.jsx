@@ -105,6 +105,24 @@ describe("the probe", () => {
     expect(await screen.findByTestId("care-help-ask")).toBeInTheDocument();
   });
 
+  test("a refusal for a reason of the server's own shows its words, not that Need help is unreachable", async () => {
+    mockUser = person("groom", "g1");
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? Promise.reject({ response: { status: 403, data: { detail: "Your barn's setup is not finished" } } })
+      : Promise.resolve({ data: [] })));
+    render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    expect(await screen.findByTestId("care-help-refused"))
+      .toHaveTextContent("Your barn's setup is not finished. Contact your manager directly.");
+    expect(screen.queryByTestId("care-help-unreachable")).toBeNull();
+  });
+
+  test("an answer that does not say whether Need help is on is asked again next time", async () => {
+    api.get.mockResolvedValueOnce({ data: {} }).mockResolvedValueOnce({ data: settings() });
+    await expect(careHelpAvailable()).resolves.toBe(false);
+    await expect(careHelpAvailable()).resolves.toBe(true);
+    expect(api.get).toHaveBeenCalledTimes(2);
+  });
+
   test("other staff are recognised by the server's own refusal words", () => {
     const fs = require("fs");
     const path = require("path");
@@ -179,7 +197,7 @@ describe("staff ask for help", () => {
     expect(await screen.findByTestId("care-help-answer-state"))
       .toHaveTextContent("Not confirmed for everyone: at least one inbox notice could not be written.");
     expect(screen.getByTestId("care-help-direct-contact"))
-      .toHaveTextContent("Not every recipient is confirmed to have it. Contact them directly: Morgan Lee.");
+      .toHaveTextContent("Not every inbox notice was confirmed written. Contact them directly: Morgan Lee.");
   });
 
   test("a request that reached nobody says so and who to contact directly", async () => {
@@ -256,6 +274,58 @@ describe("staff ask for help", () => {
     fireEvent.click(within(close).getByRole("button", { name: "Close the request" }));
     expect(await screen.findByText(/No longer needed, by Gale Groom/)).toBeInTheDocument();
     expect(api.post).toHaveBeenLastCalledWith("/care-help/requests/help_1/close", { kind: "no_longer_needed", outcome: "He got up" });
+  });
+});
+
+describe("a barn lead's form follows the barn's setting", () => {
+  test("a manager refused as off reads the setting again, sees it off, and gets the form back once it is turned on", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findByTestId("care-help-ask-send");
+    await screen.findAllByRole("option", { name: "Comet" });
+    serve({ conf: settings({ need_help_enabled: false }) });   // another manager turned it off meanwhile
+    fireEvent.change(screen.getByLabelText("Horse", { selector: "#care-help-horse" }), { target: { value: "h1" } });
+    fireEvent.change(screen.getByTestId("care-help-message"), { target: { value: "Comet is cast" } });
+    fireEvent.click(screen.getByTestId("care-help-ask-send"));
+    expect(await screen.findByTestId("care-help-off")).toHaveTextContent("Turn it on in Need help settings below.");
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is off.");
+    api.put.mockResolvedValue({ data: settings() });
+    fireEvent.click(screen.getByTestId("care-help-settings-on"));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByTestId("care-help-ask-send")).toBeInTheDocument();
+    expect(screen.queryByTestId("care-help-off")).toBeNull();
+    expect(screen.queryByText(/Record the exception on the task/)).toBeNull();
+  });
+
+  test("while a lead's setting is read the form waits; if the read fails the form shows with the note", async () => {
+    mockUser = person("trainer", "t1");
+    let fail;
+    api.get.mockImplementation((url) => {
+      if (url === "/care-help/settings" && !fail) { fail = true; return Promise.resolve({ data: settings() }); }   // the probe
+      if (url === "/care-help/settings") return Promise.reject({ response: { status: 502, data: {} } });
+      if (url === "/horses") return Promise.resolve({ data: HORSES });
+      return Promise.resolve({ data: [] });
+    });
+    await show();
+    expect(await screen.findByTestId("care-help-ask-note")).toHaveTextContent("If it is off, your request is refused");
+    expect(screen.getByTestId("care-help-ask-send")).toBeInTheDocument();
+  });
+
+  test("a saved setting is the server's answer, even if reading it again would fail", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve({ conf: settings({ need_help_enabled: false }) });
+    await show();
+    await screen.findByTestId("care-help-off");
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? Promise.reject({ response: { status: 502, data: {} } })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    api.put.mockResolvedValue({ data: settings() });
+    fireEvent.click(screen.getByTestId("care-help-settings-on"));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByTestId("care-help-ask-send")).toBeInTheDocument();
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
   });
 });
 

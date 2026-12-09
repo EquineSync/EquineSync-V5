@@ -17,16 +17,24 @@ export const LEAD_REFUSAL = "Barn management or a trainer reviews Need help";
 
 let probe = null;
 let absent = false;   // the server answered "not here" (404): the routes are not mounted
+let refusal = null;   // the server refused this reader in its own words (not the lead-only refusal)
 
 // Asked once per page load for the menu; a "not here" answer is kept, any other failure is asked again next time.
 export function careHelpAvailable() {
   if (!probe) {
     probe = Promise.resolve()
       .then(() => api.get(SETTINGS))
-      .then((response) => typeof response?.data?.need_help_enabled === "boolean")
+      .then((response) => {
+        refusal = null;
+        const known = typeof response?.data?.need_help_enabled === "boolean";
+        if (!known) probe = null;   // an answer that says nothing is asked again
+        return known;
+      })
       .catch((e) => {
         const status = e?.response?.status;
-        if (status === 403 && e?.response?.data?.detail === LEAD_REFUSAL) return true;
+        const detail = e?.response?.data?.detail;
+        if (status === 403 && detail === LEAD_REFUSAL) return true;
+        refusal = status === 403 && typeof detail === "string" ? detail : null;
         if (status === 404) absent = true;
         else probe = null;
         return false;
@@ -41,9 +49,15 @@ export function careHelpKnownAbsent() {
   return absent;
 }
 
+// The server's own words when it refused this reader for a reason of its own (for example an unfinished barn setup).
+export function careHelpRefusal() {
+  return refusal;
+}
+
 export function resetCareHelpAvailable() {
   probe = null;
   absent = false;
+  refusal = null;
 }
 
 export function useCareHelpAvailable(enabled = true) {

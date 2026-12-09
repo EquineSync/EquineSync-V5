@@ -106,6 +106,31 @@ describe("staff read and record preparations", () => {
     expect(api.post.mock.calls[0][1]).toMatchObject({ outcome: "not_prepared", reason: "Horse away at a show", items: [] });
   });
 
+  test("a merged profile shows its preparations but offers no new one", async () => {
+    api.get.mockResolvedValue({ data: [ROW] });
+    render(<CarePreparationsPanel horseId="h1" role="groom" merged />);
+    expect(await screen.findByTestId("care-prep-merged")).toHaveTextContent("record new preparations there");
+    expect(screen.queryByTestId("care-prep-add")).toBeNull();
+    expect(screen.getByTestId(`care-prep-${ROW.id}`)).toBeInTheDocument();
+  });
+
+  test("Cancel waits while a save is on its way, and a failed read afterwards keeps the list with fixed words", async () => {
+    let reads = 0;
+    api.get.mockImplementation(() => (++reads === 1 ? Promise.resolve({ data: [] })
+      : Promise.reject({ response: { status: 404, data: { detail: "Not Found" } } })));
+    let land;
+    api.post.mockReturnValue(new Promise((resolve) => { land = resolve; }));
+    show();
+    fireEvent.click(await screen.findByTestId("care-prep-add"));
+    fill(0, { item: "Hay", quantity: "3", unit: "flakes" });
+    fireEvent.click(screen.getByTestId("care-prep-save"));
+    await waitFor(() => expect(screen.getByTestId("care-prep-cancel")).toBeDisabled());
+    await act(async () => { land({ data: { preparation: ROW, replayed: false } }); });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Preparations could not be read again. Reload the page.");
+    expect(screen.queryByText("Not Found")).toBeNull();
+    expect(screen.getByTestId("care-prep-panel")).toBeInTheDocument();
+  });
+
   test("a reason typed and then hidden is not sent", async () => {
     api.get.mockResolvedValue({ data: [] });
     api.post.mockResolvedValue({ data: { preparation: ROW, replayed: false } });

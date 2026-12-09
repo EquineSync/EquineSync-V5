@@ -30,8 +30,8 @@ jest.mock("../components/HorseLedgerAccessPanel", () => stub("ledger"));
 jest.mock("../components/HorseRelationshipsPanel", () => stub("relationships"));
 jest.mock("../components/StallRestPanel", () => stub("stall-rest"));
 jest.mock("../components/HorseFeedPanel", () => stub("feed"));
-jest.mock("../components/CarePreparationsPanel", () => ({ horseId, role }) => (
-  <div data-testid="stub-preparations">{`${horseId}:${role}`}</div>));
+jest.mock("../components/CarePreparationsPanel", () => ({ horseId, role, merged }) => (
+  <div data-testid="stub-preparations">{`${horseId}:${role}${merged ? ":merged" : ""}`}</div>));
 jest.mock("../components/HorseIdentityPanel", () => stub("identity"));
 jest.mock("./CareLedgerTab", () => stub("care-ledger"));
 jest.mock("../components/ContextualAssistantAvailability", () => stub("assistant"));
@@ -121,4 +121,12 @@ test("the Feed tab carries the preparation record for this horse and reader", as
   expect(screen.getByTestId("stub-preparations")).toHaveTextContent("h-1:groom");
   fireEvent.click(screen.getByTestId("tab-overview"));
   expect(screen.queryByTestId("stub-preparations")).toBeNull();
+});
+
+test("a merged profile's Feed tab tells the panel, so nothing new is recorded on it", async () => {
+  mockUser = { id: "g-1", role: "groom", barn_id: "barn-a" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/horses/h-1" ? { ...HORSE, lifecycle_state: "merged" } : [] }));
+  mount("/horses/h-1?tab=feed");
+  await screen.findByText("Bella");
+  expect(await screen.findByTestId("stub-preparations")).toHaveTextContent("h-1:groom:merged");
 });
