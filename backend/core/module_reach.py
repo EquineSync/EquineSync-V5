@@ -14,20 +14,27 @@ from what the record says:
 - a server-written top-level ``horse_id`` (a stall row's stamp) or ``horse_ids`` (a pasture block's) decides;
 - otherwise every horse in the barn, archived ones included, whose name or barn name is one of the record's names (a
   pasture block lists several, split as turnout plans split them);
-- a name that answers to no horse here (a prospect on the waitlist, a misspelling) names no horse;
+- a name that answers to no horse here could be any horse here (``Comet.`` for Comet), so every horse here someone
+  was removed from, as the health modules read it; except on the waitlist, whose names may be horses not yet in the
+  barn, where it names no horse;
 - a name that isn't text is read for the text names it holds (a list), or else as any horse here someone was removed
   from;
-- for a renamed record, the new names read the same way too;
+- for a change, the new version's names read the same way too, whatever ids the row stored, as the change may store
+  its horses again from them (turnout plans re-resolve a pasture block; a renamed stall row is stamped again);
 - any horse a client named by id (a training plan's verified ``horse_id`` among them);
 - and, for a horse merged into another, that horse too.
 
-A record that names no horse still needs the capability from a source that holds it now. Someone who writes by their
-own role is not asked: these modules have no fence of their own. A store that cannot answer refuses with 503
-(``ReachUnchecked``). With the switch off it reads nothing and changes nothing."""
+A record that names no horse at all still needs the capability from a source that holds it now. Someone who writes by
+their own role is not asked: these modules have no fence of their own. A refusal is ``core.permissions.require``'s own
+403, raised as ``ReachRefused`` so a setup command that already claimed its receipt may release it. A store that cannot
+answer refuses with 503 (``ReachUnchecked``). Both are raised by a read before any write. With the switch off it reads
+nothing and changes nothing."""
 from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List, Optional, Set
+
+from fastapi import HTTPException
 
 from core import delegation
 from core import health_module_fence as health_fence
@@ -46,6 +53,16 @@ NAME_FIELDS: Dict[str, str] = {
     "competitions": "horse_name",
     "ride-gps": "horse_name",
 }
+# Where a name may be a horse that isn't in the barn yet, so one that answers to no horse here names no horse.
+PROSPECTIVE = frozenset({"waitlist"})
+
+
+class ReachRefused(HTTPException):
+    """The reach check's 403, ``core.permissions.require``'s refusal word for word. It is raised by a read before any
+    write, so a setup command that claimed its receipt releases it (``refused_before_write``)."""
+
+    def __init__(self, detail: Any) -> None:
+        super().__init__(403, detail)
 
 
 async def _barn_horses(db, barn_id: str):
@@ -115,22 +132,25 @@ async def require_reach(db, user: Dict[str, Any], mod: Dict[str, Any], barn_id: 
                 ids = set(anyone_removed)
             else:
                 for name in names:
-                    ids |= by_name.get(_normal(name), set())
+                    horses = by_name.get(_normal(name))
+                    if horses:
+                        ids |= horses
+                    elif _normal(name) and key not in PROSPECTIVE:
+                        ids |= anyone_removed   # no horse's name here: it could be any of them
         return ids | client_horse_ids(row.get("data"))
-
-    def same_names(a: Any, b: Any) -> bool:
-        first, second = _names(key, a), _names(key, b)
-        if first is None or second is None:
-            return a == b
-        return [_normal(name) for name in first] == [_normal(name) for name in second]
 
     horse_ids = about(record, by_its_name=False)
     if before is not None:
-        horse_ids |= about(before, by_its_name=False)
-        if not same_names(named(before), named(record)):
-            horse_ids |= about(record, by_its_name=True)
+        horse_ids |= about(before, by_its_name=False) | about(record, by_its_name=True)
     following = set(horse_ids)
     while following:   # a horse merged into another: that one too, as a stored id is followed through a merge
         following = {merged[horse_id] for horse_id in following if horse_id in merged} - horse_ids
         horse_ids |= following
-    await delegation.require_for_horse_ids(db, user, capability, horse_ids)
+    try:
+        await delegation.require_for_horse_ids(db, user, capability, horse_ids)
+    except delegation.ReachUnchecked:
+        raise
+    except HTTPException as refusal:
+        if refusal.status_code != 403:
+            raise
+        raise ReachRefused(refusal.detail) from None

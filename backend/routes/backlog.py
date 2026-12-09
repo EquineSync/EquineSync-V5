@@ -4034,10 +4034,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     from core.delegation import ReachUnchecked
     for module_key in ("stall-map", "pasture-schedule", "supply-inventory", "equipment"):
-        # The create checks the reach again before any write, so a store that cannot answer it then releases the claim.
+        # The create checks the reach again before any write, so its refusal, or a store that cannot answer it, then
+        # releases the claim.
         commands.register_command(router, db=db, get_current_user=get_current_user, action=module_key, model=FeatureRecordIn,
                                   execute=commands.legacy_execute(create_record, extra={"module_key": module_key}), preflight=setup_module_preflight(module_key),
-                                  refused_before_write=(ReachUnchecked,))
+                                  refused_before_write=(ReachUnchecked, module_reach.ReachRefused))
 
     async def location_share_source(user):
         return await db[BACKLOG_LOCATION_SHARE_COLLECTION].find_one({"barn_id": user.get("barn_id") or DEFAULT_BARN_ID}, {"_id": 0})
