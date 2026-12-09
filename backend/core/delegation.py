@@ -281,6 +281,15 @@ REACH_UNCHECKED_HORSES = "Whether your delegated authority reaches these horses 
 AUTHORITY_UNCHECKED = "Whether your delegated authority still applies could not be checked just now. Try again."
 
 
+class ReachUnchecked(HTTPException):
+    """503: whether a delegated authority reaches a horse could not be checked. It is raised by a read, before any
+    write, so a caller holding a Quick Add claim may release it (core.quick_add_commands.refusal_writes_nothing) and the
+    form may send again."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(503, detail)
+
+
 def reach_enforced(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
     return REACH_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
@@ -347,7 +356,7 @@ async def require_for_horse(db, user: Dict[str, Any], capability: str, horse: Di
         holds = await holds_for_horse(db, user, capability, horse)
     except Exception:
         logger.exception("delegated reach check failed")
-        raise HTTPException(503, REACH_UNCHECKED) from None
+        raise ReachUnchecked(REACH_UNCHECKED) from None
     if not holds:
         from core.permissions import refuse
         refuse(user, capability)
@@ -382,8 +391,8 @@ async def require_for_horse_ids(db, user: Dict[str, Any], capability: str, horse
                 break
     except Exception:
         logger.exception("delegated reach check failed")
-        raise HTTPException(503, REACH_UNCHECKED if len(ids) == 1 else REACH_UNCHECKED_HORSES if ids
-                            else AUTHORITY_UNCHECKED) from None
+        raise ReachUnchecked(REACH_UNCHECKED if len(ids) == 1 else REACH_UNCHECKED_HORSES if ids
+                             else AUTHORITY_UNCHECKED) from None
     if not holds:
         from core.permissions import refuse
         refuse(user, capability)
