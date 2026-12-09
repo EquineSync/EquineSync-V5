@@ -48,14 +48,21 @@ def _delivery(event_id, user_id, state, **over):
 
 
 def _project(row, projection):
-    """What MongoDB returns of a row for a find projection: inclusion keeps the named top-level fields (and _id unless
-    it is 0); exclusion drops the fields set to 0."""
+    """What MongoDB returns of a row for a find projection of top-level fields set to 0 or 1: inclusion keeps the named
+    fields (and _id unless it is 0); exclusion drops the fields set to 0. Any other shape (a dotted path, an operator,
+    a list, inclusion mixed with exclusion) is refused, so a read using one cannot pass here returning more than
+    MongoDB would."""
     if not projection:
         return row
-    included = {key.split(".")[0] for key, value in projection.items() if value and key != "_id"}
-    if not included:
+    if not isinstance(projection, dict) or any("." in key or key.startswith("$") or value not in (0, 1)
+                                               for key, value in projection.items()):
+        raise AssertionError(f"a projection shape this store does not model: {projection!r}")
+    others = {key: value for key, value in projection.items() if key != "_id"}
+    if len(set(others.values())) > 1:
+        raise AssertionError(f"MongoDB refuses inclusion mixed with exclusion: {projection!r}")
+    if others and not any(others.values()):
         return {key: value for key, value in row.items() if projection.get(key, 1)}
-    kept = {key: value for key, value in row.items() if key in included}
+    kept = {key: value for key, value in row.items() if others.get(key)}
     if projection.get("_id", 1) and "_id" in row:
         kept["_id"] = row["_id"]
     return kept
@@ -314,6 +321,10 @@ def test_nothing_in_the_answer_is_a_name_or_an_address(on):
         keys |= set(event)
     assert keys == {"id", "event_type", "category", "title", "occurred_at", "recipient_count", "dispatch", "in_app",
                     "email"}
+    # Each row's time is the event's own (the card shows it); the list is sorted by it before it is projected.
+    occurred = {event["id"]: event["occurred_at"] for event in body["events"]}
+    assert occurred["ev-mixed"] == "2026-12-09T08:50:00+00:00"
+    assert all(occurred.values())
     assert set(body) == {"events", "more", "limit", "guardian_manager"}
     assert "@" not in json.dumps(body)
 
@@ -399,7 +410,7 @@ def test_the_email_step_still_never_raises(monkeypatch):
 def test_an_unknown_outcome_is_recorded_as_unknown_and_never_sent_again(monkeypatch, returned, kept):
     db, event = _mail_world(monkeypatch)
     key = notifications._delivery_key("ev-x", "u1", "email")
-    # A failed record is taken again by the event's next pass.
+    # A failed record is taken again by a later pass of the event.
     db.seed(notifications.DELIVERY_COLLECTION, [{"_id": key, "event_id": "ev-x", "user_id": "u1", "channel": "email",
                                                  "state": "failed", "attempts": 1}])
     tries = []

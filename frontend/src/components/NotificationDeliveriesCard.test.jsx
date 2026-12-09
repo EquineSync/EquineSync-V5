@@ -21,7 +21,7 @@ const mixed = event("ev-mixed", {
   email: { states: { accepted: 1, failed: 1, outcome_unknown: 1 }, held: {}, not_sent: {} },
 });
 const NOT_AGAIN = "Not tried again automatically. If it matters, tell them another way.";
-const NEXT_PASS = "Tried again on the event's next pass, if they still get this email.";
+const NEXT_PASS = "Tried again by a later pass of the event, if they still get this email.";
 
 beforeEach(() => {
   mockUser = { id: "manager-1", role: "barn_manager", barn_id: "barn-1" };

@@ -40,9 +40,10 @@ const DISPATCH = {
 };
 
 // notifications.EMAIL_* states, in the order they are listed, each with its next step, which can depend on whether the
-// event is finished. A failed or not-set-up email is claimed again by the event's next pass
-// (notifications._ledgered_email); once the event is finished there is none.
-const untilFinished = (finished) => (finished ? NOT_AGAIN : "Tried again on the event's next pass, if they still get this email.");
+// event is finished. A failed or not-set-up email is claimed again by a later pass of the event
+// (notifications._ledgered_email): the next one, unless that pass defers it for quiet hours or the barn's quiet hours
+// hold the whole pass. Once the event is finished there is none.
+const untilFinished = (finished) => (finished ? NOT_AGAIN : "Tried again by a later pass of the event, if they still get this email.");
 const EMAIL_STATES = [
   ["accepted", "success", "Accepted by the email service"],
   ["outcome_unknown", "warning", "Outcome not known", () => "Not sent again automatically. Check with the person before sending it again."],
