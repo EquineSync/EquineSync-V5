@@ -211,9 +211,13 @@ def test_a_pasture_blocks_stored_horses_are_its_horses(client, db, reach):
     # The ids the server resolved when the block was saved decide it, as they do for counting by horse.
     add_record(db, "pasture_schedules", "block-stored", {"pasture": "East", "horse_names": "Moonbeam"},
                horse_ids=["h_fenced"])
+    # Its names answer to a horse the delegator reaches, so only the stored id says it is Comet's.
+    add_record(db, "pasture_schedules", "block-stored-named", {"pasture": "East", "horse_names": "Dasher"},
+               horse_ids=["h_fenced"])
     delegate(db, "mgr_removed", "ws_d", (OPS,))
     for response in (edit(client, "pasture-schedule", "block-stored", "ws_d", status="cancelled"),
-                     archive(client, "pasture-schedule", "block-stored", "ws_d")):
+                     archive(client, "pasture-schedule", "block-stored", "ws_d"),
+                     archive(client, "pasture-schedule", "block-stored-named", "ws_d")):
         assert refused(response), response.text
 
 
