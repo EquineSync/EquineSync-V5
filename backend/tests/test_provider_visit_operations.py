@@ -210,6 +210,22 @@ def test_a_stale_change_the_change_since_makes_impossible_still_says_what_change
     assert _cancel(client, other, 1).json()["detail"] == "Only a planned visit with no recorded results can be cancelled."
 
 
+def test_a_change_overtaken_between_reading_and_writing_is_told_what_changed(client, isolated_app_database, ops, monkeypatch):
+    """Another change can land after the visit is read and before it is written: the write itself is refused the same
+    way, naming what changed."""
+    db = seed(isolated_app_database)
+    vid = plan(client).json()["id"]
+    as_read = db.provider_visits.find_one({"id": vid}, {"_id": 0})   # revision 0
+    assert _reschedule(client, vid, 0).status_code == 200            # lands meanwhile: revision 1
+
+    async def _read_before(_db, _user, _visit_id):
+        return dict(as_read)
+    monkeypatch.setattr(pv, "_own", _read_before)
+    raced = _cancel(client, vid, 0)
+    assert raced.json()["detail"] == _changed(
+        ["timing"], "This visit changed since you loaded it (its time changed). Reload and try again.")
+
+
 def test_a_change_from_before_the_switch_is_not_listed_as_if_known(client, isolated_app_database, visits, monkeypatch):
     seed(isolated_app_database)
     monkeypatch.delenv(OPERATIONS_ENV, raising=False)
