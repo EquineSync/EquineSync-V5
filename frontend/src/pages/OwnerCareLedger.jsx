@@ -480,7 +480,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* FD-2026-09-09-28 (A8): the owner sees every provider report on their horse */}
       <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
 
-      <RecentOwnerRequests requests={data.recent_owner_requests} />
+      <AskTheBarnWords.Provider value={changeRequests.list === "on" ? ASK_THE_BARN_WORDS : null}>
+        <RecentOwnerRequests requests={data.recent_owner_requests} />
+      </AskTheBarnWords.Provider>
       </>}
 
       {drawerOpen ? (
@@ -955,7 +957,9 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
     })();
   }, [horseId, refreshVersion, retry, capture, requestConfig]);
   const tell = useRef(onAvailability); tell.current = onAvailability;
-  useEffect(() => { tell.current?.({ list: list.state, asking }); }, [list.state, asking]);
+  // The parent narrows Ask the barn by what this shows: Request a change shows only with the list, and an open form keeps its asker.
+  const shown = list.state === "on" ? (formOpen ? formAs : asking) : null;
+  useEffect(() => { tell.current?.({ list: list.state, asking: shown }); }, [list.state, shown]);
 
   const replace = (next) => setList((now) => ({ ...now, items: now.items.map((item) => (item.id === next.id ? next : item)) }));
   const recorded = (request) => {
@@ -970,7 +974,7 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
   </section>;
   if (list.state !== "on") return null;
   // An open form stays until it is closed, even if a re-read now refuses: it may hold a send whose answer is unclear.
-  const as = formOpen ? formAs : asking;
+  const as = shown;
   return <>
     {ASKERS.has(as) && <section aria-labelledby="owner-change-request-title" data-testid="owner-change-requests" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-3">
       <h2 id="owner-change-request-title" className="label-eyebrow">Request a change</h2>
@@ -1208,6 +1212,8 @@ function OwnerChangeRequestRow({ item, horseId, scope, onReplaced }) {
   // Only the person who asked (or the barn) reads a request's messages or withdraws it (core _visible); an owner a
   // lessee's request was relayed to reads the request itself only. A withdrawal also needs it still submitted.
   const mine = Boolean(scope.user?.id) && item.requested_by?.user_id === scope.user.id;
+  // The server holds every message draft and send about a lessee's request (409), so it never has messages.
+  const asLessee = item.requested_as === "lessee";
   const mayWithdraw = item.status === "submitted" && mine;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1233,8 +1239,9 @@ function OwnerChangeRequestRow({ item, horseId, scope, onReplaced }) {
     {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
     <div className="flex flex-wrap gap-2">
       {mayWithdraw && !confirming && <button type="button" className="btn-secondary min-h-11" onClick={() => { setError(""); setConfirming(true); }}>Withdraw request</button>}
-      {mine && <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>}
+      {mine && !asLessee && <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>}
     </div>
+    {mine && asLessee && <p className="text-sm text-equine-inkMuted" data-testid="owner-change-request-messages-held">Messages about a lessee's request are not available yet. The owner is told of the request and of each change.</p>}
     {confirming && <div role="group" aria-label="Withdraw this request" className="space-y-2">
       <p className="text-sm">Withdrawing closes this request for good. The barn sees it as withdrawn.</p>
       <div className="flex flex-wrap gap-2">

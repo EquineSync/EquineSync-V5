@@ -102,6 +102,19 @@ test("a 500 on the list read is not treated as off: it says the read failed and 
   expect(screen.getByText("No change requests were returned for this horse.")).toBeInTheDocument();
 });
 
+test("a failed list read hides Request a change, so Ask the barn keeps all four types even though the services read answered", async () => {
+  serve({ [LIST]: () => Promise.reject(failure(500)), [SERVICES]: asks() });
+  render(page()); await settled();
+  await waitFor(() => expect(servicesRead().length).toBeGreaterThan(0));
+  await act(async () => {});
+  expect(await screen.findByTestId("owner-change-requests-failed")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent requests" })).toBeInTheDocument();
+  await openDrawer();
+  expect(typeOptions()).toEqual(["question", "care_follow_up", "appointment_request", "other"]);
+  expect(screen.queryByTestId("owner-request-drawer-change-note")).not.toBeInTheDocument();
+});
+
 test("a 200 that isn't a list of this horse's requests is a failed read, never on", async () => {
   serve(on([request({ horse_id: "another-horse" })]));
   render(page()); await settled();
@@ -357,6 +370,7 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     expect(await screen.findByRole("heading", { name: "Request a change" })).toBeInTheDocument();
     expect(within(screen.getByTestId("owner-change-request-list")).getByText("Half ration while on box rest")).toBeInTheDocument();
     expect(screen.queryByTestId("owner-change-request-lessee")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Sent with Ask the barn" })).toBeInTheDocument();
     await openDrawer();
     expect(typeOptions()).toEqual(["question", "other"]);
     const note = screen.getByTestId("owner-request-drawer-change-note");
@@ -393,7 +407,7 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
   });
 
   test("a lessee whose lease grants care requests is told first that the owner is told too, and is offered no visibility change", async () => {
-    mockActor = { id: "lessee-1", role: "rider", barn_id: "barn" };
+    mockActor = { id: "lessee-1", role: "horse_owner", barn_id: "barn" };   // the owner loader admits this role for an active lessee
     const own = request({ id: "cor_mine", requested_as: "lessee", requested_by: { user_id: "lessee-1", name: "Lee Lessee" }, details: "Extra turnout" });
     serve(on([own], "lessee"));
     render(fullPage()); await fullSettled();
@@ -405,6 +419,10 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     expect(within(mine).getByText(/, as the horse's lessee/)).toBeInTheDocument();
     expect(within(mine).queryByText(/by Lee Lessee/)).not.toBeInTheDocument();
     expect(within(mine).getByRole("button", { name: "Withdraw request" })).toBeInTheDocument();
+    // The server holds every message draft and send about a lessee's request, so there is no panel to open.
+    expect(within(mine).queryByRole("button", { name: "Messages about this request" })).not.toBeInTheDocument();
+    expect(within(mine).getByTestId("owner-change-request-messages-held")).toHaveTextContent(
+      "Messages about a lessee's request are not available yet. The owner is told of the request and of each change.");
     fireEvent.change(await openForm({ data: { items: [CLIP], asking_as: "lessee" } }), { target: { value: "Extra hay at night" } });
     expect(screen.queryByRole("radio", { name: VISIBILITY })).not.toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "A service" })).toBeInTheDocument();
@@ -418,7 +436,7 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
   });
 
   test("a lessee whose lease doesn't grant care requests: the list answers 404 and the services read 403, so nothing new and four types", async () => {
-    mockActor = { id: "lessee-1", role: "rider", barn_id: "barn" };
+    mockActor = { id: "lessee-1", role: "horse_owner", barn_id: "barn" };   // the owner loader admits this role for an active lessee
     serve({ [SERVICES]: () => Promise.reject(failure(403,
       "Only the horse's owner, guardian, or a lessee whose lease grants care requests can make this request")) });
     render(fullPage()); await fullSettled();
@@ -449,6 +467,7 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     render(fullPage()); await fullSettled();
     expect(screen.queryByTestId("owner-change-request-list")).not.toBeInTheDocument();
     expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent requests" })).toBeInTheDocument();
     await openDrawer();
     expect(typeOptions()).toEqual(["question", "care_follow_up", "appointment_request", "other"]);
     expect(screen.queryByTestId("owner-request-drawer-change-note")).not.toBeInTheDocument();
@@ -530,6 +549,9 @@ test("a refresh that fails keeps the list and a form holding an unclear send, an
   fireEvent.click(within(screen.getByTestId("owner-change-requests-refresh-failed")).getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(screen.queryByTestId("owner-change-requests-refresh-failed")).not.toBeInTheDocument());
   expect(screen.getByRole("button", { name: "Check this request" })).toBeInTheDocument();
+  // The open form still shows, so Ask the barn stays narrowed, though the services read now refuses.
+  await openDrawer();
+  expect(typeOptions()).toEqual(["question", "other"]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
