@@ -1,6 +1,6 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import MedicationOrderEntry, { ORDER_DRAFT, ORDER_ENTRY } from "./MedicationOrderEntry";
+import MedicationOrderEntry, { ORDER_DRAFT, ORDER_ENTRY, withOrder } from "./MedicationOrderEntry";
 import { api } from "../lib/api";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 
@@ -233,7 +233,7 @@ test("a refused first save was never made: its pending state is cleared and the 
   expect(api.post.mock.calls[1][1]).toEqual({ horse_id: "h-1", ...BODY, dosage: "2 g", request_id: "second-request-0002" });
 });
 
-test.each([[404, "Horse not found"], [409, "This request already made a medication order in another barn"]])(
+test.each([[404, "Horse not found"], [409, "Conflict"], [409, { code: "some_other_conflict", message: "Try again later" }]])(
   "a refused retry keeps the unconfirmed save: it may have been made before (%s)", async (status, detail) => {
     answer(OPS);
     draft.restore = { form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] }, submission: PENDING };
@@ -241,11 +241,103 @@ test.each([[404, "Horse not found"], [409, "This request already made a medicati
     const onCreated = mount();
     await openForm();
     await press();
-    expect(screen.getByRole("alert")).toHaveTextContent(detail);
+    expect(screen.getByRole("alert")).toHaveTextContent(typeof detail === "string" ? detail : detail.message);
     expect(screen.getByLabelText("Medicine")).toBeDisabled();
     expect(draft.complete).not.toHaveBeenCalled();
     expect(onCreated).not.toHaveBeenCalled();
   });
+
+// The server's coded answers to a save under a request id that already made an order (core/medication_orders
+// _existing_for_request): the save the draft kept is settled, so it is never sent again.
+const REUSED = "This save had already made an order, so nothing new was saved. Check the medication list before entering it again.";
+const OTHER_BARN = "This save had already made an order in the horse's previous barn, so nothing was saved here. Enter it again if this barn needs it.";
+const coded = (code) => ({ response: { status: 409, data: { detail: { code, message: "The server's own words" } } } });
+
+test.each([["medication_request_reused", REUSED], ["medication_request_other_barn", OTHER_BARN]])(
+  "a retry the server says already made an order (%s) is settled: the draft is cleared, the form closes and says why",
+  async (code, notice) => {
+    answer(OPS);
+    draft.restore = { form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] }, submission: PENDING };
+    draft.complete.mockImplementation(async () => { draft.restore = null; return true; });
+    api.post.mockRejectedValue(coded(code));
+    const onCreated = mount();
+    await openForm();
+    await press();
+    expect(draft.complete).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("med-order-form")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(notice);
+    expect(onCreated).not.toHaveBeenCalled();
+    ids("fresh-request-0002");
+    await openForm();   // a new order starts afresh, with a new request
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(screen.getByLabelText("Medicine")).toBeEnabled();
+    fill();
+    api.post.mockResolvedValueOnce({ data: { id: "m-2", name: "Bute" } });
+    await press();
+    expect(api.post.mock.calls[1][1]).toEqual({ horse_id: "h-1", ...BODY, request_id: "fresh-request-0002" });
+  });
+
+test("a first save the server says already made an order is settled too, and never sent again", async () => {
+  answer(OPS);
+  ids(RID);
+  api.post.mockRejectedValue(coded("medication_request_reused"));
+  mount();
+  await openForm();
+  fill();
+  await press();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(draft.complete).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("status")).toHaveTextContent(REUSED);
+});
+
+test("a coded 409 without a pending save (the switch off) is shown as a refusal and nothing is settled", async () => {
+  answer(ON);
+  api.post.mockRejectedValue(coded("medication_request_reused"));
+  mount();
+  await openForm();
+  fill();
+  await press();
+  expect(screen.getByRole("alert")).toHaveTextContent("The server's own words");
+  expect(screen.getByTestId("med-order-form")).toBeInTheDocument();
+  expect(draft.complete).not.toHaveBeenCalled();
+});
+
+test("a first save the server failed (5xx) keeps the unconfirmed save, and the next save sends it again", async () => {
+  answer(OPS);
+  ids(RID, "never-used-0002");
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: "Medication orders can't be saved right now. Nothing was saved; try again shortly." } } })
+    .mockResolvedValueOnce({ data: { id: "m-1", name: "Bute" } });
+  const onCreated = mount();
+  await openForm();
+  fill();
+  await press();
+  expect(screen.getByRole("alert")).toHaveTextContent("try again shortly");
+  expect(screen.getByLabelText("Medicine")).toBeDisabled();
+  expect(draft.complete).not.toHaveBeenCalled();
+  await press();
+  expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
+  expect(draft.preserve).toHaveBeenCalledTimes(1);
+  expect(onCreated).toHaveBeenCalledWith({ id: "m-1", name: "Bute" });
+});
+
+test("a refusal with a coded detail is shown in the server's words", async () => {
+  answer(OPS);
+  ids(RID);
+  api.post.mockRejectedValue({ response: { status: 403, data: { detail: { code: "barn_read_only", message: "This barn is read-only" } } } });
+  mount();
+  await openForm();
+  fill();
+  await press();
+  expect(screen.getByRole("alert")).toHaveTextContent("This barn is read-only");
+  expect(screen.getByLabelText("Medicine")).toBeEnabled();   // refused outright, so never made
+});
+
+test("an order sent again replaces the one the list already holds instead of listing it twice", () => {
+  const listed = [{ id: "m-1", name: "Bute", dosage: "1 g" }, { id: "m-2", name: "Banamine" }];
+  expect(withOrder(listed, { id: "m-1", name: "Bute", dosage: "1 g" })).toEqual([{ id: "m-1", name: "Bute", dosage: "1 g" }, { id: "m-2", name: "Banamine" }]);
+  expect(withOrder(listed, { id: "m-3", name: "Omeprazole" }).map((o) => o.id)).toEqual(["m-3", "m-1", "m-2"]);
+  expect(withOrder(null, { id: "m-3" })).toEqual([{ id: "m-3" }]);
+});
 
 test("nothing is sent while the private draft isn't ready", async () => {
   answer(OPS);
