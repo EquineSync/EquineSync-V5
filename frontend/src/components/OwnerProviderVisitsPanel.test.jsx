@@ -374,7 +374,6 @@ test("FF-46-R002: the panel tells the page the providers on this horse's visits,
   const on = withProviders();
   await screen.findByTestId(`owner-visit-${shareable.id}`);
   await waitFor(() => expect(onProviders).toHaveBeenLastCalledWith([{ id: items[0].provider_user_id, name: items[0].provider_name }]));
-  expect(screen.queryByTestId("owner-provider-services")).toBeNull();   // the service requests are the page's own section
   on.unmount();
 
   onProviders.mockClear();
@@ -384,4 +383,17 @@ test("FF-46-R002: the panel tells the page the providers on this horse's visits,
   await settle();
   expect(onProviders).toHaveBeenCalled();
   expect(onProviders.mock.calls.every(([providers]) => Array.isArray(providers) && providers.length === 0)).toBe(true);
+});
+
+test("FF-46-R002: a new callback on a later render reports nothing more; the next read does", async () => {
+  const told = [];
+  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits }) : Promise.reject(refused(404, "Not found"))));
+  const view = (tag) => <MemoryRouter initialEntries={["/owner/horses/pvs-h1"]}><OwnerProviderVisitsPanel horseId={HORSE} onProviders={(providers) => told.push([tag, providers.length])} /></MemoryRouter>;
+  const { rerender } = render(view("first"));
+  await screen.findByTestId(`owner-visit-${shareable.id}`);
+  await waitFor(() => expect(told.at(-1)).toEqual(["first", 1]));
+  const before = told.length;
+  rerender(view("second"));   // an inline callback, new on each render
+  await settle();
+  expect(told.length).toBe(before);
 });

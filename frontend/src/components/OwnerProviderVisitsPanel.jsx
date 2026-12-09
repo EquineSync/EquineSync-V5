@@ -102,7 +102,9 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   useEffect(() => { load(); }, [load, landing]);
 
   const ready = Boolean(items?.length);
-  useEffect(() => { onProviders?.(providersOf(items || [])); }, [items, onProviders]);
+  const report = useRef(onProviders);
+  report.current = onProviders;
+  useEffect(() => { report.current?.(providersOf(items || [])); }, [items]);
   useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
 
   const act = async (visit, send, done) => {

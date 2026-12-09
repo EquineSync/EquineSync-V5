@@ -16,6 +16,7 @@ jest.mock("../../hooks/useOperationalRecovery", () => ({
 }));
 
 const ROUTE = "/service-provider/service-menu";
+const VISITS = "/service-provider/visits";   // provider_visits: GET answers {items} (routes/provider_visits.own)
 // core.provider_service_menu._view: a service as create_service writes it.
 const service = (over = {}) => ({
   id: "psv_1", provider_user_id: "p1", seller_kind: "provider", seller_id: "p1", name: "Routine trim",
@@ -42,6 +43,30 @@ test("stays away while the switch is off or the reader is not a provider", async
     expect(container).toBeEmptyDOMElement();
     unmount();
   }
+});
+
+test("says an owner can ask from a horse's page only where the provider's own visits read answers", async () => {
+  const visits = (answer) => api.get.mockImplementation((url) => (url === VISITS ? answer() : Promise.resolve(menu([]))));
+  for (const failure of [refused(404, "Not found"), refused(500), new Error("Network Error")]) {
+    visits(() => Promise.reject(failure));   // provider_visits off, or no answer: no owner can be offered this menu
+    const { unmount } = render(<ProviderServiceMenuCard />);
+    expect(await screen.findByText(/You sell and provide each service/)).toBeInTheDocument();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(VISITS, mockConfig));
+    await act(settle);
+    expect(screen.queryByTestId("provider-service-menu-who-asks")).toBeNull();
+    unmount();
+  }
+  api.get.mockClear();
+  api.get.mockImplementation((url) => (url === ROUTE ? Promise.reject(refused(404, "Not found")) : Promise.resolve({ data: { items: [] } })));
+  const off = render(<ProviderServiceMenuCard />);   // service_menu off: the visits read is never asked
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(ROUTE, mockConfig));
+  await act(settle);
+  expect(api.get).not.toHaveBeenCalledWith(VISITS, mockConfig);
+  off.unmount();
+  visits(() => Promise.resolve({ data: { items: [] } }));
+  render(<ProviderServiceMenuCard />);
+  expect(await screen.findByTestId("provider-service-menu-who-asks")).toHaveTextContent(
+    "The adult owner or co-owner of a horse with one of your visits can ask for a service on your menu, or make a custom request, from that horse's page.");
 });
 
 test("a failed first load shows nothing: it says nothing about the switch", async () => {
@@ -177,7 +202,7 @@ test("an edit refused because the service changed shows the server's words and r
   fireEvent.click(screen.getByTestId("provider-service-save-psv_1"));
   expect(await screen.findByTestId("provider-service-notice-psv_1")).toHaveTextContent("The service changed. Reload it and try again.");
   expect(screen.queryByTestId("provider-service-edit-form-psv_1")).toBeNull();
-  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(api.get.mock.calls.filter(([url]) => url === ROUTE)).toHaveLength(2);
 });
 
 test("an unclear edit keeps the editor at its revision, so a retry after a save that landed is refused, not applied twice", async () => {

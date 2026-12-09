@@ -272,25 +272,57 @@ test("an unclear send is never sent again on its own; an explicit retry of the s
   expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
 });
 
-test("a retry answered with the earlier request, since withdrawn, says so: nothing new was made, and sending again makes one", async () => {
+test("a retry answered with the earlier request, withdrawn since from the list, says so; sending again makes a new one", async () => {
   show();
   await openMenu();
   fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  // The send lands but its answer is lost: the list, reloaded, shows it waiting.
+  mine = [request({ details: null })];
   api.post.mockRejectedValueOnce(new Error("Network Error"));
   fireEvent.click(screen.getByTestId("owner-provider-request-send"));
-  await screen.findByTestId("owner-provider-request-notice");
-  // It had landed, and the owner withdrew it from the list meanwhile: the server replays the withdrawn request.
-  api.post.mockResolvedValueOnce({ data: request({ status: "withdrawn", details: null, revision: 2 }) });
+  // The owner withdraws it there.
+  const withdrawn = request({ details: null, status: "withdrawn", revision: 2 });
+  api.post.mockResolvedValueOnce({ data: withdrawn });
+  fireEvent.click(await screen.findByTestId("owner-provider-request-withdraw-psr_1"));
+  mine = [withdrawn];
+  await waitFor(() => expect(screen.queryByTestId("owner-provider-request-withdraw-psr_1")).toBeNull());
+  // Sending the unchanged form again carries the same id, and the server answers with the withdrawn request.
+  api.post.mockResolvedValueOnce({ data: withdrawn });
   fireEvent.click(screen.getByTestId("owner-provider-request-send"));
   await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(
     "That request was already sent, and it is now withdrawn. Send it again to make a new request."));
-  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalledWith("Request sent. It doesn't book a visit or charge anything.");
   const first = api.post.mock.calls[0][1].operation_id;
-  expect(api.post.mock.calls[1][1].operation_id).toBe(first);
-  api.post.mockResolvedValueOnce({ data: request({ id: "psr_9", details: null }) });
+  expect(api.post.mock.calls[2][1].operation_id).toBe(first);
+  // Sending again makes a new request.
+  const fresh = request({ id: "psr_9", details: null });
+  api.post.mockResolvedValueOnce({ data: fresh });
+  mine = [withdrawn, fresh];
   fireEvent.click(screen.getByTestId("owner-provider-request-send"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Request sent. It doesn't book a visit or charge anything."));
-  expect(api.post.mock.calls[2][1].operation_id).not.toBe(first);
+  expect(api.post.mock.calls[3][1].operation_id).not.toBe(first);
+  expect(await screen.findByTestId("owner-provider-request-psr_9")).toBeInTheDocument();
+});
+
+test("a retry answered with the earlier request, accepted since, points to it and doesn't invite a second", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  mine = [request({ details: null })];
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await screen.findByTestId("owner-provider-request-psr_1");
+  // The provider accepts it meanwhile; the retry carries the same id and the server answers with the accepted request.
+  const accepted = request({ details: null, status: "accepted", decision: { note: null }, revision: 2 });
+  mine = [accepted];
+  api.post.mockResolvedValueOnce({ data: accepted });
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(
+    "That request was already sent, and it is now accepted. See it below."));
+  expect(screen.getByTestId("owner-provider-request-notice")).not.toHaveTextContent("Send it again");
+  expect(api.post.mock.calls[1][1].operation_id).toBe(api.post.mock.calls[0][1].operation_id);
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Accepted"));
+  expect(toast.success).not.toHaveBeenCalled();
 });
 
 test("a send answered 404 because the menus were switched off meanwhile hides the section", async () => {
