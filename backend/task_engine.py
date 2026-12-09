@@ -1502,7 +1502,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         return {"anchor_date": iso(start), "timezone": str(tz.key), "local_date": start.astimezone(tz).date().isoformat(),
                 "groups": groups, "counts": {k: len(v) for k, v in groups.items()},
                 # FF-21-R003: the board offers Reassign only while the move is governed (a reason, a staff check, a
-                # compare-and-set and a record); off, POST /tasks/{id}/reassign moves a task with none of them.
+                # compare-and-set and a reassignment record); off, POST /tasks/{id}/reassign moves a task with none of
+                # them (only the task's event log notes the move).
                 "care_reassignment_enabled": care_task_reassignment.enabled()}
 
     @router.post("/tasks")

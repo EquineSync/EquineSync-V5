@@ -136,7 +136,7 @@ describe('the form',()=>{
   });
   test('a trainer the staff list refuses (403) is told so and can still choose a staff role',async()=>{
     mockUser={id:'lead',role:'trainer',barn_id:'barn'};
-    staffAnswer=()=>refuse(403,'Permission denied');
+    staffAnswer=()=>refuse(403,'Insufficient permissions');
     await show();await openForm();
     expect(screen.getByTestId('reassign-hay-staff-refused')).toHaveTextContent("The staff list isn't open to your role, so choose a staff role.");
     const values=Array.from(screen.getByTestId('reassign-hay-target').querySelectorAll('option')).map(o=>o.value);
@@ -341,7 +341,7 @@ describe('the move expects the person the task had when the form opened',()=>{
   });
   test('a reader the staff list refuses is not told who has the task',async()=>{
     mockUser={id:'lead',role:'trainer',barn_id:'barn'};
-    staffAnswer=()=>refuse(403,'Permission denied');
+    staffAnswer=()=>refuse(403,'Insufficient permissions');
     await show();await openForm();
     expect(screen.queryByTestId('reassign-hay-holder')).not.toBeInTheDocument();
     expect(screen.queryByText(/moves it from/)).not.toBeInTheDocument();

@@ -3,10 +3,12 @@
  * reason (POST /tasks/{task_id}/reassign, core/care_task_reassignment.py). Today offers it only where its own read,
  * GET /tasks/today, says care_reassignment_enabled is true, and only to barn leads (core/barn_scope.require_barn_lead).
  * With the switch off the server would move the task with no reason, no staff check, no protection against two moves
- * at once and no record, so nothing is offered (the lead's ruling C, B22).
+ * at once and no reassignment record (only the task's event log notes the move), so nothing is offered (the lead's
+ * ruling C, B22).
  *
  * - The move names the person the task had when the form opened (expected_assignee_user_id, the compare-and-set the
- *   server reads). A board read while the form is open never changes it, so a move made meanwhile is refused (409).
+ *   server reads). A board read while the form is open never changes it, so if the task's person changed meanwhile the
+ *   move is refused (409). The server compares the person only: a change of role alone is not refused.
  *   After a 409 the form stays open with the server's words, and only the lead's "Try again" takes the task as the
  *   board now shows it.
  * - client_reassign_id: one id per attempt, kept with the move it was made for. A resend of that same move after no
@@ -172,8 +174,8 @@ export default function ReassignTask({ task, reassign }) {
   const testid = `reassign-${task.id}`;
   const title = task.title || "this task";
   // Who has it, as the move expects: named only where the staff list this reader can see names them.
-  // The holder the move is sent from (the same choice send() makes). Right after a 409, until the board is read again,
-  // the board still shows the holder the server just refused, so nobody is named.
+  // The holder the move is sent from (the same choice send() makes). Right after a 409, while the board shows the same
+  // holder the move was sent from (it hasn't been read again yet, or the 409 wasn't about the holder), nobody is named.
   const from = moved ? (task.assignee_user_id || null) : form.expected;
   const holder = moved && from === form.expected ? "" : reassign.nameOf(from);
   const staff = reassign.staff;
