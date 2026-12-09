@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import CareNeedHelp from "./CareNeedHelp";
 import { api } from "../lib/api";
@@ -116,6 +116,20 @@ describe("the probe", () => {
     expect(screen.queryByTestId("care-help-unreachable")).toBeNull();
   });
 
+  test("the page keeps the probe's answer: a later probe elsewhere does not change what it says", async () => {
+    mockUser = person("groom", "g1");
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? Promise.reject({ response: { status: 403, data: { detail: "Email not verified" } } }) : Promise.resolve({ data: [] })));
+    const { rerender } = render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    expect(await screen.findByTestId("care-help-refused")).toHaveTextContent("Email not verified. Contact your manager directly.");
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? Promise.reject({ response: { status: 502, data: {} } }) : Promise.resolve({ data: [] })));
+    await act(async () => { await careHelpAvailable(); });   // the menu asks again; the module's copy changes
+    rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    expect(screen.getByTestId("care-help-refused")).toHaveTextContent("Email not verified");
+    expect(screen.queryByTestId("care-help-unreachable")).toBeNull();
+  });
+
   test("an answer that does not say whether Need help is on is asked again next time", async () => {
     api.get.mockResolvedValueOnce({ data: {} }).mockResolvedValueOnce({ data: settings() });
     await expect(careHelpAvailable()).resolves.toBe(false);
@@ -127,7 +141,8 @@ describe("the probe", () => {
     const fs = require("fs");
     const path = require("path");
     const route = fs.readFileSync(path.join(__dirname, "../../../backend/routes/care_help.py"), "utf8");
-    expect(route).toContain(`require_barn_lead(user, "${LEAD_WORDS}")`);
+    const read = route.split('@router.get("/care-help/settings")')[1].split("\n    @router.")[0];   // the settings read only
+    expect(read).toContain(`require_barn_lead(user, "${LEAD_WORDS}")`);
   });
 });
 
@@ -298,18 +313,78 @@ describe("a barn lead's form follows the barn's setting", () => {
     expect(await screen.findByTestId("care-help-ask-send")).toBeInTheDocument();
     expect(screen.queryByTestId("care-help-off")).toBeNull();
     expect(screen.queryByText(/Record the exception on the task/)).toBeNull();
+    expect(screen.getByTestId("care-help-ask-error")).toHaveTextContent("Your last request was not sent. Need help is on now: send it again.");
+  });
+
+  const ask = () => {
+    fireEvent.change(screen.getByLabelText("Horse", { selector: "#care-help-horse" }), { target: { value: "h1" } });
+    fireEvent.change(screen.getByTestId("care-help-message"), { target: { value: "Comet is cast" } });
+    fireEvent.click(screen.getByTestId("care-help-ask-send"));
+  };
+
+  test("a refusal whose re-read fails stays, and the settings say they may be out of date", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? Promise.reject({ response: { status: 502, data: {} } })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    expect(await screen.findByTestId("care-help-settings-stale")).toHaveTextContent("could not be read again, so they may be out of date");
+    expect(screen.getByTestId("care-help-ask-error")).toHaveTextContent("Need help is off for this barn. Record the exception on the task");
+  });
+
+  test("a settings read that started before a save cannot undo what the save answered", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let land;
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { land = resolve; })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    await waitFor(() => expect(land).toBeDefined());   // the refusal's re-read is on its way
+    api.put.mockResolvedValue({ data: settings() });
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    await act(async () => { land({ data: settings({ need_help_enabled: false }) }); });
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(screen.queryByTestId("care-help-off")).toBeNull();
+  });
+
+  test("a settings answer that does not say whether Need help is on is not shown as off", async () => {
+    mockUser = person("trainer", "t1");
+    let probed = false;
+    api.get.mockImplementation((url) => {
+      if (url === "/care-help/settings" && !probed) { probed = true; return Promise.resolve({ data: settings() }); }
+      if (url === "/care-help/settings") return Promise.resolve({ data: { barn_id: "b1" } });
+      return Promise.resolve({ data: url === "/horses" ? HORSES : [] });
+    });
+    await show();
+    expect(await screen.findByText("Need help settings could not be loaded.")).toBeInTheDocument();
+    expect(screen.queryByTestId("care-help-off")).toBeNull();
+    expect(screen.getByTestId("care-help-ask-note")).toBeInTheDocument();
   });
 
   test("while a lead's setting is read the form waits; if the read fails the form shows with the note", async () => {
     mockUser = person("trainer", "t1");
+    let probed = false;
     let fail;
     api.get.mockImplementation((url) => {
-      if (url === "/care-help/settings" && !fail) { fail = true; return Promise.resolve({ data: settings() }); }   // the probe
-      if (url === "/care-help/settings") return Promise.reject({ response: { status: 502, data: {} } });
+      if (url === "/care-help/settings" && !probed) { probed = true; return Promise.resolve({ data: settings() }); }   // the probe
+      if (url === "/care-help/settings") return new Promise((_, reject) => { fail = () => reject({ response: { status: 502, data: {} } }); });
       if (url === "/horses") return Promise.resolve({ data: HORSES });
       return Promise.resolve({ data: [] });
     });
-    await show();
+    render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);   // not show(): the settings section is still loading on purpose
+    expect(await screen.findByText("Checking whether Need help is on for this barn…")).toBeInTheDocument();
+    expect(screen.queryByTestId("care-help-ask-send")).toBeNull();
+    await waitFor(() => expect(fail).toBeDefined());
+    await act(async () => { fail(); });
     expect(await screen.findByTestId("care-help-ask-note")).toHaveTextContent("If it is off, your request is refused");
     expect(screen.getByTestId("care-help-ask-send")).toBeInTheDocument();
   });
@@ -322,10 +397,14 @@ describe("a barn lead's form follows the barn's setting", () => {
     api.get.mockImplementation((url) => (url === "/care-help/settings" ? Promise.reject({ response: { status: 502, data: {} } })
       : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
     api.put.mockResolvedValue({ data: settings() });
+    const reads = () => api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
+    const before = reads();
     fireEvent.click(screen.getByTestId("care-help-settings-on"));
     fireEvent.click(screen.getByTestId("care-help-settings-save"));
     expect(await screen.findByTestId("care-help-ask-send")).toBeInTheDocument();
     expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(reads()).toBe(before);   // the save's own answer, not a second read
+    expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
   });
 });
 

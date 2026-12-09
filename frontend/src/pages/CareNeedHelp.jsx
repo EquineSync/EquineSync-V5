@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDateTime } from "../lib/api";
 import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
 import { useAuth } from "../context/AuthContext";
@@ -137,7 +137,8 @@ function closureWords(closure) {
 
 // Barn leads read the barn's own setting (barn.on: null until a read has answered). Other staff cannot read it and learn
 // it is off only from the server's refusal, so the form says so before they need it. A lead refused as off reads the
-// setting again, so the page never shows the form and an "on" setting side by side.
+// setting again, so the form and an "on" setting never show side by side; if that read fails, the settings say they may
+// be out of date, and the refusal stays.
 function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
   const reads = lead && barn.on !== null;
   const barnOn = reads ? barn.on : null;
@@ -209,7 +210,11 @@ function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
           <textarea className={input} value={form.message} onChange={set("message")} required maxLength={1000}
             data-testid="care-help-message" />
         </label>
-        {error || offStill ? <p role="alert" className="text-equine-inkMuted text-[13px]" data-testid="care-help-ask-error">{error || offRefusal.text}</p> : null}
+        {error || offRefusal ? (
+          <p role="alert" className="text-equine-inkMuted text-[13px]" data-testid="care-help-ask-error">
+            {error || (offStill ? offRefusal.text : "Your last request was not sent. Need help is on now: send it again.")}
+          </p>
+        ) : null}
         <div><button type="submit" className={button} disabled={busy || !form.horse_id || !form.message.trim()}
           data-testid="care-help-ask-send">Ask for help</button></div>
       </form>
@@ -360,23 +365,30 @@ function HelpRequests({ horseNames, me, management }) {
 }
 
 function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
-  const [state, setState] = useState({ loading: true, data: null, error: null });
+  const [state, setState] = useState({ loading: true, data: null, error: null, stale: false });
   const [staff, setStaff] = useState(null);
+  const latest = useRef(0);   // only the newest read or save may set what shows
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const apply = useCallback((data) => {
-    setState({ loading: false, data, error: null });
+    setState({ loading: false, data, error: null, stale: false });
     onLoaded(data);
     setForm({ on: Boolean(data.need_help_enabled), ids: (data.recipients || []).map((p) => p.user_id),
       phone: data.emergency_phone?.display || "" });
   }, [onLoaded]);
   const load = useCallback(() => {
+    const mine = ++latest.current;
     api.get(SETTINGS)
-      .then((r) => apply(r.data))
+      .then((r) => {
+        if (typeof r?.data?.need_help_enabled !== "boolean") throw new Error("no setting in the answer");
+        if (mine === latest.current) apply(r.data);
+      })
       .catch((e) => {
+        if (mine !== latest.current) return;
         onFailed();
-        setState((s) => (s.data ? s : { loading: false, data: null, error: errorText(e, "Need help settings could not be loaded.") }));
+        setState((s) => (s.data ? { ...s, stale: true }
+          : { loading: false, data: null, error: errorText(e, "Need help settings could not be loaded."), stale: false }));
       });
   }, [apply, onFailed]);
   useEffect(() => { load(); }, [load, reloadKey]);
@@ -398,9 +410,11 @@ function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
     e.preventDefault();
     setBusy(true); setNote(null);
     try {
+      const mine = ++latest.current;
       const r = await api.put(SETTINGS, { need_help_enabled: form.on, recipient_user_ids: form.ids,
         ...(numberOffered ? { emergency_phone: form.phone.trim() || null } : {}) });
-      if (r?.data && typeof r.data.need_help_enabled === "boolean") apply(r.data); else load();
+      if (typeof r?.data?.need_help_enabled !== "boolean") load();
+      else if (mine === latest.current) apply(r.data);
       setNote("Saved.");
     } catch (err) {
       setNote(errorText(err, "The settings could not be saved. Try again."));
@@ -412,6 +426,9 @@ function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
     <section className="space-y-3" data-testid="care-help-settings">
       <h2 className="text-xl font-serif text-equine-silver">Need help settings</h2>
       <div className={`${card} grid gap-2 text-[13px] text-equine-inkMuted`}>
+        {state.stale ? (
+          <p role="alert" data-testid="care-help-settings-stale">These settings could not be read again, so they may be out of date. Reload the page.</p>
+        ) : null}
         <div data-testid="care-help-settings-state">{data.need_help_enabled ? "Need help is on." : "Need help is off. Staff can still record a call or conversation."}</div>
         <div>Who receives requests: {names(data.recipients) || "nobody"}</div>
         {numberOffered ? <div>Barn emergency number: {data.emergency_phone?.display || "none saved"}</div> : null}
@@ -454,17 +471,20 @@ function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
 
 export default function CareNeedHelp() {
   const { user } = useAuth();
-  const [available, setAvailable] = useState(null);
+  // The probe's answer as it was when it came: whether Need help is here, and if not, why (the module's copy is
+  // replaced by the next probe, for example the menu's).
+  const [probe, setProbe] = useState(null);
+  const available = probe ? probe.available : null;
   const [horses, setHorses] = useState([]);
   const [barn, setBarn] = useState({ on: null, reads: 0, failed: false });
   const [reloadKey, setReloadKey] = useState(0);
   const [asked, setAsked] = useState(0);
   useEffect(() => {
     let live = true;
-    careHelpAvailable().then((value) => live && setAvailable(value));
+    careHelpAvailable().then((value) => live && setProbe({ available: value, absent: careHelpKnownAbsent(), refusal: careHelpRefusal() }));
     return () => { live = false; };
   }, [asked]);
-  const askAgain = () => { setAvailable(null); setAsked((n) => n + 1); };
+  const askAgain = () => { setProbe(null); setAsked((n) => n + 1); };
   const onSettings = useCallback((data) => setBarn((b) => ({ on: Boolean(data?.need_help_enabled), reads: b.reads + 1, failed: false })), []);
   const onSettingsFailed = useCallback(() => setBarn((b) => ({ ...b, failed: true })), []);
   const readSettingsAgain = useCallback(() => setReloadKey((n) => n + 1), []);
@@ -486,11 +506,11 @@ export default function CareNeedHelp() {
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">Need help</h1>
       </header>
       {available === null ? <p className="text-equine-inkMuted">Loading…</p>
-        : !available ? (careHelpKnownAbsent()
+        : !available ? (probe.absent
           ? <p className="text-equine-inkMuted" data-testid="care-help-unavailable">Need help is not available here.</p>
-          : careHelpRefusal() ? (
+          : probe.refusal ? (
             <p role="alert" className="text-equine-inkMuted" data-testid="care-help-refused">
-              {`${careHelpRefusal().replace(/\.$/, "")}. Contact your manager directly.`}
+              {`${probe.refusal.replace(/\.$/, "")}. Contact your manager directly.`}
             </p>
           ) : (
             <div className="space-y-2" data-testid="care-help-unreachable">

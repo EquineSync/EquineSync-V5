@@ -49,7 +49,8 @@ export function careHelpKnownAbsent() {
   return absent;
 }
 
-// The server's own words when it refused this reader for a reason of its own (for example an unfinished barn setup).
+// The server's own words when it refused this reader for a reason of its own (for example "Email not verified", or an
+// account awaiting review). Read it as the probe answers: it is replaced by the next probe.
 export function careHelpRefusal() {
   return refusal;
 }

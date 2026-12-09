@@ -140,7 +140,8 @@ function PreparationForm({ horseId, onSaved, onCancel }) {
   );
 }
 
-// merged: the profile was merged into another; its preparations are shown, but nothing new is recorded on it.
+// merged: the profile was merged into another. The merge moved its preparations to the profile it was merged into
+// (core/horse_merge_registry.py), so nothing new is recorded here; anything still listed is shown as it is.
 export default function CarePreparationsPanel({ horseId, role, merged = false }) {
   const staff = PREPARATION_ROLES.includes(role);
   // Shown only once the list has been read: a failure before that (a 404 where the switch is off, a refusal, or a
@@ -163,9 +164,14 @@ export default function CarePreparationsPanel({ horseId, role, merged = false })
       </p>
       {state.error ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
       {adding ? <PreparationForm horseId={horseId} onSaved={() => { setAdding(false); load(); }} onCancel={() => setAdding(false)} />
-        : merged ? <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-merged">This profile was merged into another; record new preparations there.</p>
+        : merged ? (
+          <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-merged">
+            {state.rows.length ? "This profile was merged into another; record new preparations there."
+              : "This profile was merged into another. Its preparations moved there, and new ones are recorded there."}
+          </p>
+        )
           : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}
-      {!state.rows.length ? <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p> : (
+      {!state.rows.length ? (merged ? null : <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p>) : (
             <ul className="grid gap-2">
               {state.rows.map((p) => (
                 <li key={p.id} className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`} data-testid={`care-prep-${p.id}`}>

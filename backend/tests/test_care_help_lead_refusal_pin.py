@@ -18,4 +18,7 @@ def test_frontend_probe_uses_the_routes_lead_refusal_words():
     route = (ROOT / "backend" / "routes" / "care_help.py").read_text(encoding="utf-8")
     words = re.search(r'export const LEAD_REFUSAL = "([^"]+)";', frontend)
     assert words, "careHelp.js no longer exports LEAD_REFUSAL as a string literal"
-    assert f'require_barn_lead(user, "{words.group(1)}")' in route
+    # The GET /care-help/settings handler only: other handlers in the file refuse with other words.
+    handler = re.search(r'@router\.get\("/care-help/settings"\)(.*?)(?=\n    @router\.|\Z)', route, re.S)
+    assert handler, "routes/care_help.py no longer has a GET /care-help/settings handler"
+    assert f'require_barn_lead(user, "{words.group(1)}")' in handler.group(1)

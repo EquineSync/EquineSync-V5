@@ -106,6 +106,14 @@ describe("staff read and record preparations", () => {
     expect(api.post.mock.calls[0][1]).toMatchObject({ outcome: "not_prepared", reason: "Horse away at a show", items: [] });
   });
 
+  test("a merged profile with nothing left says its preparations moved, not that none were recorded", async () => {
+    api.get.mockResolvedValue({ data: [] });
+    render(<CarePreparationsPanel horseId="h1" role="groom" merged />);
+    expect(await screen.findByTestId("care-prep-merged")).toHaveTextContent("Its preparations moved there");
+    expect(screen.queryByTestId("care-prep-empty")).toBeNull();
+    expect(screen.queryByTestId("care-prep-add")).toBeNull();
+  });
+
   test("a merged profile shows its preparations but offers no new one", async () => {
     api.get.mockResolvedValue({ data: [ROW] });
     render(<CarePreparationsPanel horseId="h1" role="groom" merged />);
