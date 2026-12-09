@@ -46,7 +46,7 @@ export default function EventFamilyLimit({ riderId, name, budget, canShare, vers
         : "Marked as shared, but " + name + " has no trainer at this barn now, so no trainer sees it."}</p>}
     <p>If {name} is a child, every guardian who can sign {name} up for events shares this one limit and can see and change it. {sentence(name)} does not see it.</p>
     {shared || canShare
-      ? <p>A shared limit is seen only by {name}’s own trainer or trainers at this barn, not by barn managers, administrators or people given training-management access.
+      ? <p>A shared limit is seen only by {name}’s own trainers at this barn, not by barn managers, administrators or people given training-management access.
         Sharing doesn’t authorise spending or set a cap.</p>
       : <p>{sentence(name)} has no trainer at this barn yet, so this limit can’t be shared.</p>}
     {editing === riderId ? <LimitForm {...{ riderId, name, budget, canShare, version, write }} close={() => setEditing(null)} />

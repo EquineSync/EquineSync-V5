@@ -152,6 +152,19 @@ def test_a_named_trainer_who_is_not_a_current_trainer_here_sees_nothing_and_no_s
     assert run(tc.shared_with_me(db, _user(uid, "trainer"), _record(r_ada=SHARED))) == {}
 
 
+@pytest.mark.parametrize("held,sees", [("trainer", True), ("groom", False)])
+def test_someone_whose_home_barn_is_elsewhere_counts_by_the_role_their_membership_here_holds(held, sees):
+    # core/facility_maintenance.barn_principals: away from their home barn, a person's role is their membership's.
+    rider = {**ADA, "trainer_id": "t_visit"}
+    db = _db(rider, people=[{"id": "t_visit", "role": "trainer", "barn_id": "barn-2", "full_name": "Visiting"}])
+    db.account_memberships.rows.append({"id": "am_visit", "user_id": "t_visit", "barn_id": BARN, "account_id": BARN,
+                                        "account_type": "facility", "source": "invite", "role": held,
+                                        "role_status": "active", "membership_status": "active"})
+    assert run(tc.trainers_who_see(db, rider)) == ({"t_visit"} if sees else set())
+    assert run(tc.riders_with_a_trainer(db, _user("parent_1", "parent"), ["r_ada"])) == (["r_ada"] if sees else [])
+    assert run(tc.shared_with_me(db, _user("t_visit", "trainer"), _record(r_ada=SHARED))) == ({"r_ada": 61000} if sees else {})
+
+
 def test_one_current_trainer_is_enough_and_only_they_see_it():
     rider = {**ADA, "trainer_id": "t_left"}
     people = [{"id": "t_left", "role": "trainer", "barn_id": BARN, "disabled": True},

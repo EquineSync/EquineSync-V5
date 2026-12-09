@@ -21,8 +21,9 @@ rider's guardian. A minor's own login never sees an amount.
 
 An adult may set a private maximum budget for their rider's party. Only that
 adult sees it, unless they choose to share it with the rider's own trainer
-(FF-36-R006, lead 9 Dec: core/barn_age_corrections.rider_trainer_ids), and only
-when the rider has one. Sharing is a disclosure only: it authorises no spending
+(FF-36-R006, lead 9 Dec: trainers_who_see, the rule in
+core/barn_age_corrections.rider_trainer_ids kept to current trainers of the
+rider's barn), and only when the rider has one. Sharing is a disclosure only: it authorises no spending
 and sets no cap.
 """
 from __future__ import annotations

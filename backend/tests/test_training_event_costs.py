@@ -242,8 +242,9 @@ def test_no_parties_means_no_estimate_lines(client, db, event):
     assert ok(set_items(client, event, rid="tc-none"))["parties"] == {}
 
 
-# FF-36-R006 (lead, 9 Dec): a shared limit is seen only by the rider's own trainer (core/barn_age_corrections.
-# rider_trainer_ids: the rider's trainer_id, or an active trainer-client link with an account the rider names).
+# FF-36-R006 (lead, 9 Dec): a shared limit is seen only by the rider's own trainer (training_event_costs.
+# trainers_who_see: the rider's trainer_id, or an active trainer-client link with an account the rider names, kept to
+# current members of the rider's barn whose role there is trainer).
 STAFF = {"trainer2_tc": "trainer", "manager_tc": "barn_manager", "admin_tc": "admin"}
 
 

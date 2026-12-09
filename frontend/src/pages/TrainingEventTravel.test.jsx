@@ -269,8 +269,8 @@ test("FF-36-R006 the rider's trainer sees the shared limit in words; with none r
   answers[base + "/estimate"] = { ...estimates, shared_budgets: {} };
   open("costs");
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText(/Shared spending limit|shared this limit/)).toBeNull();
-  expect(screen.queryByText(/shared this limit/)).toBeNull();
+  expect(screen.queryByText(/Shared spending limit|shared with you as/)).toBeNull();
+  expect(screen.queryByText(/shared with you as/)).toBeNull();
 });
 
 test.each([
@@ -585,7 +585,7 @@ test("FF-36-R006 a rider with a trainer: the family can share a new limit with t
     my_budgets: { r1: { max_cents: 40000, share_with_trainer: true } } } });
   open("costs", false);
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("A shared limit is seen only by Casey’s own trainer or trainers at this barn, not by barn managers, administrators or people given training-management access. Sharing doesn’t authorise spending or set a cap.")).not.toBeNull();
+  expect(screen.queryByText("A shared limit is seen only by Casey’s own trainers at this barn, not by barn managers, administrators or people given training-management access. Sharing doesn’t authorise spending or set a cap.")).not.toBeNull();
   expect(screen.queryByText(/has no trainer/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Edit limit for Casey" }));
   const share = screen.getByRole("checkbox", { name: "Share this limit with Casey’s trainer" });
