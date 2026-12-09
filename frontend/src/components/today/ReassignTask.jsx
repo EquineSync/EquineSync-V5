@@ -8,7 +8,8 @@
  *
  * - The move names the person the task had when the form opened (expected_assignee_user_id, the compare-and-set the
  *   server reads). A board read while the form is open never changes it, so if the task's person changed meanwhile the
- *   move is refused (409). The server compares the person only: a change of role alone is not refused.
+ *   move is refused (409). Only the person is checked against the form: a role change made while the form was open is
+ *   not refused, and the move replaces it.
  *   After a 409 the form stays open with the server's words, and only the lead's "Try again" takes the task as the
  *   board now shows it.
  * - client_reassign_id: one id per attempt, kept with the move it was made for. A resend of that same move after no
@@ -42,7 +43,8 @@ const EMPTY = { open: false, expected: null, target: "", reason: "", attempt: nu
 const newAttemptId = () => globalThis.crypto?.randomUUID?.()
   || `reassign-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-// A refusal in the server's own words: a string detail, a {code, message} detail, or FastAPI's list-shaped 422.
+// A refusal's words: a string detail or a {code, message} detail is shown as the server words it; FastAPI's
+// list-shaped 422, and a refusal with no words, get the page's own line.
 export const refusalWords = (error) => {
   const detail = error?.response?.data?.detail;
   if (typeof detail === "string" && detail.trim()) return detail;

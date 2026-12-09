@@ -1,8 +1,8 @@
 // FF-21-R003, the lead's ruling C (B22): "no screen may offer a task move that the server would perform ungoverned."
 // Today offers Reassign only while its own read (GET /tasks/today) says care_reassignment_enabled is true, only to the
 // roles POST /tasks/{id}/reassign allows (core/barn_scope.BARN_LEAD_ROLES), and only on open tasks. The move needs a
-// reason, names the person it expects the task to have now, and carries one client_reassign_id per attempt. Refusals
-// are shown in the server's own words (core/care_task_reassignment.py), and a 409 reads the board again.
+// reason, names the person it expects the task to have now, and carries one client_reassign_id per attempt. A refusal
+// with words of its own is shown as the server words it (core/care_task_reassignment.py), and a 409 reads the board again.
 import React from 'react';
 import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';

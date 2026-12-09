@@ -788,7 +788,8 @@ def test_the_reassigned_event_keeps_when_its_reason_was_typed(on):
 
 # --- the task board's switch (B22, lead's ruling C) ------------------------------------------------
 # GET /tasks/today says whether the move is governed, so the board offers Reassign only then: off, the route
-# moves a task with no reason, no staff check, no compare-and-set and no record.
+# moves a task with no reason, no staff check, no compare-and-set and no reassignment record (only the task's
+# event log notes the move).
 
 def _board(db, user=GROOM):
     r = _client(db, user).get("/api/tasks/today")

@@ -107,7 +107,7 @@ test('a disabled channel is not described as delivering or in use',async()=>{
 });
 
 test('quiet hours reported off say Off, with no window',async()=>{
-  reply=()=>Promise.resolve({data:{...RESPONSE,quiet_hours:{...QUIET,enabled:false,start:null,end:null}}});
+  reply=()=>Promise.resolve({data:{...RESPONSE,quiet_hours:{...QUIET,enabled:false,start:null,end:null,timezone:null}}});
   await show();
   expect(screen.getByTestId('care-notices-quiet')).toHaveTextContent(/^Barn quiet hours:\s*Off$/);
 });
