@@ -143,6 +143,16 @@ describe("the page", () => {
     expect(screen.queryByTestId("admin-testimonial-consents-new")).toBeNull();
   });
 
+  test("a privileged-session refusal of the list is left to the admin shell, not shown as a role refusal", async () => {
+    // Every staff route runs require_platform_role, which refuses an expired privileged session this way
+    // (core/privileged_session.py).
+    serve({ [ROUTE]: refused(403, "Privileged session expired (30 minutes idle): sign in again", { "x-privileged-session": "expired_idle" }) });
+    page();
+    await settle();
+    expect(screen.queryByTestId("admin-testimonial-consents-refused")).toBeNull();
+    expect(screen.queryByText(/Privileged session expired/)).toBeNull();
+  });
+
   test("a refusal with no words of its own reads plainly", async () => {
     mockUser = { id: "es-staff", role: "horse_owner", platform_role: "read_only_auditor" };
     serve({ [ROUTE]: refused(403) });

@@ -117,6 +117,19 @@ describe("signing", () => {
     expect(screen.getByTestId("testimonial-consent-sign-submit-tcs_1")).not.toBeDisabled();
   });
 
+  test("switched off since it showed: the sign's 404 reloads, and the reload's 404 leaves nothing shown", async () => {
+    // The routes' switch answers 404 "Not found" (routes/testimonial_consents.py _enabled), to the write and the reload.
+    api.get.mockResolvedValueOnce({ data: { items: [item()] } }).mockRejectedValueOnce(refused(404, "Not found"));
+    api.post.mockRejectedValueOnce(refused(404, "Not found"));
+    const { container } = show();
+    await screen.findByTestId("testimonial-consents-card");
+    typeName("Ada");
+    fireEvent.click(screen.getByTestId("testimonial-consent-sign-submit-tcs_1"));
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+  });
+
   test("no answer: says it may or may not have saved and reloads, never sends again by itself", async () => {
     serve([item()]);
     api.post.mockRejectedValueOnce(new Error("Network Error"));
@@ -291,6 +304,21 @@ describe("late answers", () => {
     await act(async () => { finish({ data: item({ status: "active" }) }); });
     expect(container).toBeEmptyDOMElement();
     expect(toast.success).not.toHaveBeenCalled();
+    expect(api.get).toHaveBeenCalledTimes(1);
+  });
+
+  test("a write refused after a seal neither reloads nor shows anything", async () => {
+    serve([item()]);
+    let fail;
+    api.post.mockReturnValueOnce(new Promise((resolve, reject) => { fail = reject; }));
+    const { container } = show();
+    await screen.findByTestId("testimonial-consents-card");
+    typeName("Ada");
+    fireEvent.click(screen.getByTestId("testimonial-consent-sign-submit-tcs_1"));
+    await act(async () => { await sealRecovery(); });
+    expect(container).toBeEmptyDOMElement();
+    await act(async () => { fail(refused(409, "Only a consent waiting for a signature can be signed.")); });
+    expect(container).toBeEmptyDOMElement();
     expect(api.get).toHaveBeenCalledTimes(1);
   });
 });
