@@ -71,6 +71,13 @@ function Scorecard() {
 }
 
 const nameOf = (rows, key) => rows.find((r) => r.key === key)?.criterion || key;
+// The journeys row's evidence carries the RF19 report's status code (core/pilot_close_scorecard.py _journey_row,
+// "... report status <code>"): it is shown in words, like the same status in the journeys list.
+const evidenceOf = (row, journeys) => {
+  const code = journeys.overall_status;
+  if (row.key !== "rf19_journeys" || typeof row.evidence !== "string" || typeof code !== "string" || !code) return row.evidence;
+  return row.evidence.split(`report status ${code}`).join(`report status: ${words(JOURNEY_STATUS, code)}`);
+};
 
 function Body({ body }) {
   const rows = body.rows;
@@ -105,7 +112,7 @@ function Body({ body }) {
               <span className="rounded-full border border-equinesync-graphite/25 px-2 py-0.5 text-[11.5px] text-equinesync-graphite"
                 data-testid={`admin-pilot-scorecard-status-${row.key}`}>{ROW_STATUS[row.status] || row.status}</span>
             </div>
-            <p className={`mt-1 ${NOTE}`}>{row.evidence}</p>
+            <p className={`mt-1 ${NOTE}`} data-testid={`admin-pilot-scorecard-evidence-${row.key}`}>{evidenceOf(row, journeys)}</p>
             {Array.isArray(row.classes) && row.classes.length > 0 && (
               <details className="mt-1">
                 <summary className={`${NOTE} cursor-pointer`}>The blocker classes ({row.classes.length})</summary>

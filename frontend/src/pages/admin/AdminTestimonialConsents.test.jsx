@@ -21,6 +21,9 @@ jest.mock("../../lib/api", () => ({
   fmtDate: (s) => (s ? String(s).slice(0, 10) : "—"),
   fmtDateTime: (s) => (s ? String(s).slice(0, 16) : "—"),
 }));
+// The reader's local calendar day (lib/invoiceLocalDate), which the use check sends when its date is empty.
+const TODAY = "2026-12-09";
+jest.mock("../../lib/invoiceLocalDate", () => ({ localInvoiceDate: () => "2026-12-09" }));
 let mockUser;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
 
@@ -38,6 +41,9 @@ const signed = (over = {}) => ({ by: "u-ada", account_name: "Ada Rider", typed_n
   at: "2026-12-02T10:00:00+00:00", ...over });
 const active = (over = {}) => row({ status: "active", subject_signature: signed(), active_from: "2026-12-02T10:00:00+00:00", ...over });
 const inForce = (over = {}) => detail({ ...active(), in_force: true, missing: [], ...over });
+// core.testimonial_consents._revocation: every revoked record carries one.
+const revocation = (over = {}) => ({ by: "u-ada", role: "subject", reason: null, at: "2026-12-03T09:00:00+00:00", ...over });
+const PHONED = revocation({ by: "es-staff", role: "staff", reason: "Phoned 4 Dec" });
 const detail = (over = {}) => ({ ...row(), in_force: false, missing: ["the person's signature on these terms"], ...over });
 const refused = (status, text, headers) => Object.assign(new Error(text || "refused"), { response: { status, data: text ? { detail: text } : {}, headers: headers || {} } });
 const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
@@ -83,7 +89,7 @@ describe("the entry on Reports", () => {
     expect(await screen.findByTestId("admin-testimonial-consents-waiting")).toHaveTextContent("500 or more waiting for a signature.");
   });
 
-  test.each(["support_admin", "auditor", ""])("a %s platform role is never asked about it: no call, no entry", async (role) => {
+  test.each(["support_admin", "read_only_auditor", "billing_admin", ""])("a %s platform role is never asked about it: no call, no entry", async (role) => {
     mockUser = { id: "es-staff", role: "horse_owner", platform_role: role };
     serve({ [ROUTE]: { items: [row()] }, [SCORECARD]: { rows: [] } });
     reports();
@@ -92,7 +98,8 @@ describe("the entry on Reports", () => {
     expect(screen.queryByTestId("admin-testimonial-consents-entry")).toBeNull();
   });
 
-  test.each([[refused(500, "Database unavailable")], [refused(502)], [new Error("Network Error")]])(
+  test.each([[refused(500, "Database unavailable")], [refused(502)], [new Error("Network Error")],
+    [refused(403, "Platform role required: platform_admin, super_admin")]])(
     "a failed read (%s) leaves Reports without the entry", async (failure) => {
       serve({ [ROUTE]: failure });
       const { container } = render(<MemoryRouter><TestimonialConsentsEntry /></MemoryRouter>);
@@ -142,7 +149,7 @@ describe("the page", () => {
 
   test("lists each request with words for its status, media and channels, and filters by status", async () => {
     serve({ [ROUTE]: (cfg) => ({ items: cfg.params.status === "active" ? [active({ id: "tcs_9" })]
-      : [row(), row({ id: "tcs_2", status: "revoked", minor_at_request: true })] }) });
+      : [row(), row({ id: "tcs_2", status: "revoked", minor_at_request: true, revocation: revocation() })] }) });
     page();
     expect(await screen.findByTestId("admin-testimonial-consent-status-tcs_1")).toHaveTextContent("Waiting for a signature");
     expect(screen.getByTestId("admin-testimonial-consent-status-tcs_2")).toHaveTextContent("Revoked");
@@ -189,7 +196,7 @@ describe("the page", () => {
     expect(container).toHaveTextContent(/^Database unavailable Try again$/);
   });
 
-  test("a failed re-read after the list showed says so above the page and keeps it", async () => {
+  test("a failed re-read under another filter says so above the page and keeps it, without the other filter's rows", async () => {
     api.get.mockResolvedValueOnce({ data: { items: [row()] } }).mockRejectedValueOnce(refused(502));
     page();
     await screen.findByTestId("admin-testimonial-consent-row-tcs_1");
@@ -197,6 +204,21 @@ describe("the page", () => {
     expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent("The consents could not be loaded.");
     expect(screen.getByText("Testimonial consents")).toBeInTheDocument();
     expect(screen.getByTestId("admin-testimonial-consents-filter")).toBeInTheDocument();
+    expect(screen.queryByTestId("admin-testimonial-consent-row-tcs_1")).toBeNull();
+  });
+
+  test("a failed re-read under the same filter (after a write) keeps the rows it shows", async () => {
+    let reads = 0, shown = detail();
+    serve({ [ROUTE]: () => (++reads === 1 ? { items: [row()] } : refused(502)), [`${ROUTE}/tcs_1`]: () => shown });
+    page();
+    fireEvent.click(await screen.findByTestId("admin-testimonial-consent-row-tcs_1"));
+    await screen.findByTestId("admin-testimonial-consent-detail-tcs_1");
+    fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
+    api.post.mockImplementationOnce(() => { shown = detail({ status: "revoked", revocation: PHONED }); return Promise.resolve({ data: shown }); });
+    fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
+    expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent("The consents could not be loaded.");
+    expect(reads).toBe(2);
+    expect(screen.getByTestId("admin-testimonial-consent-row-tcs_1")).toBeInTheDocument();
   });
 });
 
@@ -281,15 +303,16 @@ describe("one consent", () => {
   });
 
   test("recording a revocation needs a reason and sends it trimmed; a refusal shows the server's words", async () => {
-    await open(inForce());
+    let shown = inForce();
+    await open(() => shown);
     const save = screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1");
     expect(save).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "  Phoned 4 Dec  " } });
-    api.post.mockRejectedValueOnce(refused(409, "This consent is not in force or waiting."));
+    api.post.mockRejectedValueOnce(refused(409, "The consent changed. Reload it and try again."));
     fireEvent.click(save);
     expect(api.post).toHaveBeenCalledWith(`${ROUTE}/tcs_1/revoke`, { reason: "Phoned 4 Dec" }, config);
-    expect(await screen.findByTestId("admin-testimonial-consent-notice-tcs_1")).toHaveTextContent("This consent is not in force or waiting.");
-    api.post.mockResolvedValueOnce({ data: row({ status: "revoked" }) });
+    expect(await screen.findByTestId("admin-testimonial-consent-notice-tcs_1")).toHaveTextContent("The consent changed. Reload it and try again.");
+    api.post.mockImplementationOnce(() => { shown = detail({ ...active(), status: "revoked", revocation: PHONED }); return Promise.resolve({ data: shown }); });
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Revocation recorded."));
@@ -335,12 +358,13 @@ describe("the use check's answer", () => {
     await open(inForce());
     api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: true, reasons: [] } }));
     submit();
-    await waitFor(() => expect(result()).toHaveTextContent("Covered by this consent: Written quote on Website, today."));
+    await waitFor(() => expect(result()).toHaveTextContent(`Covered by this consent: Written quote on Website, today (${TODAY}).`));
+    expect(api.get).toHaveBeenLastCalledWith(`${ROUTE}/tcs_1/usable`, { ...config, params: { medium: "quote", channel: "site", on: TODAY } });
     fireEvent.change(screen.getByLabelText(/Check a use: medium/), { target: { value: "video" } });
     expect(result()).toBeNull();
     api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: false, reasons: ["the consent does not cover video"] } }));
     submit();
-    await waitFor(() => expect(result()).toHaveTextContent("Not covered by this consent: Video on Website, today."));
+    await waitFor(() => expect(result()).toHaveTextContent(`Not covered by this consent: Video on Website, today (${TODAY}).`));
   });
 
   test("a slower earlier answer never replaces the newest check's", async () => {
@@ -351,10 +375,62 @@ describe("the use check's answer", () => {
     fireEvent.change(screen.getByLabelText("Channel"), { target: { value: "ads" } });
     api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: false, reasons: ["the consent does not cover the ads channel"] } }));
     submit();
-    await waitFor(() => expect(result()).toHaveTextContent("Not covered by this consent: Written quote on Ads, today."));
+    await waitFor(() => expect(result()).toHaveTextContent(`Not covered by this consent: Written quote on Ads, today (${TODAY}).`));
     await act(async () => { first({ data: { usable: true, reasons: [] } }); });
-    expect(result()).toHaveTextContent("Not covered by this consent: Written quote on Ads, today.");
+    expect(result()).toHaveTextContent(`Not covered by this consent: Written quote on Ads, today (${TODAY}).`);
     expect(result()).not.toHaveTextContent("Covered by this consent:");
+  });
+
+  test("a write the server refuses because the record changed clears the check, which was about the record before", async () => {
+    let shown = inForce();
+    await open(() => shown);
+    api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: true, reasons: [] } }));
+    submit();
+    await waitFor(() => expect(result()).toHaveTextContent("Covered by this consent"));
+    // The person revoked on their own Settings page meanwhile; the reload shows that.
+    shown = detail({ ...active(), status: "revoked", revocation: revocation() });
+    fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
+    api.post.mockRejectedValueOnce(refused(409, "This consent is not in force or waiting."));
+    fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
+    expect(await screen.findByTestId("admin-testimonial-consent-notice-tcs_1")).toHaveTextContent("This consent is not in force or waiting.");
+    await waitFor(() => expect(screen.getByTestId("admin-testimonial-consent-detail-tcs_1")).toHaveTextContent("Revoked by"));
+    expect(result()).toBeNull();
+  });
+
+  test("an unclear write clears the check too", async () => {
+    await open(inForce());
+    api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: true, reasons: [] } }));
+    submit();
+    await waitFor(() => expect(result()).toHaveTextContent("Covered by this consent"));
+    fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
+    expect(await screen.findByTestId("admin-testimonial-consent-notice-tcs_1")).toBeInTheDocument();
+    expect(result()).toBeNull();
+  });
+
+  test("a check still waiting when a write succeeds is not shown when it answers", async () => {
+    let shown = inForce();
+    await open(() => shown);
+    let late;
+    api.get.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+    submit();
+    fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
+    api.post.mockImplementationOnce(() => { shown = detail({ ...active(), status: "revoked", revocation: PHONED }); return Promise.resolve({ data: shown }); });
+    fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Revocation recorded."));
+    await act(async () => { late({ data: { usable: true, reasons: [] } }); });
+    expect(result()).toBeNull();
+  });
+
+  test("a date picked is sent and shown as that date, not as today", async () => {
+    await open(inForce());
+    fireEvent.change(screen.getByLabelText(/On \(today if empty\)/), { target: { value: "2027-06-01" } });
+    api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: true, reasons: [] } }));
+    submit();
+    await waitFor(() => expect(result()).toHaveTextContent("Covered by this consent: Written quote on Website, 2027-06-01."));
+    expect(result()).not.toHaveTextContent("today");
+    expect(api.get).toHaveBeenLastCalledWith(`${ROUTE}/tcs_1/usable`, { ...config, params: { medium: "quote", channel: "site", on: "2027-06-01" } });
   });
 });
 

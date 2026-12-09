@@ -19,6 +19,7 @@ import { activeBarn, api, fmtDate, fmtDateTime } from "../../lib/api";
 import { getPlatformRole } from "../../lib/permissions";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import { localInvoiceDate as localDay } from "../../lib/invoiceLocalDate";
 import { CHANNEL_LABEL, MEDIUM_LABEL, STATUS_LABEL, detailOf, incentiveWords, named, unclearAnswer } from "../../lib/testimonialConsents";
 
 export const ROUTE = "/admin/testimonial-consents";
@@ -399,7 +400,8 @@ function Detail({ id, capture, requestConfig, onChanged }) {
   const [check, setCheck] = useState({ medium: "quote", channel: "site", on: "" });
   const [result, setResult] = useState(null);
   const checking = useRef(0);   // only the newest check's answer shows, and a changed field clears it
-  const pick = (key, value) => { checking.current += 1; setResult(null); setCheck((c) => ({ ...c, [key]: value })); };
+  const forget = () => { checking.current += 1; setResult(null); };   // a check in flight is dropped too
+  const pick = (key, value) => { forget(); setCheck((c) => ({ ...c, [key]: value })); };
   const gate = useRef(false);
   const path = `${ROUTE}/${encodeURIComponent(id)}`;
 
@@ -424,15 +426,16 @@ function Detail({ id, capture, requestConfig, onChanged }) {
       await api.post(`${path}/${action}`, body, requestConfig);
       if (!current()) return;
       toast.success(done);
-      setReason(""); setConfirmWithdraw(false); setResult(null);
+      // The record changed: an earlier check's answer (shown or still to come) was about the record before.
+      setReason(""); setConfirmWithdraw(false); forget();
       await load();
       onChanged();
     } catch (error) {
       if (!current()) return;
-      if (unclearAnswer(error)) { setNotice(UNCLEAR); await load(); onChanged(); }
+      if (unclearAnswer(error)) { setNotice(UNCLEAR); forget(); await load(); onChanged(); }
       else {
         setNotice(detailOf(error, "That could not be saved."));
-        if (error.response.status === 409) { setConfirmWithdraw(false); await load(); onChanged(); }
+        if (error.response.status === 409) { setConfirmWithdraw(false); forget(); await load(); onChanged(); }
       }
     } finally {
       if (current()) { gate.current = false; setBusy(false); }
@@ -443,11 +446,12 @@ function Detail({ id, capture, requestConfig, onChanged }) {
     event.preventDefault();
     const current = capture();
     const ticket = ++checking.current;
-    const asked = { ...check };
+    // An empty date is the reader's own today: the server's default is the UTC date, a day ahead in the US evening.
+    const asked = { ...check, on: check.on || localDay(), today: !check.on };
     const latest = () => current() && ticket === checking.current;
     setResult(null);
     try {
-      const params = { medium: asked.medium, channel: asked.channel, ...(asked.on ? { on: asked.on } : {}) };
+      const params = { medium: asked.medium, channel: asked.channel, on: asked.on };
       const { data } = await api.get(`${path}/usable`, { ...requestConfig, params });
       if (latest()) setResult(data && typeof data.usable === "boolean" ? { ...data, asked } : { error: "The check gave no answer." });
     } catch (error) {
@@ -538,7 +542,7 @@ function Detail({ id, capture, requestConfig, onChanged }) {
             <>
               <p className="font-medium text-equinesync-graphite">
                 {result.usable ? "Covered by this consent" : "Not covered by this consent"}: {MEDIUM_LABEL[result.asked.medium] || result.asked.medium}
-                {" on "}{CHANNEL_LABEL[result.asked.channel] || result.asked.channel}, {result.asked.on ? fmtDate(result.asked.on) : "today"}.
+                {" on "}{CHANNEL_LABEL[result.asked.channel] || result.asked.channel}, {result.asked.today ? `today (${fmtDate(result.asked.on)})` : fmtDate(result.asked.on)}.
               </p>
               {(result.reasons || []).length > 0 && <ul className="list-disc pl-5">{result.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
             </>

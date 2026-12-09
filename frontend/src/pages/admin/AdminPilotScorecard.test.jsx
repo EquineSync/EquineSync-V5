@@ -44,7 +44,7 @@ const answer = (over = {}) => ({
       evidence: "The founder decides; the app does not record or infer it." },
   ],
   findings: { counts: { blocker: 1, review: 0, non_blocking: 2 }, blocker: [ticket(1)], review: [],
-    non_blocking: [ticket(2, { severity: "low" }), ticket(3, { severity: null, category: null })], truncated: false },
+    non_blocking: [ticket(2, { severity: "low" }), ticket(3, { severity: "medium", category: "access" })], truncated: false },
   journeys: { available: false, reason: "PermissionError", overall_status: null, rows: [], ready: 0, total: 0 },
   non_blocking_classes: ["cosmetic copy"],
   not_pilot_close_blockers: ["post-pilot metrics"],
@@ -61,15 +61,29 @@ const noTickets = () => {
     founder_checks: ["hard_launch_blockers", "observability", "real_workflows", "founder_decision"],
     rows: base.rows.map((r) => (r.key === "hard_launch_blockers" ? NO_TICKETS_ROW : r)) });
 };
+// The RF19 report's eight journeys (core/rf19_staging_uat_evidence_capture.py UAT_ROWS) as the scorecard reads them
+// (_journeys: key, area, status, blocker). Today every one is blocked_pending_official_staging_evidence.
+const UAT = [["uat_enrollment", "Enrollment and signup"], ["uat_owner_guardian", "Owner/guardian/rider visibility"],
+  ["uat_staff_trainer", "Staff/trainer workflows"], ["uat_provider", "Service-provider grants"],
+  ["uat_field_reliability", "Field reliability: a medication note entered offline twice"],
+  ["uat_billing", "Billing/payment/export truth"], ["uat_documents_messaging", "Documents, signatures, messaging"],
+  ["uat_field_native", "Field reliability and native shell"]];
+const uatRows = (status, blocker) => UAT.map(([key, area]) => ({ key, area, status, blocker }));
+// Today's report: readable, every journey blocked, so the report is blocked too (_journey_row "not_met").
+const todaysJourneys = () => answer({
+  journeys: { available: true, overall_status: "blocked_pending_official_staging_evidence", ready: 0, total: 8,
+    rows: uatRows("blocked_pending_official_staging_evidence", "Official staging evidence remains pending.") },
+  rows: answer().rows.map((r) => (r.key === "rf19_journeys"
+    ? { ...r, evidence: "0 of 8 journeys ready; report status blocked_pending_official_staging_evidence" } : r)),
+});
 // Ready for founder review: nothing not met, so no open blocker and every RF19 journey ready (_journey_row "founder").
 const readyAnswer = () => {
   const base = noTickets();
   return { ...base, verdict: "ready_for_founder_review", not_met: [],
     founder_checks: ["hard_launch_blockers", "rf19_journeys", "observability", "real_workflows", "founder_decision"],
-    journeys: { available: true, overall_status: "ready_for_founder_uat_review", ready: 2, total: 2,
-      rows: [{ key: "j1", area: "Boarding", status: "ready", blocker: null }, { key: "j2", area: "Billing", status: "ready", blocker: null }] },
+    journeys: { available: true, overall_status: "ready_for_founder_uat_review", ready: 8, total: 8, rows: uatRows("ready", "") },
     rows: base.rows.map((r) => (r.key === "rf19_journeys" ? { ...r, status: "founder",
-      evidence: "2 of 2 journeys ready; report status ready_for_founder_uat_review; the founder accepts each at the close-of-pilot review" } : r)) };
+      evidence: "8 of 8 journeys ready; report status ready_for_founder_uat_review; the founder accepts each at the close-of-pilot review" } : r)) };
 };
 const refused = (status, text, headers) => Object.assign(new Error(text || "refused"), { response: { status, data: text ? { detail: text } : {}, headers: headers || {} } });
 const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
@@ -104,7 +118,7 @@ describe("switch and roles", () => {
     expect(scorecardCalls()).toEqual([[ROUTE, config]]);
   });
 
-  test.each(["support_admin", "auditor", ""])("a %s platform role never asks (each read writes an audit row)", async (role) => {
+  test.each(["support_admin", "read_only_auditor", "billing_admin", ""])("a %s platform role never asks (each read writes an audit row)", async (role) => {
     mockUser = { id: "es-staff", role: "horse_owner", platform_role: role };
     serve(answer());
     const { container } = section();
@@ -169,7 +183,7 @@ describe("what it shows", () => {
     expect(within(first).getByText("Open in Support")).toHaveAttribute("href", `/admin/portal/support?ticket=${ref(1)}`);
     expect(screen.getByTestId("admin-pilot-scorecard-count-blocker")).toHaveTextContent("1");
     expect(screen.getByTestId("admin-pilot-scorecard-count-non_blocking")).toHaveTextContent("2");
-    expect(screen.getByTestId(`admin-pilot-scorecard-ticket-${ref(3)}`)).toHaveTextContent("Ticket 3 · In progress");
+    expect(screen.getByTestId(`admin-pilot-scorecard-ticket-${ref(3)}`)).toHaveTextContent("Ticket 3 · severity medium · access · In progress");
     expect(screen.queryByTestId("admin-pilot-scorecard-list-review")).toBeNull();
     expect(screen.queryByTestId("admin-pilot-scorecard-truncated")).toBeNull();
   });
@@ -189,10 +203,25 @@ describe("what it shows", () => {
     expect(await screen.findByTestId("admin-pilot-scorecard-verdict")).toHaveTextContent("Verdict: Ready for founder review");
     expect(screen.getByTestId("admin-pilot-scorecard")).toHaveTextContent("This is not a pilot close: the founder decides that, and the app doesn't record it.");
     expect(screen.getByTestId("admin-pilot-scorecard")).not.toHaveTextContent(/pilot (is )?closed/i);
-    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).toHaveTextContent("2 of 2 ready; report status: Ready for the founder's UAT review");
-    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).toHaveTextContent("Boarding: Ready");
+    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).toHaveTextContent("8 of 8 ready; report status: Ready for the founder's UAT review");
+    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).toHaveTextContent("Enrollment and signup: Ready");
     expect(screen.getByTestId("admin-pilot-scorecard-journeys")).not.toHaveTextContent(/_/);
+    expect(screen.getByTestId("admin-pilot-scorecard-evidence-rf19_journeys")).toHaveTextContent(
+      "8 of 8 journeys ready; report status: Ready for the founder's UAT review; the founder accepts each at the close-of-pilot review");
     expect(screen.queryByTestId("admin-pilot-scorecard-not-met")).toBeNull();
+  });
+
+  test("today's report (readable, every journey blocked) reads in words in the row and the journeys list", async () => {
+    serve(todaysJourneys());
+    section();
+    const evidence = await screen.findByTestId("admin-pilot-scorecard-evidence-rf19_journeys");
+    expect(evidence).toHaveTextContent("0 of 8 journeys ready; report status: Blocked until official staging evidence is supplied");
+    expect(screen.getByTestId("admin-pilot-scorecard-row-rf19_journeys")).not.toHaveTextContent(/_/);
+    expect(screen.getByTestId("admin-pilot-scorecard-status-rf19_journeys")).toHaveTextContent("Not met");
+    const journeys = screen.getByTestId("admin-pilot-scorecard-journeys");
+    expect(journeys).toHaveTextContent("0 of 8 ready; report status: Blocked until official staging evidence is supplied");
+    expect(journeys).toHaveTextContent("Service-provider grants: Blocked until official staging evidence is supplied (Official staging evidence remains pending.)");
+    expect(journeys).not.toHaveTextContent(/_/);
   });
 
   test("read-only: no buttons, no writes, nothing about renewal or payment", async () => {
