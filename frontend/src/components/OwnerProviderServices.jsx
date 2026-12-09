@@ -126,9 +126,13 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         // The server returned the request this id already made (core.provider_service_menu._replay) and it is no longer
         // waiting: it was withdrawn or answered since. Nothing new was made; the id is dropped, so sending again makes one.
         const label = (CLIENT_STATUS[data.status]?.[1] || String(data.status)).toLowerCase();
-        setFormNotice(data.status === "accepted"
-          ? "That request was already sent, and it is now accepted. See it below."
-          : `That request was already sent, and it is now ${label}. Send it again to make a new request.`);
+        if (data.status === "accepted") {
+          // Nothing more to send: the form closes, as after a send, so the same work isn't asked for twice.
+          setChoice(null); setForm(EMPTY_FORM);
+          setFormNotice("That request was already sent, and it is now accepted. See it below.");
+        } else {
+          setFormNotice(`That request was already sent, and it is now ${label}. Send it again to make a new request.`);
+        }
         await loadRequests();
         return;
       }

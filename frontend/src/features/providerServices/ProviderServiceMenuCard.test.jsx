@@ -16,7 +16,6 @@ jest.mock("../../hooks/useOperationalRecovery", () => ({
 }));
 
 const ROUTE = "/service-provider/service-menu";
-const VISITS = "/service-provider/visits";   // provider_visits: GET answers {items} (routes/provider_visits.own)
 // core.provider_service_menu._view: a service as create_service writes it.
 const service = (over = {}) => ({
   id: "psv_1", provider_user_id: "p1", seller_kind: "provider", seller_id: "p1", name: "Routine trim",
@@ -45,28 +44,16 @@ test("stays away while the switch is off or the reader is not a provider", async
   }
 });
 
-test("says an owner can ask from a horse's page only where the provider's own visits read answers", async () => {
-  const visits = (answer) => api.get.mockImplementation((url) => (url === VISITS ? answer() : Promise.resolve(menu([]))));
-  for (const failure of [refused(404, "Not found"), refused(500), new Error("Network Error")]) {
-    visits(() => Promise.reject(failure));   // provider_visits off, or no answer: no owner can be offered this menu
-    const { unmount } = render(<ProviderServiceMenuCard />);
-    expect(await screen.findByText(/You sell and provide each service/)).toBeInTheDocument();
-    await waitFor(() => expect(api.get).toHaveBeenCalledWith(VISITS, mockConfig));
-    await act(settle);
-    expect(screen.queryByTestId("provider-service-menu-who-asks")).toBeNull();
-    unmount();
-  }
-  api.get.mockClear();
-  api.get.mockImplementation((url) => (url === ROUTE ? Promise.reject(refused(404, "Not found")) : Promise.resolve({ data: { items: [] } })));
-  const off = render(<ProviderServiceMenuCard />);   // service_menu off: the visits read is never asked
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith(ROUTE, mockConfig));
-  await act(settle);
-  expect(api.get).not.toHaveBeenCalledWith(VISITS, mockConfig);
-  off.unmount();
-  visits(() => Promise.resolve({ data: { items: [] } }));
+// Who can ask depends on provider_visits, another module, and that module's only read for the provider is a Premium
+// capability that writes an audit row on each refusal (ProviderVisitsPointer avoids it for that reason). The card
+// neither reads it nor says who can ask.
+test("never reads the provider's visit list, and makes no claim about who can ask", async () => {
+  api.get.mockResolvedValue(menu([]));
   render(<ProviderServiceMenuCard />);
-  expect(await screen.findByTestId("provider-service-menu-who-asks")).toHaveTextContent(
-    "The adult owner or co-owner of a horse with one of your visits can ask for a service on your menu, or make a custom request, from that horse's page.");
+  expect(await screen.findByText("You sell and provide each service, and you review every request. A request doesn't book a visit or charge anything.")).toBeInTheDocument();
+  await act(settle);
+  expect(api.get.mock.calls.map(([url]) => url)).toEqual([ROUTE]);
+  expect(screen.getByTestId("provider-service-menu")).not.toHaveTextContent(/owner|horse's page/i);
 });
 
 test("a failed first load shows nothing: it says nothing about the switch", async () => {

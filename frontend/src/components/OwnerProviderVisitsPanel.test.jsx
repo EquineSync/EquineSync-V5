@@ -396,4 +396,11 @@ test("FF-46-R002: a new callback on a later render reports nothing more; the nex
   rerender(view("second"));   // an inline callback, new on each render
   await settle();
   expect(told.length).toBe(before);
+  // The next read (after a share) reports to the latest render's callback.
+  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: withChoice({ shared: true, can_share: false, can_withdraw: true }) }) : Promise.reject(refused(404, "Not found"))));
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  fireEvent.click(screen.getByTestId(`owner-visit-share-${shareable.id}`));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await waitFor(() => expect(told.at(-1)).toEqual(["second", 1]));
+  expect(told.slice(before - 1).map(([tag]) => tag)).toEqual(["first", "second"]);
 });

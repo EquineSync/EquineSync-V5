@@ -320,6 +320,9 @@ test("a retry answered with the earlier request, accepted since, points to it an
   await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(
     "That request was already sent, and it is now accepted. See it below."));
   expect(screen.getByTestId("owner-provider-request-notice")).not.toHaveTextContent("Send it again");
+  // The form closed: nothing on screen sends the accepted work a second time.
+  expect(screen.queryByTestId("owner-provider-request-send")).toBeNull();
+  expect(screen.getByTestId("owner-provider-service-ask-psv_1")).toBeInTheDocument();
   expect(api.post.mock.calls[1][1].operation_id).toBe(api.post.mock.calls[0][1].operation_id);
   await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Accepted"));
   expect(toast.success).not.toHaveBeenCalled();

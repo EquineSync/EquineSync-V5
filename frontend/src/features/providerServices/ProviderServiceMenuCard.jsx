@@ -11,7 +11,6 @@ import { LOCATION_LABEL, PRICED, PRICE_TYPE_LABEL, priceLabel, unclear } from ".
 // service and reviews its requests; nothing here books a visit or charges anything. Every route is 404 while
 // PROVIDER_FEATURES omits `service_menu`, so the card shows only after its own read has answered.
 const ROUTE = "/service-provider/service-menu";
-const VISITS = "/service-provider/visits";   // provider_visits' own read (routes/provider_visits.py)
 const EMPTY = { name: "", description: "", location_type: "barn_visit", price_type: "fixed", price: "", agreement_link: "", terms: "" };
 const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
 const LABEL = "text-[12.5px] text-equine-inkMuted";
@@ -76,7 +75,6 @@ export default function ProviderServiceMenuCard() {
   const [locations, setLocations] = useState(Object.keys(LOCATION_LABEL));
   const [priceTypes, setPriceTypes] = useState(Object.keys(PRICE_TYPE_LABEL));
   const [failed, setFailed] = useState(false);
-  const [visitsOn, setVisitsOn] = useState(false);   // provider_visits answers: owners can reach this menu
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);   // { id, revision, terms_version, form }
@@ -86,7 +84,7 @@ export default function ProviderServiceMenuCard() {
   const gate = useRef(false);   // one write at a time: a double click sends once
   const loaded = useRef(false);
   const { capture, requestConfig } = useOperationalContext(() => {
-    setItems(null); setAdding(false); setEditing(null); setRetiring(null); setNotice(null); setBusy(null); setVisitsOn(false);
+    setItems(null); setAdding(false); setEditing(null); setRetiring(null); setNotice(null); setBusy(null);
     gate.current = false; loaded.current = false;
   });
 
@@ -107,21 +105,6 @@ export default function ProviderServiceMenuCard() {
     }
   }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
-
-  // An owner asks from a horse with one of this provider's visits, which only provider_visits shows (its own switch):
-  // the sentence saying so shows only where the provider's own visits read answers. Asked only once the menu has
-  // answered, so with service_menu off the dashboard makes no read it didn't make before.
-  const loadVisits = useCallback(async () => {
-    const current = capture();
-    try {
-      await api.get(VISITS, requestConfig);
-      if (current()) setVisitsOn(true);
-    } catch {
-      // off, refused or no answer: the sentence stays away
-    }
-  }, [capture, requestConfig]);
-  const shown = items !== null;
-  useEffect(() => { if (shown) loadVisits(); }, [shown, loadVisits]);
 
   // One write path: the gate, the late-answer check, the server's words, and an unclear write never sent again.
   const write = async (key, send, { done, unclearText, onDone, onStale }) => {
@@ -192,11 +175,6 @@ export default function ProviderServiceMenuCard() {
         )}
       </div>
       <p className="text-sm text-equine-inkMuted mb-5">
-        {visitsOn && (
-          <span data-testid="provider-service-menu-who-asks">
-            The adult owner or co-owner of a horse with one of your visits can ask for a service on your menu, or make a custom request, from that horse&apos;s page.{" "}
-          </span>
-        )}
         You sell and provide each service, and you review every request. A request doesn&apos;t book a visit or charge anything.
       </p>
       {failed && (
