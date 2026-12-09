@@ -366,3 +366,44 @@ def test_the_server_mounts_the_route_switched_and_gated(client, isolated_app_dat
     assert answer.status_code == 200, answer.text
     assert answer.json() == {"message_id": "m-open", "version": 1, "recorded": True}
     assert [r["user_id"] for r in db.message_opens.find({}, {"_id": 0})] == ["owner"]
+
+
+def test_replies_in_the_participant_view_say_whether_the_reader_opened_them(client, isolated_app_database, monkeypatch):
+    """The conversation view reads the reader's opens for every message it shows, its replies too, in one query."""
+    from core import message_opens
+    from test_participant_inbox_reads import BARN, headers, seed
+    from test_participant_replies import payload, url
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    db = seed(isolated_app_database)
+    owner = headers("owner", "horse_owner")
+    sent = client.post(url() + "/replies", headers=owner, json=payload(client))
+    assert sent.status_code == 201, sent.text
+    child = sent.json()["result"]["id"]
+
+    def shown():
+        view = client.get(url(), headers=owner)
+        assert view.status_code == 200, view.text
+        return [(m["id"], m["opened"]) for m in view.json()["messages"]]
+    assert shown() == [("incoming-owner", False), (child, False)]
+    db.message_opens.insert_one({"_id": message_opens._key(BARN, child, "owner", 1), "barn_id": BARN, "message_id": child,
+                                 "user_id": "owner", "name": "Owner", "role": "horse_owner", "at": "2026-12-09T00:00:00+00:00",
+                                 "version": 1})
+    assert shown() == [("incoming-owner", False), (child, True)]
+    assert client.post("/api/messages/incoming-owner/opened", headers=owner, json={}).json()["recorded"] is True
+    assert shown() == [("incoming-owner", True), (child, True)]
+    # The list of conversations reads no opens and says nothing about them.
+    listed = client.get("/api/messages/inbox", headers=owner).json()["items"][0]
+    assert "record_open" not in listed["capabilities"] and all("opened" not in m for m in listed["messages"])
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+def test_a_method_the_route_doesnt_take_is_not_found(client, isolated_app_database, monkeypatch, on):
+    """No 405 naming POST, so a switched-off route says nothing about itself, as for contact blocks."""
+    from test_participant_inbox_reads import headers, seed
+    monkeypatch.setenv("COMMS_FEATURES", ON if on else OFF)
+    seed(isolated_app_database)
+    # Switched on, sign-in comes first, as everywhere behind the facility gate; switched off, nothing does.
+    for method in ("GET", "PUT", "PATCH", "DELETE", "FOO"):
+        for who in ([headers("owner", "horse_owner")] if on else [{}, headers("owner", "horse_owner")]):
+            answer = client.request(method, "/api/messages/m-1/opened", headers=who)
+            assert answer.status_code == 404, (method, who, answer.status_code, answer.headers.get("allow"))

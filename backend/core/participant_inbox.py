@@ -212,9 +212,6 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
         attachments = [{key: asset.get(key) for key in ('id', 'filename', 'mime_type', 'byte_size')} for asset in assets
                        if isinstance(asset.get('filename'), str) and isinstance(asset.get('mime_type'), str)
                        and type(asset.get('byte_size')) is int and asset['byte_size'] >= 0]
-    # FF-28-R009 PR 1 (dormant): whether this reader has opened the wording shown, read before the re-reads below.
-    from core import message_opens  # call time: harnesses stub other core modules
-    opened = await message_opens.opened_current(db, row, user['id']) if message_opens.enabled() else None
     # Labels/assets and guardian checks await other source reads. Re-read the
     # persisted message before releasing content; a stale local row cannot
     # preserve an audience or ordinary classification that has since changed.
@@ -236,9 +233,6 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
                'subject': text(row.get('subject')), 'body': text(row.get('body')), 'created_at': row['created_at'], 'state': 'stored', 'attachments': attachments}
     correction = correction_lineage(row)
     capabilities = dict(CAPABILITIES)
-    if opened is not None:   # FF-28-R009 PR 1 (dormant): the conversation view posts what this reader hasn't opened
-        capabilities['record_open'] = True
-        message['opened'] = opened
     if correction:
         from core.provider_messaging import acknowledged_current  # call time: harnesses stub other core modules
         message['correction'] = {**correction, 'acknowledged': acknowledged_current(row, user['id'])}
@@ -344,6 +338,8 @@ def register_read_routes(router, db, get_current_user):
         if len(rows) != 1:
             deny()
         result = await project(db, user, context, rows[0])
+        from core import message_opens  # call time: harnesses stub other core modules
+        await message_opens.mark_reader_view(db, user, context['barn_id'], result)   # FF-28-R009 PR 1 (dormant)
         if await current_context(db, user) != context:
             deny(403)
         return JSONResponse(result, headers=PRIVATE_HEADERS)

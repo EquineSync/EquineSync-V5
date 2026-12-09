@@ -176,8 +176,10 @@ function MessagingWorkspace({ user }) {
       const wording = m.correction_version || 1, key = `${m.id}:${wording}`;
       if (!Array.isArray(m.opened_by) || mine(m) || openedHere.current.has(key)) continue;
       if (m.opened_by.some((r) => r.user_id === user?.id && ackedVersion(r) >= wording)) continue;
+      let path;
+      try { path = `/messages/${encodeURIComponent(m.id)}/opened`; } catch { continue; }   // an id that can't be sent
       openedHere.current.add(key);
-      api.post(`/messages/${encodeURIComponent(m.id)}/opened`, { expected_version: wording }, requestContext)
+      api.post(path, { expected_version: wording }, requestContext)
         .catch((err) => { const status = err?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); });
     }
   };

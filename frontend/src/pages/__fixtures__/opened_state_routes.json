@@ -1,6 +1,6 @@
 {
  "opened": {
-  "message_id": "msg-d409573b",
+  "message_id": "msg-ed77f8f7",
   "recorded": true,
   "version": 2
  },
@@ -15,8 +15,8 @@
    "barn_id": "barn-a",
    "label": "Cedar Barn"
   },
-  "context_version": "913c526319cac705599f5d4916426d1dec543cd1254425649643af9176bfe7e3",
-  "conversation_id": "msg-d409573b",
+  "context_version": "417691e3a1ff898919e577515cad42a8eeea15530edf1b19e2dc6fdc9cb89674",
+  "conversation_id": "msg-ed77f8f7",
   "lineage_kind": "legacy_message_root",
   "messages": [
    {
@@ -28,25 +28,25 @@
     "body": "Lesson moves to 11am.",
     "correction": {
      "acknowledged": false,
-     "corrected_at": "2026-12-09T13:29:48.960894+00:00",
+     "corrected_at": "2026-12-09T14:01:45.304231+00:00",
      "version": 2,
      "versions": [
       {
-       "at": "2026-12-09T13:29:48.800096+00:00",
+       "at": "2026-12-09T14:01:45.027607+00:00",
        "body": "Lesson moves to 10am.",
        "reason": null,
        "version": 1
       },
       {
-       "at": "2026-12-09T13:29:48.960894+00:00",
+       "at": "2026-12-09T14:01:45.304231+00:00",
        "body": "Lesson moves to 11am.",
        "reason": null,
        "version": 2
       }
      ]
     },
-    "created_at": "2026-12-09T13:29:48.800096+00:00",
-    "id": "msg-d409573b",
+    "created_at": "2026-12-09T14:01:45.027607+00:00",
+    "id": "msg-ed77f8f7",
     "opened": false,
     "state": "stored",
     "subject": "Saturday lesson"
@@ -62,46 +62,46 @@
     "name": "Trainer-1"
    }
   ],
-  "root_message_id": "msg-d409573b"
+  "root_message_id": "msg-ed77f8f7"
  },
  "staff_conversation": {
-  "conversation_id": "msg-d409573b",
+  "conversation_id": "msg-ed77f8f7",
   "messages": [
    {
     "attachments": [],
     "barn_id": "barn-a",
     "body": "Lesson moves to 11am.",
     "can_correct": true,
-    "corrected_at": "2026-12-09T13:29:48.960894+00:00",
+    "corrected_at": "2026-12-09T14:01:45.304231+00:00",
     "correction_version": 2,
     "correction_versions": [
      {
-      "at": "2026-12-09T13:29:48.800096+00:00",
+      "at": "2026-12-09T14:01:45.027607+00:00",
       "body": "Lesson moves to 10am.",
       "reason": null,
       "version": 1
      },
      {
-      "at": "2026-12-09T13:29:48.960894+00:00",
+      "at": "2026-12-09T14:01:45.304231+00:00",
       "body": "Lesson moves to 11am.",
       "reason": null,
       "version": 2
      }
     ],
-    "created_at": "2026-12-09T13:29:48.800096+00:00",
+    "created_at": "2026-12-09T14:01:45.027607+00:00",
     "from_name": "Trainer-1",
     "from_user_id": "trainer-1",
-    "id": "msg-d409573b",
+    "id": "msg-ed77f8f7",
     "opened_by": [
      {
-      "at": "2026-12-09T13:29:48.923135+00:00",
+      "at": "2026-12-09T14:01:45.246410+00:00",
       "name": "Owner-1",
       "role": "horse_owner",
       "user_id": "owner-1",
       "version": 1
      },
      {
-      "at": "2026-12-09T13:29:48.966546+00:00",
+      "at": "2026-12-09T14:01:45.311484+00:00",
       "name": "Mgr",
       "role": "barn_manager",
       "user_id": "mgr",
@@ -122,36 +122,36 @@
    "barn_id": "barn-a",
    "body": "Lesson moves to 11am.",
    "can_correct": true,
-   "corrected_at": "2026-12-09T13:29:48.960894+00:00",
+   "corrected_at": "2026-12-09T14:01:45.304231+00:00",
    "correction_version": 2,
    "correction_versions": [
     {
-     "at": "2026-12-09T13:29:48.800096+00:00",
+     "at": "2026-12-09T14:01:45.027607+00:00",
      "body": "Lesson moves to 10am.",
      "reason": null,
      "version": 1
     },
     {
-     "at": "2026-12-09T13:29:48.960894+00:00",
+     "at": "2026-12-09T14:01:45.304231+00:00",
      "body": "Lesson moves to 11am.",
      "reason": null,
      "version": 2
     }
    ],
-   "created_at": "2026-12-09T13:29:48.800096+00:00",
+   "created_at": "2026-12-09T14:01:45.027607+00:00",
    "from_name": "Trainer-1",
    "from_user_id": "trainer-1",
-   "id": "msg-d409573b",
+   "id": "msg-ed77f8f7",
    "opened_by": [
     {
-     "at": "2026-12-09T13:29:48.923135+00:00",
+     "at": "2026-12-09T14:01:45.246410+00:00",
      "name": "Owner-1",
      "role": "horse_owner",
      "user_id": "owner-1",
      "version": 1
     },
     {
-     "at": "2026-12-09T13:29:48.966546+00:00",
+     "at": "2026-12-09T14:01:45.311484+00:00",
      "name": "Mgr",
      "role": "barn_manager",
      "user_id": "mgr",

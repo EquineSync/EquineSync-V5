@@ -13,8 +13,9 @@ kept, and no view carries ``opened_by`` or ``record_open``.
   whole message row and reads any change to it as "this conversation changed", so an open written there would move
   every other reader's saved reply.
 * ``opened_by`` shows where acknowledgments do: the staff message list and the staff conversation view. The
-  participant inbox carries ``capabilities.record_open``, so its view knows to post, and on each message ``opened``,
-  whether this reader has opened its current wording, so a second visit posts nothing. Never anyone else's opens.
+  participant inbox's conversation view (only it: not its list, and nothing else that projects a conversation) carries
+  ``capabilities.record_open``, so it knows to post, and on each message ``opened``, whether this reader has opened
+  the wording shown, read in one query, so a second visit posts nothing. Never anyone else's opens.
 * Opens that can't be read never take a view down: the staff views then carry no ``opened_by`` (no line, no posts,
   as with the switch off) and the participant view says ``opened: false``.
 * With the switch off the route answers 404 before sign-in and before the body, as contact blocks do: server.py mounts
@@ -85,17 +86,28 @@ async def record_open(db, user: Dict[str, Any], message_id: str, expected_versio
     return {**out, "recorded": True}
 
 
-async def _kept(db, query: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return await db[COLLECTION].find(query, {"_id": 0}).sort([("at", 1), ("user_id", 1), ("version", 1)]).to_list(None)
+async def _kept(db, query: Dict[str, Any], projection: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    return await db[COLLECTION].find(query, projection or {"_id": 0}) \
+        .sort([("at", 1), ("user_id", 1), ("version", 1)]).to_list(None)
 
 
-async def opened_current(db, row: Dict[str, Any], user_id: Any) -> bool:
-    """Whether ``user_id`` has opened the wording ``row`` shows now. False when that can't be read."""
-    from core.provider_messaging import current_wording  # call time: harnesses stub other core modules
+async def mark_reader_view(db, user: Dict[str, Any], barn_id: Any, result: Dict[str, Any]) -> None:
+    """The participant inbox's conversation view, while the switch is on: ``capabilities.record_open``, and on each
+    message ``opened``, whether this reader has opened the wording shown (its ``correction.version``, else the first).
+    One query for them all. If it can't be read, each says False and the view posts; the route keeps no second open."""
+    if not enabled():
+        return
+    keys = {}
+    for message in result.get("messages") or []:
+        wording = (message.get("correction") or {}).get("version") or 1
+        keys[_key(barn_id, message.get("id"), user.get("id"), wording)] = message
     try:
-        return bool(await _kept(db, {"_id": _key(row.get("barn_id"), row.get("id"), user_id, current_wording(row))}))
+        kept = {entry.get("_id") for entry in await _kept(db, {"_id": {"$in": list(keys)}}, {"_id": 1})}
     except PyMongoError:
-        return False
+        kept = set()
+    result["capabilities"]["record_open"] = True
+    for key, message in keys.items():
+        message["opened"] = key in kept
 
 
 async def annotate(db, rows: List[Dict[str, Any]], projected: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -135,11 +147,19 @@ async def _expected_version(request: Request) -> Optional[int]:
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
+    from core.contact_block_routes import _AnyMethod   # every method, so none is answered 405 naming POST
     router = APIRouter(tags=["messages"], dependencies=[Depends(switched_on)], include_in_schema=enabled())
 
-    @router.post("/messages/{message_id}/opened")
+    # The body is read by hand (after the switch and sign-in), so OpenAPI is told what it takes.
+    @router.post("/messages/{message_id}/opened", openapi_extra={"requestBody": {"required": False, "content": {
+        "application/json": {"schema": OpenIn.model_json_schema()}}}})
     async def message_opened(message_id: str, request: Request, user=Depends(get_current_user)):
         expected = await _expected_version(request)
         return JSONResponse(await record_open(db, user, message_id, expected), headers=PRIVATE)
 
+    # Last: any other method is not found, switched on or off, as for contact blocks (no 405 naming POST).
+    async def no_such_method():
+        raise HTTPException(404, "Not Found", headers=PRIVATE)
+    router.add_api_route("/messages/{message_id}/opened", no_such_method, methods=["GET"], include_in_schema=False,
+                         route_class_override=_AnyMethod)
     return router

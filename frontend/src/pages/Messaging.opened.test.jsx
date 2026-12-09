@@ -195,3 +195,12 @@ test("recording an open never hides the conversation it was recorded for", async
   expect(screen.queryByTestId("message-conversation-unavailable")).not.toBeInTheDocument();
   expect(opens()).toEqual([]);
 });
+
+test("an id no request can carry is skipped, and the rest of the conversation still opens", async () => {
+  const conversation = clone(routes.staff_conversation), odd = "\uD800";
+  conversation.messages = [{ ...conversation.messages[0], id: odd }, conversation.messages[0]];
+  serve({ conversation });
+  await open(`/messaging?conversation=${MID}`);
+  await screen.findByTestId(`conversation-message-row-${MID}`);
+  expect(opens()).toEqual([[`/messages/${encodeURIComponent(MID)}/opened`, { expected_version: 2 }, expect.anything()]]);
+});
