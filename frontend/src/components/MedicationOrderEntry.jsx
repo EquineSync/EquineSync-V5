@@ -19,7 +19,8 @@ const UNCONFIRMED = "This order's save wasn't confirmed. Save it again to send t
 // so the draft is cleared and the save is never sent again; the person is told why.
 const SETTLED = {
   medication_request_reused: "This save had already made an order, so nothing new was saved. Check the medication list before entering it again.",
-  medication_request_other_barn: "This save had already made an order in the horse's previous barn, so nothing was saved here. Enter it again if this barn needs it.",
+  // A move carries every order with the horse (core/horse_moves.carry_health_history): this barn has this one already.
+  medication_request_other_barn: "This save had already made an order before the horse moved barns, so nothing new was saved. Check the medication list before entering it again.",
 };
 // A save sent again returns the order it made, which a list loaded since may already hold: it is listed once.
 export const withOrder = (list, order) => [order, ...(list || []).filter((o) => !order?.id || o?.id !== order.id)];
@@ -69,7 +70,8 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       if (operations && !pending) {
         pending = { state: "unknown", request_id: newRequestId(), body: order() };
         try {
-          await recovery.preserve({ form, submission: pending });
+          // On the account, not only this device: a save resumed elsewhere still sends this request id.
+          await recovery.preserve({ form, submission: pending }, { accountAcknowledgement: true });
         } catch {
           pending = null;
           setRefused("This order couldn't be kept in your private draft first. Nothing was sent; keep this page open and try again.");
@@ -93,7 +95,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
         await recovery.complete();
         setSubmission(null);
         onSettled(SETTLED[detail.code]);
-        return false;
+        return true;   // nothing is left to save: the leave dialog may go on
       }
       const said = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : null;
       const refusedOutright = status >= 400 && status < 500 && ![408, 409, 429].includes(status);
