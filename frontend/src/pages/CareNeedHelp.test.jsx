@@ -82,7 +82,7 @@ describe("the probe", () => {
   });
 
   test("keeps a 'not here' answer and asks again after any other failure or refusal", async () => {
-    api.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Your barn's setup is not finished" } } });
+    api.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Email not verified" } } });
     await expect(careHelpAvailable()).resolves.toBe(false);
     expect(careHelpKnownAbsent()).toBe(false);
     api.get.mockRejectedValueOnce(NOT_HERE);
@@ -108,11 +108,11 @@ describe("the probe", () => {
   test("a refusal for a reason of the server's own shows its words, not that Need help is unreachable", async () => {
     mockUser = person("groom", "g1");
     api.get.mockImplementation((url) => (url === "/care-help/settings"
-      ? Promise.reject({ response: { status: 403, data: { detail: "Your barn's setup is not finished" } } })
+      ? Promise.reject({ response: { status: 403, data: { detail: "Email not verified" } } })
       : Promise.resolve({ data: [] })));
     render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
     expect(await screen.findByTestId("care-help-refused"))
-      .toHaveTextContent("Your barn's setup is not finished. Contact your manager directly.");
+      .toHaveTextContent("Email not verified. Contact your manager directly.");
     expect(screen.queryByTestId("care-help-unreachable")).toBeNull();
   });
 
@@ -354,6 +354,90 @@ describe("a barn lead's form follows the barn's setting", () => {
     await act(async () => { land({ data: settings({ need_help_enabled: false }) }); });
     expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
     expect(screen.queryByTestId("care-help-off")).toBeNull();
+  });
+
+  test("a settings read that started before a save and then fails does not mark the save's answer out of date", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let fail;
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? new Promise((_, reject) => { fail = () => reject({ response: { status: 502, data: {} } }); })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    await waitFor(() => expect(fail).toBeDefined());
+    api.put.mockResolvedValue({ data: settings() });
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    await act(async () => { fail(); });
+    expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+  });
+
+  test("a save that fails while a refusal's re-read is on its way does not throw that read away", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let land;
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { land = resolve; })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    await waitFor(() => expect(land).toBeDefined());
+    api.put.mockRejectedValue({ response: { status: 422, data: { detail: "Name at least one current admin, manager or trainer." } } });
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText(/Name at least one current admin/)).toBeInTheDocument();
+    await act(async () => { land({ data: settings({ need_help_enabled: false }) }); });
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is off.");
+    expect(screen.getByTestId("care-help-off")).toHaveTextContent("Turn it on in Need help settings below.");
+  });
+
+  test("a re-read that fails while a save is on its way does not throw the save's answer away", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(saved).toBeDefined());
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? Promise.reject({ response: { status: 502, data: {} } })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    expect(await screen.findByTestId("care-help-settings-stale")).toBeInTheDocument();
+    await act(async () => { saved({ data: settings() }); });
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+  });
+
+  test("a refusal is weighed against the setting read when it arrives, not when Send was pressed", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    const lands = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { lands.push(resolve); })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    let refuse;
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } })
+      .mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } }); }));
+    ask();
+    await waitFor(() => expect(lands.length).toBe(1));   // the first refusal's re-read is on its way
+    ask();
+    await waitFor(() => expect(refuse).toBeDefined());
+    await act(async () => { lands[0]({ data: settings() }); });   // that read says on
+    await act(async () => { refuse(); });   // then the second request is refused as off
+    expect(screen.getByTestId("care-help-ask-error")).toHaveTextContent("Need help is off for this barn. Record the exception");
   });
 
   test("a settings answer that does not say whether Need help is on is not shown as off", async () => {

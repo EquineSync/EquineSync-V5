@@ -167,7 +167,7 @@ export default function CarePreparationsPanel({ horseId, role, merged = false })
         : merged ? (
           <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-merged">
             {state.rows.length ? "This profile was merged into another; record new preparations there."
-              : "This profile was merged into another. Its preparations moved there, and new ones are recorded there."}
+              : "This profile was merged into another. Any preparations it had were moved there, and new ones are recorded there."}
           </p>
         )
           : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}

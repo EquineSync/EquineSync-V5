@@ -137,8 +137,8 @@ function closureWords(closure) {
 
 // Barn leads read the barn's own setting (barn.on: null until a read has answered). Other staff cannot read it and learn
 // it is off only from the server's refusal, so the form says so before they need it. A lead refused as off reads the
-// setting again, so the form and an "on" setting never show side by side; if that read fails, the settings say they may
-// be out of date, and the refusal stays.
+// setting again, so an "off" refusal and an "on" setting never show side by side; if that read fails, the settings say
+// they may be out of date, and the refusal stays.
 function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
   const reads = lead && barn.on !== null;
   const barnOn = reads ? barn.on : null;
@@ -151,6 +151,8 @@ function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
   // same render, so the form never shows next to a refusal that no longer holds.
   const [offRefusal, setOffRefusal] = useState(null);
   const offStill = offRefusal && !(barn.on && barn.reads > offRefusal.reads);
+  const readsNow = useRef(barn.reads);   // the read standing when a refusal arrives, not when Send was pressed
+  useEffect(() => { readsNow.current = barn.reads; }, [barn.reads]);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setError(null); setOffRefusal(null);
@@ -160,7 +162,7 @@ function AskForHelp({ horses, lead, barn, management, onRefusedOff }) {
       reset();
     } catch (err) {
       if (err?.response?.data?.detail?.code === "need_help_off") {
-        if (lead) { setOffRefusal({ text: err.response.data.detail.message, reads: barn.reads }); onRefusedOff(); }   // the reread shows the off view
+        if (lead) { setOffRefusal({ text: err.response.data.detail.message, reads: readsNow.current }); onRefusedOff(); }   // the reread shows the off view
         else setRefusedOff(err.response.data.detail.message);
       } else setError(errorText(err, "That did not go through. Try again, or contact your manager directly."));
     } finally {
@@ -367,7 +369,10 @@ function HelpRequests({ horseNames, me, management }) {
 function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
   const [state, setState] = useState({ loading: true, data: null, error: null, stale: false });
   const [staff, setStaff] = useState(null);
-  const latest = useRef(0);   // only the newest read or save may set what shows
+  // Reads and saves are numbered as they start. An answer shows only if it is newer than the one showing, so an older
+  // answer never replaces a newer one, and a failure that is not the newest leaves a good answer alone.
+  const latest = useRef(0);
+  const shown = useRef(0);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
@@ -377,20 +382,26 @@ function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
     setForm({ on: Boolean(data.need_help_enabled), ids: (data.recipients || []).map((p) => p.user_id),
       phone: data.emergency_phone?.display || "" });
   }, [onLoaded]);
+  const show = useCallback((mine, data) => {
+    if (mine <= shown.current) return false;
+    shown.current = mine;
+    apply(data);
+    return true;
+  }, [apply]);
   const load = useCallback(() => {
     const mine = ++latest.current;
     api.get(SETTINGS)
       .then((r) => {
         if (typeof r?.data?.need_help_enabled !== "boolean") throw new Error("no setting in the answer");
-        if (mine === latest.current) apply(r.data);
+        show(mine, r.data);
       })
       .catch((e) => {
-        if (mine !== latest.current) return;
+        if (mine <= shown.current) return;
         onFailed();
         setState((s) => (s.data ? { ...s, stale: true }
           : { loading: false, data: null, error: errorText(e, "Need help settings could not be loaded."), stale: false }));
       });
-  }, [apply, onFailed]);
+  }, [show, onFailed]);
   useEffect(() => { load(); }, [load, reloadKey]);
   useEffect(() => {
     if (!management) return;
@@ -413,8 +424,8 @@ function HelpSettings({ management, onLoaded, onFailed, reloadKey }) {
       const mine = ++latest.current;
       const r = await api.put(SETTINGS, { need_help_enabled: form.on, recipient_user_ids: form.ids,
         ...(numberOffered ? { emergency_phone: form.phone.trim() || null } : {}) });
-      if (typeof r?.data?.need_help_enabled !== "boolean") load();
-      else if (mine === latest.current) apply(r.data);
+      // A read that started after this save may already show; read again so what shows is after the save.
+      if (typeof r?.data?.need_help_enabled !== "boolean" || !show(mine, r.data)) load();
       setNote("Saved.");
     } catch (err) {
       setNote(errorText(err, "The settings could not be saved. Try again."));
