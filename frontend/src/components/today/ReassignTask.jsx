@@ -6,10 +6,10 @@
  * at once and no reassignment record (only the task's event log notes the move), so nothing is offered (the lead's
  * ruling C, B22).
  *
- * - The move names the person the task had when the form opened (expected_assignee_user_id, the compare-and-set the
- *   server reads). A board read while the form is open never changes it, so if the task's person changed meanwhile the
- *   move is refused (409). Only the person is checked against the form: a role change made while the form was open is
- *   not refused, and the move replaces it.
+ * - The move names the person the task had when the form opened (expected_assignee_user_id, which the server's stale
+ *   check compares). A board read while the form is open never changes it, so if the task's person changed meanwhile
+ *   the move is refused (409). Only the person is checked against the form; the move replaces whatever role the server
+ *   reads.
  *   After a 409 the form stays open with the server's words, and only the lead's "Try again" takes the task as the
  *   board now shows it.
  * - client_reassign_id: one id per attempt, kept with the move it was made for. A resend of that same move after no

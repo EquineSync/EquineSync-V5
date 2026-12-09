@@ -2,7 +2,8 @@
 // Today offers Reassign only while its own read (GET /tasks/today) says care_reassignment_enabled is true, only to the
 // roles POST /tasks/{id}/reassign allows (core/barn_scope.BARN_LEAD_ROLES), and only on open tasks. The move needs a
 // reason, names the person it expects the task to have now, and carries one client_reassign_id per attempt. A refusal
-// with words of its own is shown as the server words it (core/care_task_reassignment.py), and a 409 reads the board again.
+// whose detail is a string or {code, message} is shown as the server words it (core/care_task_reassignment.py), a
+// list-shaped 422 gets the page's own line, and a 409 reads the board again.
 import React from 'react';
 import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
@@ -190,7 +191,7 @@ describe('the request is exactly what the server reads',()=>{
   });
 });
 
-describe('refusals, in the server\'s own words',()=>{
+describe('refusals: the server\'s words where it sends a string or {code, message}',()=>{
   test('the 422 reason-required refusal (care_reassign_reason_required) is shown',async()=>{
     api.post.mockImplementation(()=>refuse(422,{code:'care_reassign_reason_required',message:'Say why this task is moving.'}));
     await show();await openForm();
@@ -222,7 +223,7 @@ describe('refusals, in the server\'s own words',()=>{
     [403,'Barn management or a trainer only','Barn management or a trainer only'],
     [404,'Task not found','Task not found'],
     [422,[{loc:['body','reason'],msg:'Input should be a valid string',type:'string_type'}],'The server could not read this move. Check the choices and try again.'],
-  ])('a %i refusal is said as the server gives it',async(status,detail,words)=>{
+  ])('a %i refusal shows the words the form gives it',async(status,detail,words)=>{
     api.post.mockImplementation(()=>refuse(status,detail));
     await show();await openForm();
     const reads=todayReads;
@@ -254,7 +255,7 @@ describe('one attempt, one id',()=>{
     expect(ids()[3]).not.toBe(ids()[2]);
   });
   test('after a refusal another try is a new attempt',async()=>{
-    api.post.mockImplementationOnce(()=>refuse(409,{code:'care_reassign_stale',message:'This task was moved since you opened it; reload it.'}))
+    api.post.mockImplementationOnce(()=>refuse(409,STALE))
       .mockImplementationOnce(()=>Promise.resolve({data:{task:{},reassignment:{id:'trs_3'},replayed:false}}));
     await show();await openForm();
     fill('hay','person:groom-2','Covering');
