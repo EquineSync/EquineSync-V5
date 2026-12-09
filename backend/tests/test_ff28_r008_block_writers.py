@@ -666,6 +666,20 @@ def test_a_reply_touches_both_gates_with_the_switch_on_and_none_with_it_off(clie
     assert db.contact_gates.count_documents({}) == 0
 
 
+def test_a_reply_reads_the_block_inside_its_own_transaction(client, isolated_app_database, switched_on, monkeypatch):
+    """CodeRabbit on #1905: the reply's block check reads in the reply's own transaction, the one its gate writes are
+    in, so a reply that stopped passing its session on would fail here."""
+    db, body, owner = _reply_world(client, isolated_app_database)
+    seen, real = [], contact_blocks.refuse_if_blocked
+
+    async def watched(*args, session=None, **kwargs):
+        seen.append(session is not None and session.in_transaction)
+        return await real(*args, session=session, **kwargs)
+    monkeypatch.setattr(contact_blocks, "refuse_if_blocked", watched)
+    assert client.post(REPLIES, headers=owner, json=body).status_code == 201
+    assert seen and all(seen)
+
+
 def test_a_send_path_gates_everyone_it_reaches_by_their_stored_ids(isolated_app_database, switched_on, monkeypatch):
     """gate_send matches people the way the check does (trimmed), skips what is no id, and writes nothing while the
     switch is off or for a barn id that can't be a block's barn (review 1: never a 500 there)."""
@@ -944,20 +958,42 @@ def test_only_an_adult_can_block(client, isolated_app_database, switched_on, who
 def test_the_list_shows_your_own_blocks_here_with_whether_each_applies(client, isolated_app_database, switched_on):
     db, headers = _inbox(isolated_app_database)
     owner = headers("owner", "horse_owner")
-    assert client.get("/api/contact-blocks", headers=owner).json() == {"blocks": []}
+    assert client.get("/api/contact-blocks", headers=owner).json() == {"blocks": [], "complete": True}
     made = client.post("/api/contact-blocks", headers=owner,
                        json={"conversation_id": "incoming-owner", "message_id": "incoming-owner"}).json()["block"]
     db.contact_blocks.insert_one({"id": "cb_elsewhere", "barn_id": "other-barn", "blocker_user_id": "owner",
                                   "blocked_user_id": "peer", "created_at": "2026-12-07T00:00:00+00:00"})
     listed = client.get("/api/contact-blocks", headers=owner)
     assert listed.status_code == 200 and listed.headers["cache-control"] == "no-store, private"
-    assert listed.json() == {"blocks": [made]}
+    assert listed.json() == {"blocks": [made], "complete": True}
     # The blocked person learns nothing from their own list.
-    assert client.get("/api/contact-blocks", headers=headers("rider", "rider")).json() == {"blocks": []}
+    assert client.get("/api/contact-blocks", headers=headers("rider", "rider")).json() == {"blocks": [], "complete": True}
     # A ground gained since: the row stays, and the list says the block doesn't apply now.
     db.users.update_one({"id": "trainer"}, {"$set": {"role": "barn_manager"}})
     db.account_memberships.update_one({"user_id": "trainer"}, {"$set": {"role": "barn_manager"}})
     assert client.get("/api/contact-blocks", headers=owner).json()["blocks"][0]["in_effect"] is False
+
+
+def test_the_list_says_when_it_shows_only_the_newest_blocks(client, isolated_app_database, switched_on, monkeypatch):
+    """CodeRabbit on #1905: the list never stops short without saying so. It shows the newest 500, and ``complete``
+    says whether that is all of them."""
+    from core import contact_block_routes
+    db, headers = _inbox(isolated_app_database)
+    owner = headers("owner", "horse_owner")
+
+    async def plain(db_, barn_id, user_id, row):
+        return {"id": row["id"]}
+    monkeypatch.setattr(contact_block_routes, "_view", plain)
+    db.contact_blocks.insert_many([
+        {"id": f"cb_{n:04d}", "barn_id": INBOX_BARN, "blocker_user_id": "owner", "blocked_user_id": f"p_{n:04d}",
+         "created_at": f"2026-11-01T{n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}+00:00"} for n in range(500)])
+    listed = client.get("/api/contact-blocks", headers=owner).json()
+    assert listed["complete"] is True and len(listed["blocks"]) == 500
+    db.contact_blocks.insert_one({"id": "cb_oldest", "barn_id": INBOX_BARN, "blocker_user_id": "owner",
+                                  "blocked_user_id": "p_oldest", "created_at": "2026-10-01T00:00:00+00:00"})
+    listed = client.get("/api/contact-blocks", headers=owner).json()
+    assert listed["complete"] is False and len(listed["blocks"]) == 500
+    assert listed["blocks"][0]["id"] == "cb_0499" and "cb_oldest" not in {b["id"] for b in listed["blocks"]}
 
 
 def test_only_the_blocker_can_unblock(client, isolated_app_database, switched_on):

@@ -40,6 +40,7 @@ PRIVATE = inbox.PRIVATE_HEADERS
 NOT_ALLOWED = {"code": "CONTACT_BLOCK_NOT_ALLOWED",
                "message": "Barn owners and managers, and trainers who have an agreement with you or are assigned to "
                           "your horse, can't be blocked."}
+LISTED = 500   # the most blocks one list shows; ``complete`` says whether there are more
 UNCONFIRMED = {"code": "CONTACT_BLOCK_UNCONFIRMED",
                "message": "We couldn't confirm that change. Check your blocked list before trying again."}
 
@@ -111,10 +112,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         context = await _context(db, user)
         rows = await db[contact_blocks.BLOCKS].find(
             {"barn_id": context["barn_id"], "blocker_user_id": user["id"]}, {"_id": 0}
-        ).sort([("created_at", -1), ("id", -1)]).to_list(500)
-        blocks = [await _view(db, context["barn_id"], user["id"], row) for row in rows
+        ).sort([("created_at", -1), ("id", -1)]).to_list(LISTED + 1)
+        blocks = [await _view(db, context["barn_id"], user["id"], row) for row in rows[:LISTED]
                   if contact_blocks._id(row.get("id")) and contact_blocks._id(row.get("blocked_user_id"))]
-        return JSONResponse({"blocks": blocks}, headers=PRIVATE)
+        # The newest LISTED, never cut short without saying so (CodeRabbit on #1905).
+        return JSONResponse({"blocks": blocks, "complete": len(rows) <= LISTED}, headers=PRIVATE)
 
     @router.post("/contact-blocks")
     async def block_an_author(request: Request, user=Depends(get_current_user)):
