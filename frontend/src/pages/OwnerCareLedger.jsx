@@ -972,9 +972,12 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
     setNotice("Your request reached the barn. Nothing changes until the barn answers.");
   };
 
+  // Whose list this is, for its words: a lessee's holds only their own requests and never a visibility change
+  // (care_owner_requests.list_for and submit); an owner's, or the read-only list staff see, can hold visibility changes;
+  // until the services read says which (not answered yet, or failed), the words name neither.
+  const listOf = lessee || asking === "lessee" ? "lessee" : ["owner", "off"].includes(asking) ? "owner" : null;
   if (list.state === "failed") return <section data-testid="owner-change-requests-failed" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-2">
-    {/* A lessee's list holds only their own requests, and a lessee can't ask for a visibility change (care_owner_requests.submit). */}
-    <p role="alert">{lessee || asking === "lessee" ? "Your care change and service requests" : "Care change, service and visibility requests"} could not be loaded for this horse. Try again in a moment.</p>
+    <p role="alert">{{ lessee: "Your care change and service requests", owner: "Care change, service and visibility requests" }[listOf] || "Change requests"} could not be loaded for this horse. Try again in a moment.</p>
     <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
   </section>;
   if (list.state !== "on") return null;
@@ -1001,10 +1004,10 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
     </div>}
     <section aria-labelledby={listTitleId} data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
       <Heading id={listTitleId} className="label-eyebrow mb-3">Change requests</Heading>
-      {/* A lessee's list holds only their own requests, and a lessee can't ask for a visibility change (the server refuses it). */}
       <p className="text-sm text-equine-inkMuted mb-3" data-testid="owner-change-request-list-note">
-        {lessee || asking === "lessee" ? "Care changes and services you asked for with Request a change."
-          : "Care changes, services and visibility changes asked for with Request a change."}
+        {{ lessee: "Care changes and services you asked for with Request a change.",
+          owner: "Care changes, services and visibility changes asked for with Request a change." }[listOf]
+          || "Requests asked for with Request a change."}
       </p>
       {list.refreshFailed && <div role="alert" className="text-sm space-y-2 mb-3" data-testid="owner-change-requests-refresh-failed">
         <p>The change requests could not be refreshed. What shows here is from the last read.</p>

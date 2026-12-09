@@ -118,6 +118,30 @@ test("a failed list read hides Request a change, so Ask the barn keeps all four 
   expect(screen.queryByTestId("owner-request-drawer-change-note")).not.toBeInTheDocument();
 });
 
+test("a failed list names what it holds only once the services read says whose it is", async () => {
+  const failed = async () => within(await screen.findByTestId("owner-change-requests-failed")).getByRole("alert");
+  // An owner-role lessee (the owner loader admits them): their list holds only their own requests, never visibility.
+  mockActor = { id: "lessee-1", role: "horse_owner", barn_id: "barn" };
+  serve({ [LIST]: () => Promise.reject(failure(500)), [SERVICES]: asks("lessee") });
+  const lessee = render(page()); await settled();
+  await waitFor(() => expect(servicesRead().length).toBeGreaterThan(0));
+  await act(async () => {});
+  expect(await failed()).toHaveTextContent("Your care change and service requests could not be loaded for this horse.");
+  lessee.unmount();
+  // Neither read answers: the words name no kind of request.
+  serve({ [LIST]: () => Promise.reject(failure(500)), [SERVICES]: () => Promise.reject(failure(500)) });
+  render(page()); await settled();
+  await act(async () => {});
+  expect(await failed()).toHaveTextContent("Change requests could not be loaded for this horse. Try again in a moment.");
+  expect(await failed()).not.toHaveTextContent(/visibility|Your/);
+});
+
+test("with the services read failing, the list note names no kind of request", async () => {
+  serve({ [LIST]: () => ({ data: { items: [request()] } }), [SERVICES]: () => Promise.reject(failure(500)) });
+  render(page()); await settled();
+  expect(await screen.findByTestId("owner-change-request-list-note")).toHaveTextContent("Requests asked for with Request a change.");
+});
+
 test("a 200 that isn't a list of this horse's requests is a failed read, never on", async () => {
   serve(on([request({ horse_id: "another-horse" })]));
   render(page()); await settled();
