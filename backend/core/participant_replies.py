@@ -233,8 +233,12 @@ async def send(db,user,root_id,payload):
         if not recipient:held()
         # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new reply that would reach someone who has blocked
         # the sender gets the neutral refusal, and the transaction writes nothing. A completed reply still replays.
+        # PR 2 (the acting lead's Cedar decision, #1817): the reply writes every participant's contact gate and reads
+        # the block inside this transaction. A block committed after it began makes it retry and refuse; one that
+        # comes after it waits on the gate.
         from core import contact_blocks
-        await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people)
+        await contact_blocks.gate_send(db,barn_id=context['barn_id'],user_ids=people,session=session)
+        await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people,session=session)
         sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
         claim={'_id':key,'action':ACTION,'barn_id':context['barn_id'],'actor_id':user['id'],'root_id':root_id,
                'parent_id':payload['parent_message_id'],'source_version':payload['expected_context_version'],
@@ -258,6 +262,10 @@ async def send(db,user,root_id,payload):
                 held()
             await accept_attachment(db,user,row,message_id,session)
         return public_receipt(claim)
+    # FF-28-R008 PR 2 (dormant, COMMS_FEATURES=contact_blocks): the contact gate's index is made before the
+    # transaction that writes gates (nothing while the switch is off; 503 if it can't be).
+    from core import contact_blocks
+    await contact_blocks.prepare(db)
     result=await transact(db,apply)
     # A read-only completed-command replay performs no conflicting writes.
     # Even a new reply can lose actor access after commit. Revalidate outside
