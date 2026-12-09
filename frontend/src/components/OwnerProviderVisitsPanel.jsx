@@ -7,7 +7,6 @@ import { StatusPill } from "./Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { visitBy } from "../lib/visitAttribution";
 import { AskForCorrection } from "./ClinicalCorrectionRequests";
-import OwnerProviderServices from "./OwnerProviderServices";
 
 // FF-46-R008-F1: a horse's provider visits, and the owner side's choice to share what a provider wrote with the barn.
 // The server decides who may do what (word_share on each visit) and what each reader sees; this panel only shows it.
@@ -76,8 +75,9 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
 const providersOf = (items) => [...new Map(items.filter((visit) => visit.provider_user_id)
   .map((visit) => [visit.provider_user_id, { id: visit.provider_user_id, name: visit.provider_name || visit.attribution?.name || null }])).values()];
 
-// ``requestServices``: the owner side's own view (not a manager's preview) offers each provider's service menu.
-export default function OwnerProviderVisitsPanel({ horseId, requestServices = false }) {
+// ``onProviders``: told the providers on this horse's visits (none until the read answers, or while it is off), so the
+// owner side's service requests (FF-46-R002, their own section beside this one) can offer each one's menu.
+export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   const [items, setItems] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -102,6 +102,7 @@ export default function OwnerProviderVisitsPanel({ horseId, requestServices = fa
   useEffect(() => { load(); }, [load, landing]);
 
   const ready = Boolean(items?.length);
+  useEffect(() => { onProviders?.(providersOf(items || [])); }, [items, onProviders]);
   useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
 
   const act = async (visit, send, done) => {
@@ -172,7 +173,6 @@ export default function OwnerProviderVisitsPanel({ horseId, requestServices = fa
             notice={notice?.id === visit.id ? notice.text : null} onShare={share} onStop={stop} onClear={() => setNotice(null)} />
         ))}
       </ul>
-      {requestServices && <OwnerProviderServices horseId={horseId} providers={providersOf(items)} />}
     </section>
   );
 }

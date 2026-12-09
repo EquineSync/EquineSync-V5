@@ -175,7 +175,7 @@ export default function ProviderServiceMenuCard() {
         )}
       </div>
       <p className="text-sm text-equine-inkMuted mb-5">
-        A horse&apos;s adult owner or co-owner can ask for a service on your menu, or make a custom request. You sell and provide each service, and you review every request. A request doesn&apos;t book a visit or charge anything.
+        The adult owner or co-owner of a horse with one of your visits can ask for a service on your menu, or make a custom request, from that horse&apos;s page. You sell and provide each service, and you review every request. A request doesn&apos;t book a visit or charge anything.
       </p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="provider-service-menu-failed">

@@ -68,8 +68,8 @@ test("an answer for someone who has since changed is dropped", async () => {
 test("shows each service with words for its state; only an active one is edited or retired", async () => {
   api.get.mockResolvedValue(menu([
     service({ agreement_link: "https://example.test/agreement" }),
-    service({ id: "psv_2", name: "Lameness exam", location_type: "clinic", price_type: "estimate", price_cents: 12050, terms_version: 3 }),
-    service({ id: "psv_3", name: "Rehab plan", location_type: "mobile", price_type: "quote", price_cents: null, active: false }),
+    service({ id: "psv_2", name: "Lameness exam", location_type: "clinic", price_type: "estimate", price_cents: 12050, terms_version: 3, revision: 3 }),
+    service({ id: "psv_3", name: "Rehab plan", location_type: "mobile", price_type: "quote", price_cents: null, active: false, revision: 2 }),
   ]));
   render(<ProviderServiceMenuCard />);
   const first = await screen.findByTestId("provider-service-psv_1");

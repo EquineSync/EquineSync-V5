@@ -131,6 +131,35 @@ test("another horse starts from no, and a late yes for the earlier horse is not 
   expect(api.get).toHaveBeenCalledWith(ELIGIBILITY, { ...mockConfig, params: { horse_id: "h2" } });
 });
 
+test("with no provider to ask (no visit yet, or provider visits off), an owner's own requests still list with Withdraw", async () => {
+  mine = [request()];
+  render(<OwnerProviderServices horseId={HORSE} providers={[]} />);
+  expect(await screen.findByTestId("owner-provider-request-psr_1")).toHaveTextContent("Routine trim");
+  expect(screen.getByTestId("owner-provider-request-withdraw-psr_1")).toBeInTheDocument();
+  await act(settle);
+  expect(screen.queryByTestId("owner-provider-services-ask")).toBeNull();
+});
+
+test("with no provider to ask and no requests of their own, nothing shows", async () => {
+  const { container } = render(<OwnerProviderServices horseId={HORSE} providers={[]} />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(ELIGIBILITY, expect.anything()));
+  await act(settle);
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("another horse starts from no while its own read is waiting", async () => {
+  let later;
+  eligibility = { [HORSE]: { horse_id: HORSE, may_request: true }, h2: new Promise((resolve) => { later = resolve; }) };
+  mine = [request({ id: "psr_2", horse_id: "h2" })];
+  const { rerender } = show();
+  await screen.findByTestId("owner-provider-services-ask");
+  rerender(<OwnerProviderServices horseId="h2" providers={PROVIDERS} />);
+  await screen.findByTestId("owner-provider-request-psr_2");
+  expect(screen.queryByTestId("owner-provider-services-ask")).toBeNull();
+  await act(async () => { later({ data: { horse_id: "h2", may_request: true } }); await settle(); });
+  expect(screen.getByTestId("owner-provider-services-ask")).toBeInTheDocument();
+});
+
 test("offers each provider's services and opens a menu as the server gives it", async () => {
   show();
   expect(await screen.findByTestId("owner-provider-services")).toHaveTextContent("A request doesn't book a visit or charge anything");
@@ -241,6 +270,37 @@ test("an unclear send is never sent again on its own; an explicit retry of the s
   fireEvent.click(screen.getByTestId("owner-provider-request-send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
   expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+});
+
+test("a retry answered with the earlier request, since withdrawn, says so: nothing new was made, and sending again makes one", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await screen.findByTestId("owner-provider-request-notice");
+  // It had landed, and the owner withdrew it from the list meanwhile: the server replays the withdrawn request.
+  api.post.mockResolvedValueOnce({ data: request({ status: "withdrawn", details: null, revision: 2 }) });
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(
+    "That request was already sent, and it is now withdrawn. Send it again to make a new request."));
+  expect(toast.success).not.toHaveBeenCalled();
+  const first = api.post.mock.calls[0][1].operation_id;
+  expect(api.post.mock.calls[1][1].operation_id).toBe(first);
+  api.post.mockResolvedValueOnce({ data: request({ id: "psr_9", details: null }) });
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Request sent. It doesn't book a visit or charge anything."));
+  expect(api.post.mock.calls[2][1].operation_id).not.toBe(first);
+});
+
+test("a send answered 404 because the menus were switched off meanwhile hides the section", async () => {
+  const { container } = show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  mine = refused(404, "Not found");   // switched off: every route answers 404
+  api.post.mockRejectedValueOnce(refused(404, "Not found"));
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
 });
 
 test("a service gone from the menu reads in the server's words and the menu reloads", async () => {

@@ -65,7 +65,7 @@ test("shows waiting requests first, in words, with the service as it was offered
     request({ id: "psr_3", ...decided("declined", "Booked out until January."), created_at: "2026-12-07T09:00:00+00:00" }),
     request(),
     custom,
-    request({ id: "psr_4", status: "withdrawn" }),
+    request({ id: "psr_4", status: "withdrawn", revision: 2 }),
   ]);
   render(<ProviderServiceRequestsCard />);
   const rows = await screen.findAllByTestId(/^provider-service-request-psr_\d$/);

@@ -367,34 +367,21 @@ test("FF-06-R008-B: the owner side may ask the provider to correct a recorded re
   expect(screen.queryByTestId(`correction-ask-${planned.id}`)).toBeNull();   // nothing recorded to ask about
 });
 
-test("FF-46-R002: the owner's own view offers each visit's provider once; with service_menu off, or in a manager's preview, nothing more shows", async () => {
-  const MINE = "/me/provider-service-requests";
-  const ELIGIBILITY = `${MINE}/eligibility`;   // the request route's own checks: here, the horse's direct owner
-  const withServices = () => render(<MemoryRouter initialEntries={["/owner/horses/pvs-h1"]}><OwnerProviderVisitsPanel horseId={HORSE} requestServices /></MemoryRouter>);
-  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits })
-    : url === MINE ? Promise.resolve({ data: { items: [] } })
-      : url === ELIGIBILITY ? Promise.resolve({ data: { horse_id: HORSE, may_request: true } })
-        : Promise.reject(refused(404, "Not found"))));
-  const on = withServices();
-  const offered = await screen.findAllByTestId(/^owner-provider-services-open-/);
-  expect(offered.map((button) => button.dataset.testid)).toEqual([`owner-provider-services-open-${items[0].provider_user_id}`]);
-  expect(offered[0]).toHaveTextContent(`Services from ${items[0].provider_name}`);
+test("FF-46-R002: the panel tells the page the providers on this horse's visits, once each; none while the read is off", async () => {
+  const onProviders = jest.fn();
+  const withProviders = () => render(<MemoryRouter initialEntries={["/owner/horses/pvs-h1"]}><OwnerProviderVisitsPanel horseId={HORSE} onProviders={onProviders} /></MemoryRouter>);
+  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits }) : Promise.reject(refused(404, "Not found"))));
+  const on = withProviders();
+  await screen.findByTestId(`owner-visit-${shareable.id}`);
+  await waitFor(() => expect(onProviders).toHaveBeenLastCalledWith([{ id: items[0].provider_user_id, name: items[0].provider_name }]));
+  expect(screen.queryByTestId("owner-provider-services")).toBeNull();   // the service requests are the page's own section
   on.unmount();
 
-  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits }) : Promise.reject(refused(404, "Not found"))));
-  const off = withServices();
-  await screen.findByTestId(`owner-visit-${shareable.id}`);
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith(MINE, mockConfig));
+  onProviders.mockClear();
+  api.get.mockImplementation(() => Promise.reject(refused(404, "Not found")));
+  withProviders();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(URL_READ, mockConfig));
   await settle();
-  expect(screen.queryByTestId("owner-provider-services")).toBeNull();
-  off.unmount();
-
-  api.get.mockClear();
-  serve();
-  show();
-  await screen.findByTestId(`owner-visit-${shareable.id}`);
-  await settle();
-  expect(api.get.mock.calls.map(([url]) => url)).not.toContain(MINE);
-  expect(api.get.mock.calls.map(([url]) => url)).not.toContain(ELIGIBILITY);
-  expect(screen.queryByTestId("owner-provider-services")).toBeNull();
+  expect(onProviders).toHaveBeenCalled();
+  expect(onProviders.mock.calls.every(([providers]) => Array.isArray(providers) && providers.length === 0)).toBe(true);
 });

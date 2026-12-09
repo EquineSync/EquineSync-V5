@@ -6,12 +6,14 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { newOperationId, refusal } from "../lib/providerVisits";
 import { CLIENT_STATUS, LOCATION_LABEL, WAITING, priceLabel, requestTitle, unclear } from "../lib/providerServiceMenu";
 
-// FF-46-R002: from a horse's provider visits, the owner side opens a provider's service menu, asks for one of its
-// services or makes a custom request (always available), and follows its own requests for this horse. Only a horse's
-// adult owner or co-owner may send one: "Ask for a service" shows only where the eligibility read, which runs the
-// request route's own checks, says so for this horse. A guardian, lessee, staff member or minor owner sees no form. A
-// request never books or charges anything. Every route is 404 while PROVIDER_FEATURES omits `service_menu`, so
-// nothing shows until the requester's own list has answered.
+// FF-46-R002: on the owner horse page, beside the horse's provider visits, the owner side opens a provider's service
+// menu, asks for one of its services or makes a custom request (always available), and follows its own requests for
+// this horse. The providers offered are those on the horse's visits (`providers`, from the visits read; an id is
+// never shown). Only a horse's adult owner or co-owner may send one: "Ask for a service" shows only where the
+// eligibility read, which runs the request route's own checks, says so for this horse, and there is a provider to
+// ask. A guardian, lessee, staff member or minor owner sees no form. A person's own requests list, with Withdraw,
+// whether or not there is a provider to ask. A request never books or charges anything. Every route is 404 while
+// PROVIDER_FEATURES omits `service_menu`, so nothing shows until the requester's own list has answered.
 const MINE = "/me/provider-service-requests";
 const ELIGIBILITY = `${MINE}/eligibility`;
 const menuRoute = (providerId) => `/provider-menus/${encodeURIComponent(providerId)}`;
@@ -117,9 +119,17 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
     const answered = () => { delete pending.current[key]; };
     setSending(true); setFormNotice(null);
     try {
-      await api.post(`${menuRoute(providerId)}/requests`, { ...body, operation_id: pending.current[key] }, requestConfig);
+      const { data } = await api.post(`${menuRoute(providerId)}/requests`, { ...body, operation_id: pending.current[key] }, requestConfig);
       if (!current()) return;
       answered();
+      if (data?.status && data.status !== WAITING) {
+        // The server returned the request this id already made (core.provider_service_menu._replay) and it is no longer
+        // waiting: it was withdrawn or answered since. Nothing new was made; the id is dropped, so sending again makes one.
+        const label = (CLIENT_STATUS[data.status]?.[1] || String(data.status)).toLowerCase();
+        setFormNotice(`That request was already sent, and it is now ${label}. Send it again to make a new request.`);
+        await loadRequests();
+        return;
+      }
       setChoice(null); setForm(EMPTY_FORM);
       toast.success("Request sent. It doesn't book a visit or charge anything.");
       await loadRequests();
@@ -131,6 +141,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
       } else {
         answered();
         setFormNotice(refusal(error, "Your request could not be sent. Check the details and try again."));
+        if (error?.response?.status === 404) await loadRequests();   // switched off meanwhile: its 404 hides the section
         if (error?.response?.status === 404 && choice !== CUSTOM) await loadMenu(providerId);   // the menu changed
         if (error?.response?.status === 409) await loadRequests();
       }
@@ -164,7 +175,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
 
   if (requests === null) return null;
   const mine = requests.filter((row) => row.horse_id === horseId);
-  if (!eligible && mine.length === 0 && !failed) return null;
+  const asking = eligible && providers.length > 0;
+  if (!asking && mine.length === 0 && !failed) return null;
   const busy = sending || withdrawing !== null;
   const shown = menu && menu.providerId === open ? menu : null;
   const providerName = shown?.data?.provider?.name || providers.find((p) => p.id === open)?.name || "This provider";
@@ -173,12 +185,12 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const ready = choice === CUSTOM ? form.custom_title.trim() && form.details.trim() : Boolean(chosen);
 
   return (
-    <div className="mt-4 border-t border-equine-silver/10 pt-3" data-testid="owner-provider-services">
-      {eligible && (
+    <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="owner-provider-services">
+      {asking && (
         <>
         <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Ask for a service</div>
         <p className="text-[13px] text-equine-inkMuted">
-          Ask one of these providers for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. Only the horse&apos;s adult owner or co-owner can send one.
+          Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. Only the horse&apos;s adult owner or co-owner can send one.
         </p>
         {providers.length > 0 && (
           <div className="flex gap-2 flex-wrap mt-2">
@@ -265,7 +277,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
       )}
 
       {(mine.length > 0 || failed) && (
-        <div className="mt-4" data-testid="owner-provider-requests">
+        <div className={asking ? "mt-4" : ""} data-testid="owner-provider-requests">
           <div className="label-eyebrow mb-2">Your service requests for this horse</div>
           {failed && (
             <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-provider-requests-stale">
@@ -302,6 +314,6 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
           </ul>
         </div>
       )}
-    </div>
+    </section>
   );
 }
