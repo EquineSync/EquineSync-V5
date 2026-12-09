@@ -129,6 +129,14 @@ test('a rider-role lessee whose lease grants care requests is offered Request a 
   expect(horse).toHaveAttribute('id','leased-horse-h1');   // where the requester's notices open
 });
 
+test("a lessee's list note stays a lessee's while the services read fails: every reader here is a lessee",async()=>{
+  careRoute({[LIST]:{items:[]},[SERVICES]:err(500)});
+  show();
+  const horse=await screen.findByTestId('leased-horse-h1');
+  expect(await within(horse).findByTestId('owner-change-requests-asking-failed')).toBeInTheDocument();
+  expect(within(horse).getByTestId('owner-change-request-list-note')).toHaveTextContent('Care changes and services you asked for with Request a change.');
+});
+
 test('a rider-role lessee whose lease does not grant care requests sees no Request a change and no list',async()=>{
   careRoute({[LIST]:err(404),[SERVICES]:err(403)});
   show();
