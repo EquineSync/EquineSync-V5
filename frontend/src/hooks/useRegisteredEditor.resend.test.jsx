@@ -131,3 +131,89 @@ test("a command sent again that fails keeps the attempt held, and a later check 
   expect(api.post).toHaveBeenCalledTimes(3);
   expect(api.post.mock.calls[2][1]).toEqual(body);
 });
+
+// The independent review of 4f38e728.
+const READ_ONLY = "This barn is read-only until the subscription payment is made. Viewing and exporting records still work.";
+test.each([
+  ["refused (a read-only barn)", { response: { status: 403, data: { detail: READ_ONLY } } }, "This barn is read-only until the subscription payment is made"],
+  ["lost (no answer)", new Error("Network Error"), "Network Error"],
+])("a recorded action whose second send is %s stays held and says it was recorded", async (_, failure, said) => {
+  render(<Harness />);
+  const [, body] = await holdAnAttempt();
+  api.get.mockResolvedValue({ data: receipt(body.request_id) });
+  api.post.mockRejectedValueOnce(failure);
+  fireEvent.click(screen.getByText("Check"));
+  const message = await screen.findByText(/This action was recorded, but finishing it did not succeed/);
+  expect(message).toHaveTextContent(said);
+  expect(message).toHaveTextContent("Check it again later; do not submit it again.");
+  expect(screen.getByText("pending")).toBeInTheDocument(); expect(done).not.toHaveBeenCalled();
+  api.post.mockResolvedValueOnce({ data: receipt(body.request_id) });
+  fireEvent.click(screen.getByText("Check"));
+  await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+});
+
+test("a claim still pending whose second send is lost says only why, never that it was recorded", async () => {
+  render(<Harness />);
+  const [, body] = await holdAnAttempt();
+  api.get.mockResolvedValue({ data: receipt(body.request_id, "pending") });
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByText("Check"));
+  await screen.findByText("Network Error");
+  expect(screen.queryByText(/was recorded/)).toBeNull();
+  expect(screen.getByText("pending")).toBeInTheDocument();
+});
+
+test.each([["completed", 1], ["pending", 0]])("a second send refused as different input settles a %s claim only from its recorded receipt", async (state, settled) => {
+  render(<Harness />);
+  const [, body] = await holdAnAttempt();
+  api.get.mockResolvedValue({ data: receipt(body.request_id, state) });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "editor_command_mismatch", message: "This request reference belongs to different input." } } } });
+  fireEvent.click(screen.getByText("Check"));
+  if (settled) await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  else await screen.findByText("This request reference belongs to different input.");
+  expect(screen.getByText(settled ? "clear" : "pending")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test("a settled refusal read back for the claim is not sent again", async () => {
+  render(<Harness />);
+  const [, body] = await holdAnAttempt();
+  api.get.mockResolvedValue({ data: { state: "rejected", request_id: body.request_id, adapter: ADAPTER, action: "save", rejection_code: "other" } });
+  fireEvent.click(screen.getByText("Check"));
+  await screen.findByText(/still awaiting a verified receipt/);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an input that cannot be kept sends nothing and leaves the editor usable", async () => {
+  function Bare() {
+    const [form, setForm] = useState({});
+    const editor = useRegisteredEditor({ adapter: ADAPTER, subjectId: "horse-a", form, setForm, emptyForm: {}, label: "Care-plan change",
+      onSuccess: done, resendOnRecovery: true });
+    return <><p>{editor.error}</p><button onClick={() => editor.execute("save", undefined)}>Submit nothing</button>
+      <button onClick={() => editor.execute("save", DATA)}>Submit</button></>;
+  }
+  render(<Bare />);
+  fireEvent.click(screen.getByText("Submit nothing"));
+  await screen.findByText("This input could not be kept for recovery. Keep it open and try again.");
+  expect(api.post).not.toHaveBeenCalled(); expect(recovery.preserve).not.toHaveBeenCalled();
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: receipt(body.request_id) }));
+  fireEvent.click(screen.getByText("Submit"));
+  await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+});
+
+test("the first send carries the same copy of the input that the held attempt keeps", async () => {
+  const input = JSON.parse(JSON.stringify(DATA));
+  function Mutating() {
+    const [form, setForm] = useState({});
+    const editor = useRegisteredEditor({ adapter: ADAPTER, subjectId: "horse-a", form, setForm, emptyForm: {}, label: "Care-plan change",
+      onSuccess: done, resendOnRecovery: true });
+    return <button onClick={() => editor.execute("save", input)}>Submit</button>;
+  }
+  recovery.preserve.mockImplementation(async () => { input.reason = "changed while the draft was kept"; return true; });
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: receipt(body.request_id) }));
+  render(<Mutating />);
+  fireEvent.click(screen.getByText("Submit"));
+  await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(recovery.preserve.mock.calls[0][0].pendingCreate.data).toEqual(DATA);
+  expect(api.post.mock.calls[0][1].data).toEqual(DATA);
+});
