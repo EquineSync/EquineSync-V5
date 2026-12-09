@@ -1071,6 +1071,28 @@ def test_consent_list_labels_only_what_the_grantor_already_sees(client, db, medi
     assert set(their_entry) == {"consent_id", "granted_at"} and their_entry["consent_id"] == theirs
 
 
+@pytest.mark.parametrize("text, label", [
+    ("Two-point position, 3 x 1 minute", "Two-point position, 3 x 1 minute"),
+    ("x" * 60, "x" * 60),
+    ("  Sitting\ttrot \n twice  ", "Sitting trot twice"),
+    ("Walk to trot transitions on a twenty metre circle, keeping an even contact throughout",
+     "Walk to trot transitions on a twenty metre circle, keeping…"),
+    ("a " + "x" * 100, "a " + "x" * 57 + "…"),   # a word cut that would drop most of the text is a hard cut
+    ("x" * 100, "x" * 59 + "…"),
+])
+def test_consent_label_text_is_shortened_to_sixty_characters(text, label):
+    from core import practice_media
+    assert practice_media._shortened(text) == label and len(label) <= 60
+
+
+def test_consent_label_names_are_trimmed_and_capped():
+    from core import practice_media
+    assert practice_media._name(" Tia \t Rose ") == "Tia Rose"
+    assert practice_media._name("n" * 200) == "n" * 200
+    for refused in ("n" * 201, "   ", "", None, 7, ["Tia"]):
+        assert practice_media._name(refused) is None
+
+
 def test_committed_photo_report_recovers_after_lost_ack(client, db, media_case, monkeypatch):
     from fastapi import HTTPException
     from core import practice_assignments as pa
