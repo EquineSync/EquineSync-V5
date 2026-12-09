@@ -59,6 +59,11 @@ test("no period ever follows the item's closing quote, with or without a rider",
     [{ item_text: "Can you sit the trot?" }, "“Can you sit the trot?” Granted"],
     [{ item_text: "Walk to trot transitions on a twenty metre circle, keeping…", reviewer_name: "Sam Trainer" },
       "“Walk to trot transitions on a twenty metre circle, keeping…” Reviewer: Sam Trainer. Granted"],
+    [{ item_text: "Whoa!" }, "“Whoa!” Granted"],
+    [{ item_text: "Sit tall. Heels down" }, "“Sit tall. Heels down.” Granted"],  // a stop mid-text is not the end
+    [{ item_text: "Trot poles. " }, "“Trot poles.” Granted"],
+    [{ item_text: "Warm-up:" }, "“Warm-up.” Granted"],
+    [{ item_text: "Use the voice aid “whoa.”" }, "“Use the voice aid “whoa.”” Granted"],  // its own quote keeps its stop
   ];
   api.get.mockResolvedValue({ data: shown.map(([labels], n) => ({ consent_id: id(n), granted_at: labelled.granted_at, ...labels })) });
   render(<PracticePhotoConsents />);

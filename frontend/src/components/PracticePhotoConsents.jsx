@@ -23,19 +23,18 @@ async function readConsents(config) {
     reviewer_name: label(row.reviewer_name, 200) }));
 }
 
-// Each part is a sentence. An item quoted last in its part keeps the stop inside the quote, so no period
-// ever follows the closing quote.
-const STOP = /[.!?…]$/u;
-const sentence = part => (/[.!?…]”?$/u.test(part) ? part : `${part}.`);
+// Each part is a sentence. An item quoted last in its part keeps its stop inside the quote, so no period
+// ever follows the item's closing quote.
+const STOP = /[.!?…]”?$/u;
+const sentence = text => (STOP.test(text) ? text : `${text.replace(/[,;:]+$/u, "")}.`);
 
 // The item, rider and reviewer the server could name from what this person already sees; the date always.
 function describe(row) {
-  const parts = [];
-  if (!row.item_text) return parts;  // the server names a rider or reviewer only with the item
+  if (!row.item_text) return [];  // the server names a rider or reviewer only with the item
   const text = row.item_text.trim();
-  parts.push(row.rider_name ? `“${text}” for ${row.rider_name}` : `“${STOP.test(text) ? text : `${text}.`}”`);
-  if (row.reviewer_name) parts.push(`Reviewer: ${row.reviewer_name}`);
-  return parts.map(sentence);
+  const parts = [row.rider_name ? sentence(`“${text}” for ${row.rider_name}`) : `“${sentence(text)}”`];
+  if (row.reviewer_name) parts.push(sentence(`Reviewer: ${row.reviewer_name}`));
+  return parts;
 }
 
 function ConsentRow({ row, busy, onWithdraw }) {
