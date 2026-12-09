@@ -639,13 +639,17 @@ describe("recording", () => {
     expect(within(form).getByLabelText("Authority")).toHaveValue("State vet office");
     expect(within(form).getByLabelText("How it was sent")).toHaveValue("email");
     expect(within(form).getByLabelText("When it was sent")).toHaveValue(recorded.toISOString().slice(0, 16));
-    fireEvent.change(within(form).getByLabelText("When the authority acknowledged it"), { target: { value: "2026-12-09T09:00" } });
-    fireEvent.change(within(form).getByLabelText("Their acknowledgement (a reference)"), { target: { value: "Case 77" } });
+    expect(within(form).getByLabelText("Their acknowledgement (a reference)")).toHaveValue("Case 77");
+    const save = within(form).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();   // the acknowledged handoff as recorded is not offered again
+    expect(within(form).getByTestId("specialist-handoff-form-hint")).toHaveTextContent("This is the handoff as recorded.");
+    fireEvent.change(within(form).getByLabelText("Their acknowledgement (a reference)"), { target: { value: "Case 77/B" } });
     api.post.mockResolvedValueOnce({ data: { report: report({ version: 7 }), replayed: false } });
-    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    fireEvent.click(save);
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
     expect(api.post.mock.calls[1][1]).toMatchObject({ authority_name: "State vet office", channel: "email",
-      sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14", expected_version: 6 });
+      sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14", expected_version: 6,
+      acknowledged_at: "2026-12-09T09:00:00+00:00", acknowledgement_ref: "Case 77/B" });   // the recorded time, unchanged
     expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
   });
 
@@ -679,6 +683,36 @@ describe("recording", () => {
     expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
     expect(api.post.mock.calls[2][1]).toMatchObject({ state: "sent", expected_version: 6, sent_at: "2026-12-09T08:00:00+00:00",
       evidence_ref: "Sent mail 15" });
+  });
+
+  test("a time put back as it was is the same time: the recorded handoff is still not offered again", async () => {
+    as("admin");
+    const sentNow = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14" };
+    serve(Promise.resolve({ data: [report({ handoff: sentNow })] }));
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-handoff"));
+    const form = screen.getByTestId("specialist-handoff-form");
+    const when = within(form).getByLabelText("When it was sent");
+    const was = when.value;
+    fireEvent.change(when, { target: { value: "2026-12-09T07:00" } });
+    expect(within(form).getByRole("button", { name: "Save" })).toBeEnabled();
+    fireEvent.change(when, { target: { value: was } });
+    expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  test("a conflict the server gives no words for says the report is being read again, and reads it", async () => {
+    as("groom");
+    let reads = 0;
+    serve(() => { reads += 1; return Promise.resolve({ data: [report()] }); });
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: {} } });
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-observation"));
+    const form = screen.getByTestId("specialist-observation-form");
+    fireEvent.change(within(form).getByLabelText("What you saw, in your own words"), { target: { value: "Cough" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await within(form).findByRole("alert"))
+      .toHaveTextContent("That conflicts with the report as it now stands, so it is being read again. Check the latest entries.");
+    await waitFor(() => expect(reads).toBe(2));
   });
 
   test("a draft handoff sends nothing about a send", async () => {

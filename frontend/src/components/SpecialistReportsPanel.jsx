@@ -241,7 +241,8 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const e = useEntry({ report, path: "handoff", onSaved, onStale, initial: () => ({
     authority_name: current?.authority_name || "", state: states[0], channel: current?.channel || "",
     sent_at: current?.sent_at ? localFrom(current.sent_at) : "", sent_at_edited: false, evidence_ref: current?.evidence_ref || "",
-    acknowledged_at: "", acknowledgement_ref: "" }) });
+    acknowledged_at: current?.acknowledged_at ? localFrom(current.acknowledged_at) : "", acknowledged_at_edited: false,
+    acknowledgement_ref: current?.acknowledgement_ref || "" }) });
   const handoffNow = JSON.stringify(current || null);
   const seenHandoff = useRef(handoffNow);
   const { restart } = e;
@@ -256,16 +257,17 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const ready = e.form.authority_name.trim()
     && (!sent || (e.form.channel.trim() && valid(e.form.sent_at) && e.form.evidence_ref.trim()))
     && (!acked || (valid(e.form.acknowledged_at) && e.form.acknowledgement_ref.trim()));
-  // The recorded send time is sent back as it was unless the person changed it (the field shows only minutes).
+  // Recorded times are sent back as they were unless the person changed them (the fields show only minutes).
   const sentAt = current?.sent_at && !e.form.sent_at_edited ? current.sent_at : instant(e.form.sent_at);
+  const ackedAt = current?.acknowledged_at && !e.form.acknowledged_at_edited ? current.acknowledged_at : instant(e.form.acknowledged_at);
   const body = { authority_name: e.form.authority_name.trim(), state: chosen,
     channel: sent ? e.form.channel.trim() : null, sent_at: sent ? sentAt : null,
     evidence_ref: sent ? e.form.evidence_ref.trim() : null,
-    acknowledged_at: acked ? instant(e.form.acknowledged_at) : null,
+    acknowledged_at: acked ? ackedAt : null,
     acknowledgement_ref: acked ? e.form.acknowledgement_ref.trim() : null };
   // The server records an unchanged handoff again as a new entry under this person, so the one already recorded (after
   // a restart, perhaps this person's own save whose answer was lost) is not offered for saving.
-  const same = Boolean(current) && Object.keys(body).every((k) => (body[k] ?? null) === (current[k] ?? null));
+  const same = Boolean(current) && Object.keys(body).every((k) => sameValue(k, body[k], current[k]));
   return (
     <Shell title="Record the handoff to the authority" testid="specialist-handoff-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={ready && !same} hint={same ? "This is the handoff as recorded. Change something to record a new entry." : null}
@@ -286,12 +288,20 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
       </> : null}
       {acked ? <>
         <label className={label}>When the authority acknowledged it
-          <input type="datetime-local" className={input} value={e.form.acknowledged_at} onChange={e.set("acknowledged_at")} /></label>
+          <input type="datetime-local" className={input} value={e.form.acknowledged_at}
+            onChange={(ev) => { e.set("acknowledged_at")(ev); e.set("acknowledged_at_edited")(true); }} /></label>
         <label className={label}>Their acknowledgement (a reference)
           <input className={input} maxLength={200} value={e.form.acknowledgement_ref} onChange={e.set("acknowledgement_ref")} /></label>
       </> : null}
     </Shell>
   );
+}
+
+// Times are compared as instants: the server writes "+00:00" where the browser writes "Z".
+function sameValue(key, a, b) {
+  if ((a ?? null) === null || (b ?? null) === null) return (a ?? null) === (b ?? null);
+  if (key.endsWith("_at")) return Date.parse(a) === Date.parse(b);
+  return a === b;
 }
 
 function localFrom(iso) {
@@ -302,8 +312,9 @@ function localFrom(iso) {
 }
 
 // A new report has no version to protect it, so its operation id is the only guard against saving it twice. The id is
-// held for this person and incident (outside the panel, see heldOperations) and kept through edits, Cancel and refusals (a refusal writes nothing, but an earlier attempt whose
-// answer was lost may have saved with it) until a save succeeds. If an earlier attempt did save and the details have
+// held for this person and incident (outside the panel, see heldOperations) and kept through edits, Cancel and
+// refusals (a refusal writes nothing, but an earlier attempt whose answer was lost may have saved with it) until a save
+// succeeds. If an earlier attempt did save and the details have
 // since changed, the server refuses the reused id: the list is read again to show that report, and what was typed stays,
 // with a new id, in case it is a different report.
 function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onUncertain, onCreated, onSavedEarlier, onClose }) {
