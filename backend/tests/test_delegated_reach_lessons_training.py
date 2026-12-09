@@ -641,6 +641,13 @@ def test_with_the_switch_off_nothing_changes(client, db, monkeypatch):
     response = command(client, "groom_d", "training_action", "substitute", "t_dasher", "reach-off-tsub",
                        {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
     assert response.status_code == 200 and response.json()["state"] == "completed", response.text
+    delegate(db, "tr_other", "groom_self")   # Comet is hidden from groom_self: the route's own 404, as before
+    db.training.insert_one({"id": "t_off", "barn_id": BARN, "horse_id": DASHER, "trainer_id": "tr_other",
+                            "date": _future(9)[:10], "status": "scheduled", "created_at": _iso()})
+    seen = source(client, "groom_self", "training_action", "t_off", "substitute")
+    response = command(client, "groom_self", "training_action", "substitute", "t_off", "reach-off-hidden",
+                       {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
+    assert (response.status_code, response.json()["detail"]) == (404, "Horse not found"), response.text
     shown = preview(client, "groom_d")   # the import asks holds_for_horse itself, so it reads the switch itself
     assert [r["status"] for r in shown.json()["row_reviews"]] == ["ready", "ready"], shown.text
 
