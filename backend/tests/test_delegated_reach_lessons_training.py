@@ -902,3 +902,17 @@ def test_a_store_that_cannot_answer_refuses_with_503_and_writes_nothing(client, 
     assert response.status_code == 503 and response.json()["detail"] == delegation.AUTHORITY_UNCHECKED, response.text
     assert (lesson(db, "l_comet"), lesson(db, "l_sub_comet"), session_row(db, "t_comet")) == before
     assert db.lessons.count_documents({}) == lessons_before
+
+
+def test_importing_the_reach_module_loads_no_database():
+    # recovery_finance.authorize imports it at call time, in harnesses that run without a database
+    # (test_lesson_completion_current_safety.py, standalone): it must not load core.db on import.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    env = {key: value for key, value in os.environ.items() if key not in {"MONGO_URL", "DB_NAME"}}
+    probe = "import sys; import core.lesson_reach; print(sorted(m for m in ('core.db', 'server') if m in sys.modules))"
+    result = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[1], env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert (result.returncode, result.stdout.strip()) == (0, "[]"), result.stderr[-2000:]
