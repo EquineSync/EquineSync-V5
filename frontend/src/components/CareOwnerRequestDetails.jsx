@@ -79,15 +79,16 @@ export function RequestMessages({ state, viewerId }) {
   </li>)}</ul>;
 }
 
-// `audience` is "owner" (the person who asked, or an owner a lessee's request was relayed to) or "barn".
-export default function CareOwnerRequestDetails({ item, audience = "owner" }) {
+// `audience` is "owner" (the person who asked, or an owner a lessee's request was relayed to) or "barn". `mine` is
+// whether the reader asked: an owner who reads more than their own (a co-owner who also holds a barn role) sees who did.
+export default function CareOwnerRequestDetails({ item, audience = "owner", mine = true }) {
   const state = item.temporary_state;
   const phase = state ? PHASES[state.phase] : null;
   const review = state?.end_review;
   const closed = item.closed;
   const lessee = item.requested_as === "lessee";
-  // The barn sees who asked; the owner side sees its own requests, and a lessee's request relayed to it by name.
-  const who = audience === "barn" || lessee ? item.requested_by?.name : null;
+  // The barn sees who asked; the owner side sees its own requests unnamed, and anyone else's by name.
+  const who = audience === "barn" || lessee || !mine ? item.requested_by?.name : null;
   return <div className="space-y-1 text-sm" data-testid={`care-request-details-${item.id}`}>
     <div className="flex flex-wrap items-center gap-2">
       <span className="font-medium">{KIND_LABELS[item.category] || "Request"}</span>

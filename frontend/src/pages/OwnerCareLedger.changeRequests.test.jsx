@@ -15,6 +15,7 @@ jest.mock("../components/StallRestPanel", () => () => null);
 jest.mock("../components/CarePlanChangesPanel", () => () => null);
 jest.mock("../components/ProviderDocumentsList", () => () => null);
 import OwnerCareLedger, { OwnerChangeRequests } from "./OwnerCareLedger";
+import CareOwnerRequestDetails from "../components/CareOwnerRequestDetails";
 import { api } from "../lib/api";
 
 // Shapes as backend/core/care_owner_requests.py returns them (_project + temporary_state; tests/test_care_owner_request*.py).
@@ -108,6 +109,9 @@ test("the person who asked withdraws a submitted request; a lessee's request rel
   const mine = await screen.findByTestId("owner-change-request-cor_1");
   expect(within(screen.getByTestId("owner-change-request-cor_lessee")).queryByRole("button", { name: "Withdraw request" })).not.toBeInTheDocument();
   expect(within(screen.getByTestId("owner-change-request-cor_lessee")).getByText(/by Lee Lessee, as the horse's lessee/)).toBeInTheDocument();
+  // Only the person who asked reads a request's messages (the server answers anyone else 404).
+  expect(within(screen.getByTestId("owner-change-request-cor_lessee")).queryByRole("button", { name: "Messages about this request" })).not.toBeInTheDocument();
+  expect(within(mine).getByRole("button", { name: "Messages about this request" })).toBeInTheDocument();
   fireEvent.click(within(mine).getByRole("button", { name: "Withdraw request" }));
   expect(within(mine).getByText(/closes this request for good/)).toBeInTheDocument();
   api.post.mockResolvedValueOnce({ data: { replayed: false, request: request({ status: "withdrawn",
@@ -307,8 +311,8 @@ describe("an answer that arrives after the person, role or barn changed is not a
     const row = await screen.findByTestId("owner-change-request-cor_1");
     fireEvent.click(within(row).getByRole("button", { name: "Withdraw request" }));
     fireEvent.click(within(row).getByRole("button", { name: "Yes, withdraw it" }));
-    fireEvent.click(within(row).getByRole("button", { name: "Withdrawing…" }));
-    expect(api.post).toHaveBeenCalledTimes(1);   // no double send
+    expect(within(row).getByRole("button", { name: "Withdrawing…" })).toBeDisabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
     mockActor = { ...mockActor, id: "someone-else" };
     view.rerender(<OwnerChangeRequests horseId="horse" />);
     expect(screen.queryByText("Half ration while on box rest")).not.toBeInTheDocument();
@@ -316,4 +320,162 @@ describe("an answer that arrives after the person, role or barn changed is not a
     expect(screen.queryByText("Withdrawn")).not.toBeInTheDocument();
     expect(screen.queryByTestId("owner-change-request-cor_1")).not.toBeInTheDocument();
   });
+});
+
+const fullPage = () => <MemoryRouter initialEntries={["/owner/horses/horse"]}><Routes>
+  <Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes></MemoryRouter>;
+async function openDrawer() {
+  fireEvent.click(await screen.findByTestId("owner-request-ask-button"));
+  await screen.findByTestId("owner-request-drawer");
+}
+
+describe("the horse owner's full view: its Ask the barn follows the same list read, with no second way to ask for a change", () => {
+  test("on: the two overlapping types go, and the note points to the horse's Requests view", async () => {
+    serve({ [LIST]: () => ({ data: { items: [request()] } }) });
+    render(fullPage());
+    await screen.findByText("Old ask-the-barn question");
+    await waitFor(() => expect(listRead()).toHaveLength(1));
+    await act(async () => {});
+    expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();   // Request a change stays in the Requests view
+    await openDrawer();
+    expect(typeOptions()).toEqual(["question", "other"]);
+    const note = screen.getByTestId("owner-request-drawer-change-note");
+    expect(note).toHaveTextContent("To ask for a care change or a service, use Request a change in this horse's Requests view.");
+    expect(within(note).getByRole("link", { name: "this horse's Requests view" })).toHaveAttribute("href", "/my-horses/requests/horse");
+  });
+
+  test("off (404): today's form with all four types and no note", async () => {
+    serve();
+    render(fullPage());
+    await screen.findByText("Old ask-the-barn question");
+    await waitFor(() => expect(listRead()).toHaveLength(1));
+    await act(async () => {});
+    await openDrawer();
+    expect(typeOptions()).toEqual(["question", "care_follow_up", "appointment_request", "other"]);
+    expect(screen.queryByTestId("owner-request-drawer-change-note")).not.toBeInTheDocument();
+  });
+
+  test("a guardian, who can't open the Requests view, keeps today's form and the list is never read", async () => {
+    mockActor = { id: "guardian", role: "parent", barn_id: "barn" };
+    serve({ [LIST]: () => ({ data: { items: [request()] } }) });
+    render(fullPage());
+    await screen.findByText("Old ask-the-barn question");
+    await act(async () => {});
+    await openDrawer();
+    expect(typeOptions()).toEqual(["question", "care_follow_up", "appointment_request", "other"]);
+    expect(listRead()).toHaveLength(0);
+  });
+});
+
+test("a care follow-up chosen before the list says Request a change is open stays shown, but isn't sent from Ask the barn", async () => {
+  let answer;
+  serve({ [LIST]: () => new Promise((resolve) => { answer = resolve; }) });
+  render(page());
+  await screen.findByText("Old ask-the-barn question");
+  await openDrawer();
+  fireEvent.change(screen.getByTestId("owner-request-drawer-type"), { target: { value: "care_follow_up" } });
+  fireEvent.change(screen.getByTestId("owner-request-drawer-message"), { target: { value: "Check the left fore" } });
+  expect(screen.getByTestId("owner-request-submit")).toBeEnabled();
+  await act(async () => answer({ data: { items: [] } }));
+  expect(screen.getByTestId("owner-request-drawer-type")).toHaveValue("care_follow_up");
+  expect(screen.getByTestId("owner-request-drawer-retired")).toHaveTextContent(
+    "Care follow-up is now asked with Request a change, so it isn't sent from here. Choose another type to send this here.");
+  expect(screen.getByTestId("owner-request-submit")).toBeDisabled();
+  fireEvent.change(screen.getByTestId("owner-request-drawer-type"), { target: { value: "question" } });
+  expect(screen.queryByTestId("owner-request-drawer-retired")).not.toBeInTheDocument();
+  expect(screen.getByTestId("owner-request-submit")).toBeEnabled();
+  expect(screen.getByTestId("owner-request-drawer-message")).toHaveValue("Check the left fore");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a minor owner sees their change requests, but no Request a change (their guardian asks in their place)", async () => {
+  serve({ "/horse-ledger/horse/owner-summary": () => ({ data: { ...summary(), owner_writes_closed: true } }),
+    [LIST]: () => ({ data: { items: [request()] } }) });
+  render(page()); await settled();
+  expect(await within(screen.getByTestId("owner-change-request-list")).findByText("Half ration while on box rest")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Request a change" })).not.toBeInTheDocument();
+  expect(screen.queryByTestId("owner-request-ask-button")).not.toBeInTheDocument();
+});
+
+test("a refresh that fails keeps the list and a form holding an unclear send, and says so", async () => {
+  serve({ [LIST]: () => ({ data: { items: [request()] } }) });
+  render(page()); await settled();
+  fireEvent.change(await openForm(), { target: { value: "Extra hay at night" } });
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+  await screen.findByRole("button", { name: "Check this request" });
+  routes[LIST] = () => Promise.reject(failure(500));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh requests" }));
+  expect(await screen.findByTestId("owner-change-requests-refresh-failed")).toHaveTextContent(
+    "The change requests could not be refreshed. What shows here is from the last read.");
+  expect(screen.getByRole("button", { name: "Check this request" })).toBeInTheDocument();
+  expect(within(screen.getByTestId("owner-change-request-list")).getByText("Half ration while on box rest")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-change-requests-failed")).not.toBeInTheDocument();
+  routes[LIST] = () => ({ data: { items: [request()] } });
+  fireEvent.click(within(screen.getByTestId("owner-change-requests-refresh-failed")).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByTestId("owner-change-requests-refresh-failed")).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Check this request" })).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a withdrawal with no clear answer says so, and nothing is sent again", async () => {
+  serve({ [LIST]: () => ({ data: { items: [request()] } }) });
+  render(page()); await settled();
+  const mine = await screen.findByTestId("owner-change-request-cor_1");
+  fireEvent.click(within(mine).getByRole("button", { name: "Withdraw request" }));
+  api.post.mockRejectedValueOnce(failure(502));
+  fireEvent.click(within(mine).getByRole("button", { name: "Yes, withdraw it" }));
+  expect(await within(mine).findByRole("alert")).toHaveTextContent(
+    "The withdrawal could not be confirmed. Refresh the requests to see where it stands; nothing is sent again on its own.");
+  expect(screen.getByTestId("care-request-status-cor_1")).not.toHaveTextContent("Withdrawn");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("the services read's 404 says change requests can't be made now, and offers no form", async () => {
+  serve({ [LIST]: () => ({ data: { items: [] } }) });
+  render(page()); await settled();
+  routes["/horses/horse/care-requests/services"] = () => Promise.reject(failure(404, "Not Found"));
+  fireEvent.click(await screen.findByTestId("owner-change-request-open"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Change requests can't be made for this horse now\.$/);
+  expect(screen.queryByRole("button", { name: "Send request" })).not.toBeInTheDocument();
+});
+
+describe("a second click before the screen updates sends nothing twice", () => {
+  test("withdraw", async () => {
+    serve({ [LIST]: () => ({ data: { items: [request()] } }) });
+    api.post.mockImplementation(() => new Promise(() => {}));
+    render(page()); await settled();
+    const mine = await screen.findByTestId("owner-change-request-cor_1");
+    fireEvent.click(within(mine).getByRole("button", { name: "Withdraw request" }));
+    const yes = within(mine).getByRole("button", { name: "Yes, withdraw it" });
+    act(() => {
+      fireEvent.click(yes);
+      expect(yes).toBeEnabled();   // the screen hasn't updated: only the send's own guard stops a second one
+      fireEvent.click(yes);
+    });
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("Send request", async () => {
+    serve({ [LIST]: () => ({ data: { items: [] } }) });
+    api.post.mockImplementation(() => new Promise(() => {}));
+    render(page()); await settled();
+    fireEvent.change(await openForm(), { target: { value: "Extra hay at night" } });
+    const send = screen.getByRole("button", { name: "Send request" });
+    act(() => {
+      fireEvent.click(send);
+      expect(send).toBeEnabled();
+      fireEvent.click(send);
+    });
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("a request the reader didn't make names who made it", () => {
+  const other = request({ requested_by: { user_id: "someone", name: "Cora Coowner" } });
+  const view = render(<CareOwnerRequestDetails item={other} audience="owner" mine={false} />);
+  expect(screen.getByText(/by Cora Coowner/)).toBeInTheDocument();
+  view.rerender(<CareOwnerRequestDetails item={request()} audience="owner" />);
+  expect(screen.queryByText(/ by /)).not.toBeInTheDocument();
 });

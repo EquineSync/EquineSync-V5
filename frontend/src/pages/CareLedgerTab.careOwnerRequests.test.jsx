@@ -22,7 +22,8 @@ const LIST = "/horses/h1/care-requests";
 const ENDED_NOTE = "The requested dates have passed. Nothing went back to the earlier care and nothing was marked done on its own; the barn reviews what happens next.";
 const request = (over = {}) => ({ id: "cor_1", horse_id: "h1", category: "care_change", details: "Half ration while on box rest", duration: "ongoing",
   temporary: null, service: null, visibility: null, price: null, attachments: [], status: "submitted", requested_by: { user_id: "owner-1", name: "Olive Owner" },
-  created_at: "2026-11-01T10:00:00+00:00", closed: null, status_history: [], temporary_state: null, ...over });
+  created_at: "2026-11-01T10:00:00+00:00", closed: null,
+  status_history: [{ status: "submitted", at: "2026-11-01T10:00:00+00:00", by: "owner-1" }], temporary_state: null, ...over });
 const ledger = (extra) => ({ horse: { id: "h1", name: "Comet" }, view: "staff", profile: {}, daily_checks: [], alerts: [], history: [], ...extra });
 const failure = (status, detail = "Server error") => Object.assign(new Error(String(status)), { response: { status, data: { detail } } });
 let routes;
@@ -130,7 +131,7 @@ test("the end review needs an outcome and a note, and posts them", async () => {
   expect(within(item).queryByRole("button", { name: "Record the end review" })).not.toBeInTheDocument();
 });
 
-const DRAFT = { care_owner_request_id: "cor_1", horse_id: "h1", subject: "About your care change request for Comet", recipient_context_version: "v1",
+const DRAFT = { care_owner_request_id: "cor_1", horse_id: "h1", subject: "Care request (care change) for Comet", recipient_context_version: "v1",
   suggested_recipient_ids: ["owner-1"], contacts: [
     { user_id: "owner-1", name: "Olive Owner", role: "horse_owner", relation: "owner", through_guardian: false, required_guardians: [] },
     { user_id: "trainer-1", name: "Tess Trainer", role: "trainer", relation: "trainer", through_guardian: false, required_guardians: [] }] };
@@ -204,4 +205,71 @@ test("a late cancel answer after a lock is not applied, and a second click sends
   expect(screen.queryByTestId("barn-care-request-cor_1")).not.toBeInTheDocument();
   await act(async () => finish({ data: { replayed: false, request: request({ status: "cancelled" }) } }));
   expect(screen.queryByText("Cancelled")).not.toBeInTheDocument();
+});
+
+// The message receipt's answers, as core/communication_commands.py message_receipt returns them.
+const PENDING = { state: "pending", message: "The send outcome is not yet confirmed." };
+const DECLINED = { state: "rejected", message: "The send was declined. Review the current recipient and guardian requirements before sending again." };
+async function unclearSend(item, words = "Friday works.") {
+  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  fireEvent.change(await within(item).findByRole("textbox", { name: "Message" }), { target: { value: words } });
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  await within(item).findByText(/couldn't confirm the message was sent/);
+  return api.post.mock.calls[0][1].request_id;
+}
+
+test("a receipt that is still pending offers Check again and Close, and closing says the message may have gone", async () => {
+  show({ [LIST]: () => ({ data: { items: [request()] } }), "/horses/h1/care-requests/cor_1/messages/draft": () => ({ data: DRAFT }) });
+  const item = await row();
+  const id = await unclearSend(item);
+  routes[`/messages/send-receipts/${id}`] = () => ({ data: PENDING });
+  fireEvent.click(within(item).getByRole("button", { name: "Check the message" }));
+  expect(await within(item).findByRole("alert")).toHaveTextContent(/^The send outcome is not yet confirmed\.$/);
+  expect(within(item).getByRole("button", { name: "Check the message" })).toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Send it again" })).not.toBeInTheDocument();
+  // The request's messages can be read beside the open panel: that is where a send that went shows.
+  expect(within(item).getByRole("button", { name: "Messages about this request" })).toBeInTheDocument();
+  fireEvent.click(within(item).getByRole("button", { name: "Close" }));
+  expect(within(item).getByRole("status")).toHaveTextContent(
+    "The last message may have been sent. Open Messages about this request to see what was sent before writing again.");
+  expect(within(item).queryByRole("form", { name: "Message the person who asked" })).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a declined receipt shows the server's words and lets a new message be written", async () => {
+  show({ [LIST]: () => ({ data: { items: [request()] } }), "/horses/h1/care-requests/cor_1/messages/draft": () => ({ data: DRAFT }) });
+  const item = await row();
+  const id = await unclearSend(item);
+  routes[`/messages/send-receipts/${id}`] = () => ({ data: DECLINED });
+  fireEvent.click(within(item).getByRole("button", { name: "Check the message" }));
+  expect(await within(item).findByRole("alert")).toHaveTextContent(DECLINED.message);
+  expect(within(item).getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Check the message" })).not.toBeInTheDocument();
+  fireEvent.click(within(item).getByRole("button", { name: "Close" }));
+  expect(within(item).queryByRole("status")).not.toBeInTheDocument();   // nothing is left unclear
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a 409 for changed contacts shows the server's words and reads the draft's contacts again", async () => {
+  const drafts = [DRAFT, { ...DRAFT, recipient_context_version: "v2", suggested_recipient_ids: ["owner-1"], contacts: [DRAFT.contacts[0]] }];
+  let reads = 0;
+  show({ [LIST]: () => ({ data: { items: [request()] } }), "/horses/h1/care-requests/cor_1/messages/draft": () => ({ data: drafts[Math.min(reads++, 1)] }) });
+  const item = await row();
+  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  fireEvent.change(await within(item).findByRole("textbox", { name: "Message" }), { target: { value: "Friday works." } });
+  fireEvent.click(within(item).getByRole("checkbox", { name: /Tess Trainer/ }));
+  api.post.mockRejectedValueOnce(failure(409, "Care contacts changed. Review the current recipients before sending; your draft remains held."));
+  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  expect(await within(item).findByRole("alert")).toHaveTextContent(
+    "Care contacts changed. Review the current recipients before sending; your draft remains held.");
+  await waitFor(() => expect(within(item).queryByRole("checkbox", { name: /Tess Trainer/ })).not.toBeInTheDocument());
+  expect(reads).toBe(2);
+  expect(within(item).getByRole("checkbox", { name: /Olive Owner/ })).toBeChecked();
+  expect(within(item).getByRole("textbox", { name: "Message" })).toHaveValue("Friday works.");   // the words are kept
+  api.post.mockResolvedValueOnce({ data: { id: "msg-1", subject: DRAFT.subject } });
+  fireEvent.click(within(item).getByRole("button", { name: "Send message" }));
+  expect(await within(item).findByText("Message sent.")).toBeInTheDocument();
+  expect(api.post.mock.calls[1][1]).toEqual(expect.objectContaining({ selected_recipient_ids: ["owner-1"], recipient_context_version: "v2" }));
+  expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);   // a refused send stored nothing
 });

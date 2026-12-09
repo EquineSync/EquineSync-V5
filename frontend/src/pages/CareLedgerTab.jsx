@@ -2297,19 +2297,19 @@ function BarnCareRequestRow({ item, horseId, scope, onReplaced }) {
     <li data-testid={`barn-care-request-${item.id}`} className="space-y-2 py-2 border-b border-equine-silver/5 last:border-b-0">
       <CareOwnerRequestDetails item={item} audience="barn" />
       {notice && <p role="status" className="text-[12.5px]">{notice}</p>}
-      {!panel && (
-        <div className="flex flex-wrap gap-2">
-          {open && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("cancel")}>Cancel request</button>}
-          {reviewDue && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("review")}>Record the end review</button>}
-          <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the person who asked</button>
-          <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>
-        </div>
-      )}
+      {/* Reading the request's messages stays open beside any panel: it is how an unclear send is seen to have gone. */}
+      <div className="flex flex-wrap gap-2">
+        {!panel && open && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("cancel")}>Cancel request</button>}
+        {!panel && reviewDue && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("review")}>Record the end review</button>}
+        {!panel && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the person who asked</button>}
+        <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>
+      </div>
       {panel === "cancel" && <CancelCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
         onDone={(next) => done(next, "The request was cancelled.")} />}
       {panel === "review" && <EndReviewCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
         onDone={(next) => done(next, "The end review was recorded.")} />}
-      {panel === "message" && <MessageCareRequester item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
+      {panel === "message" && <MessageCareRequester item={item} horseId={horseId} scope={scope}
+        onClose={(unclear) => { setPanel(null); if (unclear) setNotice(UNCLEAR_CLOSED); }}
         onSent={() => { done(null, "Message sent."); if (messages) show(); }} />}
       {messages && <RequestMessages state={messages} viewerId={scope.user?.id} />}
     </li>
@@ -2399,6 +2399,9 @@ function EndReviewCareRequest({ item, horseId, scope, onDone, onClose }) {
   );
 }
 
+// Closing the message panel with a send that was never confirmed: what the row says afterwards.
+const UNCLEAR_CLOSED = "The last message may have been sent. Open Messages about this request to see what was sent before writing again.";
+
 function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
   const [draft, setDraft] = useState({ state: "loading" });
   const [reload, setReload] = useState(0);
@@ -2478,7 +2481,7 @@ function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
         : <p role="alert" className="text-[12.5px] text-equine-clay">{draft.text}</p>}
       <div className="flex flex-wrap gap-2">
         {draft.state === "failed" && <button type="button" className="btn-secondary min-h-11" onClick={() => setReload((n) => n + 1)}>Try again</button>}
-        <button type="button" className="btn-secondary min-h-11" onClick={onClose}>Close</button>
+        <button type="button" className="btn-secondary min-h-11" onClick={() => onClose(false)}>Close</button>
       </div>
     </div>
   );
@@ -2506,7 +2509,8 @@ function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
         {!attempt && <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Sending…" : "Send message"}</button>}
         {attempt && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={check}>Check the message</button>}
         {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={resend}>Send it again</button>}
-        {(!attempt || attempt.checked) && <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Close</button>}
+        {/* Close is always offered once nothing is in flight; an unclear send says so on the row when it closes. */}
+        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={() => onClose(Boolean(attempt))}>Close</button>
       </div>
     </form>
   );
