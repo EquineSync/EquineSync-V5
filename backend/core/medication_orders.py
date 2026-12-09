@@ -74,8 +74,17 @@ class MedicationOrderIn(MedicationIn):
 OPERATIONS_ENV = "CARE_ORDER_OPERATIONS_ENABLED"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,128}")
 REQUEST_ID_INVALID = "Medication request_id is not valid"
+# A retry's 409s say what happened, in a code the form acts on: an order was made under this request, so the save it
+# kept is settled and is never sent again.
+REQUEST_REUSED_CODE = "medication_request_reused"
 REQUEST_REUSED = "This request already made a different medication order"
+REQUEST_OTHER_BARN_CODE = "medication_request_other_barn"
 REQUEST_OTHER_BARN = "This request already made a medication order in another barn"
+# What makes two saves the same order, fixed so a retry that spans a deploy adding an order field is still the same
+# save. Read from the stored order itself: the order is its own proof, and no fingerprint is stored on it.
+FINGERPRINT_VERSION = "medication-order-request:v1"
+FINGERPRINT_FIELDS = ("horse_id", "name", "dosage", "route", "frequency", "start_date", "end_date", "prescribing_vet",
+                      "notes", "times")
 
 
 def operations_enabled() -> bool:
@@ -122,9 +131,20 @@ async def quick_entry(db, actor: Dict[str, Any], horse_id: Any) -> Dict[str, Any
     except HTTPException:
         return {"can_order": False}
     answer = {"can_order": True, "required": list(REQUIRED_FIELDS), "dosage_pattern": MEDICATION_DOSAGE_RE.pattern}
-    if operations_enabled():   # the form sends a request id and keeps a private draft (FF-10-R010)
+    if operations_enabled() and _private_drafts_work():   # the form sends a request id and keeps a private draft
         answer["operations"] = True
     return answer
+
+
+def _private_drafts_work() -> bool:
+    """The form keeps its save in a private draft before sending it (FF-10-R010), so it is told to only where private
+    drafts are configured; elsewhere it works as it does with the switch off. Read when used: input_recovery reads us."""
+    from core import input_recovery
+    try:
+        input_recovery.configuration()
+    except HTTPException:
+        return False
+    return True
 
 
 async def _vet_holds_grant(db, actor: Dict[str, Any], horse: Dict[str, Any]) -> bool:
@@ -254,9 +274,9 @@ async def ensure_request_index(db) -> None:
 
 
 def _fingerprint(order: Dict[str, Any]) -> str:
-    """The order as checked (the horse and every order field, the dose and route as stored), so a retry of the same
-    words is the same order and anything else is another."""
-    return hashlib.sha256(json.dumps({k: order.get(k) for k in ("horse_id", *ORDER_FIELDS)}, sort_keys=True,
+    """An order as stored (the horse and the order's fields, the dose and route trimmed), so a retry of the same words is
+    the same order and anything else is another. Computed alike from a new save and from the order a request made."""
+    return hashlib.sha256(json.dumps([FINGERPRINT_VERSION, {k: order.get(k) for k in FINGERPRINT_FIELDS}], sort_keys=True,
                                      separators=(",", ":"), default=str).encode()).hexdigest()
 
 
@@ -267,10 +287,10 @@ async def _existing_for_request(db, actor_id: str, request_id: str, order: Dict[
     row = await db.medications.find_one({"created_by_user_id": actor_id, "request_id": request_id}, {"_id": 0})
     if row is None:
         return None
-    if row.get("horse_id") != order["horse_id"] or row.get("request_fingerprint") != _fingerprint(order):
-        raise HTTPException(409, REQUEST_REUSED)
+    if row.get("horse_id") != order["horse_id"] or _fingerprint(row) != _fingerprint(order):
+        raise HTTPException(409, {"code": REQUEST_REUSED_CODE, "message": REQUEST_REUSED})
     if row.get("barn_id") != barn_id:   # the horse moved since: the old barn's order stays the old barn's
-        raise HTTPException(409, REQUEST_OTHER_BARN)
+        raise HTTPException(409, {"code": REQUEST_OTHER_BARN_CODE, "message": REQUEST_OTHER_BARN})
     return strip_snapshot(clean(row))
 
 
@@ -327,17 +347,19 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     found, basis = await _authorize_order(db, actor, horse_id)   # first, for a retry as for the first write
     order_barn = found.get("barn_id") if basis else resolve_barn_id(actor)
     doc = _order_body(horse_id, fields).model_dump()
-    doc["dosage"] = validate_dosage(doc.get("dosage"))
+    doc["dosage"] = (doc.get("dosage") or "").strip()
     doc["route"] = (doc.get("route") or "").strip() or None   # a blank route is no route, not an empty word
     request = request_id if operations_enabled() else None
     if request is not None:
         if not valid_request_id(request):
             raise HTTPException(422, REQUEST_ID_INVALID)
         await ensure_request_index(db)
+        # Before today's dose rule: a save retried across a deploy that tightened it is still the order it made.
         existing = await _existing_for_request(db, actor.get("id"), request, doc, order_barn)
         if existing is not None:
             return existing
-        doc.update({"request_id": request, "request_fingerprint": _fingerprint(doc)})
+        doc["request_id"] = request
+    doc["dosage"] = validate_dosage(doc["dosage"])
     if checked_source:
         await ensure_source_index(db)
         existing = await _existing_for(db, checked_source, horse_id, order_barn)

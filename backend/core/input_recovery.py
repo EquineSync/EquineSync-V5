@@ -564,7 +564,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         # (core/medication_orders.quick_entry), and only while both the form and its request ids are switched on.
         from core import medication_orders
         if not (medication_orders.operations_enabled() and medication_orders.quick_entry_enabled()):
-            fail(404, "recovery_denied", "This recovery context is unavailable.")
+            fail(422, "recovery_adapter_unknown", "This form does not support protected recovery yet.")   # as before
         if record is not None or context.get("source_version") is not None:
             fail(422, "recovery_context_invalid", "A medication order draft belongs to its horse alone.")
         if not (await medication_orders.quick_entry(db, user, subject)).get("can_order"):
