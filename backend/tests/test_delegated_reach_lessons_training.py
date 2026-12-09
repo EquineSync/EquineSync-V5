@@ -887,6 +887,34 @@ def test_with_the_switch_off_the_check_reads_nothing(client, db, monkeypatch):
     assert [r["status"] for r in shown.json()["row_reviews"]] == ["ready", "ready"], shown.text
 
 
+@pytest.mark.parametrize("who", ["switch-off", "role-holder"])
+def test_a_write_that_reads_its_lesson_again_looks_at_no_horse_for_someone_not_asked(client, db, monkeypatch, who):
+    # With the switch off, or for a trainer by role, completing, undoing and returning a unit look at none of the
+    # lesson's horses (lesson_reach.horse_ids), first or again in the write, so nothing there can fail them.
+    from core import lesson_reach
+    if who == "switch-off":
+        monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+        uid = "groom_d"
+        delegate(db, "tr_removed", "groom_d")
+    else:
+        monkeypatch.setenv("IDENTITY_FEATURES", "delegated_reach")
+        uid = "tr_other"
+
+    def unread(*args, **kwargs):
+        raise AssertionError("the lesson's horses were looked at")
+    answers = {}
+    for looked in ("as-is", "not-looked-at"):   # each request past the write's own read, then the same one again
+        if looked == "not-looked-at":
+            monkeypatch.setattr(lesson_reach, "horse_ids", unread)
+        for case in ("lesson-complete", "lesson-reopen", "lesson-allowance-return"):
+            fields, send = MALFORMED_CASES[case]
+            add_lesson(db, f"l_{case}_{looked}", DASHER, _past(9), **fields)
+            answers[looked, case] = _answer(lambda: send(client, uid, f"l_{case}_{looked}"))[0]
+    assert answers[("as-is", "lesson-complete")] == 200 and answers[("as-is", "lesson-reopen")] == 200, answers
+    assert {case: code for (looked, case), code in answers.items() if looked == "not-looked-at"} == {
+        case: code for (looked, case), code in answers.items() if looked == "as-is"}, answers
+
+
 def test_a_store_that_cannot_answer_refuses_with_503_and_writes_nothing(client, db, reach, monkeypatch):
     from core import delegation
     delegate(db, "tr_other", "groom_d")
