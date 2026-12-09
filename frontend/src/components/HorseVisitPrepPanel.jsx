@@ -1,0 +1,218 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, activeBarn, fmtDate, fmtDateTime } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+
+// FF-26-R004, the horse's side: what a provider asked to have ready before a visit (GET /horses/{id}/visit-prep,
+// routes/provider_visit_prep.py). Nothing shows until the server answers with a list: where the switch is off it
+// answers 404, a person it does not let read gets 403, and a first read that fails for another reason cannot tell,
+// so it shows nothing either. A horse with no visit prep shows nothing.
+// A task is recorded only by the person it is assigned to; a question about the horse is answered by the owner, the
+// horse's trainer or the barn's admin and managers (the server refuses anyone else, in its own words, and the panel
+// then stops offering answers). Recording again sends the time last seen, so a change made meanwhile is refused and
+// the list is read again.
+const OUTCOMES = [["done", "Done"], ["not_done", "Not done"], ["not_needed", "Not needed"]];
+const ANSWERS = [["yes", "Yes"], ["no", "No"], ["unknown", "Unknown"]];
+const WORD = Object.fromEntries([...OUTCOMES, ...ANSWERS]);
+const detailText = (err, fallback) => {
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  return detail?.message || fallback;
+};
+const GONE = new Set([401, 403, 404]);
+const OWNER_FIELDS = ["owner_id", "primary_owner_id", "owner_user_id"];
+const OWNER_LIST_FIELDS = ["secondary_owner_ids", "owner_user_ids"];
+const TRAINER_FIELDS = ["trainer_id", "trainer_user_id"];
+
+// Who the server lets answer a question about the horse (core/provider_visit_prep._still_connected): its owner, its
+// trainer, or an admin or manager of its barn. Used to decide whether to offer an answer; the server still decides.
+export function mayAnswerVisitPrep(user, horse) {
+  const uid = user?.id;
+  if (!uid || !horse) return false;
+  if (OWNER_FIELDS.some((f) => horse[f] === uid) || OWNER_LIST_FIELDS.some((f) => (horse[f] || []).includes(uid))) return true;
+  if (TRAINER_FIELDS.some((f) => horse[f] === uid)) return true;
+  return Boolean(horse.barn_id) && user.barn_id === horse.barn_id && ["admin", "barn_manager"].includes(user.role);
+}
+
+export default function HorseVisitPrepPanel(props) {
+  const { user } = useAuth() || {};
+  return <VisitPrep key={JSON.stringify([user?.id, activeBarn.get(), props.horseId])} {...props} />;
+}
+
+function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", className = "" }) {
+  const { user } = useAuth() || {};
+  const [lists, setLists] = useState(null);
+  const [stale, setStale] = useState(false);
+  const [refusal, setRefusal] = useState(null);   // the server refused this person's answers: stop offering them
+  const scope = useOperationalContext(() => { setLists(null); setStale(false); });
+  const { capture, requestConfig } = scope;
+  const latest = useRef(0);
+  const load = useCallback(async () => {
+    if (!horseId) return;
+    const mine = ++latest.current;
+    const current = capture();
+    try {
+      const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/visit-prep`, requestConfig);
+      if (!current() || mine !== latest.current) return;
+      if (Array.isArray(data?.items)) { setLists(data.items); setStale(false); } else setStale(true);
+    } catch (err) {
+      if (!current() || mine !== latest.current) return;
+      if (GONE.has(err?.response?.status)) setLists(null);   // switched off, or no longer this person's to read
+      else setStale(true);
+    }
+  }, [horseId, capture, requestConfig]);
+  useEffect(() => { load(); }, [load]);
+  // An answer to a save is the list as it now stands; it shows unless a read started after the save already has.
+  const saved = useCallback((row, startedAt) => {
+    if (startedAt !== latest.current) { load(); return; }
+    setLists((now) => (now || []).map((list) => (list.id === row.id ? row : list)));
+  }, [load]);
+
+  if (!lists || lists.length === 0) return null;
+  return (
+    <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
+      <div className="label-eyebrow">Visit prep</div>
+      <p className="text-[12.5px] text-equine-inkMuted mt-1">
+        What a provider asked to have ready before a visit. It is optional: nothing follows from leaving it unanswered,
+        and it never completes a care task or records a dose.
+      </p>
+      {stale ? (
+        <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-stale`}>
+          This may be out of date: it could not be read again.
+        </p>
+      ) : null}
+      {refusal ? (
+        <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-refusal`}>{refusal}</p>
+      ) : null}
+      {lists.map((list) => (
+        <article key={list.id} className="mt-4 border-t border-equine-hairline pt-3" data-testid={`${testid}-list-${list.id}`}>
+          <h3 className="text-equine-ink text-[14px]">
+            {list.template_name || "Visit prep"} · for {fmtDate(list.day)}
+          </h3>
+          <div className="text-[12.5px] text-equine-inkMuted">From {list.professional?.name || "the provider"}</div>
+          {list.tasks?.length ? (
+            <ul className="mt-2 grid gap-2" aria-label="Tasks">
+              {list.tasks.map((item) => {
+                const mine = Boolean(user?.id) && item.assignee_user_id === user.id;
+                return (
+                  <li key={item.key} className="text-[13px]" data-testid={`${testid}-task-${list.id}-${item.key}`}>
+                    <div className="text-equine-ink">{item.label}</div>
+                    <div className="text-[12.5px] text-equine-inkMuted">
+                      Task · {mine ? "Assigned to you" : "Assigned to another person"} ·{" "}
+                      {item.outcome ? `${WORD[item.outcome] || item.outcome}, recorded ${fmtDateTime(item.recorded_at)}` : "Not recorded yet"}
+                      {item.note ? ` · “${item.note}”` : ""}
+                    </div>
+                    {mine ? (
+                      <Record horseId={horseId} list={list} item={item} choices={OUTCOMES} scope={scope} latest={latest}
+                        onSaved={saved} onChanged={load} testid={`${testid}-record-${list.id}-${item.key}`} />
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {list.readiness?.length ? (
+            <ul className="mt-2 grid gap-2" aria-label="Questions about the horse">
+              {list.readiness.map((item) => (
+                <li key={item.key} className="text-[13px]" data-testid={`${testid}-question-${list.id}-${item.key}`}>
+                  <div className="text-equine-ink">{item.label}</div>
+                  <div className="text-[12.5px] text-equine-inkMuted">
+                    Question ·{" "}
+                    {item.answer
+                      ? `${WORD[item.answer] || item.answer}, answered ${fmtDateTime(item.recorded_at)} by ${item.recorded_by === user?.id ? "you" : "another person"}`
+                      : "Not answered yet"}
+                    {item.note ? ` · “${item.note}”` : ""}
+                  </div>
+                  {answerable && !refusal ? (
+                    <Record horseId={horseId} list={list} item={item} choices={ANSWERS} scope={scope} latest={latest}
+                      onSaved={saved} onChanged={load} onRefused={setRefusal} testid={`${testid}-answer-${list.id}-${item.key}`} />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {list.reminders?.length ? (
+            <ul className="mt-2 grid gap-1" aria-label="Reminders">
+              {list.reminders.map((item) => (
+                <li key={item.key} className="text-[13px] text-equine-ink" data-testid={`${testid}-reminder-${list.id}-${item.key}`}>
+                  {item.label} <span className="text-[12.5px] text-equine-inkMuted">· Reminder, for information only</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function Record({ horseId, list, item, choices, scope, latest, onSaved, onChanged, onRefused, testid }) {
+  const recorded = Boolean(item.recorded_at);
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const send = async (event) => {
+    event.preventDefault();
+    if (!value || busy) return;
+    const current = scope.capture();
+    const startedAt = latest.current;
+    setBusy(true); setError(null);
+    try {
+      const { data } = await api.post(
+        `/horses/${encodeURIComponent(horseId)}/visit-prep/${encodeURIComponent(list.id)}/items/${encodeURIComponent(item.key)}`,
+        { value, note: note.trim() || null, expected_recorded_at: item.recorded_at || null }, scope.requestConfig);
+      if (!current()) return;
+      setOpen(false); setValue(""); setNote("");
+      if (data?.id === list.id) onSaved(data, startedAt); else onChanged();
+    } catch (err) {
+      if (!current()) return;
+      const status = err?.response?.status;
+      if (status === 403 && onRefused) { onRefused(detailText(err, "You cannot answer this.")); return; }
+      if (!err?.response) {   // no answer: it may have been saved, so read the list again before anything is resent
+        setError("No answer came back, so the list has been read again. Check whether this was saved before saving again.");
+        onChanged();
+        return;
+      }
+      const text = detailText(err, "This could not be saved. Try again.");
+      setError(status === 409 ? `${text} It has been read again.` : text);
+      if (status === 409) onChanged();   // a change meanwhile: read the list again
+    } finally {
+      if (current()) setBusy(false);
+    }
+  };
+  if (!open) {
+    return (
+      <button type="button" className="btn-secondary text-[12px] mt-1" onClick={() => setOpen(true)} data-testid={`${testid}-open`}>
+        {recorded ? "Change" : choices === OUTCOMES ? "Record what happened" : "Answer"}
+      </button>
+    );
+  }
+  return (
+    <form onSubmit={send} className="mt-2 grid gap-2" data-testid={testid}>
+      <fieldset className="flex flex-wrap gap-3">
+        <legend className="sr-only">{item.label}</legend>
+        {choices.map(([key, label]) => (
+          <label key={key} className="inline-flex items-center gap-1.5 text-[13px] text-equine-ink">
+            <input type="radio" name={`${testid}-value`} value={key} checked={value === key} onChange={() => setValue(key)} />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <label className="text-[12.5px] text-equine-inkMuted">
+        A note (optional)
+        <input className="input w-full mt-1" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+      </label>
+      {error ? <p role="alert" className="text-[12.5px] text-equine-ink" data-testid={`${testid}-error`}>{error}</p> : null}
+      <div className="flex gap-2">
+        <button type="submit" className="btn-primary text-[12px]" disabled={!value || busy} data-testid={`${testid}-save`}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+        <button type="button" className="btn-secondary text-[12px]" onClick={() => { setOpen(false); setError(null); }} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
