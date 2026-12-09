@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 from uuid import uuid4
 
 import httpx
@@ -26,7 +26,7 @@ from pymongo.errors import CollectionInvalid, DuplicateKeyError, NetworkTimeout
 
 from core import barn_scope, billing_responsibility, editor_commands, finance_editor_commands
 from core import lesson_coverage_safety as coverage
-from core.permissions import require_capability
+from core.permissions import CAPABILITIES, require_capability, user_role
 from core.tenancy import barn_filter
 
 
@@ -246,6 +246,17 @@ def h(monkeypatch):
     grants = ModuleType('core.barn_grants')
     grants.__dict__.update(Dict=Dict, Any=Any, List=List, barn_scope=barn_scope, COLLECTION='barn_privilege_grants', LESSON_COVER='lesson_cover')
     extract('core/barn_grants.py', {'_barn', 'cover_grantor_ids'}, grants.__dict__)
+    # #1780: the delegator's reach, from source, with the switch read from an empty environment (off): the trainer
+    # here holds training:write by role, so it reads nothing. Importing core.lesson_reach would load core.db.
+    reach_switch = ModuleType('core.delegation')
+    reach_switch.__dict__.update(Optional=Optional, Mapping=Mapping, os=SimpleNamespace(environ={}))
+    extract('core/delegation.py', {'ENV_VAR', 'REACH_FEATURE', 'reach_enforced'}, reach_switch.__dict__)
+    lesson_reach = ModuleType('lesson_reach')
+    lesson_reach.__dict__.update(Any=Any, Dict=Dict, Iterable=Iterable, Optional=Optional, Set=Set,
+                                 CAPABILITIES=CAPABILITIES, user_role=user_role, HTTPException=HTTPException,
+                                 delegation=SimpleNamespace(reach_enforced=reach_switch.reach_enforced))
+    extract('core/lesson_reach.py', {'CAPABILITY', 'HORSE_FIELDS', 'horse_ids', 'asked', 'require', 'require_again'},
+            lesson_reach.__dict__)
     for name, module in [('auth', auth), ('config', config), ('barn_grants', grants)]:
         monkeypatch.setitem(sys.modules, 'core.' + name, module)
         monkeypatch.setattr(core, name, module, raising=False)
@@ -274,9 +285,11 @@ def h(monkeypatch):
           'HTTPException': HTTPException, 'Request': Request, 'get_current_user': actor,
           'db': db, 'barn_filter': barn_filter, 'barn_grants': grants,
           'new_id': lambda: str(uuid4()), 'clean': lambda row: {k: v for k, v in row.items() if k != '_id'},
-          'audit': SimpleNamespace(record=audit_record), 'proven_update': finance_editor_commands.proven_update}
+          'audit': SimpleNamespace(record=audit_record), 'proven_update': finance_editor_commands.proven_update,
+          'lesson_reach': lesson_reach}
     extract('routes/operations.py', {'LessonCompleteIn', 'LessonReopenIn', '_now_utc', '_iso', '_is_trainer',
-                                   '_trainer_ids_for', '_session_scope', 'complete_lesson', 'reopen_lesson'}, ns)
+                                   '_trainer_ids_for', '_session_scope', '_changed_since_review', 'complete_lesson',
+                                   'reopen_lesson'}, ns)
     router = APIRouter()
     for action, endpoint in [('complete', ns['complete_lesson']), ('reopen', ns['reopen_lesson'])]:
         router.add_api_route('/lessons/{lesson_id}/' + action, endpoint, methods=['POST'],

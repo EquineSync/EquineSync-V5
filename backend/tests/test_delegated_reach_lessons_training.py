@@ -256,6 +256,58 @@ def test_a_horse_changed_after_the_check_to_one_the_delegator_reaches_still_comp
     assert lesson(db, "l_race")["completed"] is True
 
 
+def _answer(send):
+    """The status and detail; an unhandled server error (the client raises it) counts as a 500."""
+    try:
+        response = send()
+    except Exception as error:   # noqa: BLE001 - what the server raised, for the assertion below
+        return 500, repr(error)
+    body = response.json()
+    return response.status_code, body.get("detail") if isinstance(body, dict) else None
+
+
+MALFORMED = {"list": [], "dict": {"id": COMET}}
+MALFORMED_CASES = {   # case: (lesson or session fields, the request)
+    "lesson-complete": ({}, lambda client, uid, rid: act(client, uid, rid, "complete")),
+    "lesson-reopen": ({"completed": True, "completed_at": "2026-01-01T00:00:00+00:00", "status": "completed"},
+                      lambda client, uid, rid: act(client, uid, rid, "reopen")),
+    "lesson-allowance-return": ({"cancelled": True, "status": "cancelled", "cancel_late": True,
+                                 "allowance_use_id": "use_1", "allowance_state": "used"},
+                                lambda client, uid, rid: client.post(
+                                    f"/api/lessons/{rid}/allowance-return", headers=h(uid),
+                                    json={"request_id": f"malformed-{rid}", "reason": "Family emergency"})),
+    "lesson-cancel": ({}, lambda client, uid, rid: act(client, uid, rid, "cancel")),
+    "training-cancel": ({}, lambda client, uid, rid: act_session(client, uid, rid, "cancel")),
+}
+
+
+@pytest.mark.parametrize("value", sorted(MALFORMED))
+@pytest.mark.parametrize("who", ["role-holder", "delegate"])
+@pytest.mark.parametrize("case", sorted(MALFORMED_CASES))
+def test_a_malformed_horse_field_gets_the_routes_own_answer_not_a_500(client, db, monkeypatch, case, who, value):
+    # A substitute horse stored as a list or an object names no horse anyone can check: with the switch on, the route
+    # answers as it does with the switch off (a completion's is the parties review), for a role holder and a delegate.
+    fields, send = MALFORMED_CASES[case]
+    uid = "tr_other" if who == "role-holder" else "groom_d"
+    delegate(db, "tr_removed", "groom_d")
+    answers = {}
+    for switch in ("off", "on"):
+        if switch == "on":
+            monkeypatch.setenv("IDENTITY_FEATURES", "delegated_reach")
+        else:
+            monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+        record_id = f"m_{switch}"
+        if case.startswith("training"):
+            db.training.insert_one({"id": record_id, "barn_id": BARN, "horse_id": DASHER, "trainer_id": "tr_other",
+                                    "trainer_name": "Tr_Other", "date": _future(9)[:10], "status": "scheduled",
+                                    "created_at": _iso(), "substitute_horse_id": MALFORMED[value], **fields})
+        else:
+            add_lesson(db, record_id, DASHER, _past(9), substitute_horse_id=MALFORMED[value], **fields)
+        answers[switch] = _answer(lambda: send(client, uid, record_id))
+    assert answers["on"][0] < 500, answers
+    assert answers["on"] == answers["off"], answers
+
+
 def test_returning_an_allowance_unit_on_that_horse_is_refused(client, db, reach):
     # A lesson cancelled late with a unit used reaches the route with allowance counting off (as reopen returns one).
     delegate(db, "tr_removed", "groom_d")
@@ -615,52 +667,123 @@ def test_the_lessons_screen_training_substitution_the_store_cannot_check_holds_n
     assert db[COLLECTION].find_one({"request_id": "reach-tcmd-503"}) is None
 
 
-def _changed_before_the_routes_first_read(monkeypatch, db, lesson_id, fields):
-    """Another writer names ``fields``' horses on the lesson after the command was accepted, before the route reads it."""
+def _at_the_route(monkeypatch, then):
+    """``then()`` runs once as the route starts: after the command was accepted and claimed, before the route's first
+    read of the lesson (the route's first call, op_identity.request_of)."""
     from core import lesson_op_identity
     original, done = lesson_op_identity.request_of, []
 
-    def then_changed(*args, **kwargs):
+    def first(*args, **kwargs):
         if not done:
             done.append(True)
-            db.lessons.update_one({"id": lesson_id}, {"$set": {**fields, "updated_at": _iso()}})
+            then()
         return original(*args, **kwargs)
-    monkeypatch.setattr(lesson_op_identity, "request_of", then_changed)
+    monkeypatch.setattr(lesson_op_identity, "request_of", first)
 
 
-def _changed_in_the_write(monkeypatch, db, lesson_id, fields):
-    """The same, right after the route's own first check: the only ask handed the whole lesson (the command's own
-    asks read its horses alone)."""
-    from core import lesson_reach
-    original, done = lesson_reach.require, []
+def _at_the_write(monkeypatch, then):
+    """``then()`` runs once as the route starts its write: after its first check, before the write's own read."""
+    from core import lesson_coverage_safety
+    original, done = lesson_coverage_safety.transaction, []
 
-    async def then_changed(db_, user, *rows, **kwargs):
-        await original(db_, user, *rows, **kwargs)
-        if not done and any("start_time" in (row or {}) for row in rows):
+    async def first(*args, **kwargs):
+        if not done:
             done.append(True)
-            db.lessons.update_one({"id": lesson_id}, {"$set": {**fields, "updated_at": _iso()}})
-    monkeypatch.setattr(lesson_reach, "require", then_changed)
+            then()
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(lesson_coverage_safety, "transaction", first)
+
+
+def _set(db, lesson_id, fields):
+    return lambda: db.lessons.update_one({"id": lesson_id}, {"$set": {**fields, "updated_at": _iso()}})
+
+
+SOURCE_CHANGED = {"complete": "Completion not recorded. The lesson changed; review its current state.",
+                  "reopen": "Undo not recorded. The lesson changed; review its current state."}
+DONE = {"completed": True, "completed_at": "2026-01-01T00:00:00+00:00", "status": "completed"}
+
+
+def _not_applied(db, response, request_id, message):
+    from core.editor_commands import COLLECTION
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["state"], body.get("rejection_code")) == ("rejected", "lesson_completion_not_applied"), body
+    saved = db[COLLECTION].find_one({"request_id": request_id})
+    assert (saved["state"], saved.get("rejection_message")) == ("rejected", message), saved
 
 
 @pytest.mark.parametrize("action", ["complete", "reopen"])
 @pytest.mark.parametrize("when", ["before-the-first-read", "in-the-write"])
 def test_the_lessons_screens_completion_changed_since_its_review_is_not_applied(client, db, reach, monkeypatch, action,
                                                                                 when):
-    from core.editor_commands import COLLECTION
+    # Before the first read, the route's own check refuses the horse now named; in the write, its source check comes
+    # first. Either way nothing is written and the command is "not applied", not held.
     delegate(db, "tr_removed", "groom_d")
-    done = {"completed": True, "completed_at": "2026-01-01T00:00:00+00:00", "status": "completed"}
-    add_lesson(db, "l_race", DASHER, _past(9), **(done if action == "reopen" else {}))
+    add_lesson(db, "l_race", DASHER, _past(9), **(DONE if action == "reopen" else {}))
     seen = source(client, "groom_d", "lesson_completion", "l_race", action)
     assert seen.status_code == 200, seen.text
-    change = _changed_before_the_routes_first_read if when == "before-the-first-read" else _changed_in_the_write
-    change(monkeypatch, db, "l_race", {"actual_horse_id": COMET})
-    response = command(client, "groom_d", "lesson_completion", action, "l_race", f"reach-race-{action}-{when}",
-                       {}, seen.json()["source_version"])
-    assert response.status_code == 200, response.text
-    assert (response.json()["state"], response.json().get("rejection_code")) == (
-        "rejected", "lesson_completion_not_applied"), response.text
-    assert db[COLLECTION].find_one({"request_id": f"reach-race-{action}-{when}"})["state"] == "rejected"
+    hook = _at_the_route if when == "before-the-first-read" else _at_the_write
+    hook(monkeypatch, _set(db, "l_race", {"actual_horse_id": COMET}))
+    request_id = f"reach-race-{action}-{when}"
+    response = command(client, "groom_d", "lesson_completion", action, "l_race", request_id, {},
+                       seen.json()["source_version"])
+    _not_applied(db, response, request_id, REFUSED if when == "before-the-first-read" else SOURCE_CHANGED[action])
     assert lesson(db, "l_race")["completed"] is (action == "reopen")
+
+
+def _withdrawn(db):
+    return lambda: db.delegations.update_one({"id": "dlg_tr_removed_groom_d"}, {"$set": {"status": "revoked"}})
+
+
+def _unanswering(monkeypatch):
+    from core import delegation
+    return lambda: monkeypatch.setattr(delegation, "holds_for_horse", unanswering_store())
+
+
+@pytest.mark.parametrize("action", ["complete", "reopen"])
+@pytest.mark.parametrize("then", ["withdrawn", "unanswering"])
+def test_the_lessons_screens_completion_refused_at_the_routes_check_is_not_applied(client, db, reach, monkeypatch,
+                                                                                   action, then):
+    # The delegation is withdrawn, or the store stops answering, after the command was accepted and claimed: nothing
+    # is written, so the command is "not applied" rather than held. A direct call keeps its 403 or 503.
+    from core import delegation
+    delegate(db, "tr_removed", "groom_d")
+    add_lesson(db, "l_race", DASHER, _past(9), **(DONE if action == "reopen" else {}))
+    seen = source(client, "groom_d", "lesson_completion", "l_race", action)
+    assert seen.status_code == 200, seen.text
+    _at_the_route(monkeypatch, _withdrawn(db) if then == "withdrawn" else _unanswering(monkeypatch))
+    request_id = f"reach-route-{action}-{then}"
+    response = command(client, "groom_d", "lesson_completion", action, "l_race", request_id, {},
+                       seen.json()["source_version"])
+    _not_applied(db, response, request_id, REFUSED if then == "withdrawn" else delegation.REACH_UNCHECKED)
+    assert lesson(db, "l_race")["completed"] is (action == "reopen")
+
+
+@pytest.mark.parametrize("action", ["complete", "reopen"])
+@pytest.mark.parametrize("then", ["withdrawn", "unanswering"])
+def test_the_lessons_screens_completion_refused_when_asked_again_in_its_write_is_not_applied(client, db, reach,
+                                                                                             monkeypatch, action,
+                                                                                             then):
+    # The route first reads the lesson naming Swap as well (asked and reached), then the write reads it as reviewed:
+    # the horses differ, so it is asked again, and refused there. The aborted write leaves the lesson as it was.
+    from core import delegation
+    delegate(db, "tr_removed", "groom_d")
+    add_lesson(db, "l_race", DASHER, _past(9), **(DONE if action == "reopen" else {}))
+    reviewed = lesson(db, "l_race")
+    seen = source(client, "groom_d", "lesson_completion", "l_race", action)
+    assert seen.status_code == 200, seen.text
+    _at_the_route(monkeypatch, _set(db, "l_race", {"actual_horse_id": SWAP}))
+    refuse = _withdrawn(db) if then == "withdrawn" else _unanswering(monkeypatch)
+
+    def as_reviewed_then_refused():
+        db.lessons.replace_one({"id": "l_race"}, reviewed)
+        refuse()
+    _at_the_write(monkeypatch, as_reviewed_then_refused)
+    request_id = f"reach-write-{action}-{then}"
+    response = command(client, "groom_d", "lesson_completion", action, "l_race", request_id, {},
+                       seen.json()["source_version"])
+    _not_applied(db, response, request_id, REFUSED if then == "withdrawn" else delegation.REACH_UNCHECKED)
+    assert lesson(db, "l_race") == reviewed
 
 
 def test_the_lessons_screen_substitution_of_a_cancelled_session_onto_that_horse_is_refused_before_its_claim(client, db,
