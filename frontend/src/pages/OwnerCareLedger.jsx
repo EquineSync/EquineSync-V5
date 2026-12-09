@@ -906,7 +906,8 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, requests
 // Shown only while GET /horses/{id}/care-requests answers 200 (CARE_OWNER_REQUESTS_ENABLED on). A 404 (the switch off,
 // or a reader the list refuses) shows nothing new; any other failure says the read failed and offers nothing.
 // The same read as Request a change's, for a page that doesn't show the part itself: "on" only for this horse's list,
-// "off" for the route's 404, "failed" otherwise, null while reading, when not wanted, or once the page has locked.
+// "off" for the route's 404, "failed" otherwise; null before the first answer, when not wanted, or once the page has
+// locked. A re-read keeps the last answer until it lands, and a failed re-read keeps "on" (as Request a change does).
 function useChangeRequestsOpen(horseId, wanted, refreshVersion, scope) {
   const [state, setState] = useState(null);
   const { capture, requestConfig, locked } = scope;
@@ -914,13 +915,13 @@ function useChangeRequestsOpen(horseId, wanted, refreshVersion, scope) {
     if (!wanted) return undefined;
     let replaced = false;
     const current = capture();
-    setState(null);
+    const kept = (now) => (now === "on" ? "on" : "failed");
     (async () => {
       try {
         const { data } = await api.get(careRequestsPath(horseId), requestConfig);
-        if (!replaced && current()) setState(listFor(data, horseId) ? "on" : "failed");
+        if (!replaced && current()) setState(listFor(data, horseId) ? "on" : kept);
       } catch (error) {
-        if (!replaced && current()) setState(answeredOff(error) ? "off" : "failed");
+        if (!replaced && current()) setState(answeredOff(error) ? "off" : kept);
       }
     })();
     return () => { replaced = true; };

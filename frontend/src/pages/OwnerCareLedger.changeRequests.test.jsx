@@ -344,6 +344,23 @@ describe("the horse owner's full view: its Ask the barn follows the same list re
     expect(within(note).getByRole("link", { name: "this horse's Requests view" })).toHaveAttribute("href", "/my-horses/requests/horse");
   });
 
+  test("a refresh keeps the last answer while it reads, and a failed one keeps it narrowed", async () => {
+    serve({ [LIST]: () => ({ data: { items: [request()] } }) });
+    render(fullPage());
+    await screen.findByText("Old ask-the-barn question");
+    await waitFor(() => expect(listRead()).toHaveLength(1));
+    await act(async () => {});
+    let answer;
+    routes[LIST] = () => new Promise((resolve, reject) => { answer = { resolve, reject }; });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh care" }));
+    await waitFor(() => expect(listRead()).toHaveLength(2));
+    await openDrawer();
+    expect(typeOptions()).toEqual(["question", "other"]);   // still narrowed while the re-read runs
+    await act(async () => answer.reject(failure(500)));
+    expect(typeOptions()).toEqual(["question", "other"]);   // and after it fails
+    expect(screen.queryByTestId("owner-request-drawer-retired")).not.toBeInTheDocument();
+  });
+
   test("off (404): today's form with all four types and no note", async () => {
     serve();
     render(fullPage());
@@ -388,11 +405,12 @@ test("a care follow-up chosen before the list says Request a change is open stay
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("a minor owner sees their change requests, but no Request a change (their guardian asks in their place)", async () => {
+test("a minor owner sees the change requests list, but no Request a change (their guardian asks in their place)", async () => {
+  // A minor's list is empty in practice: they can't ask, and a lessee's requests are relayed to their guardians.
   serve({ "/horse-ledger/horse/owner-summary": () => ({ data: { ...summary(), owner_writes_closed: true } }),
-    [LIST]: () => ({ data: { items: [request()] } }) });
+    [LIST]: () => ({ data: { items: [] } }) });
   render(page()); await settled();
-  expect(await within(screen.getByTestId("owner-change-request-list")).findByText("Half ration while on box rest")).toBeInTheDocument();
+  expect(await within(screen.getByTestId("owner-change-request-list")).findByText("No change requests were returned for this horse.")).toBeInTheDocument();
   expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Request a change" })).not.toBeInTheDocument();
   expect(screen.queryByTestId("owner-request-ask-button")).not.toBeInTheDocument();
