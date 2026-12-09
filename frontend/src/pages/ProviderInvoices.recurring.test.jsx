@@ -35,6 +35,33 @@ test("off the plan the section is locked", async () => {
   expect(screen.queryByTestId("provider-recurring-form")).toBeNull();
 });
 
+// #1618: the locked section links to Membership, where the Provider plan is chosen; a capability not yet available
+// is opened by no plan, so it gets no link.
+test("off the plan the locked section links to Membership", async () => {
+  mockApi("locked");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const locked = await screen.findByTestId("provider-recurring-locked");
+  expect(locked).toHaveTextContent("Upgrade on Membership");
+  expect(locked).not.toHaveTextContent("Billing");
+  const link = screen.getByTestId("provider-recurring-plan-link");
+  expect(link).toHaveAttribute("href", "/billing/subscription");
+  expect(link.textContent).toBe("Choose the Provider plan on Membership");
+});
+
+test("a recurring-invoice capability not yet available gets no link", async () => {
+  mockApi("disabled_pending_verification");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  await screen.findByTestId("provider-recurring-locked");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
+});
+
+test("on the plan there is no link", async () => {
+  mockApi("granted");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  await screen.findByTestId("provider-recurring-invoices");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
+});
+
 test("on the plan a monthly template posts with one line and the schedule", async () => {
   mockApi("granted");
   render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);

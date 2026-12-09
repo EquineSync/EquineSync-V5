@@ -51,6 +51,7 @@ import {
 } from "../native/storeBilling";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import SubscriptionDebtCard from "../components/SubscriptionDebtCard";
+import ProviderPlanOffer, { PROVIDER_PLAN, providerPlanOffered } from "../components/ProviderPlanOffer";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
@@ -349,6 +350,18 @@ function SubscriptionBillingWorkspace() {
   // Someone reading their own account who is not a horse owner (a trainer, a provider, a rider): they see their own
   // plan and manage it in Stripe, with no barn usage and no plan grid. Horse owners keep the page they had.
   const ownOnly = me?.account?.scope === "own" && !isHorseOwner;
+  // #1618: a provider with no paid plan of their own is offered the Provider plan, below their plan's card. Whether it
+  // is offered is read from what the server said of the account (components/ProviderPlanOffer.jsx).
+  const providerOffer = providerPlanOffered({ user, me, ownOnly }) ? (
+    <ProviderPlanOffer
+      plan={plans.find((p) => p.tier_code === PROVIDER_PLAN) || null}
+      plansUnread={plansUnread}
+      nativeShell={nativeShell}
+      awaitingReview={user?.role_status === "pending_review"}
+      busyAction={busyAction}
+      onPay={launchCheckout}
+    />
+  ) : null;
   // Their read failed, so nothing is known about their account: the error alone, not the barn-management layout.
   if (!me && !managesBilling && !isHorseOwner) {
     return (
@@ -440,6 +453,7 @@ function SubscriptionBillingWorkspace() {
           onPay={launchCheckout}
         />
         )}
+        {providerOffer}
       </div>
     );
   }
@@ -848,6 +862,8 @@ function SubscriptionBillingWorkspace() {
           </ul>
         </Card>}
       </div>
+
+      {providerOffer}
 
       {ownPlan && (
         <OwnPlanCard

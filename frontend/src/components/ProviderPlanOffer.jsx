@@ -1,0 +1,135 @@
+// #1618 (lead's ruling, 9 Dec 2026): a provider on their own account with no paid plan can choose the Provider plan on
+// Membership. The locked cards on the provider dashboard and the Invoices page link here. One Provider plan
+// (FD-2026-09-28-38): the catalog's service_provider_premium, bought through the same Checkout sign-up uses
+// (POST /subscriptions/checkout). The server keeps every billing rule, the trial included: an invited provider has
+// none, and the page is not told which applies, so nothing here promises a trial or a charge today. Stripe's
+// Checkout states both before anything is paid.
+import React, { useId } from "react";
+import { Link } from "react-router-dom";
+import { ArrowRight } from "lucide-react";
+import { Card } from "./Primitives";
+import PurchaseTerms from "./PurchaseTerms";
+import { SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
+import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
+
+export const PROVIDER_PLAN = "service_provider_premium";
+// Where a provider chooses the Provider plan (the sidebar's "Membership").
+export const PROVIDER_PLAN_PATH = "/billing/subscription";
+
+// The way from a card the Provider plan unlocks to the page where it is chosen. Shown only beside the locked wording:
+// a capability that is not yet available is not opened by any plan, so it gets no link.
+export function ProviderPlanLink({ testid }) {
+  return (
+    <Link to={PROVIDER_PLAN_PATH} data-testid={testid} className="mt-2 inline-block underline underline-offset-4 text-equine-ink">
+      Choose the Provider plan on Membership
+    </Link>
+  );
+}
+
+// The locked wording is shown for every state but "granted" and "disabled_pending_verification" (each card's copy
+// falls back to it), so the link is shown with it.
+export const showsPlanLink = (state) => state !== "granted" && state !== "disabled_pending_verification";
+// Plans that are not a paid plan: holding one leaves the Provider plan to choose. The page's LOCAL_FREE_TIERS.
+const FREE_TIERS = new Set(["free", "service_provider_free"]);
+
+// Whether a provider reading their own account is offered the Provider plan, by what the server said of it:
+// - only a provider, on their own account (a manager's or a barn's page is not theirs);
+// - no paid plan of their own: none, or a free one;
+// - nothing that Checkout would refuse or answer differently: no paid Stripe plan in force, the Provider plan not among
+//   the tiers refused, nothing owed on an earlier plan (that is paid first, on its own card), and no plan chosen at
+//   sign-up still awaiting payment (its own card offers that payment);
+// - an account that was rejected is offered nothing (Checkout refuses it).
+export function providerPlanOffered({ user, me, ownOnly }) {
+  if (!ownOnly || !me || !SERVICE_PROVIDER_ROLES.includes(user?.role)) return false;
+  if (user?.role_status === "rejected") return false;
+  const sub = me.subscription || null;
+  if (sub && !FREE_TIERS.has(sub.plan_tier_code)) return false;
+  if (me.stripe_plan_in_force || (me.plan_in_force_tiers || []).includes(PROVIDER_PLAN)) return false;
+  if (me.debt || me.account?.plan_awaiting_payment) return false;
+  return true;
+}
+
+export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, awaitingReview, busyAction, onPay }) {
+  const describedBy = useId();
+  // A plan list that was read and does not list the Provider plan: it is not sold here, so nothing is offered.
+  if (!plan && !plansUnread) return null;
+  const name = plan?.name || "Provider";
+  const cycles = plan ? checkoutableCycles(plan) : [];
+  let body;
+  if (!plan && plansUnread) {
+    body = (
+      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-unread">
+        The Provider plan could not be loaded. Refresh to try again.
+      </p>
+    );
+  } else if (awaitingReview) {
+    // Checkout refuses an account awaiting review, so no button is offered.
+    body = (
+      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-after-review">
+        You can choose the {name} plan once your account has been approved.
+      </p>
+    );
+  } else if (nativeShell) {
+    // Inside the app the store's own sheet states the price and any trial, so this card claims neither.
+    body = (
+      <button
+        type="button"
+        onClick={() => onPay(PROVIDER_PLAN, "monthly")}
+        disabled={Boolean(busyAction)}
+        data-testid="subscription-provider-plan-store-btn"
+        className="mt-4 px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+      >
+        {busyAction === `store:${PROVIDER_PLAN}` ? "Opening…" : `Choose ${name}`} <ArrowRight className="w-3.5 h-3.5" />
+      </button>
+    );
+  } else if (cycles.length > 0) {
+    body = (
+      <>
+        <p className="mt-2 text-[13.5px] text-equine-inkMuted leading-relaxed">
+          Choosing it starts a Stripe Checkout. Checkout shows what you pay today before you confirm.
+        </p>
+        <div className="mt-4 space-y-3" data-testid="subscription-provider-plan-cycles">
+          {cycles.map((cycle) => {
+            const price = priceCentsForCycle(plan, cycle);
+            return (
+              <div key={cycle} className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <button
+                  type="button"
+                  onClick={() => onPay(PROVIDER_PLAN, cycle)}
+                  disabled={Boolean(busyAction)}
+                  data-testid={`subscription-provider-plan-btn-${cycle}`}
+                  aria-describedby={`${describedBy}-price-${cycle} ${describedBy}-terms-${cycle}`}
+                  className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                >
+                  {busyAction === `checkout:${PROVIDER_PLAN}:${cycle}` ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                {price != null && (
+                  <span id={`${describedBy}-price-${cycle}`} className="text-[13px] text-equine-inkMuted" data-testid={`subscription-provider-plan-price-${cycle}`}>
+                    {formatCents(price)} {CYCLE_SUFFIX[cycle]}
+                  </span>
+                )}
+                {/* Terms 4.8 (#1594): beside each button, before it is pressed. */}
+                <PurchaseTerms cycle={cycle} here id={`${describedBy}-terms-${cycle}`} testid={`subscription-provider-plan-terms-${cycle}`}
+                  className="basis-full text-[12.5px] text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
+              </div>
+            );
+          })}
+        </div>
+      </>
+    );
+  } else {
+    body = (
+      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-unavailable">
+        This plan can&apos;t be paid for online yet. Contact EquineSync support and we&apos;ll set it up.
+      </p>
+    );
+  }
+  return (
+    <Card hover={false} className="mb-10 max-w-2xl" data-testid="subscription-provider-plan">
+      <div className="label-eyebrow mb-2">Choose a plan</div>
+      <div className="font-display text-2xl text-equine-ink" data-testid="subscription-provider-plan-name">{name}</div>
+      {body}
+    </Card>
+  );
+}

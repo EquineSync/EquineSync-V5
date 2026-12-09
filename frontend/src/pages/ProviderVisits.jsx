@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api, fmtDateTime } from "../lib/api";
 import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, timingHasPassed, timingLabel } from "../lib/providerVisits";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { ProviderPlanLink } from "../components/ProviderPlanOffer";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { CancelVisitForm, FIELD, FormNotice, PlanVisitForm, RescheduleForm, ResultForm } from "./ProviderVisitForms";
 
@@ -236,6 +237,9 @@ export default function ProviderVisits() {
       modes: visits.status === "fulfilled" ? Boolean(visits.value?.data?.visit_modes) : Boolean(before?.modes),
       requests: list(requests, before?.requests),
       locked: refused ? `Planning visits: ${refusal(visits.reason, PLAN_ONLY)}` : !mayPlan ? (capability === "locked" ? PLAN_ONLY : NOT_YET) : null,
+      // #1618: the plan is the reason (the center says locked, or the server refused for want of it, not because the
+      // capability is not yet available to any plan): link to where it is chosen.
+      planLink: refused ? visits.reason?.response?.data?.detail?.state === "locked" : !mayPlan && capability === "locked",
       failed: [visits, requests].some((one) => one.status === "rejected" && !isOff(one.reason) && !isPremiumRefusal(one.reason)),
       horses: center ? center.data?.shared_horses || [] : before?.horses || [],
       names: center ? Object.fromEntries((center.data?.shared_horses || []).map((horse) => [horse.id, horse.name])) : before?.names || {},
@@ -280,7 +284,7 @@ export default function ProviderVisits() {
   if (sealed) return <div data-testid="provider-visits-page">{back}{header}<p className="text-sm text-equine-ink" role="status" data-testid="provider-visits-sealed">Sign in again to see your visits and requests.</p></div>;
   if (!state) return <div data-testid="provider-visits-page">{back}{header}<div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading visits...</div></div>;
 
-  const { visits, requests, locked, failed, horses, names, namesKnown } = state;
+  const { visits, requests, locked, planLink, failed, horses, names, namesKnown } = state;
   const clearNotice = () => setNotice(null);
   // A refusal shows beside what was refused, unless the reload took that away too.
   const beside = notice && (notice.id === "new-visit" ? planning && visits !== null : [...(requests || []), ...(visits || [])].some((row) => row.id === notice.id));
@@ -309,7 +313,7 @@ export default function ProviderVisits() {
           </ul>
         </Card>
       )}
-      {locked && <Card hover={false} className="mb-6" data-testid="provider-visits-locked"><p className="text-sm text-equine-ink break-words">{locked}{requests !== null ? " You can still decline a request." : ""}</p></Card>}
+      {locked && <Card hover={false} className="mb-6" data-testid="provider-visits-locked"><p className="text-sm text-equine-ink break-words">{locked}{requests !== null ? " You can still decline a request." : ""}</p>{planLink && <ProviderPlanLink testid="provider-visits-plan-link" />}</Card>}
       {visits !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visits">
           <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
