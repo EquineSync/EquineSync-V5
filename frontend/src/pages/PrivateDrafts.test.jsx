@@ -45,6 +45,8 @@ test('expired drafts offer neither restoration nor export', async () => {
 
 test('draft links return trainers and role profiles to their actual editor', () => {
   expect(privateDraftHome('trainer_billing_binding')).toBe('/billing/trainer-agreements');
+  // FF-10-R010: the medication order form is on the horse profile's Medications tab (the only place it is offered).
+  expect(privateDraftHome('medication_order', 'h 1', null, 'barn_manager')).toBe('/horses/h%201?tab=medications&careDraft=medication_order');
   expect(privateDraftHome('trainer_legacy_binding', 'trainer program')).toBe('/billing/trainer-agreements?legacyProgram=trainer%20program');
   expect(privateDraftHome('role_profile_barn_owner')).toBe('/role-intake/barn-owner');
   expect(privateDraftHome('role_profile_staff')).toBe('/role-intake/staff');
