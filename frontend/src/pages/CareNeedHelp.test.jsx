@@ -546,9 +546,9 @@ describe("a barn lead's form follows the barn's setting", () => {
       message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
     ask();   // a refusal's re-read is on its way when the save starts
     await waitFor(() => expect(pending).toHaveLength(1));
-    api.put.mockRejectedValue(new Error("Network Error"));
+    api.put.mockRejectedValue(Object.assign(new Error("Network Error"), { request: {} }));   // sent, and nothing came back
     fireEvent.click(screen.getByTestId("care-help-settings-save"));
-    expect(await screen.findByText("No answer came back, so this may or may not have been saved. The settings are being read again: check them before saving again.")).toBeInTheDocument();
+    expect(await screen.findByText("No answer came back, so this may or may not have been saved. Check the settings shown here before saving again.")).toBeInTheDocument();
     expect(screen.queryByText("The settings could not be saved. Try again.")).toBeNull();
     expect(pending).toHaveLength(2);
     await act(async () => { pending[0].resolve({ data: settings({ need_help_enabled: false }) }); });   // read before the save landed
@@ -559,7 +559,40 @@ describe("a barn lead's form follows the barn's setting", () => {
     expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
   });
 
-  test("of several reads on their way, the newest failing marks any older answer, whichever older read fails in between", async () => {
+  test("a save the server answers with an error may have been saved: the settings are read again, and an off view whose read failed says it may be out of date", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve({ conf: settings({ need_help_enabled: false }) });
+    await show();
+    expect(await screen.findByTestId("care-help-off")).toHaveTextContent("Turn it on in Need help settings below.");
+    expect(screen.getByTestId("care-help-off")).not.toHaveTextContent("may be out of date");
+    const reads = () => api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
+    const before = reads();
+    const base = api.get.getMockImplementation();
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? Promise.reject({ response: { status: 502, data: {} } }) : base(url)));
+    api.put.mockRejectedValue({ response: { status: 500, data: { detail: "Internal Server Error" } } });
+    fireEvent.click(screen.getByTestId("care-help-settings-on"));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("The server reported an error, so this may or may not have been saved. Check the settings shown here before saving again.")).toBeInTheDocument();
+    expect(reads()).toBe(before + 1);
+    expect(await screen.findByTestId("care-help-settings-stale")).toBeInTheDocument();
+    expect(screen.getByTestId("care-help-off")).toHaveTextContent("Turn it on in Need help settings below. This may be out of date: the setting could not be read again.");
+  });
+
+  test("a save stopped before it was sent says it was not saved and reads nothing again", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    await show();
+    await screen.findByTestId("care-help-settings-state");
+    const reads = () => api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
+    const before = reads();
+    api.put.mockRejectedValue(new Error("The signed-in session changed in another tab. Reload to confirm your access."));   // no request went
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("The settings could not be saved. Try again.")).toBeInTheDocument();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(reads()).toBe(before);
+  });
+
+  test("of several reads on their way, the newest failing marks an older answer, even when an older read fails after it", async () => {
     mockUser = person("barn_manager", "m1");
     serve();
     await show();

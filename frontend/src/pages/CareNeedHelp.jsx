@@ -167,9 +167,12 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
       setBusy(false);
     }
   };
-  const off = barnOn === false ? (management
+  // After the newest read failed, "off" is what the last answer said; it may have changed since.
+  const offNow = barnOn === false ? (management
     ? "Need help is off for this barn. Turn it on in Need help settings below."
     : "Need help is off for this barn; barn management turns it on. Contact your manager directly, then record that contact below.")
+    : null;
+  const off = offNow ? (barn.failed ? `${offNow} This may be out of date: the setting could not be read again.` : offNow)
     : lead ? null : refusedOff;
   if (lead && barn.on === null && !barn.failed) {
     return (
@@ -440,15 +443,19 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
       }
       setNote("Saved.");
     } catch (err) {
-      // With no answer the save may still have been written, so what the server holds is read again: by this card, or
+      // With no answer (the request went, nothing came back) or a server error (the server writes, then reads the
+      // setting back), the save may still have been written, so what the server holds is read again: by this card, or
       // by the card that replaced it. Reads already on their way may have been answered before the write, so they are
-      // set aside; if the new read fails, what shows stays, marked as possibly out of date.
+      // set aside; if the new read fails, what shows stays, marked as possibly out of date. A refusal wrote nothing,
+      // and an error raised before the request went (no request) sent nothing.
+      const status = err?.response?.status;
+      const mayHaveSaved = status >= 500 || (!err?.response && Boolean(err?.request));
       if (!live.current) onGone();
-      else if (err?.response) setNote(errorText(err, "The settings could not be saved. Try again."));
+      else if (!mayHaveSaved) setNote(errorText(err, "The settings could not be saved. Try again."));
       else {
         shown.current = Math.max(shown.current, latest.current);
         load();
-        setNote("No answer came back, so this may or may not have been saved. The settings are being read again: check them before saving again.");
+        setNote(`${status ? "The server reported an error" : "No answer came back"}, so this may or may not have been saved. Check the settings shown here before saving again.`);
       }
     } finally {
       if (live.current) setBusy(false);
