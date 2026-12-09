@@ -410,6 +410,9 @@ def test_a_record_naming_no_horse_at_all_is_about_none(client, db, reach):
     response = client.post("/api/feature-modules/competitions/records", headers=h("groom_d"),
                            json={"data": {"show_name": "Spring Classic", "rider_name": "Pat"}})
     assert response.status_code == 200, response.text
+    response = client.post("/api/feature-modules/competitions/records", headers=h("groom_d"),
+                           json={"data": {"show_name": "Spring Classic", "horse_name": "   "}})
+    assert response.status_code == 200, response.text   # blank: no name
     delegate(db, "mgr_removed", "ws_d", (OPS,))
     response = client.post("/api/feature-modules/pasture-schedule/records", headers=h("ws_d"),
                            json={"data": {"pasture": "North", "horse_names": " , "}})
