@@ -113,6 +113,10 @@ describe("staff ask for help", () => {
     expect(body.operation_id).toMatch(/^help-/);
     expect(screen.queryByTestId("care-help-requests")).toBeNull();   // the list is for barn leads
     expect(screen.queryByTestId("care-help-settings")).toBeNull();
+    expect(screen.queryByText("Need help settings")).toBeNull();
+    // Nothing but the probe reads the settings or the requests for a groom: both are barn leads' reads.
+    expect(api.get.mock.calls.filter(([url]) => url === "/care-help/settings")).toHaveLength(1);
+    expect(api.get.mock.calls.filter(([url]) => url === "/care-help/requests")).toHaveLength(0);
   });
 
   test("an urgent request nobody has taken says who to call, and the barn's number when the server gives one", async () => {
@@ -232,6 +236,25 @@ describe("barn leads follow each request", () => {
     expect(within(row).queryByTestId("care-help-take")).toBeNull();
     expect(within(row).queryByTestId("care-help-request-close")).toBeNull();
     expect(screen.queryByTestId("care-help-settings-form")).toBeNull();   // trainers read the settings, management saves
+  });
+
+  test("a lead who is not a recipient is offered no acknowledge or take, even on a request nobody has", async () => {
+    mockUser = person("barn_owner", "o1");   // barn owners read the list but are never recipients
+    serve({ list: [request()] });
+    await show();
+    const row = await screen.findByTestId("care-help-request-help_1");
+    expect(within(row).queryByTestId("care-help-acknowledge")).toBeNull();
+    expect(within(row).queryByTestId("care-help-take")).toBeNull();
+    expect(within(row).getByTestId("care-help-request-close")).toBeInTheDocument();   // management may close it
+  });
+
+  test("a recipient is offered both on a request nobody has seen or taken", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve({ list: [request()] });
+    await show();
+    const row = await screen.findByTestId("care-help-request-help_1");
+    expect(within(row).getByTestId("care-help-acknowledge")).toBeInTheDocument();
+    expect(within(row).getByTestId("care-help-take")).toBeInTheDocument();
   });
 
   test("barn management may close any open request; a closed one shows how it ended", async () => {
