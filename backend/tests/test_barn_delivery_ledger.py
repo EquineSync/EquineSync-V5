@@ -342,6 +342,34 @@ def test_an_unknown_outcome_is_recorded_as_unknown_and_never_sent_again(monkeypa
         assert tries == ["u1"]
 
 
+def test_a_disabled_email_adapter_is_reported_unavailable_and_the_next_pass_still_sends_it(on, monkeypatch):
+    """FF-40-R007, the email adapter: with sending not set up the step answers
+    not_configured, never accepted, and the record stays open. A later pass of the
+    same event sends it once sending is set up, and only once."""
+    monkeypatch.setattr("core.task_event_scope.applies", lambda _event_type: False)
+    db = _db()
+    db.seed("users", [{"id": "u1", "email": "u1@example.test", "full_name": "U One"}])
+    event = next(row for row in db["task_events"].rows if row["id"] == "ev-quiet")
+    deferred = next(row for row in db[notifications.DELIVERY_COLLECTION].rows if row["event_id"] == "ev-quiet")
+    deferred["_id"] = notifications._delivery_key("ev-quiet", "u1", "email")   # the seed's ids are only labels
+    delivery = {"user_id": "u1", "address": "u1@example.test"}
+    # u1's email waited for quiet hours; the pass that takes it finds no mailer.
+    assert asyncio.run(notifications._ledgered_email(db, event, delivery, None)) == "not_configured"
+    quiet = _events(_client(db, MANAGER).get(URL))["ev-quiet"]
+    assert quiet["email"]["states"] == {"not_configured": 1}
+    # The event is still open, so the card's step for it is the next pass, not "not sent again".
+    assert quiet["dispatch"]["state"] == "waiting_quiet_hours"
+    sent = []
+
+    async def send(**kwargs):
+        sent.append(kwargs["to"])
+        return {"status": "sent"}
+    assert asyncio.run(notifications._ledgered_email(db, event, delivery, {"send": send})) == "accepted"
+    assert asyncio.run(notifications._ledgered_email(db, event, delivery, {"send": send})) == "accepted"
+    assert sent == ["u1@example.test"]
+    assert _events(_client(db, MANAGER).get(URL))["ev-quiet"]["email"]["states"] == {"accepted": 1}
+
+
 class _Writes:
     """Records each write by collection; ``fail`` names an index whose creation raises."""
 
