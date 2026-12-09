@@ -1,5 +1,5 @@
 // FF-29-R004 / FF-29-R011 (B30): a barn switch that another open workspace refuses leaves the page where it is.
-// The card was sealed with the rest, so a read that answers afterwards shows nothing, not the old barn's rows.
+// The card was sealed with the rest, so a read that answers afterwards shows nothing, not the rows read before the seal.
 import React from "react";
 import { act, render, screen } from "@testing-library/react";
 import NotificationDeliveriesCard from "./NotificationDeliveriesCard";
@@ -17,7 +17,7 @@ jest.mock("../lib/api", () => ({
 
 const event = (id) => ({
   id, event_type: "task.completed", category: "feed", title: "Feed task for Comet", occurred_at: "2026-12-09T08:50:00Z",
-  recipient_count: 3, dispatch: { state: "done", at: "2026-12-09T08:50:30Z" }, in_app: { created: 3, read: 2 },
+  recipient_count: 3, dispatch: { state: "done", at: "2026-12-09T08:50:30Z" }, in_app: { created: 3, read: 2, guardian_copies: 0, held: 0 },
   email: { states: { accepted: 1 }, held: {}, not_sent: {} },
 });
 
