@@ -19,7 +19,7 @@ jest.mock("../../lib/api", () => ({
 }));
 
 const KINDS = ["invoice_dispute", "payment_dispute", "unauthorized_payment_report", "chargeback", "service_complaint", "contractual_dispute"];
-// The reader's own bill from another provider (My bills reads GET /billing/my-provider-invoices, the Owner Portal
+// A bill the reader pays to a provider (My bills reads GET /billing/my-provider-invoices, the Owner Portal
 // GET /provider-invoices).
 const MY_BILL = {
   id: "pinv-1", provider_name: "Dr. Vet", horse_name: "Bella", total: 300, status: "open",
@@ -67,7 +67,7 @@ test("a provider's cases from their own clients stay off the payer card on My bi
   expect(screen.queryByText(/Hoof Care/)).toBeNull();   // without its invoice on the card, its headline would name the respondent
 });
 
-test("on the Owner Portal, a switch refused by a private draft that can't be sealed leaves the card sealed, and it reads no disputes", async () => {
+test("on the Owner Portal, a switch refused by a private draft that can't be sealed leaves the card sealed, and it reads no disputes while sealed", async () => {
   mockUser = { id: "own-1", role: "horse_owner", barn_id: "barn-1" };
   serve([caseRow({ opened_by: "own-1" })]);
   render(<OwnerProviderInvoicesCard />);   // as the Owner Portal mounts it, with no lock gate of its own

@@ -354,7 +354,7 @@ function DirectoryReview() {
                   onChange={(event) => setTool((before) => ({ ...before, notice: event.target.value }))} />
               </label>
             )}
-            <button type="submit" className={BUTTON} disabled={!toolReady || Boolean(working)} data-testid="admin-directory-tool-save">
+            <button type="submit" className={BUTTON} disabled={!toolReady || !target || Boolean(working)} data-testid="admin-directory-tool-save">
               {working === tool.action ? "Saving..." : tool.action === "restrict" ? "Restrict" : "Lift"}
             </button>
           </form>
