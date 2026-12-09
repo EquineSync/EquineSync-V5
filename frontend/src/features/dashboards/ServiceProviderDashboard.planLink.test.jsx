@@ -19,6 +19,8 @@ jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, defaul
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "p1", role: "veterinarian", full_name: "Dr Avery" } }) }));
 jest.mock("../../hooks/useWorkspaceEditor", () => () => ({ busy: false, error: null, disabled: false, sourceError: null, execute: jest.fn() }));
 let mockNative = false;
+let mockStore = true;
+jest.mock("../../native/storeBilling", () => ({ ...jest.requireActual("../../native/storeBilling"), storeBillingAvailable: () => mockStore }));
 jest.mock("../../lib/nativeShell", () => ({ ...jest.requireActual("../../lib/nativeShell"), isNativeShell: () => mockNative }));
 jest.setTimeout(20000);
 
@@ -43,7 +45,7 @@ const meReads = () => api.get.mock.calls.filter(([url]) => url === "/subscriptio
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const show = () => render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
 
-beforeEach(() => { jest.clearAllMocks(); mockNative = false; });
+beforeEach(() => { jest.clearAllMocks(); mockNative = false; mockStore = true; });
 
 describe.each(CARDS)("the $card card", ({ card, capability }) => {
   test("off the plan, the locked card links to Membership", async () => {

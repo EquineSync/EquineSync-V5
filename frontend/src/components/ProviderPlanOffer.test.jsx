@@ -10,6 +10,9 @@ import { api } from "../lib/api";
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 let mockNative = false;
 jest.mock("../lib/nativeShell", () => ({ ...jest.requireActual("../lib/nativeShell"), isNativeShell: () => mockNative }));
+// Whether this app build can sell through the store (a build without a store key cannot).
+let mockStore = true;
+jest.mock("../native/storeBilling", () => ({ ...jest.requireActual("../native/storeBilling"), storeBillingAvailable: () => mockStore }));
 // The operation context: `live` says whether the page's person and barn are still the ones a read was made for;
 // `lock` is the callback the page's context calls when they change.
 let live = true;
@@ -34,6 +37,7 @@ const show = () => render(
 beforeEach(() => {
   jest.clearAllMocks();
   mockNative = false;
+  mockStore = true;
   live = true;
   lock = null;
   mockContext.user = { id: "p1", role: "veterinarian" };
@@ -99,7 +103,7 @@ describe("where Membership would have nothing to choose, no link leads there", (
 });
 
 test("a plan chosen at sign-up and awaiting payment keeps the link: Membership shows that payment", async () => {
-  api.get.mockResolvedValue({ data: { ...OPEN, account: { plan_awaiting_payment: { plan_tier_code: "service_provider_premium" } } } });
+  api.get.mockResolvedValue({ data: { ...OPEN, account: { scope: "own", plan_awaiting_payment: "service_provider_premium" } } });
   show();
   expect(await screen.findByTestId("a-link")).toBeInTheDocument();
 });
@@ -142,5 +146,16 @@ test("inside the app the links show without the read: the store's sheet is not g
   show();
   expect(await screen.findByTestId("a-link")).toBeInTheDocument();
   expect(screen.getByTestId("a-link-lead")).toBeInTheDocument();
+  expect(reads()).toBe(0);
+});
+
+test("an app build that cannot sell through the store shows no link and no upgrade sentence, and reads nothing", async () => {
+  mockNative = true;
+  mockStore = false;
+  api.get.mockResolvedValue({ data: OPEN });
+  show();
+  await settle();
+  expect(screen.queryByTestId("a-link")).toBeNull();
+  expect(screen.queryByTestId("a-link-lead")).toBeNull();
   expect(reads()).toBe(0);
 });

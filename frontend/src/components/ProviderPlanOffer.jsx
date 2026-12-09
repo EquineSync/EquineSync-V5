@@ -13,6 +13,7 @@ import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
 import { isNativeShell, STORE_BILLING_UNAVAILABLE_NOTE } from "../lib/nativeShell";
+import { storeBillingAvailable } from "../native/storeBilling";
 import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
 
 export const PROVIDER_PLAN = "service_provider_premium";
@@ -48,7 +49,9 @@ export function ProviderCheckoutScope({ children }) {
       .catch(() => {});   // unread: it stays closed
   }, [wanted, native, capture, requestConfig]);
   const want = useCallback(() => setWanted(true), []);
-  const open = native || (checkoutOpen(me) && membershipOffersPlan(user, me));
+  // Inside the app Membership sells through the store's own sheet, and only in a build that has a store key; a build
+  // without one shows that in-app subscriptions are not available, so no card sends anyone there.
+  const open = native ? storeBillingAvailable() : (checkoutOpen(me) && membershipOffersPlan(user, me));
   const value = useMemo(() => ({ open, want }), [open, want]);
   return <CheckoutScope.Provider value={value}>{children}</CheckoutScope.Provider>;
 }
@@ -111,7 +114,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
   const describedBy = useId();
   // A plan list that was read and does not list the Provider plan: it is not sold here, so nothing is offered.
   if (!plan && !plansUnread) return null;
-  // On the web while Checkout would refuse (production keeps it closed until the switch is on): nothing new shows.
+  // On the web while Checkout would refuse (a live key with the live switch off): nothing new shows.
   if (!nativeShell && !open) return null;
   const name = plan?.name || "Provider";
   const cycles = plan ? checkoutableCycles(plan) : [];

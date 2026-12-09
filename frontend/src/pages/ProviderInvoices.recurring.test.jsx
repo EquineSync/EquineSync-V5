@@ -146,4 +146,5 @@ test("a page whose center could not be read keeps the locked words and sends no 
   expect(locked).not.toHaveTextContent("Upgrade");
   expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
   expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
+  expect(api.get).not.toHaveBeenCalledWith("/subscriptions/me", expect.anything());
 });
