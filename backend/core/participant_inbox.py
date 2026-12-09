@@ -233,6 +233,9 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
                'subject': text(row.get('subject')), 'body': text(row.get('body')), 'created_at': row['created_at'], 'state': 'stored', 'attachments': attachments}
     correction = correction_lineage(row)
     capabilities = dict(CAPABILITIES)
+    from core import message_opens  # call time: harnesses stub other core modules
+    if message_opens.enabled():
+        capabilities['record_open'] = True   # FF-28-R009 PR 1 (dormant): the conversation view posts its opens
     if correction:
         from core.provider_messaging import acknowledged_current  # call time: harnesses stub other core modules
         message['correction'] = {**correction, 'acknowledged': acknowledged_current(row, user['id'])}

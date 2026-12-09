@@ -1,0 +1,266 @@
+"""FF-28-R009 PR 1 (`message_opened_state`): a person's first open of each wording of a message, behind
+COMMS_FEATURES=opened_state.
+
+Only an explicit open counts: the staff conversation view and the participant inbox's conversation view post
+``/messages/{id}/opened`` for the messages they show. Every GET stays read-only. Opening is never acknowledging, and
+the sender's own open isn't kept. Opens live in their own collection, so the message row, and with it the participant
+inbox's reply binding, never moves when someone opens it.
+
+Real MongoDB, through the real routes (routes.operations.build_router) and the real send path.
+"""
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from test_message_corrections import TEEN, compose, correct, on_mongo  # noqa: F401
+from test_participant_acknowledge import adults, conversation, shape
+
+# The screens' test data is saved from these real routes, so a route that changes shape fails here and the Jest tests
+# move with it. To regenerate after a deliberate change:
+#   UPDATE_OPENED_FIXTURE=1 python -m pytest backend/tests/test_ff28_r009_opened_state.py
+FIXTURE = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "__fixtures__" / "opened_state_routes.json"
+
+ON = "message_corrections,minor_sender_policy,opened_state"
+OFF = "message_corrections,minor_sender_policy"
+CALLERS = ["owner-1", "owner-2", "mgr", "groom-1", "vet-1", "teen-1", "aunt-1", "mom-1", "far-owner"]
+
+
+@pytest.fixture
+def opened(on_mongo, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    return on_mongo
+
+
+async def open_(api, mid, **body):
+    return await api.post(f"/api/messages/{mid}/opened", json=body or None)
+
+
+async def opens(db):
+    return await db.message_opens.find({}, {"_id": 0}).sort([("at", 1)]).to_list(100)
+
+
+async def staff_list(api):
+    response = await api.get("/api/messages")
+    assert response.status_code == 200, response.text
+    return {row["id"]: row for row in response.json()}
+
+
+async def staff_conversation(api, mid):
+    response = await api.get(f"/api/messages/{mid}/conversation")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_switched_off_the_route_answers_404_and_nothing_is_kept_or_shown(on_mongo, monkeypatch):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        monkeypatch.setenv("COMMS_FEATURES", OFF)
+        await adults(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        before = await db.messages.find_one({"id": mid}, {"_id": 0})
+        response = await open_(as_("owner-1"), mid)
+        assert response.status_code == 404
+        assert await db.messages.find_one({"id": mid}, {"_id": 0}) == before
+        assert "message_opens" not in await db.list_collection_names()
+        assert "opened_by" not in (await staff_list(as_("trainer-1")))[mid]
+        assert "opened_by" not in (await staff_conversation(as_("trainer-1"), mid))["messages"][0]
+        shown = await conversation(as_("owner-1"), mid)
+        assert "record_open" not in shown["capabilities"]
+    on_mongo(scenario)
+
+
+def test_a_readers_first_open_is_kept_once(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        first = await open_(as_("owner-1"), mid)
+        assert first.status_code == 200, first.text
+        assert first.json() == {"message_id": mid, "version": 1, "recorded": True}
+        assert first.headers["cache-control"] == "no-store, private"
+        again = await open_(as_("owner-1"), mid)
+        assert again.status_code == 200 and again.json() == {"message_id": mid, "version": 1, "recorded": False}
+        kept = await opens(db)
+        assert len(kept) == 1
+        entry = kept[0]
+        assert {k: entry[k] for k in ("barn_id", "message_id", "user_id", "name", "role", "version")} == {
+            "barn_id": "barn-a", "message_id": mid, "user_id": "owner-1", "name": "Owner-1", "role": "horse_owner", "version": 1}
+        assert isinstance(entry["at"], str) and entry["at"]
+        shown = (await staff_list(as_("trainer-1")))[mid]["opened_by"]
+        assert shown == [{"user_id": "owner-1", "name": "Owner-1", "role": "horse_owner", "at": entry["at"], "version": 1}]
+    opened(scenario)
+
+
+def test_the_senders_own_open_is_not_kept(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        response = await open_(as_("trainer-1"), mid)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"message_id": mid, "version": 1, "recorded": False}
+        assert await opens(db) == []
+        assert (await staff_list(as_("trainer-1")))[mid]["opened_by"] == []
+    opened(scenario)
+
+
+@pytest.mark.parametrize("addressed", [{"to_user_id": "owner-1", "participant_user_ids": ["owner-1"]}, TEEN],
+                         ids=["owner", "teen"])
+def test_opening_answers_to_the_same_rule_as_acknowledging(opened, addressed):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        mid = await compose(db, seed, "trainer-1", **addressed)
+        allowed = []
+        for caller in CALLERS:
+            before = len(await opens(db))
+            response = await open_(as_(caller), mid)
+            acknowledged = await as_(caller).post(f"/api/messages/{mid}/read")
+            assert response.status_code == acknowledged.status_code, (caller, response.text, acknowledged.text)
+            assert len(await opens(db)) == before + (response.status_code == 200), caller
+            if response.status_code == 200:
+                allowed.append(caller)
+            else:
+                assert mid not in response.text and "Owner-1" not in response.text
+        # The rule is doing work both ways: someone may open it and someone may not.
+        assert allowed and set(allowed) != set(CALLERS)
+        assert sorted(r["user_id"] for r in await opens(db)) == sorted(allowed)
+    opened(scenario)
+
+
+def test_opening_is_not_acknowledging_and_acknowledging_is_not_opening(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        before = await db.messages.find_one({"id": mid}, {"_id": 0})
+        assert (await open_(as_("owner-1"), mid)).status_code == 200
+        # The message itself never moves on an open: no read_by, no read flag, nothing else.
+        assert await db.messages.find_one({"id": mid}, {"_id": 0}) == before
+        listed = (await staff_list(as_("trainer-1")))[mid]
+        assert listed["read_by"] == [] and listed["read"] is False
+
+        other = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await as_("owner-1").post(f"/api/messages/{other}/read")).status_code == 200
+        assert [r["message_id"] for r in await opens(db)] == [mid]
+        assert (await staff_list(as_("trainer-1")))[other]["opened_by"] == []
+    opened(scenario)
+
+
+def test_an_open_never_moves_a_reply_in_progress(opened):
+    """The participant inbox binds a reply to a hash of the whole message row. An acknowledgment of a message never
+    corrected moves it (test_participant_acknowledge); an open must not."""
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        before = await conversation(as_("owner-1"), mid)
+        assert before["capabilities"]["reply"] is True
+        assert (await open_(as_("owner-1"), mid)).status_code == 200
+        assert (await open_(as_("mgr"), mid)).status_code == 200
+        after = await conversation(as_("owner-1"), mid)
+        assert after["context_version"] == before["context_version"]
+        assert after["capabilities"]["reply"] is True
+    opened(scenario)
+
+
+def test_reading_records_nothing(opened):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        await staff_list(as_("mgr"))
+        await staff_conversation(as_("mgr"), mid)
+        await staff_list(as_("owner-1"))
+        await conversation(as_("owner-1"), mid)
+        listed = await as_("owner-1").get("/api/messages/inbox", params={"limit": 25})
+        assert listed.status_code == 200, listed.text
+        assert await opens(db) == []
+    opened(scenario)
+
+
+def test_each_wording_is_opened_once_and_an_old_screen_does_not_open_the_new_one(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await open_(as_("owner-1"), mid, expected_version=1)).json()["recorded"] is True
+        assert (await correct(as_("trainer-1"), mid)).status_code == 200
+        stale = await open_(as_("owner-1"), mid, expected_version=1)
+        assert stale.status_code == 409
+        assert [r["version"] for r in await opens(db)] == [1]
+        listed = (await staff_list(as_("trainer-1")))[mid]
+        assert listed["correction_version"] == 2 and [r["version"] for r in listed["opened_by"]] == [1]
+        fresh = await open_(as_("owner-1"), mid, expected_version=2)
+        assert fresh.status_code == 200 and fresh.json() == {"message_id": mid, "version": 2, "recorded": True}
+        assert (await open_(as_("owner-1"), mid)).json() == {"message_id": mid, "version": 2, "recorded": False}
+        listed = (await staff_list(as_("trainer-1")))[mid]
+        assert [(r["user_id"], r["version"]) for r in listed["opened_by"]] == [("owner-1", 1), ("owner-1", 2)]
+    opened(scenario)
+
+
+def test_the_opens_show_in_the_staff_views_and_never_in_the_participants(opened, monkeypatch):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await open_(as_("owner-1"), mid)).status_code == 200
+        assert (await open_(as_("mgr"), mid)).status_code == 200
+        names = ["owner-1", "mgr"]
+        assert [r["user_id"] for r in (await staff_list(as_("trainer-1")))[mid]["opened_by"]] == names
+        assert [r["user_id"] for r in (await staff_conversation(as_("trainer-1"), mid))["messages"][0]["opened_by"]] == names
+        participant = await as_("owner-1").get("/api/messages/conversation", params={"conversation_id": mid})
+        assert participant.status_code == 200
+        assert "opened_by" not in participant.text and "Mgr" not in participant.text
+        assert participant.json()["capabilities"]["record_open"] is True
+        # Switched off again, what was kept stays kept but nothing shows it.
+        monkeypatch.setenv("COMMS_FEATURES", OFF)
+        assert "opened_by" not in (await staff_list(as_("trainer-1")))[mid]
+        assert "opened_by" not in (await staff_conversation(as_("trainer-1"), mid))["messages"][0]
+        assert "record_open" not in (await conversation(as_("owner-1"), mid))["capabilities"]
+        assert len(await opens(db)) == 2
+    opened(scenario)
+
+
+def test_an_open_kept_in_another_barn_is_not_shown_here(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        await db.message_opens.insert_one({"_id": "elsewhere", "barn_id": "barn-b", "message_id": mid, "user_id": "far-owner",
+                                           "name": "Far-Owner", "role": "horse_owner", "at": "2026-12-09T00:00:00+00:00",
+                                           "version": 1})
+        assert (await staff_list(as_("trainer-1")))[mid]["opened_by"] == []
+    opened(scenario)
+
+
+def test_two_opens_at_once_keep_one(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        api = as_("owner-1")
+        both = await asyncio.gather(open_(api, mid), open_(api, mid))
+        assert sorted(r.json()["recorded"] for r in both) == [False, True]
+        assert len(await opens(db)) == 1
+    opened(scenario)
+
+
+def test_the_store_is_indexed_for_the_views(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await open_(as_("owner-1"), mid)).status_code == 200
+        indexes = await db.message_opens.index_information()
+        assert [tuple(part) for part in indexes["message_opens_by_message"]["key"]] == [("barn_id", 1), ("message_id", 1)]
+    opened(scenario)
+
+
+def test_the_screens_fixture_is_what_the_routes_return(opened):
+    """One message, corrected once: owner-1 opened the first wording, mgr the second, trainer-1 sent it."""
+    captured = {}
+
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await open_(as_("owner-1"), mid, expected_version=1)).status_code == 200
+        assert (await correct(as_("trainer-1"), mid)).status_code == 200
+        response = await open_(as_("mgr"), mid, expected_version=2)
+        assert response.status_code == 200, response.text
+        captured["opened"] = response.json()
+        captured["staff_list"] = [(await staff_list(as_("trainer-1")))[mid]]
+        captured["staff_conversation"] = await staff_conversation(as_("trainer-1"), mid)
+        captured["participant"] = await conversation(as_("owner-1"), mid)
+        assert [(r["user_id"], r["version"]) for r in captured["staff_list"][0]["opened_by"]] == [("owner-1", 1), ("mgr", 2)]
+    opened(scenario)
+    if os.environ.get("UPDATE_OPENED_FIXTURE"):
+        FIXTURE.write_text(json.dumps(captured, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    recorded = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert set(recorded) == set(captured)
+    for name, response in captured.items():
+        assert shape(response) == shape(recorded[name]), name

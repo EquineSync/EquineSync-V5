@@ -2726,6 +2726,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R009: what happened for each person a message names.
     from core import message_outcomes
     message_outcomes.register_routes(router, db, get_current_user)
+    # FF-28-R009 PR 1 (dormant, COMMS_FEATURES=opened_state): a person's first open of each wording.
+    from core import message_opens
+    message_opens.register_routes(router, db, get_current_user)
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
@@ -2735,7 +2738,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
         from core import attachment_scan
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
-        return message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
+        items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
+        return await message_opens.annotate(db, rows, items)
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):

@@ -9,6 +9,7 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
 import OwnerConversationStart from "../components/OwnerConversationStart";
+import { OPENS_NOTE } from "../lib/messageOpens";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
 export default function ParticipantInbox() {
@@ -172,7 +173,7 @@ function Conversation({ root, barn, request }) {
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
   const [ackNotice, setAckNotice] = useState("");
   const [stuck, setStuck] = useState([]), [wordsInBox, setWordsInBox] = useState(false);
-  const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false);
+  const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false), openedHere = useRef(new Set());
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
     setReviewed([]);
@@ -194,6 +195,14 @@ function Conversation({ root, barn, request }) {
       setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
         subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
       } : null));
+      // FF-28-R009 PR 1 (dormant): once shown, the reader's first open of each message they didn't send, once per page;
+      // a failed one is tried on the next read. It never acknowledges, and nothing on screen waits for it.
+      if (dto.capabilities.record_open === true) for (const m of dto.messages) {
+        const wording = m.correction?.version || 1, key = `${m.id}:${wording}`;
+        if (m.author.is_self || openedHere.current.has(key)) continue;
+        openedHere.current.add(key);
+        api.post(`/messages/${encodeURIComponent(m.id)}/opened`, { expected_version: wording }, request).catch(() => { openedHere.current.delete(key); });
+      }
     } catch (e) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
@@ -227,6 +236,7 @@ function Conversation({ root, barn, request }) {
     {current && <>
       <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">{dto.messages[0].subject || "Conversation"}</h2>
       <p className="text-sm mt-2">{dto.context.label} · {dto.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</p>
+      {dto.capabilities.record_open === true && <p className="text-sm mt-2" data-testid="participant-opens-note">{OPENS_NOTE}</p>}
       {ackNotice && <p role="status" className="text-sm mt-3">{ackNotice}</p>}
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
         <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>

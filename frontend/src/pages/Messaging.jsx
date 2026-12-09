@@ -11,6 +11,7 @@ import OwnerMessageDraft from "../components/OwnerMessageDraft";
 import { CommunicationDraftStatus } from "../components/OwnerUpdateEditors";
 import { CorrectionLineage, MessageCorrectionEditor } from "../components/MessageCorrection";
 import MessageOutcomes from "../components/MessageOutcomes";
+import { OPENS_NOTE } from "../lib/messageOpens";
 // FF-28-R009: the barn's management read every message's recipient outcomes (they read the barn's whole inbox).
 const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
 // Only barn management posts a message with no person addressed (it reaches every member).
@@ -27,17 +28,25 @@ export default function Messaging() {
 // inbox's own rule (GET /messages/{id}/conversation). Shown only where the
 // page runs in the router, which the app always does. A locked session
 // (protected-draft onLock) clears it with the inbox and reads nothing more.
-function OpenConversation({ requestContext, refresh, sealed, renderMessage }) {
+// FF-28-R009 PR 1 (dormant): once it shows, onShown records the reader's opens.
+function OpenConversation({ requestContext, refresh, sealed, renderMessage, onShown }) {
   const [params] = useSearchParams();
   const id = params.get("conversation");
   const [state, setState] = useState({ id: null, status: "idle", messages: [] });
   const heading = useRef(null);
+  const shown = useRef(onShown);
+  shown.current = onShown;
   useEffect(() => {
     if (!id || sealed) { setState({ id: null, status: "idle", messages: [] }); return undefined; }
     let live = true;
     setState(current => current.id === id ? current : { id, status: "loading", messages: [] });
     api.get(`/messages/${encodeURIComponent(id)}/conversation`, requestContext)
-      .then(r => { if (live) setState({ id, status: "ready", messages: Array.isArray(r.data?.messages) ? r.data.messages : [] }); })
+      .then(r => {
+        if (!live) return;
+        const messages = Array.isArray(r.data?.messages) ? r.data.messages : [];
+        setState({ id, status: "ready", messages });
+        shown.current?.(messages);
+      })
       .catch(() => { if (live) setState({ id, status: "unavailable", messages: [] }); });
     return () => { live = false; };
   }, [id, requestContext, refresh, sealed]);
@@ -51,6 +60,7 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage }) {
       </div>
       {state.status === "loading" && <p className="text-[13px] text-equine-inkMuted" data-testid="message-conversation-loading">Opening the conversation…</p>}
       {state.status === "unavailable" && <p role="status" className="text-[13px]" data-testid="message-conversation-unavailable">This conversation is not available here. It may be in another barn, or no longer shared with you.</p>}
+      {state.status === "ready" && state.messages.some(m => Array.isArray(m.opened_by)) && <p className="text-[12px] text-equine-inkMuted" data-testid="message-conversation-opens-note">{OPENS_NOTE}</p>}
       {state.status === "ready" && state.messages.map(m => renderMessage(m, "conversation-"))}
     </Card>
   );
@@ -154,6 +164,19 @@ function MessagingWorkspace({ user }) {
   const ackedVersion = (r) => r.version || 1;
   const ackedByMe = (m) => (m.read_by || []).some((r) => r.user_id === user?.id && ackedVersion(r) >= (m.correction_version || 1));
   const readLabel = (m, r) => ackedVersion(r) < (m.correction_version || 1) ? `${r.name} (an earlier version)` : r.name;
+  // FF-28-R009 PR 1 (dormant): the server sends opened_by only while opens are recorded. The conversation view posts
+  // the reader's first open of each wording on screen, once per page; a failed one is tried on the next read.
+  const openedHere = useRef(new Set());
+  const recordOpens = (shown) => {
+    for (const m of shown) {
+      const wording = m.correction_version || 1, key = `${m.id}:${wording}`;
+      if (!Array.isArray(m.opened_by) || mine(m) || openedHere.current.has(key)) continue;
+      if (m.opened_by.some((r) => r.user_id === user?.id && ackedVersion(r) >= wording)) continue;
+      openedHere.current.add(key);
+      api.post(`/messages/${encodeURIComponent(m.id)}/opened`, { expected_version: wording }, requestContext)
+        .catch(() => { openedHere.current.delete(key); });
+    }
+  };
 
   const renderMessage = (m, scope = "") => (
     <div key={`${scope}${m.id}`} className="py-4 hairline" data-testid={`${scope}message-row-${m.id}`}>
@@ -171,6 +194,11 @@ function MessagingWorkspace({ user }) {
           {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
+      {Array.isArray(m.opened_by) && (
+        <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`${scope}message-opened-by-${m.id}`}>
+          {m.opened_by.length > 0 ? `Opened by ${m.opened_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet opened" : ""}
+        </div>
+      )}
       <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
         <div className="text-[12px] text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
           {(m.read_by || []).length > 0 ? `Acknowledged by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
@@ -186,7 +214,7 @@ function MessagingWorkspace({ user }) {
   return (
     <div data-testid="messaging-page">
       <PageHeader eyebrow="Communication" title="Messaging" subtitle="Internal messages and announcements with role-based visibility." />
-      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} />}
+      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1">
