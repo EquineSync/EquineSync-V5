@@ -189,6 +189,13 @@ def test_the_actors_own_removal_stays_the_fences_404(client, db, reach):
     assert edit(client, "health-reminders", "health-reminders-comet", "groom_removed", notes="x").status_code == 404
 
 
+def test_renaming_onto_a_horse_the_actor_was_removed_from_stays_the_fences_404(client, db, reach):
+    delegate(db, "mgr_other", "groom_removed")   # the delegator reaches Comet; the actor was removed from it
+    response = edit(client, "health-reminders", "health-reminders-dasher", "groom_removed", horse_name="Comet")
+    assert response.status_code == 404 and response.json()["detail"] == "Horse not found", response.text
+    assert row(db, "health-reminders", "health-reminders-dasher")["data"]["horse_name"] == "Dasher"
+
+
 def test_a_delegator_demoted_to_a_role_without_it_passes_on_nothing_while_it_lasts(client, db, reach):
     delegate(db, "tr_demoted", "bo_d")
     db.users.update_one({"id": "tr_demoted"}, {"$set": {"role": "barn_owner"}})   # no health:write there
@@ -224,6 +231,32 @@ def test_the_reach_refusal_comes_before_the_correction_rules(client, db, reach, 
                      archive(client, "injury-tracking", "injury-tracking-comet", "bo_d"),
                      edit(client, "medication-logs", "dose-comet", "bo_d", dosage="2g")):
         assert refused(response), response.text
+
+
+def test_the_reach_refusal_comes_before_the_dose_hold(client, db, reach, monkeypatch):
+    from fastapi import HTTPException
+    import routes.backlog as backlog
+
+    async def held(*args, **kwargs):
+        raise HTTPException(409, {"code": "instruction_review_required"})
+    monkeypatch.setattr(backlog, "_meet_the_dose_hold", held)
+    delegate(db, "mgr_removed", "bo_d")
+    for response in (create(client, "medication-logs", "bo_d", "Comet", status="administered", administered_at=_iso()),
+                     edit(client, "medication-logs", "medication-logs-comet", "bo_d", status="administered",
+                          administered_at=_iso())):
+        assert refused(response), response.text
+
+
+def test_the_other_feature_modules_are_unchanged(client, db, reach):
+    # A facility owner writes the barn's operational modules by role, and holds no health:write.
+    response = client.post("/api/feature-modules/supply-inventory/records", headers=h("bo_d"),
+                           json={"data": {"name": "Shavings", "category": "bedding", "quantity": 40}})
+    assert response.status_code == 200, response.text
+    record_id = response.json()["id"]
+    changed = client.patch(f"/api/feature-modules/supply-inventory/records/{record_id}", headers=h("bo_d"),
+                           json={"data": {"quantity": 38}})
+    assert changed.status_code == 200, changed.text
+    assert client.delete(f"/api/feature-modules/supply-inventory/records/{record_id}", headers=h("bo_d")).status_code == 200
 
 
 def test_a_quick_add_is_refused_and_leaves_no_claim(client, db, reach):
