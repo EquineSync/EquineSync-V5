@@ -32,8 +32,6 @@ const serve = (over = {}) => api.get.mockImplementation((url) => {
 });
 const show = () => render(<MemoryRouter><ProviderHorses /></MemoryRouter>);
 const recordsReads = () => api.get.mock.calls.filter(([url]) => url.includes("/predecessor-records"));
-// This page's own reads; the roster section (FF-26-R001) makes its own, tested in ProviderLocationRoster.test.jsx.
-const pageReads = () => api.get.mock.calls.filter(([url]) => url !== "/service-provider/roster");
 const open = async (id) => fireEvent.click(await screen.findByTestId(`provider-horse-records-${id}`));
 
 beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; mockContext.locked = false; });
@@ -105,14 +103,14 @@ test("with the switch off it lists horses, says nothing of handovers, and doesn'
   show();
   expect(await screen.findByTestId(`provider-horse-${OTHER.id}`)).toBeInTheDocument();
   expect(screen.getByTestId("provider-horses")).not.toHaveTextContent("handover");
-  expect(pageReads()).toHaveLength(1);
+  expect(api.get).toHaveBeenCalledTimes(1);
 });
 
 test("the switch going off between reads shows no failure", async () => {
   serve({ [RECEIVED]: refused(404) });
   show();
   await screen.findByTestId(`provider-horse-${OTHER.id}`);
-  await waitFor(() => expect(pageReads()).toHaveLength(2));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   expect(screen.queryByTestId("provider-horses-records-failed")).toBeNull();
 });
 
@@ -143,17 +141,4 @@ test("the provider's ledger access card is on the page, asking for more time off
   show();
   await screen.findByTestId(`provider-horse-${OTHER.id}`);
   expect(screen.getByTestId("my-ledger-access-card-stub")).toHaveAttribute("data-ask", "true");
-});
-
-test("the complete roster by location shows on this page where the server has it, and nothing where it does not", async () => {
-  const roster = { complete: true, horse_count: 1, location_count: 1,
-    locations: [{ barn_id: "b1", barn_name: "Hillside Barn", horse_count: 1, horses: [{ id: OTHER.id, name: OTHER.name, services: [] }] }] };
-  serve({ "/service-provider/roster": roster });
-  const first = show();
-  expect(await screen.findByTestId("provider-roster")).toHaveTextContent("Hillside Barn");
-  first.unmount();
-  serve({ "/service-provider/roster": refused(404) });
-  show();
-  await screen.findByTestId(`provider-horse-${OTHER.id}`);
-  expect(screen.queryByTestId("provider-roster")).toBeNull();
 });

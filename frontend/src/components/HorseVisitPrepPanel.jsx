@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, activeBarn, fmtDate, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { isMinorAccount } from "../lib/billingAccess";
 
 // FF-26-R004, the horse's side: what a provider asked to have ready before a visit (GET /horses/{id}/visit-prep,
 // routes/provider_visit_prep.py). Nothing shows until the server answers with a list: where the switch is off it
@@ -10,7 +11,8 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 // A task is recorded only by the person it is assigned to; a question about the horse is answered by the owner, the
 // horse's trainer or the barn's admin and managers (the server refuses anyone else, in its own words, and the panel
 // then stops offering answers). Recording again sends the time last seen, so a change made meanwhile is refused and
-// the list is read again.
+// the list is read again. A list stays readable after the provider's access to the horse ends, but nothing more can
+// be recorded on it: the first refusal saying so replaces that list's buttons with the server's sentence.
 const OUTCOMES = [["done", "Done"], ["not_done", "Not done"], ["not_needed", "Not needed"]];
 const ANSWERS = [["yes", "Yes"], ["no", "No"], ["unknown", "Unknown"]];
 const WORD = Object.fromEntries([...OUTCOMES, ...ANSWERS]);
@@ -20,6 +22,9 @@ const detailText = (err, fallback) => {
   return detail?.message || fallback;
 };
 const GONE = new Set([401, 403, 404]);
+// The server's words when the provider no longer holds a grant for the horse (core/provider_visit_prep.py record();
+// backend/tests/test_visit_prep_closed_pin.py keeps the two the same). Nothing more can be recorded on that list.
+export const VISIT_PREP_CLOSED = "The provider no longer holds a grant for this horse; this visit prep is closed.";
 const OWNER_FIELDS = ["owner_id", "primary_owner_id", "owner_user_id"];
 const OWNER_LIST_FIELDS = ["secondary_owner_ids", "owner_user_ids"];
 const TRAINER_FIELDS = ["trainer_id", "trainer_user_id"];
@@ -28,7 +33,7 @@ const TRAINER_FIELDS = ["trainer_id", "trainer_user_id"];
 // trainer, or an admin or manager of its barn. Used to decide whether to offer an answer; the server still decides.
 export function mayAnswerVisitPrep(user, horse) {
   const uid = user?.id;
-  if (!uid || !horse) return false;
+  if (!uid || !horse || isMinorAccount(user)) return false;   // the server takes no answer from a minor
   if (OWNER_FIELDS.some((f) => horse[f] === uid) || OWNER_LIST_FIELDS.some((f) => (horse[f] || []).includes(uid))) return true;
   if (TRAINER_FIELDS.some((f) => horse[f] === uid)) return true;
   return Boolean(horse.barn_id) && user.barn_id === horse.barn_id && ["admin", "barn_manager"].includes(user.role);
@@ -39,7 +44,9 @@ export default function HorseVisitPrepPanel(props) {
   return <VisitPrep key={JSON.stringify([user?.id, activeBarn.get(), props.horseId])} {...props} />;
 }
 
-function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", className = "" }) {
+// `answerable` is the page's own view of who may answer; a page that cannot say leaves it out, and the panel reads the
+// horse to work it out (until it has, and if it cannot, no answers are offered: the server decides each one anyway).
+function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className = "" }) {
   const { user } = useAuth() || {};
   const [lists, setLists] = useState(null);
   const [stale, setStale] = useState(false);
@@ -47,6 +54,9 @@ function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", cl
   const scope = useOperationalContext(() => { setLists(null); setStale(false); });
   const { capture, requestConfig } = scope;
   const latest = useRef(0);
+  const saves = useRef(0);   // the newest save started; an older one's answer may lack a newer one's
+  const [closed, setClosed] = useState(() => new Set());
+  const [horse, setHorse] = useState(null);
   const load = useCallback(async () => {
     if (!horseId) return;
     const mine = ++latest.current;
@@ -62,12 +72,22 @@ function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", cl
     }
   }, [horseId, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
-  // An answer to a save is the list as it now stands; it shows unless a read started after the save already has.
-  const saved = useCallback((row, startedAt) => {
-    if (startedAt !== latest.current) { load(); return; }
+  const needsHorse = answerable === undefined && Boolean(lists?.length);
+  useEffect(() => {
+    if (!needsHorse) return;
+    const current = capture();
+    api.get(`/horses/${encodeURIComponent(horseId)}`, requestConfig)
+      .then(({ data }) => { if (current()) setHorse(data || null); })
+      .catch(() => {});
+  }, [needsHorse, horseId, capture, requestConfig]);
+  const mayAnswer = answerable === undefined ? mayAnswerVisitPrep(user, horse) : answerable;
+  // An answer to a save is the list as it now stands; it shows unless a read, or another save, started after it.
+  const saved = useCallback((row, startedAt, save) => {
+    if (startedAt !== latest.current || save !== saves.current) { load(); return; }
     setLists((now) => (now || []).map((list) => (list.id === row.id ? row : list)));
   }, [load]);
 
+  const close = (id) => setClosed((now) => new Set(now).add(id));
   if (!lists || lists.length === 0) return null;
   return (
     <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
@@ -90,6 +110,9 @@ function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", cl
             {list.template_name || "Visit prep"} · for {fmtDate(list.day)}
           </h3>
           <div className="text-[12.5px] text-equine-inkMuted">From {list.professional?.name || "the provider"}</div>
+          {closed.has(list.id) ? (
+            <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`${testid}-closed-${list.id}`}>{VISIT_PREP_CLOSED}</p>
+          ) : null}
           {list.tasks?.length ? (
             <ul className="mt-2 grid gap-2" aria-label="Tasks">
               {list.tasks.map((item) => {
@@ -102,9 +125,9 @@ function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", cl
                       {item.outcome ? `${WORD[item.outcome] || item.outcome}, recorded ${fmtDateTime(item.recorded_at)}` : "Not recorded yet"}
                       {item.note ? ` · “${item.note}”` : ""}
                     </div>
-                    {mine ? (
-                      <Record horseId={horseId} list={list} item={item} choices={OUTCOMES} scope={scope} latest={latest}
-                        onSaved={saved} onChanged={load} testid={`${testid}-record-${list.id}-${item.key}`} />
+                    {mine && !closed.has(list.id) ? (
+                      <Record horseId={horseId} list={list} item={item} choices={OUTCOMES} scope={scope} latest={latest} saves={saves}
+                        onSaved={saved} onChanged={load} onClosed={close} testid={`${testid}-record-${list.id}-${item.key}`} />
                     ) : null}
                   </li>
                 );
@@ -123,9 +146,9 @@ function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", cl
                       : "Not answered yet"}
                     {item.note ? ` · “${item.note}”` : ""}
                   </div>
-                  {answerable && !refusal ? (
-                    <Record horseId={horseId} list={list} item={item} choices={ANSWERS} scope={scope} latest={latest}
-                      onSaved={saved} onChanged={load} onRefused={setRefusal} testid={`${testid}-answer-${list.id}-${item.key}`} />
+                  {mayAnswer && !refusal && !closed.has(list.id) ? (
+                    <Record horseId={horseId} list={list} item={item} choices={ANSWERS} scope={scope} latest={latest} saves={saves}
+                      onSaved={saved} onChanged={load} onClosed={close} onRefused={setRefusal} testid={`${testid}-answer-${list.id}-${item.key}`} />
                   ) : null}
                 </li>
               ))}
@@ -146,7 +169,7 @@ function VisitPrep({ horseId, answerable = true, testid = "horse-visit-prep", cl
   );
 }
 
-function Record({ horseId, list, item, choices, scope, latest, onSaved, onChanged, onRefused, testid }) {
+function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, onChanged, onClosed, onRefused, testid }) {
   const recorded = Boolean(item.recorded_at);
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
@@ -158,6 +181,7 @@ function Record({ horseId, list, item, choices, scope, latest, onSaved, onChange
     if (!value || busy) return;
     const current = scope.capture();
     const startedAt = latest.current;
+    const save = ++saves.current;
     setBusy(true); setError(null);
     try {
       const { data } = await api.post(
@@ -165,7 +189,7 @@ function Record({ horseId, list, item, choices, scope, latest, onSaved, onChange
         { value, note: note.trim() || null, expected_recorded_at: item.recorded_at || null }, scope.requestConfig);
       if (!current()) return;
       setOpen(false); setValue(""); setNote("");
-      if (data?.id === list.id) onSaved(data, startedAt); else onChanged();
+      if (data?.id === list.id) onSaved(data, startedAt, save); else onChanged();
     } catch (err) {
       if (!current()) return;
       const status = err?.response?.status;
@@ -175,6 +199,7 @@ function Record({ horseId, list, item, choices, scope, latest, onSaved, onChange
         onChanged();
         return;
       }
+      if (status === 409 && err?.response?.data?.detail === VISIT_PREP_CLOSED) { onClosed(list.id); return; }
       const text = detailText(err, "This could not be saved. Try again.");
       setError(status === 409 ? `${text} It has been read again.` : text);
       if (status === 409) onChanged();   // a change meanwhile: read the list again

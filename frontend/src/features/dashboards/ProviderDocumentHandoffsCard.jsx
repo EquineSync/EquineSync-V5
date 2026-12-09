@@ -60,7 +60,8 @@ function Handoffs({ messagingGranted, horses }) {
       <p className="text-[12.5px] text-equine-inkMuted mt-1">
         Choose some of your uploaded documents on a shared horse, say what they are for, and name who receives them: the
         horse's owner, its trainer or its barn's admin and managers. They can open them while you keep the handoff and
-        they stay connected to the horse. Nobody is notified.
+        they stay connected to the horse. Nobody is notified. If your access to a horse ends, its handoffs leave this list
+        and can no longer be withdrawn here, but their recipients keep them: withdraw one first if they should not.
       </p>
       {stale ? (
         <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-document-handoffs-stale">

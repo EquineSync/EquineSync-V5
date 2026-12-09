@@ -76,3 +76,15 @@ test("an empty roster says nothing is shared right now", async () => {
   render(<ProviderLocationRoster />);
   expect(await screen.findByTestId("provider-roster-empty")).toHaveTextContent("No horses are shared with you right now.");
 });
+
+test("horses that are not at a barn are listed apart, and say so", async () => {
+  api.get.mockResolvedValue({ data: { complete: true, horse_count: 2, location_count: 2, locations: [
+    { barn_id: "b1", barn_name: null, horse_count: 1, horses: [horse("h_dart", "Dart")] },
+    { barn_id: null, barn_name: null, horse_count: 1, horses: [horse("h_nomad", "Nomad", { barn_id: null })] },
+  ] } });
+  render(<ProviderLocationRoster />);
+  expect(await screen.findByTestId("provider-roster-location-none")).toHaveTextContent("Not at a barn · 1 horse");
+  expect(screen.getByTestId("provider-roster-location-none")).toHaveTextContent("Nomad");
+  expect(screen.getByTestId("provider-roster-location-b1")).toHaveTextContent("A barn · 1 horse");   // a barn whose name is not shown
+  expect(screen.getByTestId("provider-roster")).toHaveTextContent("under the barn it is in now (or apart, if it is not at a barn)");
+});

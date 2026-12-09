@@ -18,6 +18,8 @@ export const PURPOSE_LABEL = {
 const KIND_LABEL = { vet_report: "Vet report", farrier_report: "Farrier report", lab_result: "Lab result",
   treatment_plan: "Treatment plan", other: "Other" };
 
+const GONE = new Set([401, 403, 404]);
+
 export default function DocumentHandoffsReceived(props) {
   const { user } = useAuth() || {};
   return <Received key={JSON.stringify([user?.id, activeBarn.get(), props.horseId || ""])} {...props} />;
@@ -32,8 +34,9 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
     try {
       const { data } = await api.get("/me/document-handoffs", requestConfig);
       if (current() && Array.isArray(data?.items)) setItems(data.items);
-    } catch {
-      if (current()) setItems(null);
+    } catch (err) {
+      // Switched off, or no longer this person's to read: nothing shows. Any other failure keeps what is shown.
+      if (current() && GONE.has(err?.response?.status)) setItems(null);
     }
   }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
@@ -45,7 +48,7 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
         doc.filename, { requestConfig, current });
     } catch {
       if (!current()) return;
-      toast.error("This document could not be opened. The list has been read again.");
+      toast.error("This document could not be opened, so the list is being read again.");
       load();
     }
   };

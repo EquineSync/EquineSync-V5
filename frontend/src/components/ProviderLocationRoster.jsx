@@ -48,8 +48,8 @@ export default function ProviderLocationRoster() {
     <Card hover={false} className="mb-6" data-testid="provider-roster">
       <h2 className="text-equine-ink font-display text-xl">Horses by location</h2>
       <p className="text-[13px] text-equine-inkMuted mt-1">
-        Every horse currently shared with you, under the barn it is in now, with what you are shared for. A horse that has
-        left the barn its access was granted for is not listed.
+        Every horse currently shared with you, under the barn it is in now (or apart, if it is not at a barn), with what
+        you are shared for. A horse that has left the barn its access was granted for is not listed.
       </p>
       <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-roster-count">
         {roster.horse_count === 1 ? "1 horse" : `${roster.horse_count} horses`}
@@ -60,7 +60,7 @@ export default function ProviderLocationRoster() {
       ) : roster.locations.map((location) => (
         <section key={location.barn_id || "none"} className="mt-5" data-testid={`provider-roster-location-${location.barn_id || "none"}`}>
           <h3 className="text-equine-ink text-[15px]">
-            {location.barn_name || "A barn"}
+            {location.barn_id ? (location.barn_name || "A barn") : "Not at a barn"}
             <span className="text-[12.5px] text-equine-inkMuted"> · {location.horse_count === 1 ? "1 horse" : `${location.horse_count} horses`}</span>
           </h3>
           <ul className="mt-2 grid gap-2">

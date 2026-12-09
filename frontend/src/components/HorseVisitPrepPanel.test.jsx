@@ -1,7 +1,7 @@
 // FF-26-R004, the horse's side: a provider's visit prep, in the shape core/provider_visit_prep's list view returns.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import HorseVisitPrepPanel, { mayAnswerVisitPrep } from "./HorseVisitPrepPanel";
+import HorseVisitPrepPanel, { mayAnswerVisitPrep, VISIT_PREP_CLOSED } from "./HorseVisitPrepPanel";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
@@ -24,6 +24,8 @@ const list = (over = {}) => ({
 });
 const refused = (status, detail) => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+const reads = () => api.get.mock.calls.filter(([url]) => url === READ).length;
+const HORSE = "/horses/h1";
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -44,6 +46,7 @@ describe("where the switch is off, or the list cannot be read, nothing new shows
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(READ, {}));
     await settle();
     expect(container).toBeEmptyDOMElement();
+    expect(api.get.mock.calls.map(([url]) => url)).not.toContain(HORSE);
   });
 });
 
@@ -82,7 +85,7 @@ test("recording a task sends the time last seen and shows the list the server an
   await waitFor(() => expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Task · Assigned to you · Done, recorded"));
   expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("“In at 7”");
   expect(screen.getByTestId("horse-visit-prep-record-vp1-t1-open")).toHaveTextContent("Change");
-  expect(api.get).toHaveBeenCalledTimes(1);
+  expect(reads()).toBe(1);
 });
 
 test("a change made meanwhile is refused in the server's words and the list is read again", async () => {
@@ -94,10 +97,10 @@ test("a change made meanwhile is refused in the server's words and the list is r
   fireEvent.click(within(form).getByLabelText("Not needed"));
   fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
   expect(await within(form).findByRole("alert")).toHaveTextContent("This item changed. Reload it and try again. It has been read again.");
-  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(reads()).toBe(2);
 });
 
-test("with no answer to a save the list is read again before anything is resent", async () => {
+test("with no answer to a save the list is read again, and the reader is asked to check it before saving again", async () => {
   api.get.mockResolvedValue({ data: { items: [list()] } });
   api.post.mockRejectedValueOnce(new Error("Network Error"));
   render(<HorseVisitPrepPanel horseId="h1" />);
@@ -107,12 +110,29 @@ test("with no answer to a save the list is read again before anything is resent"
   fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
   expect(await within(form).findByRole("alert"))
     .toHaveTextContent("No answer came back, so the list has been read again. Check whether this was saved before saving again.");
-  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(reads()).toBe(2);
 });
 
-test("someone who may answer a question answers it; a refusal says why and stops offering answers", async () => {
+test("someone who may answer a question answers it, and the answer shows as theirs", async () => {
   api.get.mockResolvedValue({ data: { items: [list()] } });
-  api.post.mockRejectedValueOnce(refused(403, "Only people connected to this horse can answer."));
+  const answered = { ...list().readiness[0], answer: "no", note: "Sound all week", recorded_by: "u1", recorded_at: "2026-12-12T08:00:00+00:00" };
+  api.post.mockResolvedValueOnce({ data: list({ readiness: [answered] }) });
+  render(<HorseVisitPrepPanel horseId="h1" answerable />);
+  fireEvent.click(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open"));
+  const form = screen.getByTestId("horse-visit-prep-answer-vp1-q1");
+  fireEvent.click(within(form).getByLabelText("No"));
+  fireEvent.change(within(form).getByLabelText("A note (optional)"), { target: { value: "Sound all week" } });
+  fireEvent.click(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/visit-prep/vp1/items/q1",
+    { value: "no", note: "Sound all week", expected_recorded_at: null }, {}));
+  await waitFor(() => expect(screen.getByTestId("horse-visit-prep-question-vp1-q1")).toHaveTextContent("No, answered"));
+  expect(screen.getByTestId("horse-visit-prep-question-vp1-q1")).toHaveTextContent("by you");
+  expect(screen.getByTestId("horse-visit-prep-answer-vp1-q1-open")).toHaveTextContent("Change");
+});
+
+test("a refused answer says why in the server's words and stops offering answers", async () => {
+  api.get.mockResolvedValue({ data: { items: [list()] } });
+  api.post.mockRejectedValueOnce(refused(403, "You are not connected to this horse."));
   render(<HorseVisitPrepPanel horseId="h1" answerable />);
   fireEvent.click(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open"));
   const form = screen.getByTestId("horse-visit-prep-answer-vp1-q1");
@@ -120,7 +140,7 @@ test("someone who may answer a question answers it; a refusal says why and stops
   fireEvent.click(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/visit-prep/vp1/items/q1",
     { value: "no", note: null, expected_recorded_at: null }, {}));
-  expect(await screen.findByTestId("horse-visit-prep-refusal")).toHaveTextContent("Only people connected to this horse can answer.");
+  expect(await screen.findByTestId("horse-visit-prep-refusal")).toHaveTextContent("You are not connected to this horse.");
   expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q1-open")).toBeNull();
   expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q1")).toBeNull();
 });
@@ -128,7 +148,7 @@ test("someone who may answer a question answers it; a refusal says why and stops
 test("an answer someone gave says it was them only for the reader who gave it", async () => {
   const answered = { key: "q1", label: "Any lameness this week?", answer: "unknown", note: null, recorded_by: "u9", recorded_at: "2026-12-11T10:00:00+00:00" };
   api.get.mockResolvedValue({ data: { items: [list({ readiness: [answered] })] } });
-  render(<HorseVisitPrepPanel horseId="h1" />);
+  render(<HorseVisitPrepPanel horseId="h1" answerable />);
   expect(await screen.findByTestId("horse-visit-prep-question-vp1-q1")).toHaveTextContent("Unknown, answered");
   expect(screen.getByTestId("horse-visit-prep-question-vp1-q1")).toHaveTextContent("by another person");
   expect(screen.getByTestId("horse-visit-prep-answer-vp1-q1-open")).toHaveTextContent("Change");
@@ -137,7 +157,7 @@ test("an answer someone gave says it was them only for the reader who gave it", 
 test("once shown, a failed read keeps the list and says it may be out of date; a refused one takes it away", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [list()] } });
   api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."));
-  render(<HorseVisitPrepPanel horseId="h1" />);
+  render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
   fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
   api.get.mockRejectedValueOnce(refused(502, "x"));
   const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
@@ -162,8 +182,84 @@ describe("who the panel offers answers to, as the server decides it", () => {
     ["an admin of another barn", { id: "a2", role: "admin", barn_id: "b2" }, false],
     ["a groom of its barn", { id: "g1", role: "groom", barn_id: "b1" }, false],
     ["another trainer at its barn", { id: "t2", role: "trainer", barn_id: "b1" }, false],
+    ["an owner who is a minor", { id: "o1", role: "owner", minor_status: "minor" }, false],
     ["nobody signed in", null, false],
   ])("%s", (_, user, expected) => {
     expect(mayAnswerVisitPrep(user, horse)).toBe(expected);
   });
+});
+
+test("once the provider's access has ended, the first refusal saying so replaces that list's buttons with the server's sentence", async () => {
+  const other = list({ id: "vp2", template_name: "Vet visit", tasks: [{ ...list().tasks[0] }] });
+  api.get.mockResolvedValue({ data: { items: [list(), other] } });
+  api.post.mockRejectedValueOnce(refused(409, VISIT_PREP_CLOSED));
+  render(<HorseVisitPrepPanel horseId="h1" answerable />);
+  fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
+  const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
+  fireEvent.click(within(form).getByLabelText("Done"));
+  fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
+  expect(await screen.findByTestId("horse-visit-prep-closed-vp1")).toHaveTextContent(VISIT_PREP_CLOSED);
+  const closed = screen.getByTestId("horse-visit-prep-list-vp1");
+  expect(within(closed).queryByRole("button")).toBeNull();   // neither Record nor Answer
+  expect(within(closed).getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Not recorded yet");
+  expect(reads()).toBe(1);   // nothing to read again: no save can succeed on it
+  const open = screen.getByTestId("horse-visit-prep-list-vp2");
+  expect(within(open).getByTestId("horse-visit-prep-record-vp2-t1-open")).toBeInTheDocument();
+  expect(within(open).getByTestId("horse-visit-prep-answer-vp2-q1-open")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-visit-prep-closed-vp2")).toBeNull();
+});
+
+describe("where the page does not say who may answer, the panel reads the horse to decide", () => {
+  const horse = { id: "h1", barn_id: "b1", owner_id: "o1", trainer_id: "t1" };
+  const serveWith = (horseAnswer) => api.get.mockImplementation((url) => (url === READ
+    ? Promise.resolve({ data: { items: [list()] } }) : url === HORSE ? horseAnswer() : Promise.reject(refused(404, "Not found"))));
+  test.each([
+    ["the horse's owner is offered answers", { id: "o1", role: "horse_owner" }, () => Promise.resolve({ data: horse }), true],
+    ["the horse's trainer is offered answers", { id: "t1", role: "trainer", barn_id: "b9" }, () => Promise.resolve({ data: horse }), true],
+    ["an active leasee (it reads, but the server takes no answer) is not", { id: "l1", role: "rider" }, () => Promise.resolve({ data: horse }), false],
+    ["an owner who is a minor is not", { id: "o1", role: "horse_owner", minor_status: "minor" }, () => Promise.resolve({ data: horse }), false],
+    ["nobody is, when the horse cannot be read", { id: "o1", role: "horse_owner" }, () => Promise.reject(refused(404, "Horse not found")), false],
+  ])("%s", async (_, user, horseAnswer, offered) => {
+    mockUser = user;
+    serveWith(horseAnswer);
+    render(<HorseVisitPrepPanel horseId="h1" />);
+    await screen.findByTestId("horse-visit-prep-question-vp1-q1");
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(HORSE, {}));
+    await settle();
+    expect(Boolean(screen.queryByTestId("horse-visit-prep-answer-vp1-q1-open"))).toBe(offered);
+  });
+
+  test("a page that says who may answer is taken at its word, and the horse is not read", async () => {
+    mockUser = { id: "l1", role: "rider" };
+    serveWith(() => Promise.resolve({ data: horse }));
+    render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
+    await screen.findByTestId("horse-visit-prep-question-vp1-q1");
+    await settle();
+    expect(api.get.mock.calls.map(([url]) => url)).not.toContain(HORSE);
+    expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q1-open")).toBeNull();
+  });
+});
+
+test("of two saves on their way, the older one's answer does not replace the newer one's: the list is read again", async () => {
+  const both = (t1, t3) => list({ tasks: [{ ...list().tasks[0], ...t1 }, { ...list().tasks[0], key: "t3", label: "Groom him", ...t3 }] });
+  const done = (at) => ({ outcome: "done", recorded_by: "u1", recorded_at: at });
+  api.get.mockResolvedValueOnce({ data: { items: [both({}, {})] } });
+  const answers = [];
+  api.post.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+  render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
+  for (const key of ["t1", "t3"]) {
+    fireEvent.click(await screen.findByTestId(`horse-visit-prep-record-vp1-${key}-open`));
+    const form = screen.getByTestId(`horse-visit-prep-record-vp1-${key}`);
+    fireEvent.click(within(form).getByLabelText("Done"));
+    fireEvent.click(within(form).getByTestId(`horse-visit-prep-record-vp1-${key}-save`));
+  }
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await act(async () => { answers[1]({ data: both(done("2026-12-14T07:00:00+00:00"), done("2026-12-14T07:01:00+00:00")) }); });
+  expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded");
+  api.get.mockResolvedValueOnce({ data: { items: [both(done("2026-12-14T07:00:00+00:00"), done("2026-12-14T07:01:00+00:00"))] } });
+  await act(async () => { answers[0]({ data: both(done("2026-12-14T07:00:00+00:00"), {}) }); });   // written before the newer save
+  await waitFor(() => expect(reads()).toBe(2));
+  await settle();
+  expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded");
+  expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Done, recorded");
 });

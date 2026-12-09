@@ -72,6 +72,8 @@ test("the card says who sees a list and that nothing is notified; applied lists 
   serve();
   show();
   const card = await screen.findByTestId("provider-visit-prep");
+  expect(card).toHaveTextContent("a list shows on the horse for its owner, an active leasee (who only reads it), its trainer and barn staff with health access");
+  expect(card).toHaveTextContent("the horse's owner, trainer or the barn's admin and managers answer your questions");
   expect(card).toHaveTextContent("Nobody is notified, and it never changes the barn's care tasks.");
   const row = within(card).getByTestId("provider-visit-prep-list-pvpl1");
   expect(row).toHaveTextContent("Comet · for");

@@ -12,6 +12,7 @@ import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
+import ProviderLocationRoster from "../../components/ProviderLocationRoster";
 import ProviderDocumentHandoffsCard from "./ProviderDocumentHandoffsCard";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
@@ -143,6 +144,8 @@ function ProviderWorkspace() {
           </div>
 
           <ProviderVisitsPointer />
+          {/* FF-26-R001: every horse shared with this provider, by where it is now (nothing shows where the switch is off). */}
+          <ProviderLocationRoster />
 
           <SectionEyebrow>Shared Context</SectionEyebrow>
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">

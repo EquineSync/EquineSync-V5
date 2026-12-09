@@ -58,9 +58,9 @@ function VisitPrep({ messagingGranted, horses }) {
       <h2 className="font-display text-2xl text-equine-ink">Before the visit</h2>
       <p className="text-[12.5px] text-equine-inkMuted mt-1">
         Reusable lists of what you would like ready when you visit. Applied to a shared horse and a day, a list shows on
-        the horse for its owner, trainer and barn staff with health access: each task is recorded by the person you
-        assign it to, and the horse's owner, trainer or barn managers answer your questions. Nobody is notified, and it
-        never changes the barn's care tasks.
+        the horse for its owner, an active leasee (who only reads it), its trainer and barn staff with health access: each
+        task is recorded by the person you assign it to, and the horse's owner, trainer or the barn's admin and managers
+        answer your questions. Nobody is notified, and it never changes the barn's care tasks.
       </p>
       {stale ? (
         <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-visit-prep-stale">

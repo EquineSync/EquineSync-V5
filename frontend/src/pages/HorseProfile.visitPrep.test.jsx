@@ -64,3 +64,15 @@ test("a visit prep list shows on the Overview, and only there", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Feed" }));
   expect(screen.queryByTestId("horse-visit-prep")).toBeNull();
 });
+
+test.each([
+  ["a manager of the horse's barn is offered an answer", { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" }, true],
+  ["a groom of the horse's barn is not", { id: "groom-1", role: "groom", barn_id: "barn-a" }, false],
+])("%s", async (_, user, offered) => {
+  mockUser = user;
+  api.get.mockImplementation((url) => (url === PREP ? Promise.resolve({ data: { items: [LIST] } })
+    : Promise.resolve({ data: url === "/horses/h-1" ? { ...HORSE, barn_id: "barn-a" } : [] })));
+  mount();
+  await screen.findByTestId("horse-visit-prep-question-pvpl1-i1");
+  expect(Boolean(screen.queryByTestId("horse-visit-prep-answer-pvpl1-i1-open"))).toBe(offered);
+});

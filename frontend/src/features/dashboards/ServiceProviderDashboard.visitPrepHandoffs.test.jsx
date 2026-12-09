@@ -1,7 +1,7 @@
 // FF-26-R004 and FF-26-R006: the provider reaches "Before the visit" and "Hand documents to someone" on the dashboard,
 // only where the plan grants the capability each route requires.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ServiceProviderDashboard from "./ServiceProviderDashboard";
 import routes from "../../pages/__fixtures__/provider_visit_routes.json";
@@ -45,4 +45,74 @@ test("with the plan's capabilities both cards show on the dashboard", async () =
   expect(await screen.findByTestId("provider-visit-prep", {}, { timeout: 5000 })).toHaveTextContent("Before the visit");
   expect(await screen.findByTestId("provider-document-handoffs")).toHaveTextContent("Hand documents to someone");
   expect(screen.getByTestId("provider-document-handoff-form")).toHaveTextContent("Juniper");
+});
+
+test.each([
+  ["client notes only: visit prep shows, handoffs do not", { client_notes: "granted", document_uploads: "locked" }, true, false],
+  ["document uploads only: handoffs show, visit prep does not", { client_notes: "locked", document_uploads: "granted" }, false, true],
+])("%s", async (_, capabilities, prep, handoffs) => {
+  serve({ ...capabilities, messaging: "granted" });
+  show();
+  await screen.findByTestId("provider-stat-horses", {}, { timeout: 5000 });
+  await waitFor(() => expect(Boolean(screen.queryByTestId(prep ? "provider-visit-prep" : "provider-document-handoffs"))).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(Boolean(screen.queryByTestId("provider-visit-prep"))).toBe(prep);
+  expect(Boolean(screen.queryByTestId("provider-document-handoffs"))).toBe(handoffs);
+  const asked = api.get.mock.calls.map(([url]) => url);
+  expect(asked.includes("/service-provider/visit-prep/templates")).toBe(prep);
+  expect(asked.includes("/service-provider/document-handoffs")).toBe(handoffs);
+});
+
+// Each card is told on its own whether the plan includes provider messaging: a horse chosen in each card reads its people
+// only where it does (useProviderRecipients reads them per horse, as the horse is chosen).
+const TEMPLATE = { id: "pvpt1", name: "Farrier visit", items: [{ key: "i1", label: "Bring him in", kind: "task" }] };
+const serveWithTemplate = (capabilities) => api.get.mockImplementation((url) => Promise.resolve({
+  data: url === "/service-provider/operating-center" ? center(capabilities)
+    : url === "/service-provider/visit-prep/templates" ? { items: [TEMPLATE] }
+      : url === "/service-provider/messages/recipients" ? { recipients: [] } : { items: [] } }));
+const chooseHorses = async () => {
+  const apply = await screen.findByTestId("provider-visit-prep-apply-form", {}, { timeout: 5000 });
+  fireEvent.change(within(apply).getByLabelText("Template"), { target: { value: "pvpt1" } });
+  fireEvent.change(within(apply).getByLabelText("Horse"), { target: { value: "h1" } });
+  const handoff = await screen.findByTestId("provider-document-handoff-form");
+  fireEvent.change(within(handoff).getByLabelText("Horse"), { target: { value: "h1" } });
+};
+const recipientReads = () => api.get.mock.calls.filter(([url]) => url === "/service-provider/messages/recipients");
+
+test("without provider messaging neither card reads the people it could name, and each says why", async () => {
+  serveWithTemplate({ client_notes: "granted", document_uploads: "granted", messaging: "locked" });
+  show();
+  await chooseHorses();
+  expect(await screen.findByTestId("provider-visit-prep-no-messaging")).toHaveTextContent("provider messaging, which your plan does not include now");
+  expect(screen.getByTestId("provider-document-handoff-no-messaging")).toHaveTextContent("provider messaging, which your plan does not include now");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(recipientReads()).toEqual([]);
+});
+
+test("with provider messaging each card reads the people it can name for the horse chosen", async () => {
+  serveWithTemplate({ client_notes: "granted", document_uploads: "granted", messaging: "granted" });
+  show();
+  await chooseHorses();
+  await waitFor(() => expect(recipientReads().length).toBeGreaterThanOrEqual(1));
+  expect(recipientReads()[0][1]).toEqual(expect.objectContaining({ params: { horse_id: "h1" } }));
+  expect(screen.queryByTestId("provider-visit-prep-no-messaging")).toBeNull();
+  expect(screen.queryByTestId("provider-document-handoff-no-messaging")).toBeNull();
+});
+
+// FF-26-R001: the roster sits on the dashboard every provider lands on, whatever else is switched on.
+test("the roster by location shows on the dashboard where the server has it, and nothing where it does not", async () => {
+  const roster = { complete: true, horse_count: 1, location_count: 1,
+    locations: [{ barn_id: "b1", barn_name: "Hillside Barn", horse_count: 1, horses: [{ id: "h1", name: "Juniper", services: [] }] }] };
+  api.get.mockImplementation((url) => (url === "/service-provider/roster" ? Promise.resolve({ data: roster })
+    : Promise.resolve({ data: url === "/service-provider/operating-center" ? center({}) : { items: [] } })));
+  const { unmount } = show();
+  expect(await screen.findByTestId("provider-roster", {}, { timeout: 5000 })).toHaveTextContent("Hillside Barn · 1 horse");
+  unmount();
+  api.get.mockImplementation((url) => (url === "/service-provider/roster" ? Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not found" } } }))
+    : Promise.resolve({ data: url === "/service-provider/operating-center" ? center({}) : { items: [] } })));
+  show();
+  await screen.findByTestId("provider-stat-horses", {}, { timeout: 5000 });
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/service-provider/roster")).toHaveLength(2));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByTestId("provider-roster")).toBeNull();
 });
