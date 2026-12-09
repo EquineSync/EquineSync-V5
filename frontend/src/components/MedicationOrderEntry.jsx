@@ -15,11 +15,19 @@ export const ORDER_ENTRY = "/care/order-entry";
 // makes it once, after deciding again that this person may order for this horse. Off, the form works as before.
 export const ORDER_DRAFT = "medication_order";
 const UNCONFIRMED = "This order's save wasn't confirmed. Save it again to send the same order; it won't be made twice.";
+// The server's coded 409s for a save whose request already made an order (core/medication_orders): that save is settled,
+// so the draft is cleared and the save is never sent again; the person is told why.
+const SETTLED = {
+  medication_request_reused: "This save had already made an order, so nothing new was saved. Check the medication list before entering it again.",
+  medication_request_other_barn: "This save had already made an order in the horse's previous barn, so nothing was saved here. Enter it again if this barn needs it.",
+};
+// A save sent again returns the order it made, which a list loaded since may already hold: it is listed once.
+export const withOrder = (list, order) => [order, ...(list || []).filter((o) => !order?.id || o?.id !== order.id)];
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `order-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 const FIELD = "mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink";
 
-function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
+function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClose }) {
   const operations = answer.operations === true;
   const [name, setName] = useState("");
   const [dosage, setDosage] = useState("");
@@ -81,12 +89,18 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
     } catch (e) {
       const status = e?.response?.status;
       const detail = e?.response?.data?.detail;
+      if (pending && status === 409 && SETTLED[detail?.code]) {   // this request made an order: nothing is left to send
+        await recovery.complete();
+        setSubmission(null);
+        onSettled(SETTLED[detail.code]);
+        return false;
+      }
+      const said = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : null;
       const refusedOutright = status >= 400 && status < 500 && ![408, 409, 429].includes(status);
       // A first save the server refused outright was never made; a refused retry may have been made before, so it stays.
       if (pending && !waiting && sent && refusedOutright) setSubmission(null);
-      setRefused(typeof detail === "string" ? detail
-        : pending && !(refusedOutright && !waiting) ? UNCONFIRMED
-        : "This order was not saved. Check your connection and try again.");
+      setRefused(said || (pending && !(refusedOutright && !waiting) ? UNCONFIRMED
+        : "This order was not saved. Check your connection and try again."));
       return false;
     } finally {
       gate.current = false;
@@ -145,7 +159,7 @@ const resumingDraft = () => new URLSearchParams(window.location.search).get("car
 export default function MedicationOrderEntry({ horseId, requestConfig, onCreated }) {
   const [answer, setAnswer] = useState(null);
   const [open, setOpen] = useState(false);
-  const [saved, setSaved] = useState(null);
+  const [notice, setNotice] = useState(null);   // what became of the last save, said once the form closes
   useEffect(() => {
     let live = true;
     setAnswer(null);
@@ -161,19 +175,20 @@ export default function MedicationOrderEntry({ horseId, requestConfig, onCreated
   if (!answer?.can_order) return null;
   const created = (order) => {
     setOpen(false);
-    setSaved(order?.name || "The order");
+    setNotice(`${order?.name || "The order"} saved as an order.`);
     onCreated(order);
   };
+  const settled = (said) => { setOpen(false); setNotice(said); };
   return (
     <Card className="mb-4" data-testid="med-order-entry">
       {open ? (
-        <OrderForm horseId={horseId} answer={answer} requestConfig={requestConfig} onCreated={created}
+        <OrderForm horseId={horseId} answer={answer} requestConfig={requestConfig} onCreated={created} onSettled={settled}
           onClose={() => setOpen(false)} />
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11"
-            onClick={() => { setSaved(null); setOpen(true); }}>New medication order</button>
-          {saved && <p role="status" className="text-[12px] text-equine-inkMuted">{saved} saved as an order.</p>}
+            onClick={() => { setNotice(null); setOpen(true); }}>New medication order</button>
+          {notice && <p role="status" className="text-[12px] text-equine-inkMuted">{notice}</p>}
         </div>
       )}
     </Card>
