@@ -756,6 +756,21 @@ describe("recording", () => {
     expect(api.post.mock.calls[0][1]).toMatchObject({ sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 15" });
   });
 
+  // A recorded time shows at the offset in force at that instant, not today's: one sent in summer reads as summer time
+  // in a form opened in winter. Jest cannot change the time zone, so the offset is set by date (New York's in 2026);
+  // the real clock is always past the change, so anything using today's offset reads winter time.
+  test("a recorded time shows at the offset of its own date, not today's", async () => {
+    as("admin");
+    const sentInSummer = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-07-01T14:00:00+00:00", evidence_ref: "Sent mail 14" };
+    serve(Promise.resolve({ data: [report({ handoff: sentInSummer })] }));
+    show();
+    const open = await screen.findByTestId("specialist-open-handoff");
+    const summerEnds = Date.parse("2026-11-01T06:00:00Z");
+    const byDate = jest.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(function offset() { return this.getTime() < summerEnds ? 240 : 300; });
+    try { fireEvent.click(open); } finally { byDate.mockRestore(); }
+    expect(within(screen.getByTestId("specialist-handoff-form")).getByLabelText("When it was sent")).toHaveValue("2026-07-01T10:00");
+  });
+
   // A form's "now" default is sent as the minute it stood for while its field still shows it. Each form here opens while
   // the device is an hour further west than when it saves, as after a time zone change; read back from the field, the
   // time would move an hour.
