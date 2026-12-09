@@ -7,6 +7,7 @@ import { StatusPill } from "./Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { visitBy } from "../lib/visitAttribution";
 import { AskForCorrection } from "./ClinicalCorrectionRequests";
+import OwnerProviderServices from "./OwnerProviderServices";
 
 // FF-46-R008-F1: a horse's provider visits, and the owner side's choice to share what a provider wrote with the barn.
 // The server decides who may do what (word_share on each visit) and what each reader sees; this panel only shows it.
@@ -71,7 +72,12 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
   );
 }
 
-export default function OwnerProviderVisitsPanel({ horseId }) {
+// The providers on these visits, once each, for the service menus (FF-46-R002); never shown as an id.
+const providersOf = (items) => [...new Map(items.filter((visit) => visit.provider_user_id)
+  .map((visit) => [visit.provider_user_id, { id: visit.provider_user_id, name: visit.provider_name || visit.attribution?.name || null }])).values()];
+
+// ``requestServices``: the owner side's own view (not a manager's preview) offers each provider's service menu.
+export default function OwnerProviderVisitsPanel({ horseId, requestServices = false }) {
   const [items, setItems] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -166,6 +172,7 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
             notice={notice?.id === visit.id ? notice.text : null} onShare={share} onStop={stop} onClear={() => setNotice(null)} />
         ))}
       </ul>
+      {requestServices && <OwnerProviderServices horseId={horseId} providers={providersOf(items)} />}
     </section>
   );
 }

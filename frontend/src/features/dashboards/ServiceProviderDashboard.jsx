@@ -10,6 +10,7 @@ import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
+import ProviderServicesSection from "../providerServices/ProviderServicesSection";
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
@@ -207,6 +208,7 @@ function ProviderWorkspace() {
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
           <ProviderCredentialsCard />
+          <ProviderServicesSection />
           <ProviderClientsCard state={clientInvitesState} />
           <ProviderCareRemindersCard state={careRemindersState} horses={data.shared_horses || []} />
           <Card hover={false} className="mb-10" data-testid="provider-recurring-invoices-pointer" data-recurring-invoices-state={recurringInvoicesState}>

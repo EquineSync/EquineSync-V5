@@ -315,7 +315,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
           Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
           a handover or dormant-provider row above it, rare and read at the same moment, can move that landing. */}
-      <OwnerProviderVisitsPanel horseId={horseId} />
+      <OwnerProviderVisitsPanel horseId={horseId} requestServices={!staffPreview} />
       <ProviderRecommendationsPanel key={horseId} horseId={horseId} side="owner" />
       {/* FF-13-R001 (D1): the horse's training programs; the owner side accepts or declines a proposal and may end one.
           Below the provider visits so it never moves their landing; hidden while programs are off. */}

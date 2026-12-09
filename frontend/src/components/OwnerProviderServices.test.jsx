@@ -1,0 +1,258 @@
+// FF-46-R002: the owner side's service requests, from a horse's provider visits. Shapes as the server returns them:
+// GET /provider-menus/{id} (core.provider_service_menu.public_menu), POST .../requests and GET/withdraw under
+// /me/provider-service-requests (_request_view: the whole request without operation_id).
+import React from "react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import OwnerProviderServices from "./OwnerProviderServices";
+import { api } from "../lib/api";
+import { toast } from "sonner";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, fmtDate: (d) => `date:${d}` }));
+const mockConfig = {};
+let mockCurrent = true;
+const mockCapture = () => () => mockCurrent;
+jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => ({ capture: mockCapture, requestConfig: mockConfig }) }));
+
+const HORSE = "h1";
+const MINE = "/me/provider-service-requests";
+const MENU = "/provider-menus/p1";
+const PROVIDERS = [{ id: "p1", name: "Dr Avery" }, { id: "p2", name: "Sam Smith" }];
+const service = (over = {}) => ({
+  id: "psv_1", provider_user_id: "p1", seller_kind: "provider", seller_id: "p1", name: "Routine trim",
+  description: "Trim and balance, all four feet.", location_type: "barn_visit", price_type: "fixed", price_cents: 8500,
+  agreement_link: "https://example.test/agreement", active: true, terms_version: 2, revision: 3,
+  created_at: "2026-12-01T10:00:00+00:00", updated_at: "2026-12-02T10:00:00+00:00", terms: "Cancel 24 hours ahead.", ...over,
+});
+const NOTE = "Describe what you need; the provider reviews it like any request.";
+const publicMenu = (services = [service()]) => ({ provider: { id: "p1", name: "Dr Avery Vet" }, services, custom_request: { available: true, note: NOTE } });
+const SNAPSHOT = { id: "psv_1", name: "Routine trim", location_type: "barn_visit", price_type: "fixed", price_cents: 8500,
+  agreement_link: "https://example.test/agreement", terms_version: 2, terms: "Cancel 24 hours ahead.", seller_kind: "provider", seller_id: "p1" };
+const request = (over = {}) => ({
+  id: "psr_1", provider_user_id: "p1", provider_name: "Dr Avery Vet", service_id: "psv_1", service: SNAPSHOT, custom_title: null,
+  horse_id: HORSE, horse_name: "Bella", barn_id: "b1", requester_user_id: "o1", requester_name: "Olive Owner",
+  details: "Front left is tender.", status: "submitted", decision: null, revision: 1,
+  created_at: "2026-12-05T09:00:00+00:00", updated_at: "2026-12-05T09:00:00+00:00", ...over,
+});
+const refused = (status, detail) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: { detail } } });
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+let mine;
+let menuAnswer;
+const serve = () => api.get.mockImplementation((url) => {
+  if (url === MINE) return mine instanceof Error ? Promise.reject(mine) : Promise.resolve({ data: { items: mine } });
+  if (url === MENU) return menuAnswer instanceof Error ? Promise.reject(menuAnswer) : Promise.resolve({ data: menuAnswer });
+  return Promise.reject(refused(404, "Not found"));
+});
+const show = () => render(<OwnerProviderServices horseId={HORSE} providers={PROVIDERS} />);
+const openMenu = async () => { fireEvent.click(await screen.findByTestId("owner-provider-services-open-p1")); return screen.findByTestId("owner-provider-menu"); };
+
+beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; mine = []; menuAnswer = publicMenu(); serve(); });
+
+test("with service_menu off, or before a first good answer, nothing shows", async () => {
+  for (const failure of [refused(404, "Not found"), refused(403), refused(500), new Error("Network Error")]) {
+    mine = failure;
+    const { container, unmount } = show();
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(MINE, mockConfig));
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+    unmount();
+  }
+});
+
+test("an answer for someone who has since changed is dropped", async () => {
+  let answer;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const { container } = show();
+  mockCurrent = false;
+  answer({ data: { items: [request()] } });
+  await settle();
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("offers each provider's services and opens a menu as the server gives it", async () => {
+  show();
+  expect(await screen.findByTestId("owner-provider-services")).toHaveTextContent("A request doesn't book a visit or charge anything");
+  expect(screen.getByTestId("owner-provider-services-open-p2")).toHaveTextContent("Services from Sam Smith");
+  const menu = await openMenu();
+  expect(api.get).toHaveBeenCalledWith(MENU, mockConfig);
+  expect(menu).toHaveTextContent("Sold and provided by Dr Avery Vet, who reviews each request.");
+  const offered = screen.getByTestId("owner-provider-service-psv_1");
+  expect(offered).toHaveTextContent("Routine trim");
+  expect(offered).toHaveTextContent("Barn visit · $85 fixed price");
+  expect(offered).toHaveTextContent("Terms (version 2)");
+  expect(offered).toHaveTextContent("Cancel 24 hours ahead.");
+  expect(within(offered).getByRole("link", { name: "Open the agreement" })).toHaveAttribute("href", "https://example.test/agreement");
+  expect(menu).toHaveTextContent(NOTE);
+});
+
+test("an empty menu still offers the custom request", async () => {
+  menuAnswer = publicMenu([]);
+  show();
+  await openMenu();
+  expect(screen.getByTestId("owner-provider-menu-empty")).toHaveTextContent("You can still make a custom request.");
+  expect(screen.getByTestId("owner-provider-custom-open")).toBeInTheDocument();
+});
+
+test("a provider the server no longer shows reads in the server's words", async () => {
+  menuAnswer = refused(404, "Provider not found");
+  show();
+  fireEvent.click(await screen.findByTestId("owner-provider-services-open-p1"));
+  expect(await screen.findByTestId("owner-provider-menu-error")).toHaveTextContent("Provider not found");
+});
+
+test("asks for a service once for a double click, with an operation id", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  fireEvent.change(screen.getByTestId("owner-provider-request-details"), { target: { value: " Front left is tender. " } });
+  api.post.mockResolvedValue({ data: request() });
+  mine = [request()];
+  const send = screen.getByTestId("owner-provider-request-send");
+  act(() => { fireEvent.click(send); expect(send).toBeEnabled(); fireEvent.click(send); });
+  await screen.findByTestId("owner-provider-request-psr_1");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  const [url, body, config] = api.post.mock.calls[0];
+  expect(url).toBe(`${MENU}/requests`);
+  expect(config).toBe(mockConfig);
+  expect(body).toEqual({ horse_id: HORSE, service_id: "psv_1", details: "Front left is tender.", operation_id: expect.any(String) });
+  expect(toast.success).toHaveBeenCalledWith("Request sent. It doesn't book a visit or charge anything.");
+  expect(screen.queryByTestId("owner-provider-request-form")).toBeNull();
+});
+
+test("a custom request needs what is needed and its details", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-custom-open"));
+  const send = screen.getByTestId("owner-provider-request-send");
+  expect(send).toBeDisabled();
+  fireEvent.change(screen.getByTestId("owner-provider-request-title"), { target: { value: "Pre-purchase help" } });
+  expect(send).toBeDisabled();
+  fireEvent.change(screen.getByTestId("owner-provider-request-details"), { target: { value: "A second opinion on a sale horse." } });
+  api.post.mockResolvedValue({ data: request({ service_id: null, service: null, custom_title: "Pre-purchase help" }) });
+  fireEvent.click(send);
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1]).toEqual({ horse_id: HORSE, custom_title: "Pre-purchase help", details: "A second opinion on a sale horse.", operation_id: expect.any(String) });
+});
+
+test("a refusal shows the server's words; the request is not kept for a retry", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  api.post.mockRejectedValueOnce(refused(409, "You have 20 requests waiting with this provider; withdraw one or wait for a decision."));
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  expect(await screen.findByTestId("owner-provider-request-notice")).toHaveTextContent("You have 20 requests waiting with this provider; withdraw one or wait for a decision.");
+  api.post.mockResolvedValue({ data: request() });
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+});
+
+test("someone who may not request for this horse is refused in the server's words", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  for (const [status, detail] of [[403, "A minor's request is made by a guardian, which is not built yet."], [404, "Horse not found"]]) {
+    api.post.mockRejectedValueOnce(refused(status, detail));
+    fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+    await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(detail));
+  }
+});
+
+test("an unclear send is never sent again on its own; an explicit retry of the same request reuses its operation id", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  const reads = () => api.get.mock.calls.filter(([url]) => url === MINE).length;
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  expect(await screen.findByTestId("owner-provider-request-notice")).toHaveTextContent("We couldn't confirm your request was sent. Check your requests below. Sending it again unchanged won't make a second request.");
+  await waitFor(() => expect(reads()).toBe(2));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  api.post.mockRejectedValueOnce(refused(502));
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].operation_id).toBe(api.post.mock.calls[0][1].operation_id);
+  // A changed request is a different one.
+  await screen.findByTestId("owner-provider-request-notice");
+  fireEvent.change(screen.getByTestId("owner-provider-request-details"), { target: { value: "Also the hinds." } });
+  api.post.mockResolvedValue({ data: request({ details: "Also the hinds." }) });
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+});
+
+test("a service gone from the menu reads in the server's words and the menu reloads", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  api.post.mockRejectedValueOnce(refused(404, "That service is not on this provider's menu."));
+  menuAnswer = publicMenu([]);
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  expect(await screen.findByTestId("owner-provider-menu-empty")).toBeInTheDocument();
+  expect(api.get.mock.calls.filter(([url]) => url === MENU)).toHaveLength(2);
+  expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent("That service is not on this provider's menu.");
+});
+
+test("lists this horse's requests in words; only a waiting one can be withdrawn, once for a double click", async () => {
+  mine = [
+    request(),
+    request({ id: "psr_2", service_id: null, service: null, custom_title: "Pre-purchase help", status: "declined",
+      decision: { by: "p1", at: "2026-12-06T09:00:00+00:00", note: "Booked out until January." }, revision: 2 }),
+    request({ id: "psr_3", status: "accepted", decision: { by: "p1", at: "2026-12-06T09:00:00+00:00", note: null }, revision: 2 }),
+    request({ id: "psr_9", horse_id: "other-horse", horse_name: "Comet" }),
+  ];
+  show();
+  const waiting = await screen.findByTestId("owner-provider-request-psr_1");
+  expect(waiting).toHaveTextContent("Waiting for the provider");
+  expect(waiting).toHaveTextContent("Dr Avery Vet · Sent date:2026-12-05T09:00:00+00:00 · $85 fixed price · terms version 2");
+  const declined = screen.getByTestId("owner-provider-request-psr_2");
+  expect(declined).toHaveTextContent("Pre-purchase help (custom request)");
+  expect(declined).toHaveTextContent("Declined");
+  expect(declined).toHaveTextContent("Provider's note: Booked out until January.");
+  expect(within(declined).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  expect(screen.getByTestId("owner-provider-request-psr_3")).toHaveTextContent("Accepted");
+  expect(screen.queryByTestId("owner-provider-request-psr_9")).toBeNull();
+  api.post.mockResolvedValue({ data: request({ status: "withdrawn", revision: 2 }) });
+  const withdraw = screen.getByTestId("owner-provider-request-withdraw-psr_1");
+  mine = [request({ status: "withdrawn", revision: 2 })];
+  act(() => { fireEvent.click(withdraw); expect(withdraw).toBeEnabled(); fireEvent.click(withdraw); });
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(`${MINE}/psr_1/withdraw`, {}, mockConfig);
+});
+
+test("a withdrawal refused says so in the server's words and shows what is true now", async () => {
+  mine = [request()];
+  show();
+  api.post.mockRejectedValueOnce(refused(409, "Only your own waiting request can be withdrawn."));
+  mine = [request({ status: "accepted", decision: { by: "p1", at: "2026-12-06T09:00:00+00:00", note: null }, revision: 2 })];
+  fireEvent.click(await screen.findByTestId("owner-provider-request-withdraw-psr_1"));
+  expect(await screen.findByTestId("owner-provider-request-row-notice")).toHaveTextContent("Only your own waiting request can be withdrawn.");
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Accepted"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an unclear withdrawal is never sent again on its own: the list reloads and the person is asked to check", async () => {
+  mine = [request()];
+  render(<OwnerProviderServices horseId={HORSE} providers={[]} />);
+  api.post.mockRejectedValueOnce(refused(500));
+  fireEvent.click(await screen.findByTestId("owner-provider-request-withdraw-psr_1"));
+  expect(await screen.findByTestId("owner-provider-request-row-notice")).toHaveTextContent("We couldn't confirm the withdrawal. Check this request's status before trying again.");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.get.mock.calls.filter(([url]) => url === MINE)).toHaveLength(2);
+  expect(screen.queryByTestId("owner-provider-services-open-p1")).toBeNull();   // no provider here to ask
+});
+
+test("a send answered after the person changed is not applied", async () => {
+  show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  let answer;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  const reads = api.get.mock.calls.length;
+  mockCurrent = false;
+  await act(async () => { answer({ data: request() }); await settle(); });
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(api.get.mock.calls.length).toBe(reads);
+});
