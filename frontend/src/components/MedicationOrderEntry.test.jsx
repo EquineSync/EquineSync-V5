@@ -273,7 +273,7 @@ test("if the order can't be kept privately first, nothing is sent", async () => 
   expect(screen.getByLabelText("Medicine")).toBeEnabled();
 });
 
-test("a second press while the save is being kept makes no second request", async () => {
+test("a save asked for again while the first is being kept makes no second request", async () => {
   answer(OPS);
   ids(RID, "never-used-0002");
   let kept;
@@ -282,10 +282,13 @@ test("a second press while the save is being kept makes no second request", asyn
   mount();
   await openForm();
   fill();
-  const save = screen.getByRole("button", { name: "Save order" });
-  fireEvent.click(save);
-  fireEvent.click(save);
+  fireEvent.click(screen.getByRole("button", { name: "Save order" }));
+  // The leave dialog saves through the form's own onSubmit (InputRecoveryContext), not the button, which is disabled.
+  const { onSubmit } = useProtectedDraft.mock.calls[useProtectedDraft.mock.calls.length - 1][0];
+  let again;
+  await act(async () => { again = onSubmit(); });
   await act(async () => { kept(true); });
+  expect(await again).toBe(false);
   expect(draft.preserve).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
