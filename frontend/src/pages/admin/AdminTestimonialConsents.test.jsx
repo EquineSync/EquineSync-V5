@@ -21,9 +21,10 @@ jest.mock("../../lib/api", () => ({
   fmtDate: (s) => (s ? String(s).slice(0, 10) : "—"),
   fmtDateTime: (s) => (s ? String(s).slice(0, 16) : "—"),
 }));
-// The reader's local calendar day (lib/invoiceLocalDate), which the use check sends when its date is empty.
-const TODAY = "2026-12-09";
-jest.mock("../../lib/invoiceLocalDate", () => ({ localInvoiceDate: () => "2026-12-09" }));
+// The reader's local calendar day (lib/invoiceLocalDate), which the use check sends when its date is empty and the
+// record's end date is judged against. A past day that is never the real date, so a UTC date in its place shows.
+const TODAY = "2026-11-20";
+jest.mock("../../lib/invoiceLocalDate", () => ({ localInvoiceDate: () => "2026-11-20" }));
 let mockUser;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
 
@@ -216,7 +217,8 @@ describe("the page", () => {
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
     api.post.mockImplementationOnce(() => { shown = detail({ status: "revoked", revocation: PHONED }); return Promise.resolve({ data: shown }); });
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
-    expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent("The consents could not be loaded.");
+    expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent(
+      "The list could not be refreshed; statuses in it may be out of date.");
     expect(reads).toBe(2);
     expect(screen.getByTestId("admin-testimonial-consent-row-tcs_1")).toBeInTheDocument();
   });
@@ -245,6 +247,12 @@ describe("one consent", () => {
     expect(within(box).getByTestId("admin-testimonial-consent-in-force-tcs_1")).toHaveTextContent("In force now.");
     expect(within(box).getByTestId("admin-testimonial-consent-signature-tcs_1")).toHaveTextContent('Signed as "Ada R." by the account Ada Rider, 2026-12-02T10:00');
     expect(within(box).queryByTestId("admin-testimonial-consent-withdraw-tcs_1")).toBeNull();
+  });
+
+  test("its end date is judged on the reader's own day, not the UTC date", async () => {
+    // Ends after the reader's day (mocked) but before any real date this runs on: a UTC date would call it past.
+    const box = await open(inForce({ ends_on: "2026-12-01" }));
+    expect(within(box).getByTestId("admin-testimonial-consent-in-force-tcs_1")).toHaveTextContent("In force now.");
   });
 
   test("in force by its signatures but past its end date is not called in force", async () => {
@@ -312,7 +320,7 @@ describe("one consent", () => {
     fireEvent.click(save);
     expect(api.post).toHaveBeenCalledWith(`${ROUTE}/tcs_1/revoke`, { reason: "Phoned 4 Dec" }, config);
     expect(await screen.findByTestId("admin-testimonial-consent-notice-tcs_1")).toHaveTextContent("The consent changed. Reload it and try again.");
-    api.post.mockImplementationOnce(() => { shown = detail({ ...active(), status: "revoked", revocation: PHONED }); return Promise.resolve({ data: shown }); });
+    api.post.mockImplementationOnce(() => { shown = inForce({ status: "revoked", in_force: false, revocation: PHONED }); return Promise.resolve({ data: shown }); });
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Revocation recorded."));
@@ -388,7 +396,7 @@ describe("the use check's answer", () => {
     submit();
     await waitFor(() => expect(result()).toHaveTextContent("Covered by this consent"));
     // The person revoked on their own Settings page meanwhile; the reload shows that.
-    shown = detail({ ...active(), status: "revoked", revocation: revocation() });
+    shown = inForce({ status: "revoked", in_force: false, revocation: revocation() });
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
     api.post.mockRejectedValueOnce(refused(409, "This consent is not in force or waiting."));
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
@@ -416,7 +424,7 @@ describe("the use check's answer", () => {
     api.get.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
     submit();
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "Phoned 4 Dec" } });
-    api.post.mockImplementationOnce(() => { shown = detail({ ...active(), status: "revoked", revocation: PHONED }); return Promise.resolve({ data: shown }); });
+    api.post.mockImplementationOnce(() => { shown = inForce({ status: "revoked", in_force: false, revocation: PHONED }); return Promise.resolve({ data: shown }); });
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Revocation recorded."));
     await act(async () => { late({ data: { usable: true, reasons: [] } }); });

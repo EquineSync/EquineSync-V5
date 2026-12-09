@@ -128,7 +128,10 @@ function ConsentsPage() {
       else if (refusedRole(error)) { setItems(null); setRefusal(detailOf(error, NO_ACCESS)); setView("refused"); }
       else if (!privilegedSessionCode(error)) {
         // A first read that fails says only that; the page's own words wait for a good answer (the switch may be off).
-        setErr(detailOf(error, listed.current ? "The consents could not be loaded." : "This page could not be loaded."));
+        // Rows kept under the same filter may be out of date; another filter's rows are cleared below.
+        setErr(detailOf(error, !listed.current ? "This page could not be loaded."
+          : shownFor.current === status ? "The list could not be refreshed; statuses in it may be out of date."
+            : "The consents could not be loaded."));
         if (!listed.current) setView("failed");
         else if (shownFor.current !== status) { shownFor.current = null; setItems(null); }   // another filter's rows: not shown under this one
       }
@@ -480,7 +483,7 @@ function Detail({ id, capture, requestConfig, onChanged }) {
         <p className="text-[13px] text-equinesync-graphite" data-testid={`admin-testimonial-consent-in-force-${id}`}>
           {/* in_force checks status, signatures and standing now; the end date is the use check's, so it is named here too */}
           {row.in_force
-            ? (row.ends_on && row.ends_on < new Date().toISOString().slice(0, 10) ? "Signed, but its end date has passed." : "In force now.")
+            ? (row.ends_on && row.ends_on < localDay() ? "Signed, but its end date has passed." : "In force now.")
             : `Not in force${missing.length ? `: ${missing.map((m) => (m.startsWith("the stored") ? m : `missing ${m}`)).join("; ")}` : ""}.`}
         </p>
       )}
