@@ -10,7 +10,7 @@ import { api } from "../lib/api";
 let mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-b" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({
-  api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() },
+  api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
   fmtDate: (v) => String(v), fmtDateTime: (v) => String(v),
 }));
 
@@ -37,7 +37,7 @@ const renderAt = (entry) => render(
 );
 
 beforeEach(() => {
-  api.get.mockReset(); api.post.mockReset(); api.put.mockReset(); api.delete.mockReset();
+  api.get.mockReset(); api.post.mockReset(); api.put.mockReset(); api.delete.mockReset(); api.patch.mockReset();
   resetGroupVisitsAvailable();
   mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-b" };
 });
@@ -276,4 +276,104 @@ test("feature titles return to the group-visit homes, and timings read plainly",
   expect(featureHomeForPath("/care/group-visits/cgv_1")).toBe("/care/group-visits");
   expect(featureHomeForPath("/owner/group-visits/cgv_1")).toBe("/owner/group-visits");
   expect(timingText({ mode: "day", day: "2026-11-20" })).toBe("2026-11-20 (any time that day)");
+});
+
+// FF-10-R006: management moves a group visit to another day or time, against the version the page read. Once the
+// provider has planned the visit, moving it is the provider's, and the page says so instead of offering it.
+describe("moving a group visit to another day", () => {
+  const detail = (extra) => api.get.mockImplementation((url) => (url === "/horses" ? Promise.resolve({ data: [] })
+    : Promise.resolve({ data: group(extra) })));
+
+  test("the form starts from the visit's own time and saves the new day against the version read", async () => {
+    detail();
+    api.patch.mockResolvedValue({ data: { group_visit: group({ timing: { mode: "day", day: "2026-11-27" }, version: 5 }), changed: true } });
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    expect(screen.getByTestId("group-visit-reschedule-mode")).toHaveValue("day");
+    expect(screen.getByTestId("group-visit-reschedule-day")).toHaveValue("2026-11-20");
+    fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
+    fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
+    expect(await screen.findByRole("status")).toHaveTextContent(/^Saved\.$/);
+    expect(api.patch).toHaveBeenCalledTimes(1);
+    expect(api.patch).toHaveBeenCalledWith("/care/group-visits/cgv_1", { timing: { mode: "day", day: "2026-11-27" }, expected_version: 4 });
+    expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/care/group-visits/cgv_1").length).toBe(2));
+  });
+
+  test("a change while the request is open says it reaches the provider when sent again", async () => {
+    detail({ status: "sent", request: { id: "pvr_1", status: "open" } });
+    api.patch.mockResolvedValue({ data: { group_visit: group({ status: "sent", resend_needed: true }), changed: true } });
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
+    fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved. The provider gets the new time when you send it again.");
+  });
+
+  test("a window moves as Providers reads it, from the reader's own clock", async () => {
+    const start = new Date(2026, 10, 20, 9, 0).toISOString();
+    const end = new Date(2026, 10, 20, 12, 0).toISOString();
+    detail({ timing: { mode: "window", window_start: start, window_end: end } });
+    api.patch.mockResolvedValue({ data: { group_visit: group(), changed: true } });
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    expect(screen.getByLabelText("From")).toHaveValue("2026-11-20T09:00");
+    expect(screen.getByLabelText("To")).toHaveValue("2026-11-20T12:00");
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-27T13:00" } });
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-27T15:00" } });
+    fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/care/group-visits/cgv_1", { expected_version: 4, timing: {
+      mode: "window", window_start: new Date(2026, 10, 27, 13, 0).toISOString(), window_end: new Date(2026, 10, 27, 15, 0).toISOString() } }));
+  });
+
+  test("a time the visit already has is said plainly", async () => {
+    detail();
+    api.patch.mockResolvedValue({ data: { group_visit: group(), changed: false } });
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
+    expect(await screen.findByRole("status")).toHaveTextContent("That is already the visit's time.");
+  });
+
+  test("a refused move shows the server's words and keeps the chosen day", async () => {
+    detail({ status: "sent", request: { id: "pvr_1", status: "open" } });
+    api.patch.mockRejectedValue({ response: { status: 409, data: { detail: { code: "group_visit_changed", message: "The group visit changed meanwhile; reload it." } } } });
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
+    fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The group visit changed meanwhile; reload it.");
+    expect(screen.getByTestId("group-visit-reschedule-day")).toHaveValue("2026-11-27");
+  });
+
+  test("keeping the current time closes the form and saves nothing", async () => {
+    detail();
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    fireEvent.click(screen.getByText("Keep the current time"));
+    expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  test("a planned visit is the provider's to move: no form, and the page says so", async () => {
+    detail({ status: "sent", request: { id: "pvr_1", status: "accepted", visit_id: "pv_1" } });
+    renderAt("/care/group-visits/cgv_1");
+    expect(await screen.findByTestId("group-visit-move-provider")).toHaveTextContent("Moving it to another day is up to the provider.");
+    expect(screen.queryByTestId("group-visit-reschedule-open")).toBeNull();
+  });
+
+  test("a cancelled visit offers no move and names no provider step", async () => {
+    detail({ status: "cancelled" });
+    renderAt("/care/group-visits/cgv_1");
+    await screen.findByTestId("group-visit-page");
+    expect(screen.queryByTestId("group-visit-reschedule-open")).toBeNull();
+    expect(screen.queryByTestId("group-visit-move-provider")).toBeNull();
+  });
+
+  test("where the server has no group visits, the page offers no move", async () => {
+    api.get.mockRejectedValue({ response: { status: 404, data: { detail: "Not Found" } } });
+    renderAt("/care/group-visits/cgv_1");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByTestId("group-visit-reschedule-open")).toBeNull();
+  });
 });
