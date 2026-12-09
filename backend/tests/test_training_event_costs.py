@@ -294,6 +294,21 @@ def test_a_rider_with_no_trainer_is_offered_no_share_and_a_new_share_is_refused(
     assert estimate(client, event, "guardian_tc")["trainer_linked"] == []  # only the reader's own riders are answered
 
 
+def test_a_named_trainer_who_is_not_a_current_trainer_here_counts_as_no_trainer(client, db, event):
+    # B39 review: the offer to share asks what the staff read asks (training_event_costs.trainers_who_see).
+    _staff(db)
+    _trainer_of(db, "r_adult", "manager_tc")
+    assert estimate(client, event, "adult_tc")["trainer_linked"] == []
+    refused = budget(client, event, "adult_tc", "tc-gone-1", rider_id="r_adult", max_cents=1000, share_with_trainer=True)
+    assert refused.status_code == 409 and code(refused) == "no_rider_trainer"
+    _trainer_of(db, "r_adult")
+    ok(budget(client, event, "adult_tc", "tc-gone-2", rider_id="r_adult", max_cents=1000, share_with_trainer=True))
+    db.users.update_one({"id": "trainer_tc"}, {"$set": {"disabled": True}})  # the trainer's account ended
+    view = estimate(client, event, "adult_tc")
+    assert view["trainer_linked"] == []                                 # the screen says no trainer sees it now
+    assert view["my_budgets"]["r_adult"]["share_with_trainer"] is True   # the family's choice is kept
+
+
 def test_a_share_already_made_stays_until_the_family_stops_it(client, db, event):
     _trainer_of(db, "r_adult")
     ok(budget(client, event, "adult_tc", "tc-keep-1", rider_id="r_adult", max_cents=1000, share_with_trainer=True))

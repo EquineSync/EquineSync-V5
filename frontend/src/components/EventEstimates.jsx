@@ -51,8 +51,9 @@ export function estimateFields({ event_id, version, label, parties, items, my_bu
 // FF-36-R006: a family's limit, shown only to the trainer the server says it was shared with.
 function SharedLimit({ name, cents }) {
   return <section className="mt-4 space-y-1">
-    <p className="font-semibold">Family spending limit · {money(cents)}</p>
-    <p>{name ? name + "’s family" : "This rider’s family"} shared this limit with you as {name || "this rider"}’s trainer.
+    <p className="font-semibold">Shared spending limit · {money(cents)}</p>
+    {/* Shared by the rider's family, or by an adult rider for themselves (adult_payer_riders). */}
+    <p>This limit was shared with you as {name || "this rider"}’s trainer.
       It doesn’t authorise spending or set a cap.</p>
   </section>;
 }

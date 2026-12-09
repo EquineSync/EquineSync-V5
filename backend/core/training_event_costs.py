@@ -195,29 +195,42 @@ async def _riders(db, user, rider_ids) -> List[Dict[str, Any]]:
     return await db.riders.find(barn_filter(user, {"id": {"$in": ids}}), {"_id": 0}).to_list(len(ids))
 
 
-async def shared_with_me(db, user, record) -> Dict[str, int]:
-    """FF-36-R006 (lead, 9 Dec): a shared limit is seen only by that rider's own trainer, by the one rule in
-    core/barn_age_corrections.rider_trainer_ids. Barn managers, administrators and anyone given training management
-    see none, whatever their link to the rider, and a limit that is not shared is never returned."""
+async def trainers_who_see(db, rider) -> set:
+    """FF-36-R006 (lead, 9 Dec): who sees this rider's shared limit. The rider's own trainers by the one rule in
+    core/barn_age_corrections.rider_trainer_ids, kept only while each is a current member of the rider's barn whose
+    role there is trainer (as core/trainer_clients.attached_horse_ids keeps a trainer's clients). The staff read and
+    the offer to share both ask this, so a family is never told a limit is shared with someone who cannot see it."""
     from core.barn_age_corrections import rider_trainer_ids
+    from core.facility_maintenance import barn_principals
+    ids = await rider_trainer_ids(db, rider)
+    if not ids or not rider.get("barn_id"):
+        return set()
+    people = await barn_principals(db, rider["barn_id"], sorted(ids))
+    return {uid for uid, person in people.items() if (person.get("role") or "").strip().lower() == "trainer"}
+
+
+async def shared_with_me(db, user, record) -> Dict[str, int]:
+    """A shared limit is seen only by that rider's own trainer (trainers_who_see). Barn managers, administrators and
+    anyone given training management see none, whatever their link to the rider, and a limit that is not shared is
+    never returned."""
     uid = str(user.get("id") or "")
     shared = {rid: b["max_cents"] for rid, b in (record.get("budgets") or {}).items() if b.get("share_with_trainer")}
     if not uid or not shared or (user.get("role") or "").strip().lower() != "trainer":
         return {}
     out = {}
     for rider in await _riders(db, user, shared):
-        if uid in await rider_trainer_ids(db, rider):
+        if uid in await trainers_who_see(db, rider):
             out[rider["id"]] = shared[rider["id"]]
     return out
 
 
 async def riders_with_a_trainer(db, user, rider_ids) -> List[str]:
-    """Which of these riders have a trainer (the same rule). A family is offered sharing, and a new share is
-    accepted, only for them: sharing with no one to see it would promise something that does not happen."""
-    from core.barn_age_corrections import rider_trainer_ids
+    """Which of these riders have a trainer who would see a shared limit (trainers_who_see). A family is offered
+    sharing, and a new share is accepted, only for them: sharing with no one to see it would promise something that
+    does not happen."""
     out = []
     for rider in await _riders(db, user, rider_ids):
-        if await rider_trainer_ids(db, rider):
+        if await trainers_who_see(db, rider):
             out.append(rider["id"])
     return sorted(out)
 

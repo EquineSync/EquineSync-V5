@@ -45,7 +45,7 @@ test.each([
   open("costs", false, { ...costs, trainer_linked: linked });
   await screen.findByRole("heading", { name: "Casey" });
   expect(screen.queryByText(line)).not.toBeNull();
-  expect(screen.queryByText("A shared limit is seen only by Casey’s own trainer, not by barn managers, administrators or people given training-management access. Sharing doesn’t authorise spending or set a cap.")).not.toBeNull();
+  expect(screen.queryByText("A shared limit is seen only by Casey’s own trainer or trainers at this barn, not by barn managers, administrators or people given training-management access. Sharing doesn’t authorise spending or set a cap.")).not.toBeNull();
   expect(screen.queryByText("If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.")).toBeNull();
 });
 

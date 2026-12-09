@@ -2,8 +2,9 @@
 
 One rule decides who that is, core/barn_age_corrections.rider_trainer_ids: the rider's ``trainer_id``, or a trainer
 with an active trainer-client link with an account the rider names, in the rider's barn. The same rule answers a
-trainer's age correction (trainer_may_correct) and, here, the staff estimate read (training_event_costs.shared_with_me)
-and whether a family is offered sharing (riders_with_a_trainer). Barn managers, administrators and people given
+trainer's age correction (trainer_may_correct). For the limit, training_event_costs.trainers_who_see keeps only those
+still current members of the rider's barn whose role there is trainer, and both the staff estimate read
+(shared_with_me) and whether a family is offered sharing (riders_with_a_trainer) ask it. Barn managers, administrators and people given
 training management see no shared limit, whatever their link to the rider.
 
 In memory (the fake store from test_community_help); the API path over MongoDB is in test_training_event_costs.
@@ -29,10 +30,17 @@ def _user(uid, role, **extra):
     return {"id": uid, "role": role, "barn_id": BARN, **extra}
 
 
-def _db(*riders, links=()):
+# Everyone these tests name, as a current member of the barn with this role (core/facility_maintenance.barn_principals).
+STAFF = {"t_profile": "trainer", "t_client": "trainer", "t_kid": "trainer", "t_someone": "trainer", "t_other": "trainer",
+         "m1": "barn_manager", "a1": "admin", "o1": "barn_owner", "g1": "groom"}
+
+
+def _db(*riders, links=(), people=None):
     db = _DB()
     db.riders.rows.extend(riders)
     db.trainer_client_links.rows.extend(links)
+    db.users.rows.extend(people if people is not None else
+                         [{"id": uid, "role": role, "barn_id": BARN, "full_name": uid} for uid, role in STAFF.items()])
     return db
 
 
@@ -119,3 +127,37 @@ def test_the_family_is_told_which_of_its_riders_have_a_trainer():
     assert run(tc.riders_with_a_trainer(db, family, ["r_lone", "r_kid", "r_ada", "r_away"])) == ["r_ada", "r_kid"]
     assert run(tc.riders_with_a_trainer(db, family, ["r_lone"])) == []
     assert run(tc.riders_with_a_trainer(db, family, [])) == []
+
+
+GONE = [
+    ({"id": "m1", "role": "barn_manager", "barn_id": BARN}, "a barn manager named as the rider's trainer"),
+    ({"id": "t_left", "role": "trainer", "barn_id": BARN, "disabled": True}, "a trainer whose account ended"),
+    ({"id": "t_left", "role": "trainer", "barn_id": BARN, "account_status": "suspended"}, "a suspended trainer"),
+    ({"id": "t_left", "role": "groom", "barn_id": BARN}, "no longer a trainer here"),
+    ({"id": "t_left", "role": "trainer", "barn_id": "barn-2"}, "a trainer now at another barn only"),
+    (None, "no account at all"),
+]
+
+
+@pytest.mark.parametrize("person,why", GONE, ids=[why for _, why in GONE])
+@pytest.mark.parametrize("by", ["trainer_id", "link"])
+def test_a_named_trainer_who_is_not_a_current_trainer_here_sees_nothing_and_no_share_is_offered(person, why, by):
+    uid = (person or {}).get("id") or "t_left"
+    rider = {**ADA, "trainer_id": uid} if by == "trainer_id" else ADA
+    db = _db(rider, links=(_link(uid, "ada_user"),) if by == "link" else (), people=[person] if person else [])
+    assert run(ages.rider_trainer_ids(db, rider)) == {uid}    # the rule still names them; the age correction is unchanged
+    assert run(tc.trainers_who_see(db, rider)) == set()
+    assert run(tc.riders_with_a_trainer(db, _user("parent_1", "parent"), ["r_ada"])) == []
+    # Even with a session that still says trainer, the limit is not returned.
+    assert run(tc.shared_with_me(db, _user(uid, "trainer"), _record(r_ada=SHARED))) == {}
+
+
+def test_one_current_trainer_is_enough_and_only_they_see_it():
+    rider = {**ADA, "trainer_id": "t_left"}
+    people = [{"id": "t_left", "role": "trainer", "barn_id": BARN, "disabled": True},
+              {"id": "t_client", "role": "trainer", "barn_id": BARN}]
+    db = _db(rider, links=(_link("t_client", "ada_user"),), people=people)
+    assert run(tc.trainers_who_see(db, rider)) == {"t_client"}
+    assert run(tc.riders_with_a_trainer(db, _user("parent_1", "parent"), ["r_ada"])) == ["r_ada"]
+    assert run(tc.shared_with_me(db, _user("t_client", "trainer"), _record(r_ada=SHARED))) == {"r_ada": 61000}
+    assert run(tc.shared_with_me(db, _user("t_left", "trainer"), _record(r_ada=SHARED))) == {}

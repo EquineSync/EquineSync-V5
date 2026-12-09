@@ -185,8 +185,8 @@ def refuse_support_only(before: Before, *, new_status: str, new_age: Any, new_bi
 async def rider_trainer_ids(db, rider: Dict[str, Any]) -> set:
     """The trainers whose own rider this is: its current trainer (``trainer_id``), and every trainer with an active
     trainer-client link with an account the rider names, in the rider's barn. One rule for each reader: a trainer's
-    age correction (trainer_may_correct) and who sees a family's shared event spending limit
-    (core/training_event_costs, FF-36-R006)."""
+    age correction (trainer_may_correct) and, kept to those still current trainers of the rider's barn, who sees a
+    family's shared event spending limit (core/training_event_costs.trainers_who_see, FF-36-R006)."""
     from core import trainer_clients
     from core.minor_communication import _RIDER_USER_FIELDS
     found = {str(rider["trainer_id"])} if rider.get("trainer_id") else set()
