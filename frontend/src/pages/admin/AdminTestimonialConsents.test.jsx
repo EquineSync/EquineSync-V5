@@ -22,9 +22,10 @@ jest.mock("../../lib/api", () => ({
   fmtDateTime: (s) => (s ? String(s).slice(0, 16) : "—"),
 }));
 // The reader's local calendar day (lib/invoiceLocalDate), which the use check sends when its date is empty and the
-// record's end date is judged against. A past day that is never the real date, so a UTC date in its place shows.
-const TODAY = "2026-11-20";
-jest.mock("../../lib/invoiceLocalDate", () => ({ localInvoiceDate: () => "2026-11-20" }));
+// record's end date is judged against. After every fixture's own dates (the newest is 3 Dec), so the server's
+// answers below are ones it gives, and before any real day this runs on, so a UTC date in its place shows.
+const TODAY = "2026-12-05";
+jest.mock("../../lib/invoiceLocalDate", () => ({ localInvoiceDate: () => "2026-12-05" }));
 let mockUser;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, loading: false }) }));
 
@@ -218,7 +219,7 @@ describe("the page", () => {
     api.post.mockImplementationOnce(() => { shown = detail({ status: "revoked", revocation: PHONED }); return Promise.resolve({ data: shown }); });
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1"));
     expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent(
-      "The list could not be refreshed; statuses in it may be out of date.");
+      "The list could not be refreshed and may be out of date.");
     expect(reads).toBe(2);
     expect(screen.getByTestId("admin-testimonial-consent-row-tcs_1")).toBeInTheDocument();
   });
@@ -251,7 +252,8 @@ describe("one consent", () => {
 
   test("its end date is judged on the reader's own day, not the UTC date", async () => {
     // Ends after the reader's day (mocked) but before any real date this runs on: a UTC date would call it past.
-    const box = await open(inForce({ ends_on: "2026-12-01" }));
+    // Created 1 Dec and signed 2 Dec, both before its end date, as the server requires.
+    const box = await open(inForce({ ends_on: "2026-12-07" }));
     expect(within(box).getByTestId("admin-testimonial-consent-in-force-tcs_1")).toHaveTextContent("In force now.");
   });
 

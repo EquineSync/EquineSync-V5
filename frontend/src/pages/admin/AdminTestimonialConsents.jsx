@@ -128,9 +128,10 @@ function ConsentsPage() {
       else if (refusedRole(error)) { setItems(null); setRefusal(detailOf(error, NO_ACCESS)); setView("refused"); }
       else if (!privilegedSessionCode(error)) {
         // A first read that fails says only that; the page's own words wait for a good answer (the switch may be off).
-        // Rows kept under the same filter may be out of date; another filter's rows are cleared below.
+        // Rows kept under the same filter may be out of date (a status, or a row added or gone); another filter's
+        // rows are cleared below.
         setErr(detailOf(error, !listed.current ? "This page could not be loaded."
-          : shownFor.current === status ? "The list could not be refreshed; statuses in it may be out of date."
+          : shownFor.current === status ? "The list could not be refreshed and may be out of date."
             : "The consents could not be loaded."));
         if (!listed.current) setView("failed");
         else if (shownFor.current !== status) { shownFor.current = null; setItems(null); }   // another filter's rows: not shown under this one
