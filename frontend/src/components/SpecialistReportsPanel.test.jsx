@@ -162,7 +162,15 @@ describe("reading a report", () => {
     const row = screen.getByTestId("specialist-report-sir_1");
     for (const key of ["move", "plan", "instruction"]) expect(within(row).queryByTestId(`specialist-open-${key}`)).toBeNull();
     expect(within(row).getByTestId("specialist-open-observation")).toBeInTheDocument();
-    expect(row).toHaveTextContent("Affected: a horse not in your list, a horse not in your list, Barn B");
+    expect(row).toHaveTextContent("Affected: a horse (name not loaded), a horse (name not loaded), Barn B");
+    expect(screen.getByTestId("specialist-horses-error")).toHaveTextContent("a new report can name places only");
+  });
+
+  test("a recorded clearance drops out of the not-a-clearance sentence, which still reads as a list", async () => {
+    as("groom");
+    serve(Promise.resolve({ data: [report({ clinical_clearance_recorded: true })] }));
+    show();
+    expect(await screen.findByTestId("specialist-not-clearance")).toHaveTextContent("This report is not a filing or a transport clearance.");
   });
 
   test("a horse the reader cannot name is never offered as a choice", async () => {
@@ -241,25 +249,76 @@ describe("recording", () => {
     expect(await screen.findByTestId("specialist-report-sir_9")).toBeInTheDocument();
   });
 
-  test("if the earlier attempt had saved, the report is read back and not saved again", async () => {
+  test("if the earlier attempt had saved, the list is read again and what was typed stays, under a new operation", async () => {
     as("groom");
-    let reads = 0;
-    serve(() => Promise.resolve({ data: ++reads === 1 ? [] : [report({ id: "sir_9" })] }));
+    let reads = 0;   // the read after the lost answer does not show it yet; the read after the refusal does
+    serve(() => Promise.resolve({ data: ++reads >= 3 ? [report({ id: "sir_9" })] : [] }));
     api.post.mockRejectedValueOnce(new Error("network"))
       .mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "specialist_incident_operation_reused",
-        message: "This operation was already saved with different details." } } } });
+        message: "This operation was already saved with different details." } } } })
+      .mockResolvedValueOnce({ data: { report: report({ id: "sir_10", kind: "weather" }), replayed: false } });
     show();
     fireEvent.click(await screen.findByTestId("specialist-start"));
     await screen.findByTestId("specialist-new-horses");
     fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke" } });
-    fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
-    await within(screen.getByTestId("specialist-new-form")).findByRole("alert");
-    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke, more now" } });
-    fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
-    expect(await screen.findByTestId("specialist-create-note")).toHaveTextContent("Your earlier attempt had already saved this report");
-    expect(screen.queryByTestId("specialist-new-form")).toBeNull();
+    const form = () => screen.getByTestId("specialist-new-form");
+    fireEvent.click(within(form()).getByRole("button", { name: "Save" }));
+    await within(form()).findByRole("alert");
+    await waitFor(() => expect(reads).toBe(2));
+    expect(screen.queryByTestId("specialist-report-sir_9")).toBeNull();
+    fireEvent.change(screen.getByTestId("specialist-new-kind"), { target: { value: "weather" } });
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Hail on the arena roof" } });
+    fireEvent.click(within(form()).getByRole("button", { name: "Save" }));
     expect(await screen.findByTestId("specialist-report-sir_9")).toBeInTheDocument();
-    expect(api.post).toHaveBeenCalledTimes(2);
+    expect(within(form()).getByRole("alert")).toHaveTextContent("Your earlier attempt had already saved a report");
+    expect(screen.getByTestId("specialist-new-observation")).toHaveValue("Hail on the arena roof");
+    fireEvent.click(within(form()).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+    const ops = api.post.mock.calls.map(([, body]) => body.operation_id);
+    expect(ops[1]).toBe(ops[0]);
+    expect(ops[2]).not.toBe(ops[0]);
+    expect(await screen.findByTestId("specialist-report-sir_10")).toBeInTheDocument();
+  });
+
+  test("a refusal after a lost answer keeps the operation, so the corrected retry cannot save a second report", async () => {
+    as("groom");
+    serve(Promise.resolve({ data: [] }));
+    api.post.mockRejectedValueOnce(new Error("network"))
+      .mockRejectedValueOnce({ response: { status: 422, data: { detail: "The observation time cannot be in the future" } } })
+      .mockResolvedValueOnce({ data: { report: report({ id: "sir_9" }), replayed: true } })
+      .mockResolvedValueOnce({ data: { report: report({ id: "sir_11" }), replayed: false } });
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-start"));
+    await screen.findByTestId("specialist-new-horses");
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke" } });
+    const save = () => fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
+    save();
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    await within(screen.getByTestId("specialist-new-form")).findByRole("alert");
+    save();
+    expect(await within(screen.getByTestId("specialist-new-form")).findByText("The observation time cannot be in the future"))
+      .toBeInTheDocument();
+    save();
+    expect(await screen.findByTestId("specialist-report-sir_9")).toBeInTheDocument();
+    const ops = api.post.mock.calls.map(([, body]) => body.operation_id);
+    expect(new Set(ops).size).toBe(1);
+    fireEvent.click(screen.getByTestId("specialist-start"));   // once saved, the next report is a new operation
+    await screen.findByTestId("specialist-new-horses");
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Water in the tack room" } });
+    save();
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(4));
+    expect(api.post.mock.calls[3][1].operation_id).not.toBe(ops[0]);
+  });
+
+  test("a form opened before horse names arrive starts from the incident's horse once they do", async () => {
+    as("groom");
+    let names;
+    serve(Promise.resolve({ data: [] }), () => new Promise((resolve) => { names = resolve; }));
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-start"));
+    expect(screen.queryByTestId("specialist-new-horses")).toBeNull();
+    await act(async () => { names({ data: HORSES }); });
+    expect(await within(screen.getByTestId("specialist-new-horses")).findByRole("checkbox", { name: "Comet" })).toBeChecked();
   });
 
   test("a date that cannot be read keeps Save off instead of failing silently", async () => {
@@ -393,15 +452,51 @@ describe("recording", () => {
       issued_by_role: "Veterinarian", instruction_ref: null, horse_ids: ["h1"], expected_version: 4 });
   });
 
-  test("on a report naming only places an instruction starts as a movement; a restriction says it needs a horse", async () => {
+  test("on a report naming only places no restriction is offered, and the form says why", async () => {
     as("trainer");
     serve(Promise.resolve({ data: [report({ affected_horse_ids: [], restrictions: {}, instructions: [], planned_moves: [] })] }));
     show();
     fireEvent.click(await screen.findByTestId("specialist-open-instruction"));
     const form = screen.getByTestId("specialist-instruction-form");
-    expect(within(form).getByTestId("specialist-instruction-kind")).toHaveValue("movement");
-    fireEvent.change(within(form).getByTestId("specialist-instruction-kind"), { target: { value: "restriction_start" } });
+    const kind = within(form).getByTestId("specialist-instruction-kind");
+    expect(kind).toHaveValue("movement");
+    expect(within(kind).getAllByRole("option").map((o) => o.value)).toEqual(["movement", "other"]);
+    expect(within(form).getByTestId("specialist-instruction-no-restriction")).toHaveTextContent("it needs a horse from this report");
+  });
+
+  test("a restriction end chosen before a reload took its horse away stays chosen and says why Save is off", async () => {
+    as("trainer");
+    let reads = 0;
+    serve(() => Promise.resolve({ data: [report(++reads === 1 ? {} : { version: 5, restrictions: { h1: { restricted: false, since: "y" } } })] }));
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "specialist_incident_stale", message: "x" } } } });
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-instruction"));
+    const form = screen.getByTestId("specialist-instruction-form");
+    await within(form).findByRole("checkbox", { name: "Bramble" });
+    fireEvent.change(within(form).getByTestId("specialist-instruction-kind"), { target: { value: "restriction_end" } });
+    fireEvent.click(within(within(form).getByTestId("specialist-instruction-horses")).getByRole("checkbox", { name: "Comet" }));
+    fireEvent.change(within(form).getByLabelText("The instruction"), { target: { value: "Isolation can end" } });
+    fireEvent.change(within(form).getByLabelText("Given by"), { target: { value: "Dr Vet" } });
+    fireEvent.change(within(form).getByLabelText("Their role"), { target: { value: "Veterinarian" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await within(form).findByTestId("specialist-instruction-form-hint")).toHaveTextContent("No horse you can choose fits this kind any more.");
+    expect(within(form).getByTestId("specialist-instruction-kind")).toHaveValue("restriction_end");
+    expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a restriction is ended only for a horse the reader can choose; until one is chosen Save says why", async () => {
+    as("trainer");
+    serve(Promise.resolve({ data: [report({ affected_horse_ids: ["h1", "h9"], restrictions: { h9: { restricted: true, since: "x" } } })] }));
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-instruction"));
+    const form = screen.getByTestId("specialist-instruction-form");
+    await within(form).findByRole("checkbox", { name: "Comet" });
+    const kind = within(form).getByTestId("specialist-instruction-kind");
+    expect(within(kind).getAllByRole("option").map((o) => o.value)).toEqual(["restriction_start", "movement", "other"]);
     expect(within(form).getByTestId("specialist-instruction-form-hint")).toHaveTextContent("A restriction needs at least one horse chosen below.");
+    expect(within(form).queryByTestId("specialist-instruction-no-restriction")).toBeNull();
   });
 
   test("a handoff marked sent needs how, when and proof, and never offers a step back", async () => {
@@ -443,19 +538,60 @@ describe("recording", () => {
     show();
     fireEvent.click(await screen.findByTestId("specialist-open-handoff"));
     let form = screen.getByTestId("specialist-handoff-form");
-    fireEvent.change(within(form).getByLabelText("Authority"), { target: { value: "State vet office" } });
+    fireEvent.change(within(form).getByLabelText("Authority"), { target: { value: "County office" } });
     fireEvent.change(within(form).getByTestId("specialist-handoff-state"), { target: { value: "sent" } });
-    fireEvent.change(within(form).getByLabelText("How it was sent"), { target: { value: "email" } });
-    fireEvent.change(within(form).getByLabelText("When it was sent"), { target: { value: "2026-12-09T08:00" } });
-    fireEvent.change(within(form).getByLabelText("Proof of sending (a reference)"), { target: { value: "Sent mail 14" } });
+    fireEvent.change(within(form).getByLabelText("How it was sent"), { target: { value: "post" } });
+    fireEvent.change(within(form).getByLabelText("When it was sent"), { target: { value: "2026-12-09T10:15" } });
+    fireEvent.change(within(form).getByLabelText("Proof of sending (a reference)"), { target: { value: "Letter 3" } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(reads).toBe(2));
     form = screen.getByTestId("specialist-handoff-form");
     const select = within(form).getByTestId("specialist-handoff-state");
     await waitFor(() => expect(select).toHaveValue("acknowledged"));
     expect(within(select).getAllByRole("option").map((o) => o.value)).toEqual(["acknowledged"]);
-    expect(within(form).getByLabelText("When the authority acknowledged it")).toBeInTheDocument();   // the fields shown match the state shown
-    expect(within(form).getByRole("alert")).toHaveTextContent("This report changed meanwhile.");
+    expect(within(form).getByRole("alert")).toHaveTextContent("This handoff changed meanwhile, so the form now starts from where it stands.");
+    // What was typed for the old state is gone: the form shows the handoff as recorded.
+    const recorded = new Date(sentNow.sent_at);
+    recorded.setMinutes(recorded.getMinutes() - recorded.getTimezoneOffset());
+    expect(within(form).getByLabelText("Authority")).toHaveValue("State vet office");
+    expect(within(form).getByLabelText("How it was sent")).toHaveValue("email");
+    expect(within(form).getByLabelText("When it was sent")).toHaveValue(recorded.toISOString().slice(0, 16));
+    fireEvent.change(within(form).getByLabelText("When the authority acknowledged it"), { target: { value: "2026-12-09T09:00" } });
+    fireEvent.change(within(form).getByLabelText("Their acknowledgement (a reference)"), { target: { value: "Case 77" } });
+    api.post.mockResolvedValueOnce({ data: { report: report({ version: 7 }), replayed: false } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1]).toMatchObject({ authority_name: "State vet office", channel: "email",
+      sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14", expected_version: 6 });
+    expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+  });
+
+  test("another report's reload restarts an open handoff form, says so, and its next save is a new entry", async () => {
+    as("admin");
+    const sentNow = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14" };
+    let reads = 0;
+    serve(() => Promise.resolve({ data: ++reads === 1 ? [report({ handoff: null }), report({ id: "sir_2", version: 2 })]
+      : [report({ version: 6, handoff: sentNow }), report({ id: "sir_2", version: 3 })] }));
+    api.post.mockRejectedValueOnce(new Error("network"))
+      .mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "specialist_incident_stale", message: "x" } } } })
+      .mockResolvedValueOnce({ data: { report: report({ version: 7, handoff: sentNow }), replayed: false } });
+    show();
+    const rowA = await screen.findByTestId("specialist-report-sir_1");
+    fireEvent.click(within(rowA).getByTestId("specialist-open-handoff"));
+    fireEvent.change(within(rowA).getByLabelText("Authority"), { target: { value: "County office" } });
+    fireEvent.click(within(rowA).getByRole("button", { name: "Save" }));
+    await within(rowA).findByRole("alert");   // the answer was lost: this attempt is kept for a retry
+    const rowB = screen.getByTestId("specialist-report-sir_2");
+    fireEvent.click(within(rowB).getByTestId("specialist-open-observation"));
+    fireEvent.change(within(rowB).getByLabelText("What you saw, in your own words"), { target: { value: "Cough" } });
+    fireEvent.click(within(rowB).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(await within(rowA).findByText(/This handoff changed meanwhile/)).toBeInTheDocument();
+    expect(within(rowA).getByLabelText("Authority")).toHaveValue("State vet office");
+    fireEvent.click(within(rowA).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+    expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+    expect(api.post.mock.calls[2][1]).toMatchObject({ state: "sent", expected_version: 6, sent_at: "2026-12-09T08:00:00+00:00" });
   });
 
   test("a draft handoff sends nothing about a send", async () => {
