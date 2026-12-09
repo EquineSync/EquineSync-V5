@@ -370,6 +370,8 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     expect(await screen.findByRole("heading", { name: "Request a change" })).toBeInTheDocument();
     expect(within(screen.getByTestId("owner-change-request-list")).getByText("Half ration while on box rest")).toBeInTheDocument();
     expect(screen.queryByTestId("owner-change-request-lessee")).not.toBeInTheDocument();
+    expect(screen.getByTestId("owner-change-request-list-note")).toHaveTextContent(
+      "Care changes, services and visibility changes asked for with Request a change.");
     expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Sent with Ask the barn" })).toBeInTheDocument();
     await openDrawer();
     expect(typeOptions()).toEqual(["question", "other"]);
@@ -414,6 +416,8 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     expect(await screen.findByTestId("owner-change-request-lessee")).toHaveTextContent(
       "You're asking as this horse's lessee. Your request is marked as a lessee's, and the horse's owner (or a minor owner's guardian) is told of it and of each change.");
     expect(within(screen.getByTestId("owner-change-requests")).getByText("Ask the barn for a change to this horse's care, or for a service.")).toBeInTheDocument();
+    // A lessee's list holds only their own requests, and a lessee can't ask for a visibility change.
+    expect(screen.getByTestId("owner-change-request-list-note")).toHaveTextContent("Care changes and services you asked for with Request a change.");
     // Their own request: unnamed, marked as a lessee's, and theirs to withdraw.
     const mine = screen.getByTestId("owner-change-request-cor_mine");
     expect(within(mine).getByText(/, as the horse's lessee/)).toBeInTheDocument();

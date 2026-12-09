@@ -918,7 +918,8 @@ const askerFrom = (data) => (Array.isArray(data?.items) && ASKERS.has(data?.aski
 const keptAsker = (now) => (ASKERS.has(now) ? now : "failed");
 
 // headingLevel: 2 on the horse's own pages; deeper where it sits under a horse's heading (the rider dashboard).
-export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailability, headingLevel = 2 }) {
+// lessee: where every reader is a lessee (the rider dashboard lists only leased horses).
+export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailability, headingLevel = 2, lessee = false }) {
   const Heading = `h${headingLevel}`;
   const titleId = useId(), listTitleId = useId();   // unique: a page may hold one per horse
   const [list, setList] = useState({ state: "loading", items: [] });
@@ -999,7 +1000,11 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
     </div>}
     <section aria-labelledby={listTitleId} data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
       <Heading id={listTitleId} className="label-eyebrow mb-3">Change requests</Heading>
-      <p className="text-sm text-equine-inkMuted mb-3">Care changes, services and visibility changes asked for with Request a change.</p>
+      {/* A lessee's list holds only their own requests, and a lessee can't ask for a visibility change (the server refuses it). */}
+      <p className="text-sm text-equine-inkMuted mb-3" data-testid="owner-change-request-list-note">
+        {lessee || asking === "lessee" ? "Care changes and services you asked for with Request a change."
+          : "Care changes, services and visibility changes asked for with Request a change."}
+      </p>
       {list.refreshFailed && <div role="alert" className="text-sm space-y-2 mb-3" data-testid="owner-change-requests-refresh-failed">
         <p>The change requests could not be refreshed. What shows here is from the last read.</p>
         <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
