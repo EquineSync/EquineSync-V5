@@ -46,6 +46,8 @@ const fromInstant = (iso) => {
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 };
+// Two timings are the same visit time when they read the same in the form (instants on the reader's clock).
+const sameTiming = (a, b) => JSON.stringify(timingBody(timingForm(a))) === JSON.stringify(timingBody(timingForm(b)));
 const timingForm = (timing) => ({ mode: timing?.mode || "day", day: timing?.day || "",
   window_start: fromInstant(timing?.window_start), window_end: fromInstant(timing?.window_end), at: fromInstant(timing?.at) });
 // Providers' timing shapes (provider_visits.normalize_timing): a day, a window or an exact time.
@@ -347,7 +349,9 @@ function GroupVisitPage({ gid }) {
   const [respondBy, setRespondBy] = useState(() => localIn(3));
   const [reason, setReason] = useState("");
   const [adding, setAdding] = useState("");
-  const [moving, setMoving] = useState(false);
+  // The move being chosen: the version and time the form opened on. A save is checked against that version, never a
+  // later one, so it can't replace a time the form has not shown.
+  const [moving, setMoving] = useState(null);
   useEffect(() => {
     api.get("/horses", withMergedHorses()).then((r) => setHorses(Array.isArray(r.data) ? r.data : r.data?.items || [])).catch(() => setHorses([]));
   }, []);
@@ -369,6 +373,17 @@ function GroupVisitPage({ gid }) {
     return ok;
   };
   const g = state.data;
+  // A reload while the form is open (after this page's own roster change, say) brings a newer version. The same time
+  // as the form started from: the move is checked against the newer version. A different time: the form closes, and
+  // opening it again starts from that time.
+  useEffect(() => {
+    if (!moving || !g || g.version === moving.version) return;
+    if (sameTiming(g.timing, moving.timing)) setMoving((m) => m && { ...m, version: g.version });
+    else {
+      setMoving(null);
+      setMessage("The visit's time was changed meanwhile. Open the form again to start from the new time.");
+    }
+  }, [g, moving]);
   if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
   if (!g) return <p role="alert" className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">{state.error}</p>;
   const planned = Boolean(g.request?.visit_id);
@@ -381,13 +396,14 @@ function GroupVisitPage({ gid }) {
     let changedMeanwhile = false;
     const saved = await act(async () => {
       try {
-        return await api.patch(`${HOME}/${gid}`, { timing, expected_version: g.version });
+        return await api.patch(`${HOME}/${gid}`, { timing, expected_version: moving.version });
       } catch (e) {
         changedMeanwhile = e?.response?.data?.detail?.code === "group_visit_changed";
         throw e;
       }
     }, (d) => (!d.changed ? "That is already the visit's time."
       : d.group_visit?.resend_needed ? "Saved. The provider gets the new time when you send it again." : "Saved."));
+    if (changedMeanwhile) setError("The visit was changed meanwhile. The page now shows its latest time; choose the new time again.");
     return saved || (changedMeanwhile ? "changed" : false);
   };
   return (
@@ -401,14 +417,16 @@ function GroupVisitPage({ gid }) {
         <div data-testid="group-visit-status">{STATUS[g.status] || g.status}{g.request ? ` · ${REQUEST_STATUS[g.request.status] || g.request.status}` : ""}</div>
       </div>
       {!closed ? (
-        moving ? <RescheduleForm timing={g.timing} busy={busy} onSave={reschedule} onClose={() => setMoving(false)} />
-          : <div><button type="button" className={button} disabled={busy} onClick={() => setMoving(true)}
+        moving ? <RescheduleForm timing={moving.timing} busy={busy} onSave={reschedule} onClose={() => setMoving(null)} />
+          : <div><button type="button" className={button} disabled={busy} onClick={() => setMoving({ version: g.version, timing: g.timing })}
             data-testid="group-visit-reschedule-open">Change the day or time</button></div>
       ) : null}
       {/* Planned by the provider and not cancelled since: from here every change is theirs (Providers refuses a move once
           the visit is cancelled or has a result recorded, so nothing here says a move is still possible). */}
-      {planned && g.status !== "cancelled" && g.visit && g.visit.state !== "cancelled" ? (
+      {planned && g.status !== "cancelled" && ["planned", "missed"].includes(g.visit?.state) ? (
         <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has planned this visit. Any change to it is now the provider&apos;s to make.</p>
+      ) : planned && g.status !== "cancelled" && ["unresolved", "completed"].includes(g.visit?.state) ? (
+        <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has recorded results for this visit.</p>
       ) : null}
       {g.resend_needed ? <p className="text-equine-inkMuted" data-testid="group-visit-resend">Changes since it was sent wait for you to send it again.</p> : null}
       {g.held_changes_not_sent ? <p className="text-equine-inkMuted" data-testid="group-visit-held">The provider planned the visit before your later changes were sent; those changes did not reach them.</p> : null}
