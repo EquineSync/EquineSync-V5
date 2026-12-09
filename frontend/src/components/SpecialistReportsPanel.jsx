@@ -3,7 +3,7 @@
 // this panel shows nothing. A report records facts only: it never infers a diagnosis, a clearance or transport
 // readiness; only an entered instruction starts or ends a restriction; a planned move stays a plan; a handoff is sent
 // or acknowledged only with its evidence.
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
 import { useAuth } from "../context/AuthContext";
@@ -31,8 +31,12 @@ const localNow = () => {
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 };
-const instant = (local) => (local ? new Date(local).toISOString() : null);
+const valid = (local) => Boolean(local) && Number.isFinite(new Date(local).getTime());
+const instant = (local) => (valid(local) ? new Date(local).toISOString() : null);
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+// Only a horse the reader can name is ever offered as a choice: two identical "a horse" choices could pick the wrong one.
+const named = (ids, names) => ids.filter((id) => names[id]);
+const UNNAMED = "a horse not in your list";
 const STALE = "This report changed meanwhile. It now shows the latest entries; check them, then save again.";
 
 // One attempt is one operation id with the report version it was checked against. The server's replay check covers
@@ -70,15 +74,18 @@ function useEntry({ report, path, initial, onSaved, onStale }) {
       setBusy(false);
     }
   };
-  return { form, set, send, busy, error };
+  // Back to the form's starting values for the report as it now stands (after a reload changed it).
+  const restart = () => setFormState(fresh());
+  return { form, set, send, busy, error, restart };
 }
 
-function Shell({ title, onSubmit, busy, ready, error, onCancel, children, testid }) {
+function Shell({ title, onSubmit, busy, ready, error, onCancel, children, testid, hint }) {
   return (
     <form className="mt-3 grid gap-2 rounded-lg border border-equine-hairline p-3" aria-label={title} data-testid={testid}
       onSubmit={(e) => { e.preventDefault(); onSubmit(); }}>
       <div className="text-[13px] text-equine-ivory">{title}</div>
       {children}
+      {hint && !ready ? <p className="text-[12px] text-equine-inkMuted" data-testid={`${testid}-hint`}>{hint}</p> : null}
       {error ? <p role="alert" className="text-[12.5px] text-equine-inkMuted">{error}</p> : null}
       <div className="flex gap-2">
         <button type="submit" disabled={busy || !ready} className="btn-primary text-[12px] !py-2 disabled:opacity-40">Save</button>
@@ -96,7 +103,7 @@ function HorsePicks({ ids, names, value, onChange, testid }) {
         <label key={id} className="flex items-center gap-2">
           <input type="checkbox" checked={value.includes(id)}
             onChange={(e) => onChange(e.target.checked ? [...value, id] : value.filter((h) => h !== id))} />
-          {names[id] || "A horse"}
+          {names[id]}
         </label>
       ))}
     </fieldset>
@@ -107,7 +114,7 @@ function ObservationForm({ report, onSaved, onStale, onClose }) {
   const e = useEntry({ report, path: "observations", initial: () => ({ observed_at: localNow(), observation: "" }), onSaved, onStale });
   return (
     <Shell title="Add an observation" testid="specialist-observation-form" busy={e.busy} error={e.error} onCancel={onClose}
-      ready={e.form.observed_at && e.form.observation.trim()}
+      ready={valid(e.form.observed_at) && e.form.observation.trim()}
       onSubmit={() => e.send({ observed_at: instant(e.form.observed_at), observation: e.form.observation.trim() })}>
       <label className={label}>When you saw it
         <input type="datetime-local" className={input} value={e.form.observed_at} onChange={e.set("observed_at")} /></label>
@@ -118,18 +125,19 @@ function ObservationForm({ report, onSaved, onStale, onClose }) {
 }
 
 function PerformedMoveForm({ report, names, onSaved, onStale, onClose }) {
+  const ids = named(report.affected_horse_ids, names);
   const e = useEntry({ report, path: "performed-moves", onSaved, onStale,
-    initial: () => ({ horse_id: report.affected_horse_ids[0] || "", from_location: "", to_location: "", performed_at: localNow(), planned_move_id: "" }) });
+    initial: () => ({ horse_id: ids[0] || "", from_location: "", to_location: "", performed_at: localNow(), planned_move_id: "" }) });
   const plans = (report.planned_moves || []).filter((p) => p.horse_id === e.form.horse_id);
   return (
     <Shell title="Record a move you made yourself" testid="specialist-move-form" busy={e.busy} error={e.error} onCancel={onClose}
-      ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && e.form.performed_at}
+      ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.performed_at)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
         performed_at: instant(e.form.performed_at), planned_move_id: e.form.planned_move_id || null })}>
       <p className="text-[12px] text-equine-inkMuted">You are recorded as the person who moved the horse.</p>
       <label className={label}>Horse
         <select className={input} value={e.form.horse_id} onChange={(ev) => { e.set("horse_id")(ev); e.set("planned_move_id")(""); }}>
-          {report.affected_horse_ids.map((id) => <option key={id} value={id}>{names[id] || "A horse"}</option>)}
+          {ids.map((id) => <option key={id} value={id}>{names[id]}</option>)}
         </select></label>
       <label className={label}>From<input className={input} maxLength={120} value={e.form.from_location} onChange={e.set("from_location")} /></label>
       <label className={label}>To<input className={input} maxLength={120} value={e.form.to_location} onChange={e.set("to_location")} /></label>
@@ -147,15 +155,18 @@ function PerformedMoveForm({ report, names, onSaved, onStale, onClose }) {
 }
 
 function InstructionForm({ report, names, onSaved, onStale, onClose }) {
-  const e = useEntry({ report, path: "instructions", onSaved, onStale,
-    initial: () => ({ kind: "restriction_start", text: "", issued_by_name: "", issued_by_role: "", issued_at: localNow(), instruction_ref: "", horse_ids: [] }) });
-  const restricted = Object.entries(report.restrictions || {}).filter(([, r]) => r.restricted).map(([id]) => id);
-  const choices = e.form.kind === "restriction_end" ? restricted : report.affected_horse_ids;
+  const affected = named(report.affected_horse_ids, names);
+  const e = useEntry({ report, path: "instructions", onSaved, onStale,   // a report naming no horse starts on a movement
+    initial: () => ({ kind: affected.length ? "restriction_start" : "movement", text: "", issued_by_name: "", issued_by_role: "",
+      issued_at: localNow(), instruction_ref: "", horse_ids: [] }) });
+  const restricted = named(Object.entries(report.restrictions || {}).filter(([, r]) => r.restricted).map(([id]) => id), names);
+  const choices = e.form.kind === "restriction_end" ? restricted : affected;
   const horses = e.form.horse_ids.filter((id) => choices.includes(id));
   const needsHorses = e.form.kind === "restriction_start" || e.form.kind === "restriction_end";
   return (
     <Shell title="Add an instruction you were given" testid="specialist-instruction-form" busy={e.busy} error={e.error} onCancel={onClose}
-      ready={e.form.text.trim() && e.form.issued_by_name.trim() && e.form.issued_by_role.trim() && e.form.issued_at && (!needsHorses || horses.length)}
+      ready={e.form.text.trim() && e.form.issued_by_name.trim() && e.form.issued_by_role.trim() && valid(e.form.issued_at) && (!needsHorses || horses.length)}
+      hint={needsHorses && !horses.length ? "A restriction needs at least one horse chosen below." : null}
       onSubmit={() => e.send({ kind: e.form.kind, text: e.form.text.trim(), issued_by_name: e.form.issued_by_name.trim(),
         issued_by_role: e.form.issued_by_role.trim(), issued_at: instant(e.form.issued_at),
         instruction_ref: e.form.instruction_ref.trim() || null, horse_ids: horses })}>
@@ -179,17 +190,18 @@ function InstructionForm({ report, names, onSaved, onStale, onClose }) {
 }
 
 function PlannedMoveForm({ report, names, onSaved, onStale, onClose }) {
+  const ids = named(report.affected_horse_ids, names);
   const e = useEntry({ report, path: "planned-moves", onSaved, onStale,
-    initial: () => ({ horse_id: report.affected_horse_ids[0] || "", from_location: "", to_location: "", planned_for: localNow(), instruction_id: "" }) });
+    initial: () => ({ horse_id: ids[0] || "", from_location: "", to_location: "", planned_for: localNow(), instruction_id: "" }) });
   return (
     <Shell title="Plan a move" testid="specialist-plan-form" busy={e.busy} error={e.error} onCancel={onClose}
-      ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && e.form.planned_for}
+      ready={e.form.horse_id && e.form.from_location.trim() && e.form.to_location.trim() && valid(e.form.planned_for)}
       onSubmit={() => e.send({ horse_id: e.form.horse_id, from_location: e.form.from_location.trim(), to_location: e.form.to_location.trim(),
         planned_for: instant(e.form.planned_for), instruction_id: e.form.instruction_id || null })}>
-      <p className="text-[12px] text-equine-inkMuted">A plan is not a move: when the horse is moved, record that move separately.</p>
+      <p className="text-[12px] text-equine-inkMuted">A plan is not a move. Whoever moves the horse records the move themselves, and can link it to this plan.</p>
       <label className={label}>Horse
         <select className={input} value={e.form.horse_id} onChange={e.set("horse_id")}>
-          {report.affected_horse_ids.map((id) => <option key={id} value={id}>{names[id] || "A horse"}</option>)}
+          {ids.map((id) => <option key={id} value={id}>{names[id]}</option>)}
         </select></label>
       <label className={label}>From<input className={input} maxLength={120} value={e.form.from_location} onChange={e.set("from_location")} /></label>
       <label className={label}>To<input className={input} maxLength={120} value={e.form.to_location} onChange={e.set("to_location")} /></label>
@@ -211,31 +223,43 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const states = HANDOFF_ORDER.slice(current ? HANDOFF_ORDER.indexOf(current.state) : 0);
   const e = useEntry({ report, path: "handoff", onSaved, onStale, initial: () => ({
     authority_name: current?.authority_name || "", state: states[0], channel: current?.channel || "",
-    sent_at: current?.sent_at ? localFrom(current.sent_at) : "", evidence_ref: current?.evidence_ref || "",
+    sent_at: current?.sent_at ? localFrom(current.sent_at) : "", sent_at_edited: false, evidence_ref: current?.evidence_ref || "",
     acknowledged_at: "", acknowledgement_ref: "" }) });
-  const sent = e.form.state !== "draft";
-  const acked = e.form.state === "acknowledged";
+  const handoffNow = JSON.stringify(current || null);
+  const seenHandoff = useRef(handoffNow);
+  const { restart } = e;
+  useEffect(() => {   // another lead moved the handoff on (a stale save reloads the report): start from where it now stands
+    if (seenHandoff.current === handoffNow) return;
+    seenHandoff.current = handoffNow;
+    restart();
+  }, [handoffNow, restart]);
+  const chosen = states.includes(e.form.state) ? e.form.state : states[0];
+  const sent = chosen !== "draft";
+  const acked = chosen === "acknowledged";
   const ready = e.form.authority_name.trim()
-    && (!sent || (e.form.channel.trim() && e.form.sent_at && e.form.evidence_ref.trim()))
-    && (!acked || (e.form.acknowledged_at && e.form.acknowledgement_ref.trim()));
+    && (!sent || (e.form.channel.trim() && valid(e.form.sent_at) && e.form.evidence_ref.trim()))
+    && (!acked || (valid(e.form.acknowledged_at) && e.form.acknowledgement_ref.trim()));
+  // The recorded send time is sent back as it was unless the person changed it (the field shows only minutes).
+  const sentAt = current?.sent_at && !e.form.sent_at_edited ? current.sent_at : instant(e.form.sent_at);
   return (
     <Shell title="Record the handoff to the authority" testid="specialist-handoff-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={ready}
-      onSubmit={() => e.send({ authority_name: e.form.authority_name.trim(), state: e.form.state,
-        channel: sent ? e.form.channel.trim() : null, sent_at: sent ? instant(e.form.sent_at) : null,
+      onSubmit={() => e.send({ authority_name: e.form.authority_name.trim(), state: chosen,
+        channel: sent ? e.form.channel.trim() : null, sent_at: sent ? sentAt : null,
         evidence_ref: sent ? e.form.evidence_ref.trim() : null,
         acknowledged_at: acked ? instant(e.form.acknowledged_at) : null,
         acknowledgement_ref: acked ? e.form.acknowledgement_ref.trim() : null })}>
       <p className="text-[12px] text-equine-inkMuted">Sent means it actually went, with proof of sending; acknowledged means the authority replied. A handoff never goes back a step.</p>
       <label className={label}>Authority<input className={input} maxLength={200} value={e.form.authority_name} onChange={e.set("authority_name")} /></label>
       <label className={label}>Where it stands
-        <select className={input} value={e.form.state} onChange={e.set("state")} data-testid="specialist-handoff-state">
+        <select className={input} value={chosen} onChange={e.set("state")} data-testid="specialist-handoff-state">
           {states.map((s) => <option key={s} value={s}>{HANDOFF[s]}</option>)}
         </select></label>
       {sent ? <>
         <label className={label}>How it was sent<input className={input} maxLength={60} value={e.form.channel} onChange={e.set("channel")} /></label>
         <label className={label}>When it was sent
-          <input type="datetime-local" className={input} value={e.form.sent_at} onChange={e.set("sent_at")} /></label>
+          <input type="datetime-local" className={input} value={e.form.sent_at}
+            onChange={(ev) => { e.set("sent_at")(ev); e.set("sent_at_edited")(true); }} /></label>
         <label className={label}>Proof of sending (a reference)
           <input className={input} maxLength={200} value={e.form.evidence_ref} onChange={e.set("evidence_ref")} /></label>
       </> : null}
@@ -256,34 +280,48 @@ function localFrom(iso) {
   return d.toISOString().slice(0, 16);
 }
 
-function NewReportForm({ incidentId, horseId, horses, onCreated, onClose }) {
+// A new report has no version to protect it, so its operation id is the only guard against saving it twice. The id is
+// held by the panel and kept through edits and Cancel until the server has answered for sure. If an earlier attempt did
+// save and the details have since changed, the server refuses the reused id: the report is then read back and shown.
+function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onUncertain, onCreated, onSavedEarlier, onClose }) {
+  const names = Object.fromEntries(horses.map((h) => [h.id, h.name]));
   const [form, setFormState] = useState(() => ({ kind: "disease_biosecurity", observed_at: localNow(), observation: "",
-    horse_ids: horseId ? [horseId] : [], locations: "" }));
-  const [operation, setOperation] = useState(newOperation);
+    horse_ids: horseId && names[horseId] ? [horseId] : [], locations: "" }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const set = (k) => (v) => { setFormState((f) => ({ ...f, [k]: v?.target ? v.target.value : v })); setOperation(newOperation()); };
+  const set = (k) => (v) => setFormState((f) => ({ ...f, [k]: v?.target ? v.target.value : v }));
   const places = lines(form.locations);
-  const ready = form.observed_at && form.observation.trim() && (form.horse_ids.length || places.length)
-    && places.length <= 50 && places.every((p) => p.length <= 120);
-  const names = Object.fromEntries(horses.map((h) => [h.id, h.name]));
-  const ids = [...new Set([...(horseId ? [horseId] : []), ...horses.map((h) => h.id)])];
+  const placesOk = places.length <= 50 && places.every((p) => p.length <= 120);
+  const ready = valid(form.observed_at) && form.observation.trim() && (form.horse_ids.length || places.length) && placesOk;
+  const ids = horses.map((h) => h.id);
   const submit = async () => {
     setBusy(true); setError(null);
     try {
       const r = await api.post("/specialist-incidents", { operation_id: operation, incident_id: incidentId, kind: form.kind,
         observed_at: instant(form.observed_at), observation: form.observation.trim(), affected_horse_ids: form.horse_ids,
         affected_locations: places });
+      onAnswered();
       onCreated(r.data.report);
     } catch (err) {
-      setError(errorText(err, "The report could not be saved. Try again."));
+      const status = err?.response?.status;
+      if (err?.response?.data?.detail?.code === "specialist_incident_operation_reused") {
+        onAnswered();
+        onSavedEarlier();
+      } else if (status >= 400 && status < 500) {
+        onAnswered();   // refused: nothing was saved
+        setError(errorText(err, "The report could not be saved. Try again."));
+      } else {
+        onUncertain();   // it may have saved: read the list again, and keep the id
+        setError("That did not go through. If the report now shows above, it was saved; otherwise save again.");
+      }
     } finally {
       setBusy(false);
     }
   };
   return (
     <Shell title="Start a specialist report" testid="specialist-new-form" busy={busy} error={error} onCancel={onClose}
-      ready={ready} onSubmit={submit}>
+      ready={ready} onSubmit={submit}
+      hint={!placesOk ? "Name at most 50 places, each up to 120 characters." : null}>
       <label className={label}>Kind
         <select className={input} value={form.kind} onChange={set("kind")} data-testid="specialist-new-kind">
           {Object.entries(KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -292,7 +330,7 @@ function NewReportForm({ incidentId, horseId, horses, onCreated, onClose }) {
         <input type="datetime-local" className={input} value={form.observed_at} onChange={set("observed_at")} /></label>
       <label className={label}>What you saw, in your own words
         <textarea className={input} rows={3} maxLength={4000} value={form.observation} onChange={set("observation")} data-testid="specialist-new-observation" /></label>
-      <HorsePicks ids={ids} names={names} value={form.horse_ids} onChange={set("horse_ids")} testid="specialist-new-horses" />
+      {ids.length ? <HorsePicks ids={ids} names={names} value={form.horse_ids} onChange={set("horse_ids")} testid="specialist-new-horses" /> : null}
       <label className={label}>Affected places, one per line
         <textarea className={input} rows={2} value={form.locations} onChange={set("locations")} data-testid="specialist-new-locations" /></label>
       <p className="text-[12px] text-equine-inkMuted">Name at least one affected horse or place.</p>
@@ -300,22 +338,29 @@ function NewReportForm({ incidentId, horseId, horses, onCreated, onClose }) {
   );
 }
 
-function Report({ report, names, canResolve, onSaved, onStale }) {
+function Report({ report, names, namesKnown, canResolve, onSaved, onStale }) {
   const [open, setOpen] = useState(null);
   const props = { report, names, onSaved: (r) => { setOpen(null); onSaved(r); }, onStale, onClose: () => setOpen(null) };
-  const name = (id) => names[id] || "A horse";
+  const name = (id) => names[id] || UNNAMED;
   const restrictions = Object.entries(report.restrictions || {});
   const handoff = report.handoff;
-  const horses = report.affected_horse_ids.length > 0;   // moves are for a horse the report names
+  // Moves and plans are for a horse the report names, and only one the reader can name is offered.
+  const horses = namesKnown && named(report.affected_horse_ids, names).length > 0;
+  const plans = Object.fromEntries((report.planned_moves || []).map((p) => [p.id, p]));
+  const carried = new Set((report.performed_moves || []).map((m) => m.planned_move_id).filter(Boolean));
+  const notClearance = [report.clinical_clearance_recorded === true ? null : "a clinical clearance",
+    report.transport_readiness_recorded === true ? null : "a transport clearance"].filter(Boolean);
   const buttons = [["observation", "Add an observation", true], ["move", "Record a move you made", horses],
-    ["instruction", "Add an instruction", canResolve], ["plan", "Plan a move", canResolve && horses],
+    ["instruction", "Add an instruction", canResolve && namesKnown], ["plan", "Plan a move", canResolve && horses],
     ["handoff", "Record the handoff", canResolve]];
   return (
     <li className="rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid={`specialist-report-${report.id}`}>
       <div className="text-equine-ivory">{KINDS[report.kind] || report.kind} report</div>
       <div className="text-equine-inkMuted">Started by {report.reported_by?.name || "a team member"}, {when(report.created_at)}</div>
       <div className="text-equine-inkMuted" data-testid="specialist-filing">Filing: {report.filing_status}</div>
-      <div className="text-[12px] text-equine-inkMuted">This report is not a filing, a clinical clearance or a transport clearance.</div>
+      <div className="text-[12px] text-equine-inkMuted" data-testid="specialist-not-clearance">
+        This report is not a filing{notClearance.length ? `, ${notClearance.join(" or ")}` : ""}.
+      </div>
       <div className="mt-2 text-equine-inkMuted">
         Affected: {[...report.affected_horse_ids.map(name), ...(report.affected_locations || [])].join(", ")}
       </div>
@@ -331,10 +376,10 @@ function Report({ report, names, canResolve, onSaved, onStale }) {
         render={(o) => `${when(o.observed_at)}: ${o.observation} (recorded by ${o.recorded_by?.name || "a team member"})`} />
       <Entries title="Instructions" rows={report.instructions} testid="specialist-instructions"
         render={(i) => `${INSTRUCTION_KINDS[i.kind] || i.kind}: ${i.text}. Given by ${i.issued_by_name} (${i.issued_by_role}), ${when(i.issued_at)}${i.instruction_ref ? `, reference ${i.instruction_ref}` : ""}${(i.horse_ids || []).length ? `, for ${i.horse_ids.map(name).join(", ")}` : ""}. Entered by ${i.recorded_by?.name || "a team member"} as given.`} />
-      <Entries title="Planned moves (not yet a record of a move)" rows={report.planned_moves} testid="specialist-planned"
-        render={(p) => `${name(p.horse_id)}: ${p.from_location} to ${p.to_location}, planned for ${when(p.planned_for)} by ${p.recorded_by?.name || "a team member"}`} />
+      <Entries title="Planned moves (a plan records no move; moves made are listed apart)" rows={report.planned_moves} testid="specialist-planned"
+        render={(p) => `${name(p.horse_id)}: ${p.from_location} to ${p.to_location}, planned for ${when(p.planned_for)} by ${p.recorded_by?.name || "a team member"}${carried.has(p.id) ? ". A move recorded below carried it out" : ". No move recorded for it yet"}`} />
       <Entries title="Moves made" rows={report.performed_moves} testid="specialist-moved"
-        render={(m) => `${name(m.horse_id)}: ${m.from_location} to ${m.to_location}, ${when(m.performed_at)}, moved by ${m.performed_by?.name || "a team member"}`} />
+        render={(m) => `${name(m.horse_id)}: ${m.from_location} to ${m.to_location}, ${when(m.performed_at)}, moved by ${m.performed_by?.name || "a team member"}${plans[m.planned_move_id] ? `, carrying out the plan for ${when(plans[m.planned_move_id].planned_for)}` : ""}`} />
       {handoff ? (
         <div className="mt-2 text-equine-inkMuted" data-testid="specialist-handoff">
           Handoff to {handoff.authority_name}: {HANDOFF[handoff.state] || handoff.state}
@@ -375,56 +420,65 @@ export default function SpecialistReportsPanel({ incidentId, horseId }) {
   const { user } = useAuth();
   const canEvidence = can(user, "incident:evidence");
   const canResolve = canEvidence && can(user, "incident:resolve");
-  const [state, setState] = useState({ loading: true, rows: null, error: null });
-  const [horses, setHorses] = useState([]);
+  // Nothing shows until one list has been read: where the switch is off the read answers 404, and a read that fails
+  // for any other reason cannot tell, so it shows nothing either. Once shown, a failed read keeps the reports (and any
+  // open form) and says so.
+  const [state, setState] = useState({ seen: false, rows: [], error: null });
+  const [horses, setHorses] = useState({ known: false, list: [], failed: false });
   const [starting, setStarting] = useState(false);
+  const [createOp, setCreateOp] = useState(newOperation);
+  const [createNote, setCreateNote] = useState(null);
   const load = useCallback(() => {
     if (!canEvidence) return;
     api.get(`/incidents/${incidentId}/specialist-reports`)
-      .then((r) => setState({ loading: false, rows: Array.isArray(r?.data) ? r.data : null, error: null }))
-      .catch((e) => {
-        const status = e?.response?.status;
-        setState({ loading: false, rows: null,
-          error: status === 404 || status === 403 ? null : errorText(e, "Specialist reports could not be loaded.") });
-      });
+      .then((r) => setState((s) => (Array.isArray(r?.data) ? { seen: true, rows: r.data, error: null } : s)))
+      .catch((e) => setState((s) => (s.seen ? { ...s, error: errorText(e, "Specialist reports could not be read again.") } : s)));
   }, [canEvidence, incidentId]);
   useEffect(() => { load(); }, [load]);
-  const on = Array.isArray(state.rows);
+  const on = state.seen;
   useEffect(() => {
     if (!on) return;
     api.get("/horses", withMergedHorses())
-      .then((r) => setHorses(Array.isArray(r?.data) ? r.data : r?.data?.items || []))
-      .catch(() => setHorses([]));
+      .then((r) => setHorses({ known: true, list: Array.isArray(r?.data) ? r.data : r?.data?.items || [], failed: false }))
+      .catch(() => setHorses({ known: false, list: [], failed: true }));
   }, [on]);
-  const names = useMemo(() => Object.fromEntries(horses.map((h) => [h.id, h.name])), [horses]);
-  const pickable = useMemo(() => horses.filter((h) => !isMergedHorse(h)), [horses]);
-  if (!canEvidence || state.loading) return null;
-  if (!on) {
-    return state.error ? (
-      <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4 lg:col-span-3" data-testid="specialist-reports-error">
-        <p role="alert" className="text-[13px] text-equine-inkMuted">{state.error}</p>
-        <button type="button" className="btn-secondary text-[12px] !py-2 mt-2" onClick={load}>Try again</button>
-      </section>
-    ) : null;
-  }
+  const names = useMemo(() => Object.fromEntries(horses.list.map((h) => [h.id, h.name])), [horses]);
+  const pickable = useMemo(() => horses.list.filter((h) => !isMergedHorse(h)), [horses]);
+  if (!canEvidence || !on) return null;
   const replace = (report) => setState((s) => ({ ...s, rows: s.rows.some((r) => r.id === report.id)
     ? s.rows.map((r) => (r.id === report.id ? report : r)) : [...s.rows, report] }));
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4 lg:col-span-3" data-testid="specialist-reports">
       <div className="label-eyebrow mb-2">Specialist reports</div>
       <p className="text-[12.5px] text-equine-inkMuted">Disease, quarantine, fire, weather and evacuation facts for this incident: what was seen, the instructions given, planned and actual moves, and any handoff to an authority.</p>
+      {state.error ? (
+        <div className="mt-2" data-testid="specialist-reports-error">
+          <p role="alert" className="text-[13px] text-equine-inkMuted">{state.error}</p>
+          <button type="button" className="btn-secondary text-[12px] !py-2 mt-1" onClick={load}>Try again</button>
+        </div>
+      ) : null}
+      {horses.failed ? (
+        <p role="alert" className="mt-2 text-[13px] text-equine-inkMuted" data-testid="specialist-horses-error">
+          Horse names could not be loaded, so moves, plans and instructions are not offered. Reload the page to record them.
+        </p>
+      ) : null}
+      {createNote ? <p role="status" className="mt-2 text-[13px] text-equine-inkMuted" data-testid="specialist-create-note">{createNote}</p> : null}
       {!state.rows.length ? <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="specialist-reports-empty">No specialist report yet.</p> : (
         <ul className="mt-3 grid gap-3">
           {state.rows.map((report) => (
-            <Report key={report.id} report={report} names={names} canResolve={canResolve} onSaved={replace} onStale={load} />
+            <Report key={report.id} report={report} names={names} namesKnown={horses.known} canResolve={canResolve} onSaved={replace} onStale={load} />
           ))}
         </ul>
       )}
       {starting ? (
-        <NewReportForm incidentId={incidentId} horseId={horseId} horses={pickable}
-          onCreated={(report) => { setStarting(false); replace(report); }} onClose={() => setStarting(false)} />
+        <NewReportForm incidentId={incidentId} horseId={horseId} horses={pickable} operation={createOp}
+          onAnswered={() => setCreateOp(newOperation())} onUncertain={load}
+          onCreated={(report) => { setStarting(false); replace(report); }}
+          onSavedEarlier={() => { setStarting(false); load();
+            setCreateNote("Your earlier attempt had already saved this report, so it was not saved again. It is in the list below; add anything that changed as an observation."); }}
+          onClose={() => setStarting(false)} />
       ) : (
-        <button type="button" className="btn-secondary text-[12px] !py-2 mt-3" onClick={() => setStarting(true)}
+        <button type="button" className="btn-secondary text-[12px] !py-2 mt-3" onClick={() => { setCreateNote(null); setStarting(true); }}
           data-testid="specialist-start">Start a specialist report</button>
       )}
     </section>
