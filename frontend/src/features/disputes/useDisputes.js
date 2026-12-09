@@ -1,0 +1,70 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../lib/api";
+import { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import { LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
+
+// FF-27-R008: every /disputes route answers 404 while PROVIDER_FEATURES omits
+// `disputes` (production). The list read is the probe: nothing about disputes
+// shows, and nothing is sent, until it has answered 200 with a list. A refusal
+// (402, 403, 404) hides it again; a failed first load says nothing about the
+// switch, so it stays hidden; a failed reload after a good one says so.
+const HIDDEN = { available: false, items: [], kinds: null, failed: false };
+
+export default function useDisputes() {
+  const [state, setState] = useState(HIDDEN);
+  const loaded = useRef(false);
+  const scope = useOperationalContext(() => { loaded.current = false; setState(HIDDEN); });
+  const { capture, requestConfig, locked, user } = scope;
+
+  const load = useCallback(async () => {
+    const current = capture();
+    try {
+      const { data } = await api.get(ROUTE, { ...requestConfig, params: { limit: LIST_LIMIT } });
+      if (!current()) return false;
+      if (!data || typeof data !== "object" || !Array.isArray(data.items)) throw new Error("Unexpected answer");
+      loaded.current = true;
+      setState({ available: true, items: data.items.filter(isServed), failed: false,
+        kinds: Array.isArray(data.kinds) ? data.kinds : null });
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      const status = error?.response?.status;
+      if ([401, 402, 403, 404].includes(status)) { loaded.current = false; setState(HIDDEN); return false; }
+      if (loaded.current) setState((before) => ({ ...before, failed: true }));
+      return false;
+    }
+  }, [capture, requestConfig]);
+
+  useEffect(() => { if (!locked) load(); }, [load, locked]);
+
+  // A step's answer is the whole case after the write; put it in place.
+  const replace = useCallback((row) => {
+    if (!isServed(row)) return;
+    setState((before) => ({ ...before, items: before.items.some((item) => item.id === row.id)
+      ? before.items.map((item) => (item.id === row.id ? row : item))
+      : [row, ...before.items] }));
+  }, []);
+  const drop = useCallback((id) => {
+    setState((before) => ({ ...before, items: before.items.filter((item) => item.id !== id) }));
+  }, []);
+
+  // Read one case again (after a 409, the server's own read is what is true now).
+  const refresh = useCallback(async (id) => {
+    const current = capture();
+    try {
+      const { data } = await api.get(`${ROUTE}/${id}`, requestConfig);
+      if (!current()) return null;
+      replace(data);
+      return data;
+    } catch (error) {
+      if (!current()) return null;
+      if (error?.response?.status === 404) drop(id);   // no longer a party to it
+      return null;
+    }
+  }, [capture, requestConfig, replace, drop]);
+
+  return {
+    ...state, uid: user?.id || null, locked: Boolean(locked),
+    load, refresh, replace, drop, capture, requestConfig,
+  };
+}
