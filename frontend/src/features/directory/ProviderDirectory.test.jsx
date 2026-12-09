@@ -119,7 +119,10 @@ test("shows the results in the server's order with its own ordering words, and f
   for (const field of ["bio", "services", "service_area_states", "phone", "email", "website"]) {
     expect(screen.getByTestId(`directory-result-pls_b-${field}`)).toHaveTextContent("Not shared");
   }
-  expect(screen.getByTestId("directory-results")).not.toHaveTextContent(/Unknown|Availability/);   // the server keeps no availability
+  // FF-27-R004: the directory keeps no availability, so each result labels it unknown and says why
+  for (const listing of ["pls_a", "pls_b"]) {
+    expect(screen.getByTestId(`directory-result-${listing}-availability`)).toHaveTextContent("Unknown. The directory does not record when a provider is available.");
+  }
   expect(screen.getByTestId("provider-directory-page")).not.toHaveTextContent(/rank|rating|star|top rated|featured|sponsored|recommended|best/i);
   expect(screen.getByTestId("directory-end")).toHaveTextContent("That is every listing that matches.");
 });
@@ -236,6 +239,19 @@ test("filters the server refuses after a failed search take Try again away: it w
   fireEvent.click(screen.getByTestId("directory-search"));
   expect(await screen.findByTestId("directory-notice")).toHaveTextContent("state is a two-letter code.");
   expect(screen.queryByTestId("directory-failed")).toBeNull();
+});
+
+test("a search that fails after a refusal drops the refusal's words and offers Try again", async () => {
+  show();
+  await screen.findByTestId("directory-result-pls_a");
+  fireEvent.change(screen.getByLabelText("State (two-letter code)"), { target: { value: "K" } });
+  answers[SEARCH] = { response: { status: 422, data: { detail: "state is a two-letter code." } } };
+  fireEvent.click(screen.getByTestId("directory-search"));
+  await screen.findByTestId("directory-notice");
+  answers[SEARCH] = { response: { status: 500, data: {} } };
+  fireEvent.click(screen.getByTestId("directory-search"));
+  await screen.findByTestId("directory-failed");
+  expect(screen.queryByTestId("directory-notice")).toBeNull();
 });
 
 test("Try again after a failed Show more asks for the same next page and adds it", async () => {

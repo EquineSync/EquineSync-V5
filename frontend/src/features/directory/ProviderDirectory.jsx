@@ -84,6 +84,7 @@ function DirectorySearch() {
       if (switchedOff(error)) { loaded.current = false; setAvailable(false); return; }
       // A refusal of these filters: "Try again" would only repeat them, so it goes, and the server's words show.
       if (error?.response?.status === 422) { setFailed(false); setNotice(refusal(error, "Check the filters and search again.")); return; }
+      setNotice(null);   // an earlier refusal's words do not belong beside a search that failed
       setFailed(true);
     } finally {
       if (current() && ticket === latest.current) setMore(false);
@@ -203,6 +204,14 @@ function DirectorySearch() {
                       </dd>
                     </div>
                   ))}
+                  {/* FF-27-R004: availability is labelled unknown. The directory keeps no availability for any listing
+                      (core/provider_directory.py public_view), so every result says so rather than leaving it out. */}
+                  <div className="text-[12.5px] break-words">
+                    <dt className="inline text-equine-inkMuted">Availability: </dt>
+                    <dd className="inline text-equine-ink" data-testid={`directory-result-${item.listing_id}-availability`}>
+                      Unknown. The directory does not record when a provider is available.
+                    </dd>
+                  </div>
                 </dl>
                 {reviewsOn && reviewing !== item.listing_id && (
                   <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-3" disabled={reviewWorking}
