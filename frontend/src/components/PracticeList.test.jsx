@@ -255,8 +255,10 @@ test("the guardian must confirm the named private reviewer before a file or repo
 });
 
 test("lost photo report acknowledgment retries the original binding without uploading or withdrawing again", async () => {
-  const descriptor = Object.getOwnPropertyDescriptor(crypto, "subtle");
-  Object.defineProperty(crypto, "subtle", { configurable: true, value: { digest: async () => new Uint8Array(32).buffer } });
+  // Jest 27's jsdom has no crypto global, so stub the whole object PrivatePracticeFile digests with.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true,
+    value: { subtle: { digest: async () => new Uint8Array(32).buffer } } });
   try {
     const consent = "b".repeat(64);
     const withMedia = { ...practice, private_media_enabled: true,
@@ -288,7 +290,7 @@ test("lost photo report acknowledgment retries the original binding without uplo
     expect(api.post.mock.calls.filter(([url]) => url.endsWith("/media-consents"))).toHaveLength(1);
     expect(api.delete).not.toHaveBeenCalled();
   } finally {
-    if (descriptor) Object.defineProperty(crypto, "subtle", descriptor);
-    else delete crypto.subtle;
+    if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+    else delete globalThis.crypto;
   }
 });

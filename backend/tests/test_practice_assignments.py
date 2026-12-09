@@ -933,8 +933,8 @@ def test_primary_photo_requires_stored_facility_standing(primary_owner_photo, cl
     db, item, content, terms = primary_owner_photo
     guardian = {"id": "guardian_pa"}
     if mirror_role:
-        db.account_memberships.insert_one({"user_id": "guardian_pa", "barn_id": BARN, "source": "users_mirror",
-            "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
+        db.account_memberships.insert_one({"id": "primary-mirror", "user_id": "guardian_pa", "barn_id": BARN,
+            "source": "users_mirror", "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
     # The same owner really belongs to primary first. Establish a valid consent
     # and report so a reviewer's later read must also recheck the guardian.
     grant = ok(_grant(client, item, terms))
@@ -955,8 +955,9 @@ def test_primary_photo_requires_stored_facility_standing(primary_owner_photo, cl
         assert reply.status_code == 404 and reply.json() == {"detail": "Not found"}
 
     # An independently recorded facility role still controls this particular barn.
-    row = db.account_memberships.insert_one({"user_id": "guardian_pa", "barn_id": BARN, "source": "invite",
-        "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
+    # Every membership row needs its own id: am_id_unique is a unique, non-sparse index.
+    row = db.account_memberships.insert_one({"id": "primary-invite", "user_id": "guardian_pa", "barn_id": BARN,
+        "source": "invite", "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
     assert ok(_grant(client, item, terms)) == grant
     assert client.get(path, headers=h("trainer_pa")).content == content
     db.account_memberships.update_one({"_id": row.inserted_id}, {"$set": {"role": "groom"}})
