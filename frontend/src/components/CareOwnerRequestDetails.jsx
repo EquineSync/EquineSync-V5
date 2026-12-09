@@ -88,7 +88,7 @@ export default function CareOwnerRequestDetails({ item, audience = "owner", mine
   const closed = item.closed;
   const lessee = item.requested_as === "lessee";
   // The barn sees who asked; the owner side sees its own requests unnamed, and anyone else's by name.
-  const who = audience === "barn" || lessee || !mine ? item.requested_by?.name : null;
+  const who = audience === "barn" || !mine ? item.requested_by?.name : null;
   return <div className="space-y-1 text-sm" data-testid={`care-request-details-${item.id}`}>
     <div className="flex flex-wrap items-center gap-2">
       <span className="font-medium">{KIND_LABELS[item.category] || "Request"}</span>

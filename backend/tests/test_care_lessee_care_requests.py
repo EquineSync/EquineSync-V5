@@ -133,6 +133,13 @@ def test_a_lessee_may_ask_for_a_service(on):
     assert r.status_code == 200, r.text
 
 
+def test_the_services_read_says_a_lessee_asks_as_one(on):
+    db = _leased(_db())
+    r = _client(db, LESSEE).get("/api/horses/horse-2/care-requests/services")
+    assert r.status_code == 200 and r.json()["asking_as"] == "lessee"
+    assert [i["catalog_item_id"] for i in r.json()["items"]] == ["svc-clip"]
+
+
 def test_a_lessee_never_asks_to_change_who_sees_the_horse(on):
     db = _leased(_db())
     r = _post(db, LESSEE, category="visibility", details="Hide the horse from the other boarders.",

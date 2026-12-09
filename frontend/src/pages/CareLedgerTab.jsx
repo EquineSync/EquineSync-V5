@@ -2425,8 +2425,9 @@ function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
                    suggested: (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) });
         setSelected((now) => (now === null ? (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) : now.filter((id) => ids.includes(id))));
       } catch (e) {
-        if (current()) setDraft({ state: "failed", text: refused(e) ? serverText(e, "A message about this request can't be started here.")
-          : "The message draft could not be loaded. Try again in a moment." });
+        // A refusal is the server's answer (a lessee's request, say: its messages are held), so it offers no Try again.
+        if (current()) setDraft(refused(e) ? { state: "refused", text: serverText(e, "A message about this request can't be started here.") }
+          : { state: "failed", text: "The message draft could not be loaded. Try again in a moment." });
       }
     })();
   }, [horseId, item.id, reload, capture, requestConfig]);

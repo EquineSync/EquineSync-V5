@@ -273,3 +273,19 @@ test("a 409 for changed contacts shows the server's words and reads the draft's 
   expect(api.post.mock.calls[1][1]).toEqual(expect.objectContaining({ selected_recipient_ids: ["owner-1"], recipient_context_version: "v2" }));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);   // a refused send stored nothing
 });
+
+test("messages about a lessee's request: the control stays, and the server's 409 says why nothing can be sent", async () => {
+  const held = { code: "lessee_request_messages_held",
+    message: "Messages about a lessee's request are not available yet. The owner is told of the request and of each change; nothing was sent." };
+  show({ [LIST]: () => ({ data: { items: [request({ requested_as: "lessee", requested_by: { user_id: "lessee-1", name: "Lee Lessee" } })] } }),
+    "/horses/h1/care-requests/cor_1/messages/draft": () => Promise.reject(failure(409, held)) });
+  const item = await row();
+  expect(within(item).getByText(/by Lee Lessee, as the horse's lessee/)).toBeInTheDocument();
+  fireEvent.click(within(item).getByRole("button", { name: "Message the person who asked" }));
+  expect(await within(item).findByRole("alert")).toHaveTextContent(held.message);
+  expect(within(item).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();   // asking again gets the same answer
+  expect(within(item).queryByRole("button", { name: "Send message" })).not.toBeInTheDocument();
+  fireEvent.click(within(item).getByRole("button", { name: "Close" }));
+  expect(within(item).getByRole("button", { name: "Message the person who asked" })).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});

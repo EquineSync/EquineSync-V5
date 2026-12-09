@@ -400,15 +400,19 @@ def _one_off(item: Dict[str, Any]) -> bool:
     return (item.get("billing_kind") or "per_occurrence") == "per_occurrence"
 
 
-async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
-    """The barn's offered services an owner can ask for: name and listed price only (not a quote)."""
+async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
+    """The barn's offered services an owner can ask for: name and listed price only (not a quote). The read runs the
+    same check as making a request, so it also says who this reader asks as (``asking_as``: "owner" or "lessee"),
+    which the owner's screen needs before a lessee sends: a lessee never asks to change who sees the horse, and their
+    request is marked as a lessee's and relayed to the owner side."""
     from routes.billing import CATALOG_COLLECTION, catalog_view
     horse = await horse_for(db, user, barn_id, horse_id)
-    await _owner_side(db, user, horse, barn_id)
+    basis = await _owner_side(db, user, horse, barn_id)
     rows = await db[CATALOG_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
     items = [catalog_view(r) for r in rows]
-    return sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
-                   for i in items if i.get("active") and _one_off(i)), key=lambda i: str(i["description"] or "").lower())
+    return {"items": sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
+                             for i in items if i.get("active") and _one_off(i)), key=lambda i: str(i["description"] or "").lower()),
+            "asking_as": basis}
 
 
 # ---------------- request state changes (FF-11-R008) ----------------
