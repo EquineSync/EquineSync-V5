@@ -191,6 +191,53 @@ def test_undoing_a_completion_on_another_horse_goes_ahead(client, db, reach):
     assert lesson(db, "l_done_dasher")["completed"] is False
 
 
+def changed_after_the_check(monkeypatch, db, lesson_id, fields):
+    """Another writer names ``fields``' horses on the lesson once, right after the route's first reach check."""
+    from core import lesson_reach
+    original, done = lesson_reach.require, []
+
+    async def then_changed(*args, **kwargs):
+        await original(*args, **kwargs)
+        if not done:
+            done.append(True)
+            db.lessons.update_one({"id": lesson_id}, {"$set": {**fields, "updated_at": _iso()}})
+    monkeypatch.setattr(lesson_reach, "require", then_changed)
+
+
+RACES = {   # action: (lesson, its fields, the request)
+    "complete": ("l_race", {}, lambda client: act(client, "groom_d", "l_race", "complete")),
+    "reopen": ("l_race", {"completed": True, "completed_at": "2026-01-01T00:00:00+00:00", "status": "completed"},
+               lambda client: act(client, "groom_d", "l_race", "reopen")),
+    "allowance-return": ("l_race", {"cancelled": True, "status": "cancelled", "cancel_late": True,
+                                    "allowance_use_id": "use_1", "allowance_state": "used"},
+                         lambda client: client.post("/api/lessons/l_race/allowance-return", headers=h("groom_d"),
+                                                    json={"request_id": "reach-race-1", "reason": "Family emergency"})),
+}
+
+
+@pytest.mark.parametrize("action", sorted(RACES))
+def test_a_horse_the_lesson_names_after_the_check_is_asked_before_the_write(client, db, reach, monkeypatch, action):
+    lesson_id, fields, send = RACES[action]
+    delegate(db, "tr_removed", "groom_d")
+    add_lesson(db, lesson_id, DASHER, _past(9), **fields)
+    changed_after_the_check(monkeypatch, db, lesson_id, {"actual_horse_id": COMET})
+    response = send(client)
+    assert refused(response), response.text
+    row = lesson(db, lesson_id)
+    assert row["actual_horse_id"] == COMET   # the other writer's change, and nothing of this action's
+    assert {key: row.get(key) for key in ("completed", "allowance_state")} == {
+        "completed": fields.get("completed", False), "allowance_state": fields.get("allowance_state")}
+
+
+def test_a_horse_changed_after_the_check_to_one_the_delegator_reaches_still_completes(client, db, reach, monkeypatch):
+    delegate(db, "tr_removed", "groom_d")
+    add_lesson(db, "l_race", DASHER, _past(9))
+    changed_after_the_check(monkeypatch, db, "l_race", {"actual_horse_id": SWAP})
+    response = act(client, "groom_d", "l_race", "complete")
+    assert response.status_code == 200, response.text
+    assert lesson(db, "l_race")["completed"] is True
+
+
 def test_returning_an_allowance_unit_on_that_horse_is_refused(client, db, reach):
     # A lesson cancelled late with a unit used reaches the route with allowance counting off (as reopen returns one).
     delegate(db, "tr_removed", "groom_d")
@@ -313,6 +360,9 @@ def test_writers_by_their_own_role_are_not_asked(client, db, reach, monkeypatch)
     assert book(client, "mgr", COMET).status_code == 200
     assert act(client, "tr_other", "l_comet", "cancel").status_code == 200
     assert act(client, "mgr", "l_sub_comet", "cancel").status_code == 200
+    assert log_session(client, "tr_other", COMET).status_code == 200
+    assert act(client, "mgr", "l_dasher", "substitute", substitute_horse_id=COMET).status_code == 200
+    assert source(client, "tr_other", "training_action", "t_comet", "cancel").status_code == 200
 
 
 def test_the_trainer_and_cover_rules_still_apply(client, db, reach):
@@ -414,7 +464,24 @@ def test_an_import_the_store_cannot_check_refuses_with_503_and_holds_no_receipt(
     assert response.status_code == 503 and response.json()["detail"] == delegation.REACH_UNCHECKED_HORSES, response.text
     response = import_command(client, "groom_d", "reach-csv-503", shown)
     assert response.status_code == 503, response.text
+    # Rows chosen from the review build the context in the preflight, before any claim.
+    response = client.post("/api/onboarding/commands/csv-training", headers=h("groom_d"), json={
+        "request_id": "reach-csv-503-selected", "base_version": shown["source_version"],
+        "data": {"kind": "training", "rows": shown["rows"], "reviewed": True, "selected_indexes": [1]}})
+    assert response.status_code == 503, response.text
     assert db.onboarding_command_receipts.count_documents({}) == 0
+    response = preview(client, "groom_d", "horse,date\nComet,2099-01-10\n")
+    assert response.status_code == 503 and response.json()["detail"] == delegation.REACH_UNCHECKED, response.text
+    assert db.training.count_documents({"source": "csv_import"}) == 0
+
+
+def test_an_import_by_someone_without_training_write_is_refused_before_any_reach_is_read(client, db, reach, monkeypatch):
+    from core import delegation
+    shown = preview(client, "tr_other").json()
+    monkeypatch.setattr(delegation, "holds_for_horse", unanswering_store())
+    committed = client.post("/api/onboarding/csv-commit", headers=h("owner_f"),
+                            json={"kind": "training", "rows": shown["rows"], "reviewed": True})
+    assert committed.status_code == 403, committed.text
     assert db.training.count_documents({"source": "csv_import"}) == 0
 
 
@@ -487,6 +554,41 @@ def test_the_lessons_screen_substitution_onto_that_horse_is_refused_before_its_c
     assert done.status_code == 200 and done.json()["state"] == "completed", done.text
 
 
+def test_the_lessons_screen_training_substitution_onto_that_horse_is_refused_before_its_claim(client, db, reach):
+    from core.editor_commands import COLLECTION
+    delegate(db, "tr_removed", "groom_d")
+    seen = source(client, "groom_d", "training_action", "t_dasher", "substitute")
+    assert seen.status_code == 200, seen.text
+    before = session_row(db, "t_dasher")
+    response = command(client, "groom_d", "training_action", "substitute", "t_dasher", "reach-tcmd-sub",
+                       {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
+    assert (response.status_code, response.json()["detail"]) == (
+        403, {"code": "editor_command_rejected", "message": REFUSED}), response.text
+    assert db[COLLECTION].find_one({"request_id": "reach-tcmd-sub"}) is None
+    assert session_row(db, "t_dasher") == before
+    done = command(client, "groom_d", "training_action", "substitute", "t_dasher", "reach-tcmd-sub-2",
+                   {"reason": "Swap", "substitute_horse_id": SWAP}, seen.json()["source_version"])
+    assert done.status_code == 200 and done.json()["state"] == "completed", done.text
+
+
+def test_the_lessons_screen_training_substitution_the_store_cannot_check_holds_no_claim(client, db, reach, monkeypatch):
+    from core import delegation
+    from core.editor_commands import COLLECTION
+    delegate(db, "tr_other", "groom_d")
+    seen = source(client, "groom_d", "training_action", "t_dasher", "substitute")
+    original = delegation.holds_for_horse
+
+    async def unanswering_for_comet(db_, person, capability, horse):   # Dasher, the session's own, still answers
+        if horse.get("id") == COMET:
+            raise RuntimeError("the store cannot answer")
+        return await original(db_, person, capability, horse)
+    monkeypatch.setattr(delegation, "holds_for_horse", unanswering_for_comet)
+    response = command(client, "groom_d", "training_action", "substitute", "t_dasher", "reach-tcmd-503",
+                       {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
+    assert response.status_code == 503, response.text
+    assert db[COLLECTION].find_one({"request_id": "reach-tcmd-503"}) is None
+
+
 # ---------------- Quick Add ----------------
 
 def _released(monkeypatch):
@@ -535,6 +637,10 @@ def test_with_the_switch_off_nothing_changes(client, db, monkeypatch):
     assert log_session(client, "groom_d", COMET).status_code == 200
     assert act_session(client, "groom_d", "t_comet", "cancel").status_code == 200
     assert source(client, "groom_d", "lesson_action", "l_sub_comet", "cancel").status_code == 200
+    seen = source(client, "groom_d", "training_action", "t_dasher", "substitute")
+    response = command(client, "groom_d", "training_action", "substitute", "t_dasher", "reach-off-tsub",
+                       {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
+    assert response.status_code == 200 and response.json()["state"] == "completed", response.text
     shown = preview(client, "groom_d")   # the import asks holds_for_horse itself, so it reads the switch itself
     assert [r["status"] for r in shown.json()["row_reviews"]] == ["ready", "ready"], shown.text
 
@@ -547,6 +653,7 @@ def test_with_the_switch_off_the_check_reads_nothing(client, db, monkeypatch):
     assert book(client, "groom_d", COMET).status_code == 200
     assert act(client, "groom_d", "l_comet", "reschedule").status_code == 200
     assert act_session(client, "groom_d", "t_comet", "share").status_code == 200
+    assert source(client, "groom_d", "lesson_action", "l_comet", "cancel").status_code == 200
     shown = preview(client, "groom_d")
     assert [r["status"] for r in shown.json()["row_reviews"]] == ["ready", "ready"], shown.text
 
