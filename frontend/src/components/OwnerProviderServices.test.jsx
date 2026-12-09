@@ -1,6 +1,8 @@
 // FF-46-R002: the owner side's service requests, from a horse's provider visits. Shapes as the server returns them:
 // GET /provider-menus/{id} (core.provider_service_menu.public_menu), POST .../requests and GET/withdraw under
-// /me/provider-service-requests (_request_view: the whole request without operation_id).
+// /me/provider-service-requests (_request_view: the whole request without operation_id), and
+// GET /me/provider-service-requests/eligibility (request_eligibility: {horse_id, may_request: true}, or the request
+// route's own refusal).
 import React from "react";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import OwnerProviderServices from "./OwnerProviderServices";
@@ -16,6 +18,7 @@ jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () 
 
 const HORSE = "h1";
 const MINE = "/me/provider-service-requests";
+const ELIGIBILITY = "/me/provider-service-requests/eligibility";
 const MENU = "/provider-menus/p1";
 const PROVIDERS = [{ id: "p1", name: "Dr Avery" }, { id: "p2", name: "Sam Smith" }];
 const service = (over = {}) => ({
@@ -38,15 +41,25 @@ const refused = (status, detail) => Object.assign(new Error(`Request failed with
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 let mine;
 let menuAnswer;
-const serve = () => api.get.mockImplementation((url) => {
+let eligibility;   // by horse id: an answer, an Error, or a pending promise
+const serve = () => api.get.mockImplementation((url, config) => {
   if (url === MINE) return mine instanceof Error ? Promise.reject(mine) : Promise.resolve({ data: { items: mine } });
+  if (url === ELIGIBILITY) {
+    const answer = eligibility[config?.params?.horse_id];
+    if (answer instanceof Promise) return answer;
+    return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ data: answer });
+  }
   if (url === MENU) return menuAnswer instanceof Error ? Promise.reject(menuAnswer) : Promise.resolve({ data: menuAnswer });
   return Promise.reject(refused(404, "Not found"));
 });
 const show = () => render(<OwnerProviderServices horseId={HORSE} providers={PROVIDERS} />);
 const openMenu = async () => { fireEvent.click(await screen.findByTestId("owner-provider-services-open-p1")); return screen.findByTestId("owner-provider-menu"); };
 
-beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; mine = []; menuAnswer = publicMenu(); serve(); });
+beforeEach(() => {
+  jest.clearAllMocks(); mockCurrent = true; mine = []; menuAnswer = publicMenu();
+  eligibility = { [HORSE]: { horse_id: HORSE, may_request: true } };
+  serve();
+});
 
 test("with service_menu off, or before a first good answer, nothing shows", async () => {
   for (const failure of [refused(404, "Not found"), refused(403), refused(500), new Error("Network Error")]) {
@@ -67,6 +80,55 @@ test("an answer for someone who has since changed is dropped", async () => {
   answer({ data: { items: [request()] } });
   await settle();
   expect(container).toBeEmptyDOMElement();
+});
+
+test("asks whether this person may request for this horse, with the session's request config", async () => {
+  show();
+  expect(await screen.findByTestId("owner-provider-services-ask")).toHaveTextContent("Ask for a service");
+  expect(api.get).toHaveBeenCalledWith(ELIGIBILITY, { ...mockConfig, params: { horse_id: HORSE } });
+});
+
+// The server's words for each person the request route refuses (core/provider_service_menu.py _requester_allowed
+// and _requester_horse): a guardian, a lessee or staff get "Horse not found", a minor owner and a provider a 403.
+test.each([
+  ["a guardian, lessee or staff member (404)", () => refused(404, "Horse not found")],
+  ["a minor owner (403)", () => refused(403, "A minor's request is made by a guardian, which is not built yet.")],
+  ["a provider (403)", () => refused(403, "A provider does not request a provider's services here.")],
+  ["no answer", () => new Error("Network Error")],
+  ["a server failure", () => refused(500, "Internal Server Error")],
+  ["an answer without may_request", () => ({ horse_id: HORSE })],
+  ["may_request not exactly true", () => ({ horse_id: HORSE, may_request: "true" })],
+])("%s: no form and, with no requests of their own, nothing at all", async (_label, answer) => {
+  eligibility = { [HORSE]: answer() };
+  const { container } = show();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(ELIGIBILITY, expect.anything()));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(MINE, mockConfig));
+  await act(settle);
+  expect(container).toBeEmptyDOMElement();
+  expect(screen.queryByTestId("owner-provider-services-open-p1")).toBeNull();
+});
+
+test("someone the read refuses still sees their own earlier request for this horse, without the form", async () => {
+  eligibility = { [HORSE]: refused(404, "Horse not found") };
+  mine = [request()];
+  show();
+  expect(await screen.findByTestId("owner-provider-request-psr_1")).toBeInTheDocument();
+  await act(settle);
+  expect(screen.queryByTestId("owner-provider-services-ask")).toBeNull();
+  expect(screen.queryByTestId("owner-provider-services-open-p1")).toBeNull();
+});
+
+test("another horse starts from no, and a late yes for the earlier horse is not applied", async () => {
+  let earlier;
+  eligibility = { [HORSE]: new Promise((resolve) => { earlier = resolve; }), h2: refused(404, "Horse not found") };
+  mine = [request(), request({ id: "psr_2", horse_id: "h2" })];
+  const { rerender } = show();
+  await screen.findByTestId("owner-provider-request-psr_1");
+  rerender(<OwnerProviderServices horseId="h2" providers={PROVIDERS} />);
+  await screen.findByTestId("owner-provider-request-psr_2");
+  await act(async () => { earlier({ data: { horse_id: HORSE, may_request: true } }); await settle(); });
+  expect(screen.queryByTestId("owner-provider-services-ask")).toBeNull();
+  expect(api.get).toHaveBeenCalledWith(ELIGIBILITY, { ...mockConfig, params: { horse_id: "h2" } });
 });
 
 test("offers each provider's services and opens a menu as the server gives it", async () => {
@@ -147,7 +209,7 @@ test("a refusal shows the server's words; the request is not kept for a retry", 
   expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
 });
 
-test("someone who may not request for this horse is refused in the server's words", async () => {
+test("a send refused after the read said yes (the horse changed hands, or an age was recorded) shows the server's words", async () => {
   show();
   await openMenu();
   fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));

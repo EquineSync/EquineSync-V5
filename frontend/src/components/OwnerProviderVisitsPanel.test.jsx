@@ -369,9 +369,12 @@ test("FF-06-R008-B: the owner side may ask the provider to correct a recorded re
 
 test("FF-46-R002: the owner's own view offers each visit's provider once; with service_menu off, or in a manager's preview, nothing more shows", async () => {
   const MINE = "/me/provider-service-requests";
+  const ELIGIBILITY = `${MINE}/eligibility`;   // the request route's own checks: here, the horse's direct owner
   const withServices = () => render(<MemoryRouter initialEntries={["/owner/horses/pvs-h1"]}><OwnerProviderVisitsPanel horseId={HORSE} requestServices /></MemoryRouter>);
   api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits })
-    : url === MINE ? Promise.resolve({ data: { items: [] } }) : Promise.reject(refused(404, "Not found"))));
+    : url === MINE ? Promise.resolve({ data: { items: [] } })
+      : url === ELIGIBILITY ? Promise.resolve({ data: { horse_id: HORSE, may_request: true } })
+        : Promise.reject(refused(404, "Not found"))));
   const on = withServices();
   const offered = await screen.findAllByTestId(/^owner-provider-services-open-/);
   expect(offered.map((button) => button.dataset.testid)).toEqual([`owner-provider-services-open-${items[0].provider_user_id}`]);
@@ -392,5 +395,6 @@ test("FF-46-R002: the owner's own view offers each visit's provider once; with s
   await screen.findByTestId(`owner-visit-${shareable.id}`);
   await settle();
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain(MINE);
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain(ELIGIBILITY);
   expect(screen.queryByTestId("owner-provider-services")).toBeNull();
 });
