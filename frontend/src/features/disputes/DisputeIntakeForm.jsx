@@ -13,6 +13,7 @@ const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 const AMOUNT_WORDS = "A disputed amount is a number above zero and at most the line's amount.";
 const CHECKING = "The answer did not arrive. Reading your disputes again...";
 const LOST = "The answer did not arrive, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.";
+const LOST_UNREAD = "The answer did not arrive, so it is not known whether the case was saved, and your disputes could not be read again to check. Sending or saving this form again unchanged never makes a second case.";
 
 export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel }) {
   const kinds = OPENABLE_KINDS.filter(([kind]) => !Array.isArray(disputes.kinds) || disputes.kinds.includes(kind));
@@ -67,8 +68,8 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
       if (!error?.response) {
         // The case may have been saved: read the list again before another send is offered, and say so.
         setNotice(CHECKING);
-        await disputes.load();
-        if (current()) setNotice(LOST);
+        const read = await disputes.load();
+        if (current()) setNotice(read ? LOST : LOST_UNREAD);
         return;
       }
       setNotice(refusal(error, "The case could not be saved. Nothing was sent."));

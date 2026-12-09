@@ -82,7 +82,8 @@ function DirectorySearch() {
       if (!current() || ticket !== latest.current) return;
       if (!loaded.current) return;   // a failed first search says nothing about the switch
       if (switchedOff(error)) { loaded.current = false; setAvailable(false); return; }
-      if (error?.response?.status === 422) { setNotice(refusal(error, "Check the filters and search again.")); return; }
+      // A refusal of these filters: "Try again" would only repeat them, so it goes, and the server's words show.
+      if (error?.response?.status === 422) { setFailed(false); setNotice(refusal(error, "Check the filters and search again.")); return; }
       setFailed(true);
     } finally {
       if (current() && ticket === latest.current) setMore(false);

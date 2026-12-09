@@ -225,6 +225,19 @@ test("a later search that fails says so and keeps the results; Try again searche
   expect(searches().at(-1)[1]).toEqual({ ...mockConfig, params: { limit: 50, category: "vet" } });   // the search that failed
 });
 
+test("filters the server refuses after a failed search take Try again away: it would only repeat them", async () => {
+  show();
+  await screen.findByTestId("directory-result-pls_a");
+  answers[SEARCH] = { response: { status: 500, data: {} } };
+  fireEvent.click(screen.getByTestId("directory-search"));
+  await screen.findByTestId("directory-failed");
+  fireEvent.change(screen.getByLabelText("State (two-letter code)"), { target: { value: "K" } });
+  answers[SEARCH] = { response: { status: 422, data: { detail: "state is a two-letter code." } } };
+  fireEvent.click(screen.getByTestId("directory-search"));
+  expect(await screen.findByTestId("directory-notice")).toHaveTextContent("state is a two-letter code.");
+  expect(screen.queryByTestId("directory-failed")).toBeNull();
+});
+
 test("Try again after a failed Show more asks for the same next page and adds it", async () => {
   answers[SEARCH] = page([item()], { next: "cursor-1" });
   show();

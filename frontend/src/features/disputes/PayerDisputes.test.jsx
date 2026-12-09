@@ -532,7 +532,8 @@ test("a lost draft followed by Send is the same attempt, and the list is read ag
   expect(await screen.findByTestId("dispute-intake-notice-pinv-1")).toHaveTextContent("Reading your disputes again");
   expect(id("send")).toBeDisabled();
   expect(id("draft")).toBeDisabled();
-  await act(async () => { reread.resolve({ data: { items: [], kinds: KINDS } }); });
+  // a saved draft is always listed to its author, so the list read again shows it
+  await act(async () => { reread.resolve({ data: { items: [caseRow({ id: "dsp-draft", status: "draft" })], kinds: KINDS } }); });
   expect(id("notice")).toHaveTextContent("Your disputes were read again: if it was saved, it is listed under Disputes below.");
   fireEvent.click(id("send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
@@ -542,6 +543,21 @@ test("a lost draft followed by Send is the same attempt, and the list is read ag
   expect(second.operation_id).toBe(first.operation_id);
   // the server answers a replay with the case that key made, as it was made: here, the draft
   expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Saved as a draft.");
+});
+
+test("a lost answer whose list could not be read again says so, and claims no read", async () => {
+  const reread = deferred();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  disputesAnswer = () => reread.promise;
+  fireEvent.click(id("send"));
+  expect(await screen.findByTestId("dispute-intake-notice-pinv-1")).toHaveTextContent("Reading your disputes again");
+  await act(async () => { reread.reject({ response: { status: 500, data: { detail: "boom" } } }); });
+  expect(id("notice")).toHaveTextContent("your disputes could not be read again to check");
+  expect(id("notice")).not.toHaveTextContent("were read again");
+  expect(id("send")).not.toBeDisabled();
 });
 
 test("an invoice case whose invoice is not on the reader's card is read only, even for its opener", async () => {

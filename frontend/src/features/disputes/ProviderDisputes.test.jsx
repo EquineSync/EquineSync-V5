@@ -241,7 +241,8 @@ test("a refund due on a paid invoice cannot be recorded here, and the provider c
 
 test("a correction refused shows the server's words", async () => {
   disputePost.mockImplementationOnce(() => Promise.reject(refused(409, "No correction is due on this case.")));
-  caseAnswer = () => answered(DUE("credit", 15));
+  // the server refuses because the correction was already recorded: the case read again shows it awaiting the payer
+  caseAnswer = () => answered({ ...DUE("credit", 15), treatment: { state: "awaiting_confirmation", kind: "credit", note: "Credit given" } });
   await openCase(DUE("credit", 15));
   fireEvent.click(screen.getByTestId("dispute-correction-open-dsp-1"));
   type("dispute-correction-dsp-1-note", "Credit on the next invoice");
