@@ -1,6 +1,6 @@
 // Founder answer 11, 9 Nov 2026: an active lessee sees the medication list and the medication given list.
 import React from 'react';
-import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 let mockActor={id:'lessee',role:'rider',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
 jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()},activeBarn:{get:()=>mockActor.barn_id}}));
@@ -99,4 +99,49 @@ test('each horse is a heading over its two lists',async()=>{
   expect(await screen.findByRole('heading',{level:3,name:'Bella'})).toBeInTheDocument();
   expect(await screen.findByRole('heading',{level:4,name:'Medications'})).toBeInTheDocument();
   expect(await screen.findByRole('heading',{level:4,name:'Medication and supplements given'})).toBeInTheDocument();
+});
+
+// The lead's B12 ruling: a rider-role lessee asks for a care change from their leased horse's entry, with the same
+// Request a change as the owner's horse pages, shown only where the services read answers (backend/core/
+// care_owner_requests.py: offered_services runs the same check as sending; a lessee's list holds their own requests).
+const LIST='/horses/h1/care-requests', SERVICES='/horses/h1/care-requests/services';
+const careRoute=(care)=>api.get.mockImplementation((path)=>{
+  if(path in care){const v=care[path];return v instanceof Error?Promise.reject(v):Promise.resolve({data:v});}
+  const v=path==='/me/leasee-grants'?grants:path.includes('/lessee-medications')?meds:path.includes('/medications-given')?doses:err(404);
+  return v instanceof Error?Promise.reject(v):Promise.resolve({data:v});
+});
+
+test('a rider-role lessee whose lease grants care requests is offered Request a change under that horse, told the owner is told too',async()=>{
+  careRoute({[LIST]:{items:[]},[SERVICES]:{items:[{catalog_item_id:'svc-clip',description:'Body clip',listed_amount:85}],asking_as:'lessee'}});
+  render(<LeasedHorseMedications/>);
+  const horse=await screen.findByTestId('leased-horse-h1');
+  expect(await within(horse).findByRole('heading',{level:4,name:'Request a change'})).toBeInTheDocument();
+  expect(within(horse).getByTestId('owner-change-request-lessee')).toHaveTextContent("You're asking as this horse's lessee.");
+  expect(within(horse).getByRole('heading',{level:4,name:'Change requests'})).toBeInTheDocument();
+  expect(screen.getByRole('heading',{level:2,name:'Horses you lease'})).toBeInTheDocument();
+  expect(horse).toHaveAttribute('id','leased-horse-h1');   // where the requester's notices open
+});
+
+test('a rider-role lessee whose lease does not grant care requests sees no Request a change and no list',async()=>{
+  careRoute({[LIST]:err(404),[SERVICES]:err(403)});
+  render(<LeasedHorseMedications/>);
+  expect(await screen.findByTestId('lessee-medication-m1')).toBeInTheDocument();
+  await waitFor(()=>expect(api.get).toHaveBeenCalledWith(SERVICES,expect.anything()));
+  await waitFor(()=>expect(api.get).toHaveBeenCalledWith(LIST,expect.anything()));
+  const horse=screen.getByTestId('leased-horse-h1');
+  expect(within(horse).queryByTestId('owner-change-requests')).toBeNull();
+  expect(within(horse).queryByTestId('owner-change-request-list')).toBeNull();
+  expect(within(horse).queryByRole('alert')).toBeNull();
+});
+
+test("a notice's link lands on its horse's entry once the entry shows",async()=>{
+  const scroll=jest.fn(); const before=Element.prototype.scrollIntoView; Element.prototype.scrollIntoView=scroll;
+  window.history.pushState({},'','/dashboard/rider#leased-horse-h1');
+  try{
+    route();
+    render(<LeasedHorseMedications/>);
+    await screen.findByTestId('leased-horse-h1');
+    await waitFor(()=>expect(scroll).toHaveBeenCalledTimes(1));
+    expect(scroll.mock.instances[0]).toBe(screen.getByTestId('leased-horse-h1'));
+  }finally{Element.prototype.scrollIntoView=before; window.history.pushState({},'','/');}
 });

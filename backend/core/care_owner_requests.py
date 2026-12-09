@@ -598,6 +598,14 @@ async def _owners_to_tell(db, horse: Dict[str, Any], exclude: List[Any]) -> List
                                                                    exclude=exclude)]
 
 
+def _requester_link(person: Dict[str, Any], basis: str, horse_id: str) -> str:
+    """A page the requester can open. The owner horse page admits a rider only for a horse they own or guard, so a
+    rider who asks as a lessee opens the horse's entry on the rider dashboard, which lists each horse they lease."""
+    if basis == LESSEE and str(person.get("role") or "").strip().lower() == "rider":
+        return f"/dashboard/rider#leased-horse-{horse_id}"
+    return f"/owner/horses/{horse_id}"
+
+
 async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, actor: Dict[str, Any]) -> int:
     """One in-app notice per current recipient and event: the requester's receipt while they still
     speak for the horse (a lessee, while their lease still grants care requests), barn management (not
@@ -620,8 +628,9 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
         if row.get("requested_as") == LESSEE:   # the barn is told it is a lessee's request
             words["lessee"] = (row.get("requested_by") or {}).get("name") or "The lessee"
             b_title, b_summary = _BARN_LESSEE_EVENTS[event]
-        if requester in people and await standing(db, people[requester], horse, row["barn_id"]) is not None:
-            sends.append((requester, r_title, r_summary, f"/owner/horses/{row['horse_id']}"))
+        basis = await standing(db, people[requester], horse, row["barn_id"]) if requester in people else None
+        if basis is not None:
+            sends.append((requester, r_title, r_summary, _requester_link(people[requester], basis, row["horse_id"])))
         if row.get("requested_as") == LESSEE:
             o_title, o_summary = _OWNER_EVENTS[event]
             # The people it was relayed to, while they still are the horse's owner side.

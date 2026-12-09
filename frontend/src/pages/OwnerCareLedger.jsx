@@ -917,7 +917,10 @@ const askerFrom = (data) => (Array.isArray(data?.items) && ASKERS.has(data?.aski
 // A failed re-read keeps a known answer, as the list does.
 const keptAsker = (now) => (ASKERS.has(now) ? now : "failed");
 
-export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailability }) {
+// headingLevel: 2 on the horse's own pages; deeper where it sits under a horse's heading (the rider dashboard).
+export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailability, headingLevel = 2 }) {
+  const Heading = `h${headingLevel}`;
+  const titleId = useId(), listTitleId = useId();   // unique: a page may hold one per horse
   const [list, setList] = useState({ state: "loading", items: [] });
   const [asking, setAsking] = useState(null);   // "owner" | "lessee" | "off" | "failed", null before the first answer
   const [retry, setRetry] = useState(0);
@@ -976,8 +979,8 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
   // An open form stays until it is closed, even if a re-read now refuses: it may hold a send whose answer is unclear.
   const as = shown;
   return <>
-    {ASKERS.has(as) && <section aria-labelledby="owner-change-request-title" data-testid="owner-change-requests" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-3">
-      <h2 id="owner-change-request-title" className="label-eyebrow">Request a change</h2>
+    {ASKERS.has(as) && <section aria-labelledby={titleId} data-testid="owner-change-requests" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-3">
+      <Heading id={titleId} className="label-eyebrow">Request a change</Heading>
       {as === "lessee"
         ? <>
           <p className="text-sm">Ask the barn for a change to this horse's care, or for a service.</p>
@@ -994,8 +997,8 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
       <p>Whether you can request a change here could not be checked. Try again in a moment.</p>
       <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
     </div>}
-    <section aria-labelledby="owner-change-request-list-title" data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
-      <h2 id="owner-change-request-list-title" className="label-eyebrow mb-3">Change requests</h2>
+    <section aria-labelledby={listTitleId} data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
+      <Heading id={listTitleId} className="label-eyebrow mb-3">Change requests</Heading>
       <p className="text-sm text-equine-inkMuted mb-3">Care changes, services and visibility changes asked for with Request a change.</p>
       {list.refreshFailed && <div role="alert" className="text-sm space-y-2 mb-3" data-testid="owner-change-requests-refresh-failed">
         <p>The change requests could not be refreshed. What shows here is from the last read.</p>
