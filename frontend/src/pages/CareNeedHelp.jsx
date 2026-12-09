@@ -384,8 +384,9 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const apply = useCallback((data, mine) => {
-    setState({ loading: false, data, error: null, stale: mine < failedAt.current });
-    onLoaded(data, mine);
+    const stale = mine < failedAt.current;   // a newer read has failed since this one started
+    setState({ loading: false, data, error: null, stale });
+    onLoaded(data, mine, stale);
     setForm({ on: Boolean(data.need_help_enabled), ids: (data.recipients || []).map((p) => p.user_id),
       phone: data.emergency_phone?.display || "" });
   }, [onLoaded]);
@@ -447,15 +448,16 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
       // setting back), the save may still have been written, so what the server holds is read again: by this card, or
       // by the card that replaced it. Reads already on their way may have been answered before the write, so they are
       // set aside; if the new read fails, what shows stays, marked as possibly out of date. A refusal wrote nothing,
-      // and an error raised before the request went (no request) sent nothing.
+      // and nor did a request the api client stopped before it went (`notSent`, lib/api.js). An answer the client
+      // discarded because the session or barn changed meanwhile came after the request went, so it may have saved.
       const status = err?.response?.status;
-      const mayHaveSaved = status >= 500 || (!err?.response && Boolean(err?.request));
+      const mayHaveSaved = status >= 500 || (!err?.response && !err?.notSent);
       if (!live.current) onGone();
       else if (!mayHaveSaved) setNote(errorText(err, "The settings could not be saved. Try again."));
       else {
         shown.current = Math.max(shown.current, latest.current);
         load();
-        setNote(`${status ? "The server reported an error" : "No answer came back"}, so this may or may not have been saved. Check the settings shown here before saving again.`);
+        setNote(`${status ? "The server reported an error" : "No answer reached this page"}, so this may or may not have been saved. Check the settings shown here before saving again.`);
       }
     } finally {
       if (live.current) setBusy(false);
@@ -528,7 +530,8 @@ export default function CareNeedHelp() {
   }, [asked]);
   const askAgain = () => { setProbe(null); setAsked((n) => n + 1); };
   // Only the settings card on the page now calls this, and only with an answer newer than the one it shows.
-  const onSettings = useCallback((data, mine) => setBarn({ on: Boolean(data?.need_help_enabled), seq: mine, failed: false }), []);
+  // `stale`: a newer read failed after this answer's own read started, so the off view keeps saying it may be out of date.
+  const onSettings = useCallback((data, mine, stale) => setBarn({ on: Boolean(data?.need_help_enabled), seq: mine, failed: Boolean(stale) }), []);
   const onSettingsFailed = useCallback(() => setBarn((b) => ({ ...b, failed: true })), []);
   const readSettingsAgain = useCallback(() => setReloadKey((n) => n + 1), []);
   useEffect(() => {

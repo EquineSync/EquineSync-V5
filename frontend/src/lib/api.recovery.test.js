@@ -335,3 +335,16 @@ test("Google password confirmation refusal does not refresh or repeat the reques
   expect(refreshing).not.toHaveBeenCalled();
   expect(adapter).toHaveBeenCalledTimes(1);
 });
+test("a request stopped before it goes says it was not sent; an answer set aside after it went does not", async () => {
+  activeBarn.set("barn-b");
+  const unsent = jest.fn(async (config) => response(config));
+  const stopped = await api.post("/safe-fixture", {}, { adapter: unsent, _expectedUser: "person-a", _expectedBarn: "barn-a" }).catch((e) => e);
+  expect(unsent).not.toHaveBeenCalled();
+  expect(stopped.notSent).toBe(true);
+  activeBarn.set("barn-a");
+  const sent = jest.fn(async (config) => { activeBarn.set("barn-b"); return response(config); });   // the barn changes while it is on its way
+  const discarded = await api.post("/safe-fixture", {}, { adapter: sent, _expectedUser: "person-a", _expectedBarn: "barn-a" }).catch((e) => e);
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(discarded.message).toBe("The response belongs to an earlier session or barn.");
+  expect(discarded.notSent).toBeUndefined();
+});

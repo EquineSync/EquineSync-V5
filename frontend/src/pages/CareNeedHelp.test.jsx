@@ -531,6 +531,7 @@ describe("a barn lead's form follows the barn's setting", () => {
     await act(async () => { pending[0].resolve({ data: settings({ need_help_enabled: false }) }); });   // read before the save was written
     expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is off.");
     expect(screen.getByTestId("care-help-settings-stale")).toBeInTheDocument();
+    expect(screen.getByTestId("care-help-off")).toHaveTextContent("This may be out of date: the setting could not be read again.");
   });
 
   test("a save that gets no answer says it may have been saved and reads the settings again, setting aside reads already on their way", async () => {
@@ -548,7 +549,7 @@ describe("a barn lead's form follows the barn's setting", () => {
     await waitFor(() => expect(pending).toHaveLength(1));
     api.put.mockRejectedValue(Object.assign(new Error("Network Error"), { request: {} }));   // sent, and nothing came back
     fireEvent.click(screen.getByTestId("care-help-settings-save"));
-    expect(await screen.findByText("No answer came back, so this may or may not have been saved. Check the settings shown here before saving again.")).toBeInTheDocument();
+    expect(await screen.findByText("No answer reached this page, so this may or may not have been saved. Check the settings shown here before saving again.")).toBeInTheDocument();
     expect(screen.queryByText("The settings could not be saved. Try again.")).toBeNull();
     expect(pending).toHaveLength(2);
     await act(async () => { pending[0].resolve({ data: settings({ need_help_enabled: false }) }); });   // read before the save landed
@@ -576,6 +577,11 @@ describe("a barn lead's form follows the barn's setting", () => {
     expect(reads()).toBe(before + 1);
     expect(await screen.findByTestId("care-help-settings-stale")).toBeInTheDocument();
     expect(screen.getByTestId("care-help-off")).toHaveTextContent("Turn it on in Need help settings below. This may be out of date: the setting could not be read again.");
+    api.put.mockResolvedValue({ data: settings({ need_help_enabled: false }) });   // a later save is answered: the setting as it stands
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("Saved.")).toBeInTheDocument();
+    expect(screen.getByTestId("care-help-off")).toHaveTextContent("Turn it on in Need help settings below.");
+    expect(screen.getByTestId("care-help-off")).not.toHaveTextContent("may be out of date");
   });
 
   test("a save stopped before it was sent says it was not saved and reads nothing again", async () => {
@@ -585,11 +591,24 @@ describe("a barn lead's form follows the barn's setting", () => {
     await screen.findByTestId("care-help-settings-state");
     const reads = () => api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
     const before = reads();
-    api.put.mockRejectedValue(new Error("The signed-in session changed in another tab. Reload to confirm your access."));   // no request went
+    api.put.mockRejectedValue(Object.assign(new Error("The signed-in session changed in another tab. Reload to confirm your access."), { notSent: true }));   // stopped by the api client before it went
     fireEvent.click(screen.getByTestId("care-help-settings-save"));
     expect(await screen.findByText("The settings could not be saved. Try again.")).toBeInTheDocument();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(reads()).toBe(before);
+  });
+
+  test("a save whose answer the api client set aside (the session or barn changed meanwhile) may have been saved and is read again", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    await show();
+    await screen.findByTestId("care-help-settings-state");
+    const reads = () => api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
+    const before = reads();
+    api.put.mockRejectedValue(new Error("The response belongs to an earlier session or barn."));   // lib/api.js: after the request went
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("No answer reached this page, so this may or may not have been saved. Check the settings shown here before saving again.")).toBeInTheDocument();
+    expect(reads()).toBe(before + 1);
   });
 
   test("of several reads on their way, the newest failing marks an older answer, even when an older read fails after it", async () => {
@@ -630,7 +649,7 @@ describe("a barn lead's form follows the barn's setting", () => {
     view.rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
     await screen.findByTestId("care-help-settings-state");
     const reads = api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
-    await act(async () => { lost(new Error("Network Error")); });
+    await act(async () => { lost(Object.assign(new Error("Network Error"), { request: {} })); });
     expect(api.get.mock.calls.filter(([url]) => url === "/care-help/settings")).toHaveLength(reads + 1);
   });
 
