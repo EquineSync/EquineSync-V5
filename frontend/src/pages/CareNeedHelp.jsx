@@ -372,6 +372,8 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
   // is not the newest leaves a good answer alone.
   const latest = seq;
   const shown = useRef(0);
+  // The newest read that failed: an older answer that arrives after it still shows, but marked as possibly out of date.
+  const failedAt = useRef(0);
   // Once this card is gone its answers are not this page's any more (a lead role can come back with a new card).
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -379,7 +381,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
   const apply = useCallback((data, mine) => {
-    setState({ loading: false, data, error: null, stale: false });
+    setState({ loading: false, data, error: null, stale: mine < failedAt.current });
     onLoaded(data, mine);
     setForm({ on: Boolean(data.need_help_enabled), ids: (data.recipients || []).map((p) => p.user_id),
       phone: data.emergency_phone?.display || "" });
@@ -399,6 +401,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
       })
       .catch((e) => {
         if (!live.current || mine <= shown.current) return;
+        failedAt.current = Math.max(failedAt.current, mine);
         onFailed();
         setState((s) => (s.data ? { ...s, stale: true }
           : { loading: false, data: null, error: errorText(e, "Need help settings could not be loaded."), stale: false }));
@@ -438,6 +441,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
       setNote("Saved.");
     } catch (err) {
       if (live.current) setNote(errorText(err, "The settings could not be saved. Try again."));
+      else onGone();   // with no answer it may still have been written: the card that shows the setting reads it
     } finally {
       if (live.current) setBusy(false);
     }

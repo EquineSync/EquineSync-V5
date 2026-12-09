@@ -416,13 +416,15 @@ describe("a barn lead's form follows the barn's setting", () => {
     api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { lands.push(resolve); })
       : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
     await act(async () => { saved({ data: settings({ recipient_user_ids: ["m1"], recipients: [{ user_id: "m1", name: "Saved Recipient", role: "barn_manager" }] }) }); });
-    // The save's own answer shows, before the read it starts answers.
+    // The save's own answer shows, before the read it starts answers. A read started after the save failed, so it is
+    // still marked as possibly out of date until that new read answers.
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
-    expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
     expect(screen.getByTestId("care-help-settings")).toHaveTextContent("Saved Recipient");
+    expect(screen.getByTestId("care-help-settings-stale")).toBeInTheDocument();
     expect(lands).toHaveLength(1);
     await act(async () => { lands[0]({ data: settings() }); });
     expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
   });
 
   test("a read already on its way when a save answers is not shown; if the next read fails the save's answer stays, marked", async () => {
@@ -503,6 +505,51 @@ describe("a barn lead's form follows the barn's setting", () => {
     await act(async () => { reread({ data: settings({ need_help_enabled: false }) }); });
     expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is off.");
     expect(screen.getByTestId("care-help-off")).toBeInTheDocument();
+  });
+
+  test("an older read that answers after a newer one failed shows, marked as possibly out of date", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    const view = render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    await screen.findByTestId("care-help-settings-state");
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(saved).toBeDefined());
+    const base = api.get.getMockImplementation();
+    const pending = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? new Promise((resolve, reject) => { pending.push({ resolve, reject }); }) : base(url)));
+    mockUser = person("groom", "m1");   // the card goes while its save is on its way, and a new one reads
+    view.rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    mockUser = person("barn_manager", "m1");
+    view.rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => { saved({ data: settings() }); });   // the save answers: the new card reads again
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => { pending[1].reject({ response: { status: 502, data: {} } }); });
+    await act(async () => { pending[0].resolve({ data: settings({ need_help_enabled: false }) }); });   // read before the save was written
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is off.");
+    expect(screen.getByTestId("care-help-settings-stale")).toBeInTheDocument();
+  });
+
+  test("a save that gets no answer after its settings card has gone is read again by the card that replaced it", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    const view = render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    await screen.findByTestId("care-help-settings-state");
+    let lost;
+    api.put.mockImplementation(() => new Promise((_, reject) => { lost = reject; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(lost).toBeDefined());
+    mockUser = person("groom", "m1");
+    view.rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    mockUser = person("barn_manager", "m1");
+    view.rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    await screen.findByTestId("care-help-settings-state");
+    const reads = api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
+    await act(async () => { lost(new Error("Network Error")); });
+    expect(api.get.mock.calls.filter(([url]) => url === "/care-help/settings")).toHaveLength(reads + 1);
   });
 
   // The role changes while a settings card's first read is on its way, and a new card reads again.
