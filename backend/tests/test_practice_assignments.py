@@ -845,6 +845,90 @@ def test_refused_practice_date_releases_only_unbound_upload(client, db, media_ca
     assert client.get(f"/api/practice-reports/{first['id']}/file", headers=h("trainer_pa")).content == content
 
 
+def _upload_kept(db, consent):
+    row = db.private_practice_media.find_one({"_id": consent})
+    return row["revoked_at"] is None and "content" in row
+
+
+@pytest.mark.parametrize("cause", ["item_edit", "reviewer", "switched_off", "lesson_scope"])
+def test_refused_photo_report_releases_its_own_unbound_upload(client, db, media_case, monkeypatch, cause):
+    # The form starts a new attempt after any refusal, so the refused attempt's upload must not linger.
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    if cause == "item_edit":
+        ok(change(client, item, "edit-after-upload", text="New exercise"))
+    elif cause == "reviewer":
+        db.riders.update_one({"id": "r_minor"}, {"$set": {"trainer_id": "trainer_2"}})
+    elif cause == "switched_off":
+        monkeypatch.setenv("TRAINING_FEATURES", "practice")
+    else:
+        db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": "LESSON_PARTICIPATION"}})
+    refused = report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant)
+    assert refused.status_code in ({422} if cause == "switched_off" else {403, 404})
+    assert db.practice_reports.count_documents({}) == 0
+    row = db.private_practice_media.find_one({"_id": grant["consent_id"]})
+    assert row["revoked_at"] and "content" not in row
+
+
+def test_refused_photo_report_releases_only_its_own_unbound_upload(client, db, media_case):
+    item, content, terms = media_case
+    other = ok(add(client, rider="r_minor", rid="pa-add-2", text="Sitting trot"))
+    elsewhere = ok(_grant(client, other, {**terms, "version": other["version"]}))
+    later = ok(_grant(client, item, {**terms, "report_request_id": "later-photo"}))
+    saved_grant = ok(_grant(client, item, {**terms, "report_request_id": "saved-photo"}))
+    for grant in (elsewhere, later, saved_grant):
+        assert _upload(client, grant["consent_id"], content).status_code == 204
+    # Same request id, another item's consent: refused, and the other item's upload stays.
+    assert report(client, item, terms["report_request_id"], "guardian_pa", evidence=elsewhere).status_code == 404
+    assert _upload_kept(db, elsewhere["consent_id"])
+    # Another person sending this consent for its own request and item: refused, and the upload stays.
+    assert report(client, item, "later-photo", "stranger_pa", evidence=later).status_code == 404
+    assert _upload_kept(db, later["consent_id"])
+    # Another request's consent: refused, and that request can still use its upload.
+    assert report(client, item, "first-try", "guardian_pa", evidence=later).status_code == 404
+    assert _upload_kept(db, later["consent_id"])
+    ok(report(client, item, "later-photo", "guardian_pa", evidence=later))
+    # A saved report's file stays when a retry is refused after an item edit.
+    saved = ok(report(client, item, "saved-photo", "guardian_pa", evidence=saved_grant))
+    ok(change(client, item, "edit-after-save", text="New exercise"))
+    assert report(client, item, "saved-photo", "guardian_pa", evidence=saved_grant).status_code == 404
+    assert _upload_kept(db, saved_grant["consent_id"])
+    assert db.practice_reports.count_documents({"id": saved["id"]}) == 1
+
+
+def test_photo_report_server_failure_keeps_its_upload_for_the_retry(client, db, media_case, monkeypatch):
+    from fastapi import HTTPException
+    from core import practice_assignments as pa
+
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+
+    async def unavailable(*args):
+        raise HTTPException(503, "Synthetic outage after the photo check")
+
+    def send():
+        return report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant)
+    with monkeypatch.context() as patch:
+        patch.setattr(pa, "_barn_today", unavailable)
+        assert send().status_code == 503
+    assert _upload_kept(db, grant["consent_id"])
+    saved = ok(send())
+    assert client.get(f"/api/practice-reports/{saved['id']}/file", headers=h("trainer_pa")).content == content
+
+
+def test_refused_photo_report_ignores_operator_shaped_ids(client, db, media_case):
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    rid = terms["report_request_id"]
+    assert report(client, item, rid, "guardian_pa", evidence={"consent_id": {"$ne": ""}}).status_code == 422
+    assert report(client, item, {"$ne": ""}, "guardian_pa", evidence=grant).status_code == 422
+    assert _upload_kept(db, grant["consent_id"])
+    ok(report(client, item, rid, "guardian_pa", evidence=grant))
+
+
 def test_photo_secondary_barn_reviewer_uses_first_current_local_role(client, db, media_case):
     item, content, terms = media_case
     db.users.update_one({"id": "trainer_pa"}, {"$set": {"barn_id": "barn_pa_other", "role": "groom"}})

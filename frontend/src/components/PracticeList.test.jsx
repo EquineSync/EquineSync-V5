@@ -294,3 +294,33 @@ test("lost photo report acknowledgment retries the original binding without uplo
     else delete globalThis.crypto;
   }
 });
+
+test("a photo report refused with 404 says where an outstanding photo consent can be withdrawn", async () => {
+  // Jest 27's jsdom has no crypto global, so stub the whole object PrivatePracticeFile digests with.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true,
+    value: { subtle: { digest: async () => new Uint8Array(32).buffer } } });
+  try {
+    const withMedia = { ...practice, private_media_enabled: true,
+      items: practice.items.map(item => ({ ...item, version: item.text_version })) };
+    api.get.mockImplementation(async path => ({ data: path.endsWith("/media-reviewer") ?
+      { reviewer_id: "trainer-1", reviewer_name: "Dana", policy_version: "practice-media-v1", purpose: "private_practice_review" } :
+      withMedia }));
+    api.put.mockResolvedValue({ status: 204 });
+    api.post.mockImplementation(path => (path.endsWith("/media-consents")
+      ? Promise.resolve({ data: { consent_id: "c".repeat(64) } })
+      : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } })));
+    await open(); logFirst();
+    const file = new File(["synthetic"], "practice.png", { type: "image/png" });
+    file.arrayBuffer = async () => new Uint8Array(file.size).buffer;
+    fireEvent.change(await screen.findByLabelText("Choose a PNG up to 1 MiB"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /share this photo with Dana/ }));
+    save();
+    expect(await screen.findByText(/Private review is unavailable/))
+      .toHaveTextContent("reopen My lessons or Settings → Your data");
+    expect(api.delete).not.toHaveBeenCalled();
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+    else delete globalThis.crypto;
+  }
+});

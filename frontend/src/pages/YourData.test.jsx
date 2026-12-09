@@ -277,7 +277,7 @@ test("fresh Your data lets the current grantor withdraw a former barn consent du
   expect(await screen.findByText(/Granted at a former barn/)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: /Withdraw photo consent ending bbbbbbbb/ }));
   expect(await screen.findByText("Photo consent withdrawn.")).toBeVisible();
-  expect(await screen.findByText("No outstanding practice photo consents in this barn.")).toBeVisible();
+  expect(await screen.findByText("No outstanding practice photo consents to withdraw here.")).toBeVisible();
   expect(api.delete).toHaveBeenCalledWith("/practice-media/" + id, { _expectedUser: "original", _expectedBarn: "home" });
   expect(screen.queryByRole("button", { name: /Withdraw photo consent/i })).toBeNull();
 });

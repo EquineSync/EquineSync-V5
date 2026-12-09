@@ -332,6 +332,18 @@ async def reorder(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, An
 # ---------------------------------------------------------------- family: self-reports
 
 async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return await _report(db, user, item_id, body)
+    except HTTPException as error:
+        # After a refusal the form starts a new attempt, so this request's own unbound
+        # upload has no further use. No reply or a 5xx keeps it for the retry.
+        if 400 <= error.status_code < 500 and body.get("evidence") is not None:
+            from core import practice_media
+            await practice_media.release_unbound(db, user, item_id, body.get("request_id"), body["evidence"])
+        raise
+
+
+async def _report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     te = _te()
     row = await _item(db, user, item_id)
     await _family_rider(db, user, row["rider_id"])
@@ -355,26 +367,21 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
     stored = await replay()
     if stored:
         return stored
+    if row["status"] != "active":
+        raise te._changed("item_archived", "This item is no longer on the practice list.")
+    if type(body.get("item_version")) is not int or body.get("item_version") != row["text_version"]:
+        raise te._changed("item_changed", "This item changed since you opened it. Read it again.", _item_view(row, staff=False))
     try:
-        if row["status"] != "active":
-            raise te._changed("item_archived", "This item is no longer on the practice list.")
-        if type(body.get("item_version")) is not int or body.get("item_version") != row["text_version"]:
-            raise te._changed("item_changed", "This item changed since you opened it. Read it again.", _item_view(row, staff=False))
-        try:
-            practiced_on = date.fromisoformat(body.get("practiced_on")) if isinstance(body.get("practiced_on"), str) else None
-        except ValueError:
-            practiced_on = None
-        if practiced_on is None:
-            raise HTTPException(422, "Give the date you practised.")
-        if practiced_on.isoformat() > await _barn_today(db, row["barn_id"]):
-            raise HTTPException(422, "The date you practised can't be in the future.")
-        if practiced_on.isoformat() < await _barn_day(db, row["barn_id"], row.get("created_at")):
-            raise HTTPException(422, "The date you practised can't be before this item was added.")
-        note = te._text(body.get("note"), "note", TEXT_LIMIT)
-    except HTTPException as error:
-        if private_ref and error.status_code in (409, 422):
-            await practice_media.release_unbound(db, user, private_ref["private_consent_id"])
-        raise
+        practiced_on = date.fromisoformat(body.get("practiced_on")) if isinstance(body.get("practiced_on"), str) else None
+    except ValueError:
+        practiced_on = None
+    if practiced_on is None:
+        raise HTTPException(422, "Give the date you practised.")
+    if practiced_on.isoformat() > await _barn_today(db, row["barn_id"]):
+        raise HTTPException(422, "The date you practised can't be in the future.")
+    if practiced_on.isoformat() < await _barn_day(db, row["barn_id"], row.get("created_at")):
+        raise HTTPException(422, "The date you practised can't be before this item was added.")
+    note = te._text(body.get("note"), "note", TEXT_LIMIT)
     doc = {"id": te._new("prr"), "barn_id": row["barn_id"], "rider_id": row["rider_id"], "item_id": row["id"],
            "item_version": row["text_version"], "item_text_at_report": row["text"], "practiced_on": practiced_on.isoformat(),
            "note": note, "reported_by_user_id": user.get("id"), "reported_at": _now(), "response": None,

@@ -67,7 +67,7 @@ function GrantorConsents() {
       <time dateTime={row.granted_at}>{new Date(row.granted_at).toLocaleString()}</time>{" "}
       <button type="button" className="underline" disabled={busy} onClick={() => load(row.consent_id)}>
         Withdraw photo consent ending {row.consent_id.slice(-8)}</button>
-    </li>)}</ul> : <p>No outstanding practice photo consents in this barn.</p>)}
+    </li>)}</ul> : <p>No outstanding practice photo consents to withdraw here.</p>)}
   </section>;
 }
 
