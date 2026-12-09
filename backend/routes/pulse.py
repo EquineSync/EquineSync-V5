@@ -252,31 +252,47 @@ async def _build_facility_cards(
     visibility_policy = await _barn_visibility_policy(db, barn_id)
     owner_safe_total_horses = owner_safe_horse_count_allowed(role, visibility_policy)
 
+    # FD-27 (#1772; the lead, #1700, 28 Nov 23:37Z): every count below of horse records leaves out a horse whose owner
+    # removed the reader, with the fence /dashboard/summary, GET /tasks/today and the watch glance apply. The fenced ids
+    # are read once, as the summary reads them, so every count in one pulse has the same fence; for everyone the fence
+    # doesn't reach the list is empty and every query is unchanged.
+    from core.horse_scope import fenced_horse_ids
+    fenced = await fenced_horse_ids(db, user, barn_id)
+
+    def fence(field):   # core.horse_scope.fence_clause's clause, on the ids read above
+        return {field: {"$nin": fenced}} if fenced else {}
+
+    horse_fence, task_fence, record_fence = fence("id"), fence("linked_horse_ids"), fence("horse_id")
+
     task_base = {
         "tenant_id": tenant_id,
         "barn_id": barn_id,
         "scheduled_at": {"$gte": today_start, "$lt": today_end},
+        **task_fence,
     }
     pending_tasks = await _count(db.tasks, {**task_base, "status": {"$nin": list(COMPLETED_TASK_STATUSES)}})
     completed_tasks = await _count(db.tasks, {**task_base, "status": {"$in": list(COMPLETED_TASK_STATUSES)}})
-    horse_count = await _count(db.horses, {"barn_id": barn_id})
+    horse_count = await _count(db.horses, {"barn_id": barn_id, **horse_fence})
     open_alerts = await _count(
         db.horse_ledger_alerts,
-        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}},
+        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}, **record_fence},
     )
     urgent_alerts = await _count(
         db.horse_ledger_alerts,
-        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}, "severity": "urgent"},
+        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}, "severity": "urgent", **record_fence},
     )
     owner_requests = await _count(
         db.service_requests,
-        {"barn_id": barn_id, "source": "owner_care_ledger", "status": {"$in": ["new", "in_progress"]}},
+        {"barn_id": barn_id, "source": "owner_care_ledger", "status": {"$in": ["new", "in_progress"]}, **record_fence},
     )
     from core.onboarding_progress import find_progress  # FF-05-R001: this barn's setup, not another's
     progress = await find_progress(db, user.get("id"), barn_id, {"_id": 0, "completed": 1, "steps": 1})
     usage = await _find_one(db.account_usage_limits, {"account_id": barn_id}, {"_id": 0})
     horse_limit = None if not usage else usage.get("horse_limit")
-    over_horse_limit = bool(isinstance(horse_limit, int) and horse_count > horse_limit)
+    # The plan card is the barn's plan, not a horse record: its limit counts every horse in the barn, a fenced one
+    # included, as the summary left billing unfenced (#1762; FD-27: payments made or due are retained).
+    plan_horses = await _count(db.horses, {"barn_id": barn_id}) if horse_fence else horse_count
+    over_horse_limit = bool(isinstance(horse_limit, int) and plan_horses > horse_limit)
 
     return {
         "todays_work": {
@@ -308,7 +324,7 @@ async def _build_facility_cards(
         },
         "plan_usage": {
             "visible": manager_visible,
-            "active_horses": horse_count if manager_visible else 0,
+            "active_horses": plan_horses if manager_visible else 0,
             "horse_limit": horse_limit if manager_visible else None,
             "over_limit": over_horse_limit if manager_visible else False,
             "tone": "attention" if manager_visible and over_horse_limit else "neutral",
