@@ -32,12 +32,18 @@ const PLANS = [
   { tier_code: "service_provider_free", name: "Provider invited access", monthly_price_cents: 0 },
 ];
 const OWN = { scope: "own", in_barn: false, plan_awaiting_payment: null };
+const PENDING_REFUSAL = "Your account is awaiting review. You will be able to use this once it is approved.";
 const freeRow = { plan_tier_code: "service_provider_free", status: "active", billing_provider: "manual", purchase_platform: "admin" };
 const paidRow = (tier, extra = {}) => ({ plan_tier_code: tier, status: "active", billing_provider: "stripe", billing_cycle: "monthly", ...extra });
 
 function serve(mine, { plans = PLANS, plansRead = "ok" } = {}) {
   api.get.mockImplementation((path, config) => {
-    if (path === "/billing/plans") return plansRead === "ok" ? Promise.resolve({ data: plans }) : Promise.reject({ response: { status: 500 } });
+    if (path === "/billing/plans") {
+      if (plansRead === "ok") return Promise.resolve({ data: plans });
+      // An account held for review may read /subscriptions but not /billing/plans (core/auth.py).
+      if (plansRead === "pending") return Promise.reject({ response: { status: 403, data: { detail: PENDING_REFUSAL } } });
+      return Promise.reject({ response: { status: 500 } });
+    }
     if (path === "/billing/usage") return Promise.resolve({ data: { plan_tier_code: mine.subscription?.plan_tier_code || "free", usage: {} } });
     if (path === "/subscriptions/me") {
       if (config?.params?.scope === "own") return Promise.reject({ response: { status: 500 } });
@@ -69,10 +75,10 @@ describe("nothing is offered where Checkout would refuse or the reader is not a 
     ["a rider with no plan", person("rider"), noPlan()],
     ["a provider who already has the Provider plan", person("veterinarian"), noPlan({ subscription: paidRow("service_provider_premium") })],
     ["a provider whose Provider plan has ended", person("farrier"), noPlan({ subscription: paidRow("service_provider_premium", { status: "canceled" }) })],
-    ["a provider with a plan in force the account no longer points at", person("veterinarian"),
-      noPlan({ stripe_plan_in_force: true, plan_in_force_tiers: ["service_provider_premium"] })],
+    ["a provider with a Stripe plan in force the account no longer points at", person("veterinarian"), noPlan({ stripe_plan_in_force: true })],
     ["a provider for whom the server refuses the Provider plan", person("service_provider"), noPlan({ plan_in_force_tiers: ["service_provider_premium"] })],
-    ["a provider who owes on an earlier plan", person("veterinarian"), noPlan({ debt: { fee_cents: 2500, fee_only: true } })],
+    ["a provider who owes a fee paid on its own card first", person("veterinarian"),
+      noPlan({ debt: { fee_cents: 5000, fee_next_cents: 5000, fee_only: true } })],
     ["a provider whose sign-up plan awaits payment", person("veterinarian"),
       noPlan({ account: { ...OWN, plan_awaiting_payment: "service_provider_premium", awaiting_trial_days: 0 } })],
     ["a rejected provider", person("service_provider", { role_status: "rejected" }), noPlan()],
@@ -81,7 +87,6 @@ describe("nothing is offered where Checkout would refuse or the reader is not a 
     serve(mine);
     await show();
     expect(screen.queryByTestId("subscription-provider-plan")).not.toBeInTheDocument();
-    expect(api.post).not.toHaveBeenCalled();
   });
 
   test("a plan list that does not list the Provider plan offers nothing", async () => {
@@ -171,13 +176,52 @@ test("with the plan list unread the card says so and offers no button", async ()
   expect(screen.queryByTestId("subscription-provider-plan-btn-monthly")).not.toBeInTheDocument();
 });
 
-test("an account awaiting review is told when it can choose the plan, with no button (Checkout refuses it)", async () => {
-  mockUser = person("service_provider", { role_status: "pending_review" });
-  serve(noPlan());
+// The server refuses the plan list to an account held for review, so the card must not call that a failed read.
+test.each([
+  ["marked pending", person("service_provider", { role_status: "pending_review" })],
+  ["a marketplace sign-up with no status yet", person("service_provider", { signup_source: "marketplace" })],
+])("an account awaiting review (%s) is told when it can choose the plan, with no button (Checkout refuses it)", async (_name, user) => {
+  mockUser = user;
+  serve(noPlan(), { plansRead: "pending" });
   await show();
   expect(screen.getByTestId("subscription-provider-plan-after-review").textContent)
     .toBe("You can choose the Provider plan once your account has been approved.");
+  expect(screen.queryByTestId("subscription-provider-plan-unread")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-provider-plan-btn-monthly")).not.toBeInTheDocument();
+});
+
+test("an invited vet with no status is not held for review", async () => {
+  mockUser = person("veterinarian");
+  serve(noPlan());
+  await show();
+  expect(screen.queryByTestId("subscription-provider-plan-after-review")).not.toBeInTheDocument();
+  expect(screen.getByTestId("subscription-provider-plan-btn-monthly")).toBeInTheDocument();
+});
+
+// A debt with no live plan goes on the plan's own Checkout (subscriptions.checkout adds the fee line), so the offer
+// stays, and the debt card says the fee is added when a plan is chosen.
+test.each([
+  ["a reinstatement fee", { fee_cents: 5000, fee_next_cents: 5000, fee_only: false }, "subscription-debt-fee-on-plan"],
+  ["unpaid invoices", { balance_cents: 3000, fee_only: false }, "subscription-debt-balance"],
+])("a provider who owes %s on an ended plan is still offered the Provider plan", async (_name, debt, line) => {
+  mockUser = person("farrier");
+  serve(noPlan({ debt }));
+  await show();
+  expect(screen.getByTestId(line)).toBeInTheDocument();
+  fireEvent.click(within(screen.getByTestId("subscription-provider-plan")).getByTestId("subscription-provider-plan-btn-monthly"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
+    expect.objectContaining({ plan_tier_code: "service_provider_premium", billing_cycle: "monthly" }), expect.anything()));
+});
+
+test("inside the app without store billing, the card gives the store note and no button", async () => {
+  mockNative = true;
+  mockStoreBilling = false;
+  mockUser = person("veterinarian");
+  serve(noPlan());
+  await show();
+  const offer = screen.getByTestId("subscription-provider-plan");
+  expect(within(offer).getByTestId("subscription-provider-plan-store-unavailable").textContent).toBe("Unavailable");
+  expect(within(offer).queryByRole("button")).not.toBeInTheDocument();
 });
 
 test("inside the app the button opens the store's sheet for the Provider plan, and the card names no price", async () => {

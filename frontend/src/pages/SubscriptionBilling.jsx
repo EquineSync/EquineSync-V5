@@ -51,7 +51,7 @@ import {
 } from "../native/storeBilling";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import SubscriptionDebtCard from "../components/SubscriptionDebtCard";
-import ProviderPlanOffer, { PROVIDER_PLAN, providerPlanOffered } from "../components/ProviderPlanOffer";
+import ProviderPlanOffer, { PROVIDER_PLAN, awaitingReview, providerPlanOffered } from "../components/ProviderPlanOffer";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
@@ -352,12 +352,13 @@ function SubscriptionBillingWorkspace() {
   const ownOnly = me?.account?.scope === "own" && !isHorseOwner;
   // #1618: a provider with no paid plan of their own is offered the Provider plan, below their plan's card. Whether it
   // is offered is read from what the server said of the account (components/ProviderPlanOffer.jsx).
-  const providerOffer = providerPlanOffered({ user, me, ownOnly }) ? (
+  const providerOffer = providerPlanOffered({ user, me, ownOnly, nativeShell }) ? (
     <ProviderPlanOffer
       plan={plans.find((p) => p.tier_code === PROVIDER_PLAN) || null}
       plansUnread={plansUnread}
       nativeShell={nativeShell}
-      awaitingReview={user?.role_status === "pending_review"}
+      storeBilling={storeBilling}
+      heldForReview={awaitingReview(user)}
       busyAction={busyAction}
       onPay={launchCheckout}
     />
@@ -423,7 +424,8 @@ function SubscriptionBillingWorkspace() {
             </div>
           </Card>
         )}
-        {/* #960: a plan of their own that ended owing is theirs to see and pay. No plan is offered on this view. */}
+        {/* #960: a plan of their own that ended owing is theirs to see and pay. The one plan offered on this view is
+            the Provider plan, to a provider (#1618, below), so the fee line keeps "when you next choose a plan". */}
         <SubscriptionDebtCard
           debt={me.debt || null}
           loaded

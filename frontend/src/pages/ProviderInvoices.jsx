@@ -386,6 +386,7 @@ export default function ProviderInvoices() {
             {brandingState !== "granted" ? (
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-branding-locked">
                 Your business name, tagline, footer and logo on every invoice and receipt are part of the Provider plan.
+                {showsPlanLink(brandingState) && <div><ProviderPlanLink testid="provider-branding-plan-link" /></div>}
               </div>
             ) : (
               <form onSubmit={saveBranding} className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="provider-branding-form">

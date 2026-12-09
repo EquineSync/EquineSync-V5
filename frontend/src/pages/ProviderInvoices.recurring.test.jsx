@@ -48,6 +48,13 @@ test("off the plan the locked section links to Membership", async () => {
   expect(link.textContent).toBe("Choose the Provider plan on Membership");
 });
 
+test("off the plan the branding card links to Membership too", async () => {
+  mockApi("locked");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const branding = await screen.findByTestId("provider-branding-locked");
+  expect(branding.querySelector('[data-testid="provider-branding-plan-link"]')).toHaveAttribute("href", "/billing/subscription");
+});
+
 test("a recurring-invoice capability not yet available gets no link", async () => {
   mockApi("disabled_pending_verification");
   render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);

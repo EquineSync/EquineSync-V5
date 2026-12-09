@@ -10,6 +10,7 @@ import { ArrowRight } from "lucide-react";
 import { Card } from "./Primitives";
 import PurchaseTerms from "./PurchaseTerms";
 import { SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
+import { STORE_BILLING_UNAVAILABLE_NOTE } from "../lib/nativeShell";
 import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
 
 export const PROVIDER_PLAN = "service_provider_premium";
@@ -32,41 +33,59 @@ export const showsPlanLink = (state) => state !== "granted" && state !== "disabl
 // Plans that are not a paid plan: holding one leaves the Provider plan to choose. The page's LOCAL_FREE_TIERS.
 const FREE_TIERS = new Set(["free", "service_provider_free"]);
 
+// An account the server holds for review (core/auth.py pending_account_blocked): marked pending, or a marketplace
+// sign-up in a reviewed role with no status at all (the same reading as lib/roleLanding.js). It may read its own
+// subscription but not the plan list, and Checkout refuses it.
+export const awaitingReview = (user) => {
+  const status = String(user?.role_status || "").toLowerCase();
+  return status === "pending_review" || (!status && user?.signup_source === "marketplace" && user?.role === "service_provider");
+};
+
 // Whether a provider reading their own account is offered the Provider plan, by what the server said of it:
 // - only a provider, on their own account (a manager's or a barn's page is not theirs);
 // - no paid plan of their own: none, or a free one;
 // - nothing that Checkout would refuse or answer differently: no paid Stripe plan in force, the Provider plan not among
-//   the tiers refused, nothing owed on an earlier plan (that is paid first, on its own card), and no plan chosen at
-//   sign-up still awaiting payment (its own card offers that payment);
+//   the tiers refused, and no plan chosen at sign-up still awaiting payment (its own card offers that payment). A
+//   debt hides it only where the page's plan grid is held too (settleFirst): a fee owed beside a live plan is paid on
+//   its own card first. Any other debt goes on the plan's Checkout, as the debt card says;
 // - an account that was rejected is offered nothing (Checkout refuses it).
-export function providerPlanOffered({ user, me, ownOnly }) {
+export function providerPlanOffered({ user, me, ownOnly, nativeShell = false }) {
   if (!ownOnly || !me || !SERVICE_PROVIDER_ROLES.includes(user?.role)) return false;
-  if (user?.role_status === "rejected") return false;
+  if (String(user?.role_status || "").toLowerCase() === "rejected") return false;
   const sub = me.subscription || null;
   if (sub && !FREE_TIERS.has(sub.plan_tier_code)) return false;
   if (me.stripe_plan_in_force || (me.plan_in_force_tiers || []).includes(PROVIDER_PLAN)) return false;
-  if (me.debt || me.account?.plan_awaiting_payment) return false;
+  if (me.account?.plan_awaiting_payment) return false;
+  if (!nativeShell && me.debt?.fee_only) return false;
   return true;
 }
 
-export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, awaitingReview, busyAction, onPay }) {
+export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, storeBilling, heldForReview, busyAction, onPay }) {
   const describedBy = useId();
   // A plan list that was read and does not list the Provider plan: it is not sold here, so nothing is offered.
   if (!plan && !plansUnread) return null;
   const name = plan?.name || "Provider";
   const cycles = plan ? checkoutableCycles(plan) : [];
   let body;
-  if (!plan && plansUnread) {
+  if (heldForReview) {
+    // Checkout refuses an account awaiting review, and the plan list is refused to it, so no button is offered and
+    // the unread list is not called a failure.
+    body = (
+      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-after-review">
+        You can choose the {name} plan once your account has been approved.
+      </p>
+    );
+  } else if (!plan && plansUnread) {
     body = (
       <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-unread">
         The Provider plan could not be loaded. Refresh to try again.
       </p>
     );
-  } else if (awaitingReview) {
-    // Checkout refuses an account awaiting review, so no button is offered.
+  } else if (nativeShell && !storeBilling) {
+    // The app without store billing: the same note the plan grid gives, never a button that can only refuse.
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-after-review">
-        You can choose the {name} plan once your account has been approved.
+      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-store-unavailable">
+        {STORE_BILLING_UNAVAILABLE_NOTE}
       </p>
     );
   } else if (nativeShell) {
