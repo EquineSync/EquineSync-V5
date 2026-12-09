@@ -8,20 +8,26 @@ import { GUARDIAN_NAVIGATION, RIDER_NAVIGATION, OWNER_NAVIGATION, INDIVIDUAL_OWN
 
 let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: { get: () => null } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), delete: jest.fn() }, activeBarn: { get: () => null } }));
 const data = { riders: [{ id: "rider", name: "My rider" }], lessons: [{ id: "lesson", rider_id: "rider", start_time: "2026-11-02T17:00:00-06:00", duration_min: 45, status: "scheduled", trainer_name: "Taylor" }], allowances: [
   { id: "package", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7 },
   { id: "contract", rider_id: "rider", kind: "contract_allowance", label: "Weekly program", count: 2, unit: "private lessons", period: "weekly" },
 ] };
 const view = () => <MemoryRouter initialEntries={["/my-lessons"]}><Routes><Route path="/my-lessons" element={<MyLessons />} /></Routes></MemoryRouter>;
-beforeEach(() => { jest.clearAllMocks(); mockUser = { id: "minor", barn_id: "barn-a", role: "rider", minor_status: "minor_13_to_17" }; });
+const pageRead = jest.fn();
+const consentList = "/my-practice-photo-consents";
+beforeEach(() => {
+  jest.clearAllMocks();
+  pageRead.mockReset();
+  api.get.mockImplementation((url, config) => url === consentList ? Promise.resolve({ data: [] }) : pageRead(url, config));
+  mockUser = { id: "minor", barn_id: "barn-a", role: "rider", minor_status: "minor_13_to_17" }; });
 
 test.each(["rider", "parent", "horse_owner"])("%s normal navigation reaches actual own schedule and nonfinancial allowances", async (role) => {
   mockUser.role = role;
   const nav = role === "rider" ? RIDER_NAVIGATION : role === "horse_owner" ? OWNER_NAVIGATION : GUARDIAN_NAVIGATION;
   const names = role === "rider" ? ["Schedule", "Lessons"] : role === "horse_owner" ? ["My Lessons"] : ["Rider Overview", "Schedule"];
   for (const name of names) expect(nav.flatMap((g) => g.items).find((i) => i.label === name).to).toBe("/my-lessons");
-  api.get.mockResolvedValue({ data: { ...data, price_cents: 999999, payer_user_id: "SECRET-PAYER", provider_id: "SECRET-PROVIDER" } });
+  pageRead.mockResolvedValue({ data: { ...data, price_cents: 999999, payer_user_id: "SECRET-PAYER", provider_id: "SECRET-PROVIDER" } });
   render(view());
   expect(await screen.findByRole("heading", { name: "My rider" })).toBeInTheDocument();
   expect(screen.getByText("Package credits: 7 remaining of 10.")).toBeInTheDocument();
@@ -37,16 +43,16 @@ test("Cancel lesson shows only for a rider the server says this person may cance
   mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
   const future = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
   const lessons = [{ id: "lesson", rider_id: "rider", start_time: future, status: "scheduled" }];
-  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"] } });
+  pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"] } });
   const { unmount } = render(view());
   expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
   unmount();
-  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["someone else"] } });
+  pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["someone else"] } });
   const other = render(view());
   await screen.findByRole("heading", { name: "My rider" });
   expect(screen.queryByRole("button", { name: "Cancel lesson" })).not.toBeInTheDocument();
   other.unmount();
-  api.get.mockResolvedValue({ data: { ...data, lessons } });
+  pageRead.mockResolvedValue({ data: { ...data, lessons } });
   const off = render(view());
   await screen.findByRole("heading", { name: "My rider" });
   expect(screen.queryByRole("button", { name: "Cancel lesson" })).not.toBeInTheDocument();
@@ -57,16 +63,16 @@ test("Ask to move it shows only for a rider the server says this person may move
   mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
   const future = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
   const lessons = [{ id: "lesson", rider_id: "rider", start_time: future, status: "scheduled" }];
-  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["rider"] } });
+  pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["rider"] } });
   const { unmount } = render(view());
   expect(await screen.findByRole("button", { name: "Ask to move it" })).toBeInTheDocument();
   unmount();
-  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["someone else"] } });
+  pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["someone else"] } });
   const other = render(view());
   expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Ask to move it" })).not.toBeInTheDocument();
   other.unmount();
-  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"] } });  // the switch is off
+  pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"] } });  // the switch is off
   const off = render(view());
   expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Ask to move it" })).not.toBeInTheDocument();
@@ -75,11 +81,11 @@ test("Ask to move it shows only for a rider the server says this person may move
 
 test("a late cancel reads as one on the schedule, and the page is as it was while the switch is off", async () => {
   const lessons = [{ id: "lesson", rider_id: "rider", start_time: "2026-01-02T15:00:00+00:00", status: "cancelled", outcome: { attendance: "late_cancel" } }];
-  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: [] } });
+  pageRead.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: [] } });
   const { unmount } = render(view());
   expect(await screen.findByText("Late cancel")).toBeInTheDocument();
   unmount();
-  api.get.mockResolvedValue({ data: { ...data, lessons } });
+  pageRead.mockResolvedValue({ data: { ...data, lessons } });
   render(view());
   await screen.findByRole("heading", { name: "My rider" });
   expect(screen.queryByText("Late cancel")).not.toBeInTheDocument();
@@ -87,11 +93,11 @@ test("a late cancel reads as one on the schedule, and the page is as it was whil
 
 test("Find a lesson time shows only when the server says this person may ask", async () => {
   mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
-  api.get.mockResolvedValue({ data: { ...data, lesson_requests_available: true } });
+  pageRead.mockResolvedValue({ data: { ...data, lesson_requests_available: true } });
   const { unmount } = render(view());
   expect(await screen.findByRole("button", { name: "Find a lesson time" })).toBeInTheDocument();
   unmount();
-  api.get.mockResolvedValue({ data: { ...data, lesson_requests_available: false } });
+  pageRead.mockResolvedValue({ data: { ...data, lesson_requests_available: false } });
   const off = render(view());
   await screen.findByRole("heading", { name: "My rider" });
   expect(screen.queryByRole("button", { name: "Find a lesson time" })).not.toBeInTheDocument();
@@ -99,21 +105,21 @@ test("Find a lesson time shows only when the server says this person may ask", a
 });
 
 test.each([["America/Chicago", /5:00\sPM CT/], ["America/New_York", /6:00\sPM ET/]])("a lesson reads on the barn's clock, zone named, in %s", async (zone, hour) => {
-  api.get.mockResolvedValue({ data: { ...data, barn_timezone: zone } });
+  pageRead.mockResolvedValue({ data: { ...data, barn_timezone: zone } });
   render(view());
   expect(await screen.findByText(hour)).toBeInTheDocument();
 });
 
 test("a package's expiry reads on the barn's clock, zone named, because it is a cutoff against lesson times", async () => {
   mockUser.role = "parent";
-  api.get.mockResolvedValue({ data: { ...data, barn_timezone: "America/New_York", allowances: [
+  pageRead.mockResolvedValue({ data: { ...data, barn_timezone: "America/New_York", allowances: [
     { id: "package:soon", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7, expires_at: "2099-01-01T17:00:00+00:00", expired: false }] } });
   render(view());
   expect(await screen.findByTestId("my-lessons-expiry-package:soon")).toHaveTextContent(/12:00\sPM ET\.$/);
 });
 
 test("a lesson and its preparation show the same barn time", async () => {
-  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/preparation") ? { preparation: { lesson_id: "lesson", method: "recorded_lesson_checklist", available: true, read_only: true, source: {}, checklist: [], questions: [], message: "",
+  pageRead.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/preparation") ? { preparation: { lesson_id: "lesson", method: "recorded_lesson_checklist", available: true, read_only: true, source: {}, checklist: [], questions: [], message: "",
     facts: { rider_name: "Riley", start_time: data.lessons[0].start_time, duration_min: 45 } } } : { ...data, barn_timezone: "America/New_York" } }));
   render(view());
   await userEvent.click(await screen.findByRole("button", { name: "Prepare for lesson" }));
@@ -123,11 +129,11 @@ test("a lesson and its preparation show the same barn time", async () => {
 
 test("account or facility change immediately hides former records and ignores delayed response", async () => {
   const replies = [];
-  api.get.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+  pageRead.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
   const { rerender } = render(view());
   mockUser = { ...mockUser, id: "other", barn_id: "barn-b" };
   rerender(view());
-  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(pageRead).toHaveBeenCalledTimes(2);
   await act(async () => replies[0]({ data }));
   expect(screen.queryByRole("heading", { name: "My rider" })).not.toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Loading");
@@ -137,7 +143,7 @@ test("account or facility change immediately hides former records and ignores de
 
 test("refresh revocation removes old information and earlier request cannot replace newest result", async () => {
   const replies = [];
-  api.get.mockResolvedValueOnce({ data }).mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+  pageRead.mockResolvedValueOnce({ data }).mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
   render(view());
   expect(await screen.findByRole("heading", { name: "My rider" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Refresh lessons" }));
@@ -150,7 +156,7 @@ test("refresh revocation removes old information and earlier request cannot repl
 });
 
 test("failed read is unavailable with retry, never a zero-lesson or zero-credit claim", async () => {
-  api.get.mockRejectedValueOnce(new Error("network down")).mockResolvedValueOnce({ data });
+  pageRead.mockRejectedValueOnce(new Error("network down")).mockResolvedValueOnce({ data });
   render(view());
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   expect(screen.queryByText(/No rider profile|0 remaining|No lessons are/)).not.toBeInTheDocument();
@@ -174,7 +180,7 @@ test("individual horse owners can discover their permitted lesson view without s
 
 test("an expiring package says when its credits expire, and an expired one says which lessons it still covers", async () => {
   mockUser.role = "parent";
-  api.get.mockResolvedValue({ data: { ...data, allowances: [
+  pageRead.mockResolvedValue({ data: { ...data, allowances: [
     { id: "package:soon", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7, expires_at: "2099-01-01T12:00:00+00:00", expired: false },
     { id: "package:gone", rider_id: "rider", kind: "package_credits", label: "Five lessons", total: 5, remaining: 2, expires_at: "2026-01-01T12:00:00+00:00", expired: true },
     { id: "package:never", rider_id: "rider", kind: "package_credits", label: "Old block", total: 3, remaining: 3, expires_at: null, expired: false },
@@ -191,12 +197,12 @@ test("an expiring package says when its credits expire, and an expired one says 
 test("the practice list shows only where the server says practice is on, for each role that reaches this page", async () => {
   for (const role of ["rider", "parent", "horse_owner"]) {
     mockUser = { id: "adult", barn_id: "barn-a", role, minor_status: "adult" };
-    api.get.mockResolvedValue({ data });
+    pageRead.mockResolvedValue({ data });
     const off = render(view());
     await screen.findByRole("heading", { name: "My rider" });
     expect(screen.queryByRole("heading", { name: "Practice list" })).not.toBeInTheDocument();
     off.unmount();
-    api.get.mockResolvedValue({ data: { ...data, practice_available: true } });
+    pageRead.mockResolvedValue({ data: { ...data, practice_available: true } });
     const on = render(view());
     expect(await screen.findByRole("heading", { name: "Practice list" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
@@ -205,11 +211,48 @@ test("the practice list shows only where the server says practice is on, for eac
 });
 
 test("shows the current contract balance in lesson units and dates on the barn clock", async () => {
-  api.get.mockResolvedValue({ data: { ...data, allowances: [{
+  pageRead.mockResolvedValue({ data: { ...data, allowances: [{
     ...data.allowances[1], current_period: { start: "2026-03-01", end: "2026-03-31",
       zone: "America/Chicago", total_quarters: 8, used_quarters: 2, remaining_quarters: 6 },
   }] } });
   render(view());
   expect(await screen.findByText("0.5 used · 1.5 remaining of 2 private lessons")).toBeVisible();
   expect(screen.getByText("2026-03-01 through 2026-03-31 (America/Chicago)")).toBeVisible();
+});
+
+test.each([false, true])("fresh visit can withdraw an outstanding photo without practice access (practice flag %s)", async practiceOn => {
+  mockUser = { id: "grantor", barn_id: "barn-a", role: "parent" };
+  const consent = "a".repeat(64);
+  let outstanding = [{ consent_id: consent, granted_at: "2026-11-02T12:30:00Z" }];
+  api.get.mockImplementation(async path => {
+    if (path === "/my-lessons") return { data: { riders: [], lessons: [], allowances: [], practice_available: practiceOn } };
+    if (path === "/my-practice-photo-consents") return { data: outstanding };
+    throw Error("Unexpected private read");
+  });
+  api.delete.mockImplementation(async () => { outstanding = []; return { status: 204 }; });
+  render(view());
+  await screen.findByText(/No rider profile is currently linked/);
+  expect(api.get).toHaveBeenCalledWith(consentList, { _expectedUser: "grantor", _expectedBarn: "barn-a" });
+  await userEvent.click(await screen.findByRole("button", { name: /Withdraw photo consent/i }));
+  expect(api.delete).toHaveBeenCalledWith("/practice-media/" + consent, { _expectedUser: "grantor", _expectedBarn: "barn-a" });
+  expect(await screen.findByText("No outstanding practice photo consents in this barn.")).toBeInTheDocument();
+  expect(screen.getByText("Photo consent withdrawn.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /download private photo/i })).toBeNull();
+});
+
+test("fresh My Lessons stays dormant during discovery and ignores a prior barn's late consent", async () => {
+  mockUser = { id: "guardian", role: "parent", barn_id: "barn-a" };
+  const replies = [];
+  api.get.mockImplementation((url) => url === consentList ? new Promise(resolve => replies.push(resolve))
+    : Promise.resolve({ data: { riders: [], lessons: [], allowances: [], practice_available: false } }));
+  const { rerender } = render(view());
+  const section = () => screen.queryByRole("region", { name: "Practice photo consents" });
+  expect(section()).toBeNull();
+  mockUser = { ...mockUser, barn_id: "barn-b" };
+  rerender(view());
+  expect(api.get).toHaveBeenCalledWith(consentList, { _expectedUser: "guardian", _expectedBarn: "barn-b" });
+  await act(async () => replies[1]({ data: [] }));
+  await act(async () => replies[0]({ data: [{ consent_id: "f".repeat(64), granted_at: "2026-11-01T00:00:00Z" }] }));
+  expect(section()).toBeNull();
+  expect(screen.queryByText(/photo consent/i)).toBeNull();
 });
