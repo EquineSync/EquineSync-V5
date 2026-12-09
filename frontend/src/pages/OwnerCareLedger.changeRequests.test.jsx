@@ -202,6 +202,7 @@ test("a withdrawal confirmation opened before the services read refuses closes w
   const again = screen.getByTestId("owner-change-request-cor_1");
   expect(await within(again).findByRole("button", { name: "Withdraw request" })).toBeInTheDocument();
   expect(within(again).queryByRole("button", { name: "Yes, withdraw it" })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("a 200 that isn't a list of this horse's requests is a failed read, never on", async () => {
