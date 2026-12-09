@@ -235,7 +235,7 @@ test.each([false, true])("fresh visit can withdraw an outstanding photo without 
   expect(api.get).toHaveBeenCalledWith(consentList, { _expectedUser: "grantor", _expectedBarn: "barn-a" });
   await userEvent.click(await screen.findByRole("button", { name: /Withdraw photo consent/i }));
   expect(api.delete).toHaveBeenCalledWith("/practice-media/" + consent, { _expectedUser: "grantor", _expectedBarn: "barn-a" });
-  expect(await screen.findByText("No outstanding practice photo consents in this barn.")).toBeInTheDocument();
+  expect(await screen.findByText("No outstanding practice photo consents to withdraw here.")).toBeInTheDocument();
   expect(screen.getByText("Photo consent withdrawn.")).toBeVisible();
   expect(screen.queryByRole("button", { name: /download private photo/i })).toBeNull();
 });
