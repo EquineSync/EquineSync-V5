@@ -147,17 +147,27 @@ const STALE={response:{status:409,data:{detail:{code:'care_reassign_stale',messa
   current:{assignee_user_id:'groom-2',assignee_role:null}}}}};
 
 describe('the holder line and the 409 words',()=>{
-  test('before a 409 the holder is the one from when the form opened, even after a board read; after it, the board\'s',async()=>{
+  test('the holder named is the one the move is sent from: from when the form opened until a 409, then the board\'s',async()=>{
     api.get.mockResolvedValue(STAFF);
     api.post.mockRejectedValue(STALE);
     const {view,onChanged}=mount({shown:{...task,assignee_user_id:'groom-1'}});
     await openForm();
-    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^With Gina Groom when you opened this$/);
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^This moves it from Gina Groom\.$/);
     view.rerender(<Harness shown={{...task,assignee_user_id:'groom-2'}} onChanged={onChanged}/>);   // another lead moved it
-    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^With Gina Groom when you opened this$/);
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^This moves it from Gina Groom\.$/);
     fill('role:groom','Covering');await send();
     expect(api.post.mock.calls[0][1].expected_assignee_user_id).toBe('groom-1');
-    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^Now with Hal Hand$/);
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^This moves it from Hal Hand\.$/);
+  });
+  test('right after a 409, until the board is read again, nobody is named: the board still shows the refused holder',async()=>{
+    api.get.mockResolvedValue(STAFF);
+    api.post.mockRejectedValue(STALE);
+    const {view,onChanged}=mount({shown:{...task,assignee_user_id:'groom-1'}});
+    await openForm();fill('role:groom','Covering');await send();
+    expect(onChanged).toHaveBeenCalledTimes(1);   // the board is read again
+    expect(screen.queryByTestId('reassign-hay-holder')).not.toBeInTheDocument();
+    view.rerender(<Harness shown={{...task,assignee_user_id:'groom-2'}} onChanged={onChanged}/>);   // that read lands
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^This moves it from Hal Hand\.$/);
   });
   test('the server\'s 409 words stay through edits until Try again; a form\'s own words go on the next edit',async()=>{
     api.post.mockRejectedValue(STALE);
@@ -172,6 +182,12 @@ describe('the holder line and the 409 words',()=>{
     fireEvent.change(screen.getByTestId('reassign-hay-reason'),{target:{value:'Covering the evening'}});
     expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This task was moved since you opened it; reload it.');
     expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try again');
+    // After a 409 the form's own words still go on the next edit; only the server's are kept.
+    fireEvent.change(screen.getByTestId('reassign-hay-reason'),{target:{value:''}});
+    await send();
+    expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent(/^Say why this task is moving\.$/);
+    fireEvent.change(screen.getByTestId('reassign-hay-reason'),{target:{value:'Covering'}});
+    expect(screen.queryByTestId('reassign-hay-problem')).not.toBeInTheDocument();
   });
 });
 

@@ -35,7 +35,7 @@ export const TO_PERSON = "The task moves to this person only; its staff role is 
 export const TO_ROLE = "The task moves to anyone with this role; its assigned person is cleared.";
 
 const EMPTY = { open: false, expected: null, target: "", reason: "", attempt: null, attemptFor: null,
-  busy: false, problem: "", done: "", moved: false };
+  busy: false, problem: "", done: "", moved: false, refusal: null };
 
 const newAttemptId = () => globalThis.crypto?.randomUUID?.()
   || `reassign-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -95,7 +95,8 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
   const edit = (id, changes) => {
     const form = get(id);
     if (form.busy) return;
-    patch(id, { ...changes, problem: form.moved ? form.problem : "" });   // the server's 409 words stay until Try again
+    // The server's 409 words stay until Try again; the form's own words go on the next edit, as before a 409.
+    patch(id, { ...changes, problem: form.moved && form.problem === form.refusal ? form.problem : "" });
   };
 
   const send = async (task) => {
@@ -116,7 +117,7 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
       : person ? staffLabel(person) : "the person you chose";
     const current = capture();
     sending.current.add(id);
-    patch(id, { expected, moved: false, attempt, attemptFor: move, busy: true, problem: "" });
+    patch(id, { expected, moved: false, refusal: null, attempt, attemptFor: move, busy: true, problem: "" });
     try {
       const { data } = await api.post(`/tasks/${encodeURIComponent(id)}/reassign`, {
         assignee_user_id: kind === "person" ? value : null,
@@ -137,7 +138,8 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
       if (status === 401) {
         patch(id, { attempt: null, attemptFor: null, problem: "Sign in again, then try this move again." });
       } else if (status === 409) {   // the task changed since the form opened: said, and the board is read again
-        patch(id, { attempt: null, attemptFor: null, problem: refusalWords(error), moved: true });
+        const words = refusalWords(error);
+        patch(id, { attempt: null, attemptFor: null, problem: words, refusal: words, moved: true });
         onChanged?.();
       } else if (status && status < 500) {   // a refusal: this attempt is over, and another try is a new move
         patch(id, { attempt: null, attemptFor: null, problem: refusalWords(error) });
@@ -153,7 +155,7 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
   const keep = (id) => {
     const form = get(id);
     if (form.busy) return;
-    patch(id, { open: false, target: "", reason: "", problem: "", moved: false, attempt: null, attemptFor: null });
+    patch(id, { open: false, target: "", reason: "", problem: "", moved: false, refusal: null, attempt: null, attemptFor: null });
     if (form.attempt) onChanged?.();   // an unanswered attempt may have landed: the board reads what is true now
   };
 
@@ -170,7 +172,10 @@ export default function ReassignTask({ task, reassign }) {
   const testid = `reassign-${task.id}`;
   const title = task.title || "this task";
   // Who has it, as the move expects: named only where the staff list this reader can see names them.
-  const holder = reassign.nameOf(moved ? (task.assignee_user_id || null) : form.expected);
+  // The holder the move is sent from (the same choice send() makes). Right after a 409, until the board is read again,
+  // the board still shows the holder the server just refused, so nobody is named.
+  const from = moved ? (task.assignee_user_id || null) : form.expected;
+  const holder = moved && from === form.expected ? "" : reassign.nameOf(from);
   const staff = reassign.staff;
   return (
     <div className="ml-[54px] mt-1 text-[12.5px] text-equine-ink" data-testid={testid}>
@@ -185,7 +190,7 @@ export default function ReassignTask({ task, reassign }) {
           <p className="text-equine-inkMuted">The move is recorded with your reason.</p>
           {/* Before a 409 the move expects the holder from when the form opened, which a later board read may have
               changed; after one, Try again expects the board's holder, so "now" is true. */}
-          {holder && <p data-testid={`${testid}-holder`}>{moved ? `Now with ${holder}` : `With ${holder} when you opened this`}</p>}
+          {holder && <p data-testid={`${testid}-holder`}>This moves it from {holder}.</p>}
           <label className="block">
             <span className="block font-medium">Move to</span>
             <select value={target} onChange={(e) => reassign.edit(task.id, { target: e.target.value })} disabled={busy}
