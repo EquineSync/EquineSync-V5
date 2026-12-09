@@ -325,10 +325,24 @@ async def _withdraw(db, query):
         {"$set": {"revoked_at": datetime.now(timezone.utc)}, "$unset": {"content": "", "uploaded": ""}})
 
 
-async def release_unbound(db, user, consent):
-    # A conflicting submission or lost reply must never erase a committed
-    # attachment. Binding and this conditional withdrawal compete on one row.
-    await _withdraw(db, {**_grantor(user), "_id": consent, "bound_body_hash": None})
+async def release_unbound(db, user, item_id, request_id, evidence):
+    # Called only for a refused report: the form then starts a new attempt, so this
+    # request's own upload has no further use. Only the caller's consent made for
+    # this request and item is released, and only while unbound. A report binds its
+    # consent before its insert, so a saved report's file is never erased; binding
+    # and this conditional withdrawal compete on one row.
+    if not (isinstance(evidence, dict) and set(evidence) == {"consent_id"} and isinstance(item_id, str)):
+        return
+    consent = evidence["consent_id"]
+    if not isinstance(consent, str) or not re.fullmatch("[0-9a-f]{64}", consent):
+        return
+    from core import training_events
+    try:
+        training_events.request_id_of(request_id)  # ids reach the filter only as checked strings
+    except HTTPException:
+        return
+    await _withdraw(db, {**_grantor(user), "_id": consent, "bound_body_hash": None,
+                         "report_request_id": request_id, "item_id": item_id})
 
 
 async def revoke(db, user, consent, *, personal=False):
