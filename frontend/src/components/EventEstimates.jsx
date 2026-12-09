@@ -10,18 +10,23 @@ import { words } from "./EventSectionPage";
 const kinds = ["coaching", "hauling", "stalls", "preparation", "other"];
 const bases = ["per_rider", "per_horse", "shared"];
 const isCents = value => Number.isSafeInteger(value) && value >= 0;
+const isObject = value => value && typeof value === "object" && !Array.isArray(value);
+const isIdList = value => Array.isArray(value) && value.every(id => typeof id === "string");
 const validAmount = line => line && kinds.includes(line.kind) && bases.includes(line.basis) && typeof line.label === "string";
 export function validEstimate(data, event) {
   return data?.event_id === event.id && typeof data.label === "string" && Number.isInteger(data.version) &&
     data.parties && !Array.isArray(data.parties) && typeof data.parties === "object" &&
     Object.values(data.parties).every(party => isCents(party?.total_cents) && Array.isArray(party.lines) &&
       party.lines.every(line => validAmount(line) && isCents(line.cents) && isCents(line.inputs?.amount_cents) && typeof line.method === "string")) &&
-    (event.can_manage ? Array.isArray(data.items) && data.items.every(line => validAmount(line) && isCents(line.amount_cents))
-      : data.my_budgets && typeof data.my_budgets === "object" && !Array.isArray(data.my_budgets) &&
-        Object.values(data.my_budgets).every(budget => isCents(budget?.max_cents) && typeof budget.share_with_trainer === "boolean"));
+    (event.can_manage ? Array.isArray(data.items) && data.items.every(line => validAmount(line) && isCents(line.amount_cents)) &&
+        // FF-36-R006: the server returns a shared limit only to that rider's own trainer.
+        (data.shared_budgets === undefined || (isObject(data.shared_budgets) && Object.values(data.shared_budgets).every(isCents)))
+      : isObject(data.my_budgets) &&
+        Object.values(data.my_budgets).every(budget => isCents(budget?.max_cents) && typeof budget.share_with_trainer === "boolean") &&
+        (data.trainer_linked === undefined || isIdList(data.trainer_linked)));
 }
 
-export function estimateFields({ event_id, version, label, parties, items, my_budgets, nomination_parties,
+export function estimateFields({ event_id, version, label, parties, items, my_budgets, shared_budgets, trainer_linked, nomination_parties,
   can_preview_shared_allocation, shared_allocations, shared_allocation_parties }, event) {
   const estimate = { event_id, version, label, parties };
   if (Array.isArray(nomination_parties)) estimate.nomination_parties = nomination_parties.filter(id => typeof id === "string");
@@ -37,9 +42,19 @@ export function estimateFields({ event_id, version, label, parties, items, my_bu
         })) : null;
     }
   }
-  if (event.can_manage) return { ...estimate, items };
+  if (event.can_manage) return { ...estimate, items, shared_budgets: { ...(shared_budgets || {}) } };
   const limits = Object.entries(my_budgets).map(([id, { max_cents, share_with_trainer }]) => [id, { max_cents, share_with_trainer }]);
-  return { ...estimate, my_budgets: Object.fromEntries(limits) };
+  // With no answer about a trainer, no share is offered: a share nobody sees would promise something that doesn't happen.
+  return { ...estimate, my_budgets: Object.fromEntries(limits), trainer_linked: [...(trainer_linked || [])] };
+}
+
+// FF-36-R006: a family's limit, shown only to the trainer the server says it was shared with.
+function SharedLimit({ name, cents }) {
+  return <section className="mt-4 space-y-1">
+    <p className="font-semibold">Family spending limit · {money(cents)}</p>
+    <p>{name ? name + "’s family" : "This rider’s family"} shared this limit with you as {name || "this rider"}’s trainer.
+      It doesn’t authorise spending or set a cap.</p>
+  </section>;
 }
 
 const blank = () => ({ key: newOperationId(), kind: "coaching", basis: "per_rider", label: "", dollars: "" });
@@ -75,7 +90,9 @@ export default function EventEstimates({ data, event, write, scope }) {
   const [editingLimit, setEditingLimit] = useState(null);
   const parties = new Map(Object.entries(data.parties));
   const budgets = new Map(Object.entries(data.my_budgets || {}));
-  const partyIds = new Set([...parties.keys(), ...budgets.keys()]);
+  const shared = new Map(Object.entries(data.shared_budgets || {}));
+  const linked = new Set(data.trainer_linked || []);
+  const partyIds = new Set([...parties.keys(), ...budgets.keys(), ...shared.keys()]);
   const entries = (event.can_manage ? event.entries : event.my_entries) || [];
   const name = (id, field) => entries.find(row => row[field + "_id"] === id)?.[field + "_name"];
   return <>
@@ -104,7 +121,8 @@ export default function EventEstimates({ data, event, write, scope }) {
         </li>)}</ul>)}
         {party && <p className="font-semibold">Estimated total · {money(party.total_cents)}</p>}
         {data.nomination_parties?.includes(id) && <Nomination eventId={event.id} riderId={id} scope={scope} />}
-        {!event.can_manage && <EventFamilyLimit riderId={id} name={riderName || "this rider"} budget={budgets.get(id)}
+        {event.can_manage && shared.has(id) && <SharedLimit name={riderName} cents={shared.get(id)} />}
+        {!event.can_manage && <EventFamilyLimit riderId={id} name={riderName || "this rider"} budget={budgets.get(id)} canShare={linked.has(id)}
           version={data.version} editing={editingLimit} setEditing={setEditingLimit} write={write} />}
       </Card>;
     })}

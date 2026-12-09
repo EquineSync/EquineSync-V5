@@ -182,22 +182,28 @@ def refuse_support_only(before: Before, *, new_status: str, new_age: Any, new_bi
         raise HTTPException(403, SUPPORT_ONLY)   # an age alone can't place the birthday: it may be within the year
 
 
-async def trainer_may_correct(db, user: Dict[str, Any], rider: Dict[str, Any]) -> bool:
-    """A trainer's own rider: its current trainer, or an active trainer-client link with an account the rider names."""
+async def rider_trainer_ids(db, rider: Dict[str, Any]) -> set:
+    """The trainers whose own rider this is: its current trainer (``trainer_id``), and every trainer with an active
+    trainer-client link with an account the rider names, in the rider's barn. One rule for each reader: a trainer's
+    age correction (trainer_may_correct) and who sees a family's shared event spending limit
+    (core/training_event_costs, FF-36-R006)."""
     from core import trainer_clients
     from core.minor_communication import _RIDER_USER_FIELDS
-    uid = str(user.get("id") or "")
-    if not uid:
-        return False
-    if str(rider.get("trainer_id") or "") == uid:
-        return True
+    found = {str(rider["trainer_id"])} if rider.get("trainer_id") else set()
     accounts = sorted({str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)}
                       | ({str(rider["account_user_id"])} if rider.get("account_user_id") else set()))
-    if not accounts:
-        return False
-    return bool(await db[trainer_clients.LINKS].find_one(
-        {"trainer_user_id": uid, "client_user_id": {"$in": accounts}, "live": True, "state": trainer_clients.ACTIVE,
-         "barn_id": rider.get("barn_id")}, {"_id": 1}))
+    if accounts:
+        links = await db[trainer_clients.LINKS].find(
+            {"client_user_id": {"$in": accounts}, "live": True, "state": trainer_clients.ACTIVE,
+             "barn_id": rider.get("barn_id")}, {"_id": 0, "trainer_user_id": 1}).to_list(None)
+        found |= {str(link["trainer_user_id"]) for link in links if link.get("trainer_user_id")}
+    return found
+
+
+async def trainer_may_correct(db, user: Dict[str, Any], rider: Dict[str, Any]) -> bool:
+    """A trainer's own rider: its current trainer, or an active trainer-client link with an account the rider names."""
+    uid = str(user.get("id") or "")
+    return bool(uid) and uid in await rider_trainer_ids(db, rider)
 
 
 async def refuse_if_not_theirs(db, user: Dict[str, Any], rider: Dict[str, Any]) -> None:

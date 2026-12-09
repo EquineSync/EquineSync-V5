@@ -37,10 +37,12 @@ function open(section, staff) {
 
 beforeEach(() => jest.clearAllMocks());
 
-test("FF-17-R006 the existing share names the barn trainers, managers, administrators and people given training-management access", async () => {
+test("FF-36-R006 an existing share names only the rider's own trainer as its audience", async () => {
   open("costs", false);
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.")).not.toBeNull();
+  expect(screen.queryByText("Shared with Casey’s trainer.")).not.toBeNull();
+  expect(screen.queryByText("A shared limit is seen only by Casey’s own trainer, not by barn managers, administrators or people given training-management access. Sharing doesn’t authorise spending or set a cap.")).not.toBeNull();
+  expect(screen.queryByText("If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.")).toBeNull();
 });
 
 test("FF-17-R007 server can_consent true still offers no location consent action", async () => {

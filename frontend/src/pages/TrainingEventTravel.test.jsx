@@ -248,12 +248,42 @@ test.each(["minor_13_to_17", null])("FF-17-R006 the %s age rider's direct cost U
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain(base + "/estimate");
 });
 
-test("FF-17-R006 the staff estimate projection drops family-only budget properties", () => {
-  const answer = { ...estimates, shared_budgets: { r1: 81400 }, my_budgets: { r1: { max_cents: 57613 } } };
+test("FF-36-R006 the staff projection keeps only the shared limits the server returned and drops the family's own fields", () => {
+  const answer = { ...estimates, shared_budgets: { r1: 81400 }, my_budgets: { r1: { max_cents: 57613 } }, trainer_linked: ["r1"] };
   const view = estimateFields(answer, { can_manage: true });
   expect(view.parties.r1.total_cents).toBe(334);
-  expect(Object.keys(view)).not.toContain("shared_budgets");
+  expect(view.shared_budgets).toEqual({ r1: 81400 });
   expect(Object.keys(view)).not.toContain("my_budgets");
+  expect(Object.keys(view)).not.toContain("trainer_linked");
+  expect(estimateFields({ ...estimates, shared_budgets: undefined }, { can_manage: true }).shared_budgets).toEqual({});
+});
+
+test("FF-36-R006 the rider's trainer sees the shared limit in words; with none returned, no limit is shown", async () => {
+  answers[base + "/estimate"] = { ...estimates, shared_budgets: { r1: 81400 } };
+  const shared = open("costs");
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("Family spending limit · $814.00")).not.toBeNull();
+  expect(screen.queryByText("Casey’s family shared this limit with you as Casey’s trainer. It doesn’t authorise spending or set a cap.")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: /limit/i })).toBeNull();
+  shared.unmount();
+  answers[base + "/estimate"] = { ...estimates, shared_budgets: {} };
+  open("costs");
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText(/Family spending limit/)).toBeNull();
+  expect(screen.queryByText(/shared this limit/)).toBeNull();
+});
+
+test.each([
+  ["a shared limit that is not whole cents", true, { shared_budgets: { r1: "814" } }],
+  ["shared limits that are not keyed by rider", true, { shared_budgets: [81400] }],
+  ["a trainer answer that is not a list", false, { trainer_linked: "r1", items: undefined }],
+  ["a trainer answer with a non-text rider", false, { trainer_linked: [1], items: undefined }],
+])("FF-36-R006 %s is not read as an answer", async (_, staff, change) => {
+  answers[base + "/estimate"] = { ...estimates, ...change };
+  open("costs", staff);
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: "Try again" })).not.toBeNull();
+  expect(screen.queryByText(/Family spending limit|Spending limit ·|Share this limit/)).toBeNull();
 });
 
 test("FF-17-R004 a conflict rereads the trip version and waits for another explicit click", async () => {
@@ -509,7 +539,7 @@ test("FF-17-R006 guardians who can sign Casey up for events read and edit the sa
     ["guardian-b", base + "/budget", "r1", 4, 32529, false]]);
 });
 
-test.each([false, true])("FF-17-R006 a currently shared family limit preserves its disclosure unless the adult requests revocation (%s)", async stop => {
+test.each([false, true])("FF-36-R006 a currently shared family limit stays shared unless the adult unticks it, even with no trainer now (%s)", async stop => {
   const saved = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 100, share_with_trainer: true } } };
   answers[base + "/estimate"] = saved;
   api.put.mockResolvedValue({ data: saved });
@@ -519,8 +549,9 @@ test.each([false, true])("FF-17-R006 a currently shared family limit preserves i
   expect(edit).not.toBeNull();
   fireEvent.click(edit);
   expect(screen.queryByLabelText("Spending limit in dollars")?.value).toBe("1.00");
-  const revoke = screen.queryByRole("checkbox", { name: "Stop sharing with staff" });
+  const revoke = screen.queryByRole("checkbox", { name: "Share this limit with Casey’s trainer" });
   expect(revoke).not.toBeNull();
+  expect(revoke.checked).toBe(true);
   if (stop) fireEvent.click(revoke);
   fireEvent.change(screen.getByLabelText("Spending limit in dollars"), { target: { value: "0" } });
   fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
@@ -529,8 +560,8 @@ test.each([false, true])("FF-17-R006 a currently shared family limit preserves i
     version: 3, max_cents: 0, share_with_trainer: !stop, request_id: expect.any(String) }]);
 });
 
-test("FF-17-R006 the proposed sharing audience is withheld for a private limit; removing the maximum is explicit", async () => {
-  const saved = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 0, share_with_trainer: false } } };
+test("FF-36-R006 a rider with no trainer gets no share option and one line says why; removing the maximum is explicit", async () => {
+  const saved = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 0, share_with_trainer: false } }, trainer_linked: [] };
   answers[base + "/estimate"] = saved;
   api.put.mockResolvedValue({ data: { ...saved, my_budgets: {} } });
   open("costs", false);
@@ -538,12 +569,59 @@ test("FF-17-R006 the proposed sharing audience is withheld for a private limit; 
   expect(screen.queryByText("Spending limit · $0.00")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Edit limit for Casey" }));
   expect(screen.queryAllByRole("checkbox", { name: /shar/i })).toHaveLength(0);
+  expect(screen.queryByText("Casey has no trainer at this barn yet, so this limit can’t be shared.")).not.toBeNull();
+  expect(screen.queryByText(/Shared with|Not shared with|seen only by/)).toBeNull();
   expect(screen.queryByText("If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Remove limit" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   expect(api.put.mock.calls[0].slice(0,2)).toEqual([base + "/budget", { rider_id: "r1",
     version: 3, max_cents: null, share_with_trainer: false, request_id: expect.any(String) }]);
   await waitFor(() => expect(screen.queryByText("Spending limit removed.")).not.toBeNull());
+});
+
+test("FF-36-R006 a rider with a trainer: the family can share a new limit with that trainer, told who sees it", async () => {
+  answers[base + "/estimate"] = { ...estimates, items: undefined, my_budgets: {}, trainer_linked: ["r1"] };
+  api.put.mockResolvedValue({ data: { ...estimates, items: undefined, version: 4, trainer_linked: ["r1"],
+    my_budgets: { r1: { max_cents: 40000, share_with_trainer: true } } } });
+  open("costs", false);
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("A shared limit is seen only by Casey’s own trainer, not by barn managers, administrators or people given training-management access. Sharing doesn’t authorise spending or set a cap.")).not.toBeNull();
+  expect(screen.queryByText(/has no trainer/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Edit limit for Casey" }));
+  const share = screen.getByRole("checkbox", { name: "Share this limit with Casey’s trainer" });
+  expect(share.checked).toBe(false);
+  fireEvent.click(share);
+  fireEvent.change(screen.getByLabelText("Spending limit in dollars"), { target: { value: "400" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+  await waitFor(() => expect(screen.queryByText("Spending limit saved.")).not.toBeNull());
+  expect(api.put.mock.calls[0].slice(0, 2)).toEqual([base + "/budget", { rider_id: "r1",
+    version: 3, max_cents: 40000, share_with_trainer: true, request_id: expect.any(String) }]);
+  expect(screen.queryByText("Shared with Casey’s trainer.")).not.toBeNull();
+});
+
+test("FF-36-R006 a limit left unshared says so, and saving it does not share it", async () => {
+  answers[base + "/estimate"] = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 100, share_with_trainer: false } }, trainer_linked: ["r1"] };
+  api.put.mockResolvedValue({ data: answers[base + "/estimate"] });
+  open("costs", false);
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText("Not shared with Casey’s trainer.")).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Edit limit for Casey" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+  expect(api.put.mock.calls[0][1].share_with_trainer).toBe(false);
+});
+
+test("FF-36-R006 a share refused because the rider no longer has a trainer says so in words", async () => {
+  answers[base + "/estimate"] = { ...estimates, items: undefined, my_budgets: {}, trainer_linked: ["r1"] };
+  api.put.mockRejectedValue({ response: { status: 409, data: { detail: { code: "no_rider_trainer", message: "server words" } } } });
+  open("costs", false);
+  await screen.findByRole("heading", { name: "Casey" });
+  fireEvent.click(screen.getByRole("button", { name: "Edit limit for Casey" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Share this limit with Casey’s trainer" }));
+  fireEvent.change(screen.getByLabelText("Spending limit in dollars"), { target: { value: "5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+  expect(await screen.findByText("This rider has no trainer at this barn now, so the limit can’t be shared. Save it without sharing.")).not.toBeNull();
+  expect(screen.queryByText("Spending limit saved.")).toBeNull();
 });
 
 test("FF-17-R006 a family may set only a server-returned eligible party's limit, irrespective of the event roster", async () => {
@@ -577,7 +655,8 @@ test("FF-17-R006 the family limit uses the family's own entry name and only the 
   expect(screen.queryByRole("heading", { name: "Casey" })).not.toBeNull();
   expect(screen.queryByText(/Private staff roster name/)).toBeNull();
   expect(estimateFields(raw, { can_manage: false })).toEqual({ event_id: "e1", version: 3, label: estimates.label,
-    parties: estimates.parties, my_budgets: { r1: { max_cents: 250, share_with_trainer: false } } });
+    parties: estimates.parties, my_budgets: { r1: { max_cents: 250, share_with_trainer: false } }, trainer_linked: [] });
+  expect(estimateFields({ ...raw, trainer_linked: ["r1"] }, { can_manage: false }).trainer_linked).toEqual(["r1"]);
 });
 test("FF-17-R006 an existing eligible limit remains accessible without a current estimate for its party", async () => {
   answers[base + "/estimate"] = { ...estimates, parties: {}, my_budgets: { r1: { max_cents: 10000000, share_with_trainer: false } } };
