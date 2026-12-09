@@ -26,7 +26,7 @@ const usableBaseline = value => typeof value === "string" && value.length > 0 &&
 const scopeHeld = "This action's original context is unavailable. Keep the saved input and check its original receipt; do not submit it again.";
 
 // Only explicit, server-registered commands may mutate domain records. Recovery
-// reads receipts; it never repeats a write whose outcome is uncertain.
+// reads receipts; it never runs a write whose outcome is uncertain a second time.
 // resendOnRecovery (#1888, Question 1, approved 9 Dec 2026): the held attempt keeps
 // its exact input in the private draft, and once the receipt read finds the claim
 // the identical command is sent once. The server never runs a claimed command again:
@@ -284,7 +284,19 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if (!current()) return null;
       if (resend && attempt.data !== undefined && foundClaim(response.data, attempt)) {
         // The identical command, once: its answer, not the read, settles the attempt.
-        const again = await api.post(prefix(attempt.action), commandBody(attempt, pendingVersion(attempt), attempt.data), scope.requestConfig);
+        let again;
+        try { again = await api.post(prefix(attempt.action), commandBody(attempt, pendingVersion(attempt), attempt.data), scope.requestConfig); }
+        catch (failure) {
+          if (!current()) return null;
+          const recorded = response.data.state === "completed";
+          // Input that is not this claim's can never be sent identically: the recorded receipt settles it, as without
+          // the opt-in. Anything else keeps the attempt held, saying whether the action itself was recorded.
+          if (recorded && failure?.response?.status === 409 && failure?.response?.data?.detail?.code === "editor_command_mismatch") {
+            return await finish(response.data, attempt, current, generation);
+          }
+          if (recorded) throw new Error(`This action was recorded, but finishing it did not succeed: ${operationError(failure).replace(/[.\s]+$/, "")}. Check it again later; do not submit it again.`);
+          throw failure;
+        }
         if (!current()) return null;
         return await finish(again.data, attempt, current, generation);
       }
@@ -307,12 +319,18 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
         || typeof action !== "string" || action.length > 128)) {
       setError(scopeHeld); return null;
     }
+    // The copy the held attempt keeps, taken before anything is held or sent; the first send carries the same copy.
+    let kept;
+    if (resend) {
+      try { kept = JSON.parse(JSON.stringify(data)); }
+      catch { setError("This input could not be kept for recovery. Keep it open and try again."); return null; }
+    }
     gate.current = true; setBusy(true); setError(""); const current = capture();
     const generation = attemptGeneration.current;
     let assigned = false;
     let attempt = { request_id: globalThis.crypto?.randomUUID?.() || `editor-${Date.now()}-${Math.random().toString(36).slice(2)}`, action, state: "unknown",
       ...(domainProtocol ? { original_scope: Object.freeze(originalScope) } : {}),
-      ...(resend ? { data: JSON.parse(JSON.stringify(data)) } : {}) };
+      ...(resend ? { data: kept } : {}) };
     if (domainProtocol) attempt = immutableAttempt(attempt);
     try {
       await recovery.preserve(value(attempt, version));
@@ -320,7 +338,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       attempt = assignPending(attempt, version);
       const assignedGeneration = attemptGeneration.current;
       assigned = true;
-      const response = await api.post(prefix(action), commandBody(attempt, version, data), scope.requestConfig);
+      const response = await api.post(prefix(action), commandBody(attempt, version, resend ? attempt.data : data), scope.requestConfig);
       if (!current()) return null;
       const result = await finish(response.data, attempt, current, assignedGeneration);
       if(result && current())accepted.current.set(acceptedKey,result.data);

@@ -102,6 +102,17 @@ FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged
 EXACT_INPUT_ADAPTERS = frozenset({_PREFIX + "plan_change"})
 _PLAN_INPUT = {"sections": dict, "reason": str, "effective_date": (str, type(None)), "notify_owner": bool,
                "owner_copy": str, "owner_reviewed_version": str, "owner_audience_user_ids": list}
+_VALUE = (str, int, float, bool, type(None))
+
+
+def _plan_sections(sections) -> bool:
+    """Each section an object of its fields' values: a value, or a list of values."""
+    return all(isinstance(fields, dict) and all(isinstance(value, _VALUE) or (isinstance(value, list)
+                                                and all(isinstance(item, _VALUE) for item in value))
+                                                for value in fields.values())
+               for fields in sections.values())
+
+
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
 
@@ -215,7 +226,8 @@ def validate_payload(adapter, payload, context=None):
             data = pending["data"]
             if (adapter not in EXACT_INPUT_ADAPTERS or not isinstance(data, dict) or set(data) - set(_PLAN_INPUT)
                     or any(not isinstance(data[key], _PLAN_INPUT[key]) for key in data)
-                    or any(not isinstance(uid, str) for uid in data.get("owner_audience_user_ids") or [])):
+                    or any(not isinstance(uid, str) for uid in data.get("owner_audience_user_ids") or [])
+                    or not _plan_sections(data.get("sections") or {})):
                 deny("Invalid held input.", 422)
     name = adapter.removeprefix(_PREFIX)
     form = payload.get("form") or {}
