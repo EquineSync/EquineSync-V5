@@ -314,13 +314,17 @@ function RescheduleForm({ timing, busy, onSave, onClose }) {
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const submit = async (e) => {
     e.preventDefault();
-    if (await onSave(timingBody(form))) onClose();   // a refused save keeps what was chosen
+    // Saved: the form closes. Refused because the visit changed meanwhile: it closes too, so it is never saved again
+    // over a time this page has not shown; opening it again starts from the time just read. Any other refusal keeps
+    // what was chosen, to be corrected.
+    const outcome = await onSave(timingBody(form));
+    if (outcome === true || outcome === "changed") onClose();
   };
   return (
-    <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-reschedule">
+    <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-reschedule" aria-label="Move the visit to another day or time">
       <TimingFields form={form} set={set} prefix="group-visit-reschedule" />
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className={button} disabled={busy} data-testid="group-visit-reschedule-save">Save the new time</button>
+        <button type="submit" className={button} disabled={busy} data-testid="group-visit-reschedule-save">{form.mode === "day" ? "Save the new day" : "Save the new time"}</button>
         <button type="button" className={button} onClick={onClose}>Keep the current time</button>
       </div>
     </form>
@@ -372,9 +376,20 @@ function GroupVisitPage({ gid }) {
   const onRoster = new Set((g.roster || []).map((r) => r.horse_id));
   const setRow = (hid, body) => act(() => api.put(`${HOME}/${gid}/roster/${hid}`, body));
   // A change while the request is open reaches the provider only when it is sent again (the server marks it).
-  const reschedule = (timing) => act(() => api.patch(`${HOME}/${gid}`, { timing, expected_version: g.version }),
-    (d) => (!d.changed ? "That is already the visit's time."
+  // Answers true when saved, "changed" when refused because the visit changed since this page read it, else false.
+  const reschedule = async (timing) => {
+    let changedMeanwhile = false;
+    const saved = await act(async () => {
+      try {
+        return await api.patch(`${HOME}/${gid}`, { timing, expected_version: g.version });
+      } catch (e) {
+        changedMeanwhile = e?.response?.data?.detail?.code === "group_visit_changed";
+        throw e;
+      }
+    }, (d) => (!d.changed ? "That is already the visit's time."
       : d.group_visit?.resend_needed ? "Saved. The provider gets the new time when you send it again." : "Saved."));
+    return saved || (changedMeanwhile ? "changed" : false);
+  };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
       <Link to={HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
@@ -390,8 +405,10 @@ function GroupVisitPage({ gid }) {
           : <div><button type="button" className={button} disabled={busy} onClick={() => setMoving(true)}
             data-testid="group-visit-reschedule-open">Change the day or time</button></div>
       ) : null}
-      {planned && g.status !== "cancelled" ? (
-        <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has planned this visit. Moving it to another day is up to the provider.</p>
+      {/* Planned by the provider and not cancelled since: from here every change is theirs (Providers refuses a move once
+          the visit is cancelled or has a result recorded, so nothing here says a move is still possible). */}
+      {planned && g.status !== "cancelled" && g.visit && g.visit.state !== "cancelled" ? (
+        <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has planned this visit. Any change to it is now the provider&apos;s to make.</p>
       ) : null}
       {g.resend_needed ? <p className="text-equine-inkMuted" data-testid="group-visit-resend">Changes since it was sent wait for you to send it again.</p> : null}
       {g.held_changes_not_sent ? <p className="text-equine-inkMuted" data-testid="group-visit-held">The provider planned the visit before your later changes were sent; those changes did not reach them.</p> : null}
