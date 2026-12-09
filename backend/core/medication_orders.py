@@ -9,11 +9,21 @@ source.id) means a retry returns the order already made instead of making a seco
 so a malformed call is caught here, but the provider's account id is never stored: owners and barn staff read these
 rows whole, and a decider never reads a provider's account id (4b; lead's ruling, 11 Nov 2026). The recommendation
 that source.id names already records who made it.
+
+FF-10-R010 (plan #1700), behind CARE_ORDER_OPERATIONS_ENABLED: a person's order can carry a ``request_id``. A retry with
+the same id returns the order it already made, and writes nothing, only after the person's authority for the horse has
+been decided again exactly as the first write decided it: someone who has since lost the horse is refused as any write
+would be and learns nothing of the order. The same id for other input, another horse or another barn is refused. A
+unique partial index on (created_by_user_id, request_id) makes each person's ids their own. Off, a request id is
+ignored, as it was before.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -34,6 +44,8 @@ _log = logging.getLogger(__name__)
 SOURCE_KINDS = frozenset({"provider_recommendation"})
 SOURCE_INDEX = "medication_order_one_per_source"
 _source_index_ready: set = set()
+REQUEST_INDEX = "medication_order_one_per_request"
+_request_index_ready: set = set()
 
 
 class MedicationIn(BaseModel):
@@ -50,6 +62,29 @@ class MedicationIn(BaseModel):
 
 
 ORDER_FIELDS = tuple(name for name in MedicationIn.model_fields if name != "horse_id")
+
+
+class MedicationOrderIn(MedicationIn):
+    """POST /api/medications's body: an order, and the request id its form sends (read only while
+    CARE_ORDER_OPERATIONS_ENABLED is on; checked by create_medication_order, so off it is ignored as before)."""
+    request_id: Optional[Any] = None
+
+
+# FF-10-R010 (plan #1700): a person's order carries a request id, and a retry returns the one order it made.
+OPERATIONS_ENV = "CARE_ORDER_OPERATIONS_ENABLED"
+_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,128}")
+REQUEST_ID_INVALID = "Medication request_id is not valid"
+REQUEST_REUSED = "This request already made a different medication order"
+REQUEST_OTHER_BARN = "This request already made a medication order in another barn"
+
+
+def operations_enabled() -> bool:
+    return str(os.environ.get(OPERATIONS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def valid_request_id(value: Any) -> bool:
+    """8 to 128 letters, digits, hyphens or underscores: a UUID the form makes fits."""
+    return isinstance(value, str) and _REQUEST_ID.fullmatch(value) is not None
 
 
 # Founder C55 (3 Nov 2026), "a, b, and c": barn management, the horse's trainer, a vet with a grant on the horse, and
@@ -86,7 +121,10 @@ async def quick_entry(db, actor: Dict[str, Any], horse_id: Any) -> Dict[str, Any
         await _authorize_order(db, actor, horse_id)
     except HTTPException:
         return {"can_order": False}
-    return {"can_order": True, "required": list(REQUIRED_FIELDS), "dosage_pattern": MEDICATION_DOSAGE_RE.pattern}
+    answer = {"can_order": True, "required": list(REQUIRED_FIELDS), "dosage_pattern": MEDICATION_DOSAGE_RE.pattern}
+    if operations_enabled():   # the form sends a request id and keeps a private draft (FF-10-R010)
+        answer["operations"] = True
+    return answer
 
 
 async def _vet_holds_grant(db, actor: Dict[str, Any], horse: Dict[str, Any]) -> bool:
@@ -201,6 +239,41 @@ async def ensure_source_index(db) -> None:
     _source_index_ready.add(key)
 
 
+async def ensure_request_index(db) -> None:
+    """The index that makes a person's request one order. Built on first use; a request id write refuses without it."""
+    key = id(db)
+    if key in _request_index_ready:
+        return
+    try:
+        await db.medications.create_index([("created_by_user_id", 1), ("request_id", 1)], unique=True, name=REQUEST_INDEX,
+                                          partialFilterExpression={"request_id": {"$type": "string"}})
+    except Exception:
+        _log.warning("care: could not ensure index %s; orders with a request id refused", REQUEST_INDEX, exc_info=True)
+        raise HTTPException(503, "Medication orders can't be saved right now. Nothing was saved; try again shortly.")
+    _request_index_ready.add(key)
+
+
+def _fingerprint(order: Dict[str, Any]) -> str:
+    """The order as checked (the horse and every order field, the dose and route as stored), so a retry of the same
+    words is the same order and anything else is another."""
+    return hashlib.sha256(json.dumps({k: order.get(k) for k in ("horse_id", *ORDER_FIELDS)}, sort_keys=True,
+                                     separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+async def _existing_for_request(db, actor_id: str, request_id: str, order: Dict[str, Any],
+                                barn_id: str) -> Optional[Dict[str, Any]]:
+    """The order this person's request already made, if any. Read only after the person's authority for this horse was
+    decided again; another order under the same id, or one in a barn the horse has since left, is refused."""
+    row = await db.medications.find_one({"created_by_user_id": actor_id, "request_id": request_id}, {"_id": 0})
+    if row is None:
+        return None
+    if row.get("horse_id") != order["horse_id"] or row.get("request_fingerprint") != _fingerprint(order):
+        raise HTTPException(409, REQUEST_REUSED)
+    if row.get("barn_id") != barn_id:   # the horse moved since: the old barn's order stays the old barn's
+        raise HTTPException(409, REQUEST_OTHER_BARN)
+    return strip_snapshot(clean(row))
+
+
 async def _existing_for(db, source: Dict[str, str], horse_id: str, barn_id: str) -> Optional[Dict[str, Any]]:
     row = await db.medications.find_one({"source.kind": source["kind"], "source.id": source["id"]}, {"_id": 0})
     if row is None:
@@ -237,21 +310,34 @@ async def _authorize_order(db, actor: Dict[str, Any], horse_id: Any):
 
 
 async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str, Any], fields: Dict[str, Any],
-                                  source: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                                  source: Optional[Dict[str, Any]] = None, request_id: Any = None) -> Dict[str, Any]:
     """Create one medication order as ``actor`` and return it as POST /api/medications does.
 
     ``horse`` is read only for its id: the horse is found again under the actor's own barn scope and removed-custodian
     fence; with CARE_ORDER_AUTHORS_ENABLED, by its id, and the actor must be an author for it (order_author_basis), and
     the order belongs to the horse's barn. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
-    returns the first order and writes nothing. No dose and no medication log is written here.
+    returns the first order and writes nothing. With ``request_id`` (CARE_ORDER_OPERATIONS_ENABLED on; ignored off), a
+    second call by the same person with the same id and the same order returns the first order and writes nothing, once
+    the person's authority for the horse is decided again above. No dose and no medication log is written here.
     """
     checked_source = _checked_source(source)
+    if checked_source and request_id is not None:
+        raise ValueError("a medication order is made from a source or a person's request id, not both")
     horse_id = (horse or {}).get("id")
-    found, basis = await _authorize_order(db, actor, horse_id)
+    found, basis = await _authorize_order(db, actor, horse_id)   # first, for a retry as for the first write
     order_barn = found.get("barn_id") if basis else resolve_barn_id(actor)
     doc = _order_body(horse_id, fields).model_dump()
     doc["dosage"] = validate_dosage(doc.get("dosage"))
     doc["route"] = (doc.get("route") or "").strip() or None   # a blank route is no route, not an empty word
+    request = request_id if operations_enabled() else None
+    if request is not None:
+        if not valid_request_id(request):
+            raise HTTPException(422, REQUEST_ID_INVALID)
+        await ensure_request_index(db)
+        existing = await _existing_for_request(db, actor.get("id"), request, doc, order_barn)
+        if existing is not None:
+            return existing
+        doc.update({"request_id": request, "request_fingerprint": _fingerprint(doc)})
     if checked_source:
         await ensure_source_index(db)
         existing = await _existing_for(db, checked_source, horse_id, order_barn)
@@ -263,10 +349,13 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     doc.update(await author_snapshot(db, actor, barn_id=doc["barn_id"]))
     try:
         await db.medications.insert_one(doc)
-    except DuplicateKeyError:
-        if not checked_source:
+    except DuplicateKeyError:   # a concurrent retry made it first
+        if checked_source:
+            existing = await _existing_for(db, checked_source, horse_id, doc["barn_id"])
+        elif request is not None:
+            existing = await _existing_for_request(db, actor.get("id"), request, doc, doc["barn_id"])
+        else:
             raise
-        existing = await _existing_for(db, checked_source, horse_id, doc["barn_id"])   # a concurrent retry made it first
         if existing is None:
             raise
         return existing
