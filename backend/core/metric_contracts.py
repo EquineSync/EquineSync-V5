@@ -858,7 +858,9 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
         if not fl._occupying(row):
             continue
         data = row.get("data") or {}
-        place = by_id.get(data.get("location_id")) or by_name.get(fl.name_key(data.get("stall_id")))
+        location_id = data.get("location_id")   # the stall map compares it (fl._on_location): a list or dict is no id
+        place = (by_id.get(location_id) if isinstance(location_id, str) else None) or by_name.get(
+            fl.name_key(data.get("stall_id")))
         if place is None:
             unplaced += 1   # no live place by that id or name: the dictionary does not hold it
             continue

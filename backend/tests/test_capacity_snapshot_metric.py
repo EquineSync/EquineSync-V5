@@ -66,8 +66,10 @@ def on_mongo(mongo_url, _require_mongo):
                 result = mc.conform(mc.CAPACITY_SNAPSHOT, await mc.capacity_snapshot(db, BARN))
                 await check(db, result)
             finally:
-                await client.drop_database(db.name)
-                client.close()
+                try:
+                    await client.drop_database(db.name)
+                finally:
+                    client.close()
         asyncio.run(go())
     return run
 
@@ -618,3 +620,18 @@ def test_a_horse_on_two_over_full_places_counts_on_each(on_mongo):
     async def check(db, r):
         assert r["occupied"] == {"stall": rec(2)} and r["over_capacity"] == {"stall": rec(2)}
     on_mongo([s1, s2], rows, check, horses=[horse("h1", "Ada"), horse("h2", "Bea")])
+
+
+# ---------------- CodeRabbit on #1893: a stored location id that is no id ------------------------------------------
+
+@pytest.mark.parametrize("stored", [["loc_x"], {"id": "loc_x"}], ids=["list", "dict"])
+def test_a_location_id_that_is_not_an_id_falls_back_to_the_name(on_mongo, stored):
+    """A row saved while locations was off keeps the data.location_id it was sent. The stall map compares it
+    (fl._on_location), so a list or a dict never names a place and the row is on its place by name. The metric reads
+    it the same way, rather than failing for the whole barn."""
+    row = stay("A1", "Comet")
+    row["data"]["location_id"] = stored
+
+    async def check(db, r):
+        assert r["occupied"] == {"stall": rec(1)} and r["unplaced_assignments"] == 0 and r["complete"] is True
+    on_mongo([place("A1")], [row], check)
