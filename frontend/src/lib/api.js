@@ -126,9 +126,10 @@ const sessionIndependentAuth = config => {
   return /^\/?auth\//.test(url);
 };
 
-// A request stopped here never left the browser, so nothing it asked for can have been written; `notSent` says so to
-// a caller that must tell "not sent" from "sent, but no usable answer" (CareNeedHelp's settings save). The response
-// interceptor's own refusals below come after the request went, so they do not carry it.
+// A request stopped here was not sent (or, as the retry after a 401, follows a send the server refused before any
+// handler ran), so nothing it asked for can have been written; `notSent` says so to a caller that must tell "not
+// sent" from "sent, but no usable answer" (CareNeedHelp's settings save). Errors the response interceptor passes on
+// or raises below do not carry it, whether or not their request went: such a caller treats them as possibly written.
 const notSent = (message) => Object.assign(new Error(message), { notSent: true });
 api.interceptors.request.use((config) => {
   const authEndpoint = sessionIndependentAuth(config);

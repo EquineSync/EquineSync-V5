@@ -448,8 +448,9 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
       // setting back), the save may still have been written, so what the server holds is read again: by this card, or
       // by the card that replaced it. Reads already on their way may have been answered before the write, so they are
       // set aside; if the new read fails, what shows stays, marked as possibly out of date. A refusal wrote nothing,
-      // and nor did a request the api client stopped before it went (`notSent`, lib/api.js). An answer the client
-      // discarded because the session or barn changed meanwhile came after the request went, so it may have saved.
+      // and nor did a request the api client stopped before it went (`notSent`, lib/api.js). Any other error with no
+      // answer from the server (an answer the client discarded because the session or barn changed meanwhile, or a
+      // sign-in refresh that failed after a 401) is treated as possibly written: the read again shows what is held.
       const status = err?.response?.status;
       const mayHaveSaved = status >= 500 || (!err?.response && !err?.notSent);
       if (!live.current) onGone();
