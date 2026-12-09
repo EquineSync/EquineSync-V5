@@ -3,14 +3,17 @@ the delegator's own, for health writes.
 
 With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving a record in one of the six health feature
 modules needs ``health:write`` for every horse each version of the record may be about. These records name their horse
-in free text, so the horses are read as the urgent hold on a dose reads them (``health_module_fence.horses_named_by``):
-every horse in the barn that answers to the name, and any horse a client named by id. That is wider than the fence's
-reading, so it fails toward refusing. The actor holds it for a horse by their own role, or by a live delegation whose
-delegator holds it for that horse now (``core.delegation.holds_for_horse``, the first family's check). A record naming no
-known horse still needs it from a source that holds it now.
+in free text, so the horses are read as the fence reads them for someone the owner removed from a horse
+(``health_module_fence``): a server-written horse id decides; otherwise every horse in the barn that answers to the name;
+a name that answers to no horse (or no name, or one that isn't text) could be any horse, so every horse here someone was
+removed from; a renamed record, the new name's horses too; and any horse a client named by id. The actor holds it for a
+horse by their own role, or by a live delegation whose delegator holds it for that horse now
+(``core.delegation.holds_for_horse``, the first family's check). So a delegate writes no record their delegator's own
+fence would keep from them.
 
-Horse documents need nothing new: ``health:read`` can't be delegated, and every document write first resolves the horse
-for a reader who holds it, so health:write held only by delegation never reaches one. Those are pinned here.
+Horse documents need nothing new: ``health:read`` can't be delegated, and every document write about a horse first
+resolves it for a reader who holds health:read, so health:write held only by delegation never reaches one. Those are
+pinned here. The expiring-documents sweep names no horse and is unchanged, like the missed-care sweep.
 
 Real app and MongoDB, with synthetic people, horses and records."""
 from __future__ import annotations
@@ -209,15 +212,72 @@ def test_a_delegator_demoted_to_a_role_without_it_passes_on_nothing_while_it_las
     assert create(client, "farrier-history", "bo_d", "Dasher").status_code == 200
 
 
-def test_a_record_naming_no_known_horse_still_needs_a_source_that_holds_it_now(client, db, reach):
-    delegate(db, "mgr_removed", "bo_d")   # removal is from a horse: nothing fences a name that is no horse's
+def test_a_record_naming_no_known_horse_is_closed_as_the_delegators_own_fence_closes_it(client, db, reach):
+    # The fence keeps a name that answers to no horse from anyone removed from a horse here: it could be that horse.
+    assert create(client, "health-reminders", "mgr_removed", "Nobody Known").status_code == 404
+    delegate(db, "mgr_removed", "bo_d")
+    for response in (create(client, "health-reminders", "bo_d", "Nobody Known"),
+                     edit(client, "health-reminders", "health-reminders-nobody", "bo_d", notes="changed"),
+                     archive(client, "health-reminders", "health-reminders-nobody", "bo_d")):
+        assert refused(response), response.text
+    assert row(db, "health-reminders", "health-reminders-nobody").get("archived_at") is None
+    # A delegator removed from no horse reaches it, as their own fence does.
+    delegate(db, "mgr_other", "bo_d")
     assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
-    assert edit(client, "health-reminders", "health-reminders-nobody", "bo_d", notes="changed").status_code == 200
-    db.delegations.delete_many({"to_user_id": "bo_d"})
+
+
+def test_a_record_naming_no_known_horse_still_needs_a_source_that_holds_it_now(client, db, reach):
     delegate(db, "tr_demoted", "bo_d")
     db.users.update_one({"id": "tr_demoted"}, {"$set": {"role": "barn_owner"}})   # demoted: passes on nothing
+    db.horses.update_many({}, {"$set": {"removed_custodian_user_ids": []}})   # and nobody is removed from any horse
     for response in (create(client, "health-reminders", "bo_d", "Nobody Known"),
                      archive(client, "health-reminders", "health-reminders-nobody", "bo_d")):
+        assert refused(response), response.text
+    db.users.update_one({"id": "tr_demoted"}, {"$set": {"role": "trainer"}})
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+
+
+def test_a_record_whose_horse_was_renamed_stays_that_horses_record(client, db, reach):
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"name": "Comet II"}})   # its records still say Comet
+    delegate(db, "mgr_removed", "bo_d")
+    assert edit(client, "weight-trends", "weight-trends-comet", "mgr_removed", notes="x").status_code == 404
+    for response in (edit(client, "weight-trends", "weight-trends-comet", "bo_d", notes="changed"),
+                     archive(client, "weight-trends", "weight-trends-comet", "bo_d")):
+        assert refused(response), response.text
+
+
+def test_a_name_that_is_not_text_is_closed_too(client, db, reach):
+    delegate(db, "mgr_removed", "bo_d")
+    response = client.post("/api/feature-modules/injury-tracking/records", headers=h("bo_d"),
+                           json={"data": {"horse_name": ["Comet"], "case_title": "Left fore", "status": "open"}})
+    assert refused(response), response.text
+    assert db.injury_lameness_cases.count_documents({"data.horse_name": ["Comet"]}) == 0
+
+
+def test_a_record_with_a_server_written_horse_is_that_horses(client, db, reach):
+    # A task's farrier visit is written with its horse's id, which decides the record's horse as the fence reads it.
+    add_record(db, "farrier_history", "visit-comet", "Dasher", {"farrier_name": "Pat"}, horse_id="h_fenced")
+    add_record(db, "farrier_history", "visit-dasher", "Dasher", {"farrier_name": "Pat"}, horse_id="h_open")
+    add_record(db, "farrier_history", "visit-none", None, {"farrier_name": "Pat"}, horse_id=None)
+    delegate(db, "mgr_removed", "bo_d")
+    for response in (edit(client, "farrier-history", "visit-comet", "bo_d", notes="changed"),
+                     archive(client, "farrier-history", "visit-comet", "bo_d"),
+                     archive(client, "farrier-history", "visit-none", "bo_d")):   # no horse at all: could be any
+        assert refused(response), response.text
+    # Renamed onto a horse the delegator doesn't reach, or onto a name that is no horse's: the new name counts too.
+    for name in ("Comet", "Nobody Known"):
+        response = edit(client, "farrier-history", "visit-dasher", "bo_d", horse_name=name)
+        assert refused(response), response.text
+    assert edit(client, "farrier-history", "visit-dasher", "bo_d", notes="changed").status_code == 200
+
+
+def test_a_horse_a_client_named_by_id_counts_before_and_after_a_change(client, db, reach):
+    add_record(db, "health_reminders", "reminder-tagged", "Dasher",
+               {"reminder_type": "vaccine", "due_date": "2026-12-01", "horse_id": "h_fenced"})
+    delegate(db, "mgr_removed", "bo_d")
+    for response in (edit(client, "health-reminders", "health-reminders-dasher", "bo_d", horse_ids=["h_fenced"]),
+                     edit(client, "health-reminders", "reminder-tagged", "bo_d", notes="changed"),
+                     archive(client, "health-reminders", "reminder-tagged", "bo_d")):
         assert refused(response), response.text
 
 
@@ -259,12 +319,44 @@ def test_the_other_feature_modules_are_unchanged(client, db, reach):
     assert client.delete(f"/api/feature-modules/supply-inventory/records/{record_id}", headers=h("bo_d")).status_code == 200
 
 
-def test_a_quick_add_is_refused_and_leaves_no_claim(client, db, reach):
+def _released(monkeypatch):
+    from core import quick_add_commands
+    original, calls = quick_add_commands.release_claim, []
+
+    async def counted(request):
+        calls.append(request.headers.get("X-Editor-Request-ID"))
+        return await original(request)
+    monkeypatch.setattr(quick_add_commands, "release_claim", counted)
+    return calls
+
+
+def test_a_quick_add_is_refused_and_releases_its_claim(client, db, reach, monkeypatch):
+    released = _released(monkeypatch)
     delegate(db, "mgr_removed", "bo_d")
     response = create(client, "health-reminders", "bo_d", "Comet", headers={"X-Editor-Request-ID": "reach-quick-1"})
     assert refused(response), response.text
     assert records_named(db, "health-reminders", "Comet") == 1
-    assert db.quick_add_command_receipts.count_documents({}) == 0   # released, so it can be tried again
+    assert released == ["reach-quick-1"]   # claimed, then released, so it can be tried again
+    assert db.quick_add_command_receipts.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("failing", ["the delegation search", "the horses"])
+def test_a_quick_add_the_store_cannot_check_releases_its_claim(client, db, reach, monkeypatch, failing):
+    from core import delegation, health_module_fence
+    released = _released(monkeypatch)
+    delegate(db, "mgr_other", "bo_d")
+
+    async def unanswering(*args, **kwargs):
+        raise RuntimeError("the store cannot answer")
+    if failing == "the horses":
+        monkeypatch.setattr(health_module_fence, "_barn_horses", unanswering, raising=False)
+    else:
+        monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
+    response = create(client, "health-reminders", "bo_d", "Comet", headers={"X-Editor-Request-ID": "reach-quick-2"})
+    assert response.status_code == 503, response.text   # "Try again": true, as nothing is held
+    assert released == ["reach-quick-2"]
+    assert db.quick_add_command_receipts.count_documents({}) == 0
+    assert records_named(db, "health-reminders", "Comet") == 1
 
 
 def test_with_the_switch_off_nothing_changes(client, db, monkeypatch):
@@ -282,6 +374,7 @@ def test_with_the_switch_off_the_check_reads_nothing(client, db, monkeypatch):
     async def unanswering(*args, **kwargs):
         raise RuntimeError("the store cannot answer")
     monkeypatch.setattr(health_module_fence, "horses_named_by", unanswering)
+    monkeypatch.setattr(health_module_fence, "_barn_horses", unanswering, raising=False)
     monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
     delegate(db, "mgr_removed", "bo_d")
     assert create(client, "health-reminders", "bo_d", "Comet").status_code == 200
@@ -313,7 +406,7 @@ def test_a_store_that_cannot_say_which_horses_a_record_names_refuses_with_503_an
 
     async def unanswering(*args, **kwargs):
         raise RuntimeError("the store cannot answer")
-    monkeypatch.setattr(health_module_fence, "horses_named_by", unanswering)
+    monkeypatch.setattr(health_module_fence, "_barn_horses", unanswering, raising=False)
     before = row(db, "health-reminders", "health-reminders-dasher")
     for response in (create(client, "health-reminders", "bo_d", "Dasher"),
                      edit(client, "health-reminders", "health-reminders-dasher", "bo_d", notes="changed"),
@@ -323,15 +416,29 @@ def test_a_store_that_cannot_say_which_horses_a_record_names_refuses_with_503_an
     assert row(db, "health-reminders", "health-reminders-dasher") == before
 
 
+def test_someone_who_writes_by_their_own_role_is_not_asked(client, db, reach, monkeypatch):
+    # Their own removal from each horse is the fence's to judge, and it has: the reach check reads nothing for them.
+    from core import delegation, health_module_fence
+
+    async def unanswering(*args, **kwargs):
+        raise RuntimeError("the store cannot answer")
+    monkeypatch.setattr(health_module_fence, "_barn_horses", unanswering, raising=False)
+    monkeypatch.setattr(health_module_fence, "horses_named_by", unanswering)
+    monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
+    assert create(client, "health-reminders", "groom_direct", "Comet").status_code == 200
+    assert edit(client, "health-reminders", "health-reminders-comet", "groom_direct", notes="changed").status_code == 200
+    assert archive(client, "health-reminders", "health-reminders-comet", "groom_direct").status_code == 200
+
+
 # ---------------- horse documents: health:write held only by delegation reaches no document write ----------------
 
 def test_health_read_cannot_be_delegated():
     from core.delegation import DELEGABLE_CAPABILITIES
     from core.permissions import CAPABILITIES
     assert "health:read" not in DELEGABLE_CAPABILITIES and "health:write" in DELEGABLE_CAPABILITIES
-    # Every role that writes health records by role reads them by role, so the document writes' reader check stands
-    # between a delegate and a document.
-    assert CAPABILITIES["health:write"] <= CAPABILITIES["health:read"]
+    # Nobody reads health records by role without writing them by role, so someone holding health:write only by
+    # delegation holds no health:read either, and the document writes' reader check stands between them and a document.
+    assert CAPABILITIES["health:read"] <= CAPABILITIES["health:write"]
 
 
 @pytest.mark.parametrize("delegator", ["mgr_other", "mgr_removed"])
