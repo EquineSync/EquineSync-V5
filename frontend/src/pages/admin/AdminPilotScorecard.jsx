@@ -48,12 +48,11 @@ function Scorecard() {
         if (current() && Array.isArray(body?.rows)) setAnswer({ body });
       })
       .catch((error) => {
-        if (!current()) return;
-        const status = error?.response?.status;
-        // Off: nothing shows. A privileged-session refusal is the admin shell's to explain.
-        if (status === 404 || privilegedSessionCode(error)) return;
-        if (status === 403) setAnswer({ refused: true });
-        else setAnswer({ failed: typeof error?.response?.data?.detail === "string" ? error.response.data.detail : "The scorecard could not be read." });
+        // Only a role refusal shows, in the server's words. Off (404), no answer or a server failure shows nothing, so a
+        // failure while the switch is off adds no section to Reports; a privileged-session refusal is the admin shell's.
+        if (!current() || error?.response?.status !== 403 || privilegedSessionCode(error)) return;
+        const detail = error.response.data?.detail;
+        setAnswer({ refused: typeof detail === "string" && detail ? detail : "You don't have access." });
       });
   }, [capture, requestConfig]);
 
@@ -61,8 +60,7 @@ function Scorecard() {
   return (
     <section className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6" data-testid="admin-pilot-scorecard">
       <div className={CAPTION}>Pilot-close scorecard</div>
-      {answer.refused && <p className="mt-2 text-[13px] text-equinesync-graphite" data-testid="admin-pilot-scorecard-refused">You don't have access.</p>}
-      {answer.failed && <p className="mt-2 text-[13px] text-equinesync-graphite/80" role="status" data-testid="admin-pilot-scorecard-failed">{answer.failed}</p>}
+      {answer.refused && <p className="mt-2 text-[13px] text-equinesync-graphite break-words" data-testid="admin-pilot-scorecard-refused">{answer.refused}</p>}
       {answer.body && <Body body={answer.body} />}
     </section>
   );
@@ -121,19 +119,15 @@ function Body({ body }) {
           email, phone or in person are not here.
         </p>
         <div className="mt-2 grid gap-2 sm:grid-cols-3">
-          {BUCKETS.map(([key, label]) => {
-            const n = counts[key];
-            const unread = typeof n !== "number";
-            return (
-              <div key={key} className="rounded-lg border border-equinesync-graphite/10 p-3">
-                <div className="text-[12px] text-equinesync-graphite/80">{label}</div>
-                <div className={`font-display tabular-nums ${unread ? "text-sm italic text-equinesync-graphite/75" : "text-xl text-equinesync-graphite"}`}
-                  data-testid={`admin-pilot-scorecard-count-${key}`} data-unavailable={unread ? "true" : undefined}>
-                  {unread ? "unavailable" : n}
-                </div>
+          {/* core/pilot_close_scorecard.py _findings always counts all three buckets; a count is never stood in for. */}
+          {BUCKETS.map(([key, label]) => (
+            <div key={key} className="rounded-lg border border-equinesync-graphite/10 p-3">
+              <div className="text-[12px] text-equinesync-graphite/80">{label}</div>
+              <div className="font-display tabular-nums text-xl text-equinesync-graphite" data-testid={`admin-pilot-scorecard-count-${key}`}>
+                {counts[key]}
               </div>
-            );
-          })}
+            </div>
+          ))}
         </div>
         {findings.truncated === true && (
           <p className={`mt-2 ${NOTE}`} data-testid="admin-pilot-scorecard-truncated">Only the newest open tickets were read; older ones are not in these lists.</p>

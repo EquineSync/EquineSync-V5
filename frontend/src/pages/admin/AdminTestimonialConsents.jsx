@@ -34,6 +34,7 @@ const BUTTON = "px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equ
 const QUIET = "px-3 py-1.5 rounded-lg text-[12.5px] border border-equinesync-graphite/20 bg-white text-equinesync-graphite disabled:opacity-50";
 const NOTE = "text-[12.5px] text-equinesync-graphite/80";
 const UNCLEAR = "We couldn't confirm whether that was saved. It has been reloaded: check its state before trying again.";
+const NO_ACCESS = "You don't have access.";
 
 const identityKey = (user) =>
   JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id, user?.role, user?.platform_role]);
@@ -71,14 +72,14 @@ function Entry() {
         const items = response?.data?.items;
         if (current() && Array.isArray(items)) setAnswer({ waiting: items.length });
       })
-      .catch((error) => { if (current() && refusedRole(error)) setAnswer({ refused: true }); });
+      .catch((error) => { if (current() && refusedRole(error)) setAnswer({ refused: detailOf(error, NO_ACCESS) }); });
   }, [capture, requestConfig]);
   if (!answer) return null;
   return (
     <div className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6" data-testid="admin-testimonial-consents-entry">
       <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/75 font-medium">Testimonial consents</div>
       {answer.refused ? (
-        <p className="mt-2 text-[13px] text-equinesync-graphite" data-testid="admin-testimonial-consents-entry-refused">You don't have access.</p>
+        <p className="mt-2 text-[13px] text-equinesync-graphite break-words" data-testid="admin-testimonial-consents-entry-refused">{answer.refused}</p>
       ) : (
         <>
           <p className="mt-2 text-[13px] text-equinesync-graphite/80 max-w-2xl">
@@ -106,11 +107,13 @@ function ConsentsPage() {
   const [items, setItems] = useState(null);
   const [view, setView] = useState("loading");   // loading | ready | off | refused | failed
   const [err, setErr] = useState(null);
+  const [refusal, setRefusal] = useState(NO_ACCESS);
   const [open, setOpen] = useState(null);
   const [creating, setCreating] = useState(false);
   const latest = useRef(0);
+  const listed = useRef(false);   // has a read succeeded since the page (or the session) began
   const { capture, requestConfig } = useOperationalContext(() => {
-    latest.current += 1; setItems(null); setOpen(null); setCreating(false); setErr(null); setView("loading");
+    latest.current += 1; listed.current = false; setItems(null); setOpen(null); setCreating(false); setErr(null); setView("loading");
   });
 
   const load = useCallback(async () => {
@@ -120,19 +123,38 @@ function ConsentsPage() {
     try {
       const { data } = await api.get(ROUTE, { ...requestConfig, params: status ? { status } : {} });
       if (!current() || ticket !== latest.current) return;
-      setItems(Array.isArray(data?.items) ? data.items : []); setView("ready");
+      listed.current = true; setItems(Array.isArray(data?.items) ? data.items : []); setView("ready");
     } catch (error) {
       if (!current() || ticket !== latest.current) return;
       if (error?.response?.status === 404) { setItems(null); setView("off"); }
-      else if (refusedRole(error)) { setItems(null); setView("refused"); }
-      else if (!privilegedSessionCode(error)) { setErr(detailOf(error, "The consents could not be loaded.")); setView((v) => (v === "loading" ? "failed" : v)); }
+      else if (refusedRole(error)) { setItems(null); setRefusal(detailOf(error, NO_ACCESS)); setView("refused"); }
+      else if (!privilegedSessionCode(error)) {
+        // A first read that fails says only that; the page's own words wait for a good answer (the switch may be off).
+        setErr(detailOf(error, listed.current ? "The consents could not be loaded." : "This page could not be loaded."));
+        if (!listed.current) setView("failed");
+      }
     }
   }, [capture, requestConfig, status]);
   useEffect(() => { load(); }, [load]);
   const newest = useRef(load);   // a write that lands after a filter change reloads the current filter
   newest.current = load;
+  const shownStatus = useRef(status);
+  shownStatus.current = status;
+  // A request whose recording is unconfirmed may exist under "Waiting for a signature" whatever filter is chosen, and
+  // the server would record a second one, so the list is switched to that status (re-read if it is already showing).
+  const showWaiting = () => {
+    setOpen(null);
+    if (shownStatus.current === "requested") newest.current(); else setStatus("requested");
+  };
 
   if (view === "loading" || view === "off") return null;   // switched off: nothing of this page shows
+  if (view === "failed") {
+    return (
+      <p className="max-w-5xl text-[13px] text-equinesync-graphite" role="status" data-testid="admin-testimonial-consents-error">
+        {err} <button type="button" className="underline" onClick={() => load()}>Try again</button>
+      </p>
+    );
+  }
   const heading = (
     <div className="mb-5">
       <Link to="/admin/portal/reports" className="text-[12px] text-equinesync-graphite/75 underline">Reports</Link>
@@ -143,7 +165,7 @@ function ConsentsPage() {
     return (
       <div className="max-w-5xl" data-testid="admin-testimonial-consents">
         {heading}
-        <p className="text-[13px] text-equinesync-graphite" data-testid="admin-testimonial-consents-refused">You don't have access.</p>
+        <p className="text-[13px] text-equinesync-graphite break-words" data-testid="admin-testimonial-consents-refused">{refusal}</p>
       </div>
     );
   }
@@ -175,7 +197,8 @@ function ConsentsPage() {
             )}
           </div>
           {creating && (
-            <RequestForm capture={capture} requestConfig={requestConfig} onClose={() => setCreating(false)} onChanged={() => newest.current()} />
+            <RequestForm capture={capture} requestConfig={requestConfig} onClose={() => setCreating(false)} onChanged={() => newest.current()}
+              onUnclear={showWaiting} />
           )}
           <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
             {items.length === 0 && <div className="p-10 text-center text-[13px] text-equinesync-graphite/75" data-testid="admin-testimonial-consents-empty">Nothing here.</div>}
@@ -219,7 +242,7 @@ export const requestBody = (person, form) => ({
   incentive: form.incentive === "non_monetary" ? { type: "non_monetary", disclosure: form.disclosure.trim() } : { type: "none" },
 });
 
-function RequestForm({ capture, requestConfig, onClose, onChanged }) {
+function RequestForm({ capture, requestConfig, onClose, onChanged, onUnclear }) {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState(null);
   const [person, setPerson] = useState(null);
@@ -263,8 +286,9 @@ function RequestForm({ capture, requestConfig, onClose, onChanged }) {
     } catch (error) {
       if (!current()) return;
       if (unclearAnswer(error)) {
-        setNotice("We couldn't confirm whether the request was recorded. The list has been reloaded: check it before recording it again.");
-        onChanged();
+        setNotice("We couldn't confirm whether the request was recorded. The list now shows requests waiting for a "
+          + "signature: check it for this one before recording it again.");
+        onUnclear();
       } else {
         setNotice(detailOf(error, "The request could not be recorded."));
       }

@@ -16,7 +16,8 @@ jest.mock("../lib/api", () => ({
   activeBarn: { get: () => null },
   fmtDate: (s) => (s ? String(s).slice(0, 10) : "—"),
 }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u-rider", role: "rider", barn_id: "barn-1" } }) }));
+let mockUser;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 
 const LIST = "/me/testimonial-consents";
 const config = { _expectedUser: "u-rider", _expectedBarn: "barn-1" };
@@ -32,7 +33,10 @@ const settle = async () => { await act(async () => { await new Promise((resolve)
 const show = (entry = "/settings") => render(<MemoryRouter initialEntries={[entry]}><TestimonialConsentsCard /></MemoryRouter>);
 const typeName = (value) => fireEvent.change(screen.getByLabelText(/Type your name/), { target: { value } });
 
-beforeEach(() => { jest.clearAllMocks(); api.get.mockReset(); api.post.mockReset(); });
+beforeEach(() => {
+  jest.clearAllMocks(); api.get.mockReset(); api.post.mockReset();
+  mockUser = { id: "u-rider", role: "rider", barn_id: "barn-1" };
+});
 
 describe("switch and reads", () => {
   test("switched off (404), refused, failing or unreachable: nothing at all shows", async () => {
@@ -65,6 +69,7 @@ describe("switch and reads", () => {
     expect(card).toHaveTextContent("2027-12-31");
     expect(card).toHaveTextContent("Non-monetary: A barn sweatshirt");
     expect(screen.getByTestId("testimonial-consent-status-tcs_1")).toHaveTextContent("Waiting for a signature");
+    expect(card).toHaveTextContent("It is in force only once the person it's about has signed it and, for a minor, one guardian has also authorized it. It can be revoked at any time.");
     expect(card).toHaveTextContent("No payment or credit can be offered for a testimonial.");
     expect(card).toHaveTextContent("Nothing is published from this page.");
   });
@@ -156,10 +161,12 @@ describe("declining and revoking", () => {
     api.post.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     show();
     fireEvent.click(await screen.findByTestId("testimonial-consent-revoke-tcs_1"));
-    expect(screen.getByTestId("testimonial-consent-confirm-tcs_1")).toHaveTextContent("Revoking is final: it can't be signed again.");
+    expect(screen.getByTestId("testimonial-consent-confirm-tcs_1")).toHaveTextContent(
+      "Revoking ends this consent, whoever has signed it. It is final: it can't be signed again.");
     fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "  Moved barns  " } });
-    fireEvent.click(screen.getByTestId("testimonial-consent-confirm-submit-tcs_1"));
-    fireEvent.click(screen.getByTestId("testimonial-consent-confirm-submit-tcs_1"));
+    const confirm = screen.getByTestId("testimonial-consent-confirm-submit-tcs_1");
+    // Both clicks land before React re-renders, so the button is still enabled: only the handler's gate stops the second.
+    act(() => { fireEvent.click(confirm); expect(confirm).toBeEnabled(); fireEvent.click(confirm); });
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith(`${LIST}/tcs_1/revoke`, { reason: "Moved barns" }, config);
     await act(async () => { finish({ data: item({ status: "revoked" }) }); });
@@ -168,7 +175,7 @@ describe("declining and revoking", () => {
   });
 
   test("a 409 on revoke shows the server's words and reloads", async () => {
-    serve([item({ status: "active" })]);
+    serve([item({ status: "active", your_mark: { typed_name: "Ada", at: "2026-12-02T00:00:00+00:00" } })]);
     api.post.mockRejectedValueOnce(refused(409, "This consent is not in force or waiting."));
     show();
     fireEvent.click(await screen.findByTestId("testimonial-consent-revoke-tcs_1"));
@@ -191,6 +198,39 @@ describe("minors", () => {
     expect(screen.getByText("Sam Junior has signed.")).toBeInTheDocument();
     expect(screen.getByTestId("testimonial-consent-sign-tcs_1")).toHaveTextContent("other guardians get a notice in EquineSync when you authorize it; it doesn't name you.");
     expect(screen.getByTestId("testimonial-consent-sign-submit-tcs_1")).toHaveTextContent("Authorize");
+  });
+
+  test("a second guardian, who can't see the first one's authorization, keeps Authorize and is told the server's 409", async () => {
+    serve([item({ your_role: "guardian", subject_name: "Sam Junior" })]);
+    api.post.mockRejectedValueOnce(refused(409, "Another guardian has already authorized this."));
+    show();
+    await screen.findByTestId("testimonial-consents-card");
+    typeName("Lee Guardian");
+    fireEvent.click(screen.getByTestId("testimonial-consent-sign-submit-tcs_1"));
+    expect(await screen.findByTestId("testimonial-consent-notice-tcs_1")).toHaveTextContent("Another guardian has already authorized this.");
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("testimonial-consent-sign-submit-tcs_1")).toHaveTextContent("Authorize");
+  });
+
+  test("a guardian can revoke a waiting request, as the notice they get says, and it is sent as a revoke", async () => {
+    serve([item({ your_role: "guardian", subject_name: "Sam Junior" })]);
+    api.post.mockResolvedValueOnce({ data: item({ your_role: "guardian", subject_name: "Sam Junior", status: "revoked" }) });
+    show();
+    fireEvent.click(await screen.findByTestId("testimonial-consent-revoke-tcs_1"));
+    expect(screen.getByTestId("testimonial-consent-confirm-tcs_1")).toHaveTextContent("Revoking ends this consent, whoever has signed it.");
+    fireEvent.click(screen.getByTestId("testimonial-consent-confirm-submit-tcs_1"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Revoked."));
+    expect(api.post).toHaveBeenCalledWith(`${LIST}/tcs_1/revoke`, { reason: null }, config);
+  });
+
+  test("the person is offered Revoke on a waiting request only once someone has signed it", async () => {
+    serve([item(), item({ id: "tcs_2", other_party_signed: true })]);
+    show();
+    await screen.findByTestId("testimonial-consents-card");
+    expect(screen.queryByTestId("testimonial-consent-revoke-tcs_1")).toBeNull();
+    expect(screen.getByTestId("testimonial-consent-decline-tcs_1")).toBeInTheDocument();
+    expect(screen.getByText("A guardian has authorized it.")).toBeInTheDocument();
+    expect(screen.getByTestId("testimonial-consent-revoke-tcs_2")).toBeInTheDocument();
   });
 
   test("a guardian without media-release standing is refused in the server's words", async () => {
@@ -252,6 +292,28 @@ describe("late answers", () => {
     expect(container).toBeEmptyDOMElement();
     expect(toast.success).not.toHaveBeenCalled();
     expect(api.get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("identity", () => {
+  test("a change of role mounts a fresh card that reads again, instead of a locked, empty one", async () => {
+    serve([item()]);
+    const { rerender } = show();
+    await screen.findByTestId("testimonial-consents-card");
+    mockUser = { ...mockUser, role: "parent" };
+    rerender(<MemoryRouter initialEntries={["/settings"]}><TestimonialConsentsCard /></MemoryRouter>);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId("testimonial-consents-card")).toBeInTheDocument();
+  });
+
+  test("so does a change of platform role", async () => {
+    serve([item()]);
+    const { rerender } = show();
+    await screen.findByTestId("testimonial-consents-card");
+    mockUser = { ...mockUser, platform_role: "support_admin" };
+    rerender(<MemoryRouter initialEntries={["/settings"]}><TestimonialConsentsCard /></MemoryRouter>);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId("testimonial-consents-card")).toBeInTheDocument();
   });
 });
 

@@ -88,11 +88,17 @@ describe("the entry on Reports", () => {
     expect(screen.queryByTestId("admin-testimonial-consents-entry")).toBeNull();
   });
 
-  test("a role refusal from the server reads plainly", async () => {
+  test("a role refusal from the server shows the server's own words", async () => {
     serve({ [ROUTE]: refused(403, "Platform role required: platform_admin, super_admin") });
     render(<MemoryRouter><TestimonialConsentsEntry /></MemoryRouter>);
-    expect(await screen.findByTestId("admin-testimonial-consents-entry-refused")).toHaveTextContent("You don't have access.");
+    expect(await screen.findByTestId("admin-testimonial-consents-entry-refused")).toHaveTextContent("Platform role required: platform_admin, super_admin");
     expect(screen.queryByTestId("admin-testimonial-consents-open")).toBeNull();
+  });
+
+  test("a role refusal with no words of its own reads plainly", async () => {
+    serve({ [ROUTE]: refused(403) });
+    render(<MemoryRouter><TestimonialConsentsEntry /></MemoryRouter>);
+    expect(await screen.findByTestId("admin-testimonial-consents-entry-refused")).toHaveTextContent("You don't have access.");
   });
 
   test("a privileged-session refusal is left to the admin shell", async () => {
@@ -119,13 +125,19 @@ describe("the page", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  test.each(["support_admin", "auditor"])("a %s opening it directly is told plainly", async (role) => {
+  test.each(["support_admin", "auditor"])("a %s opening it directly is told in the server's words", async (role) => {
     mockUser = { id: "es-staff", role: "horse_owner", platform_role: role };
     serve({ [ROUTE]: refused(403, "Platform role required: platform_admin, super_admin") });
     page();
-    expect(await screen.findByTestId("admin-testimonial-consents-refused")).toHaveTextContent("You don't have access.");
+    expect(await screen.findByTestId("admin-testimonial-consents-refused")).toHaveTextContent("Platform role required: platform_admin, super_admin");
     expect(screen.queryByTestId("admin-testimonial-consents-new")).toBeNull();
-    expect(screen.queryByText(/Platform role required/)).toBeNull();
+  });
+
+  test("a refusal with no words of its own reads plainly", async () => {
+    mockUser = { id: "es-staff", role: "horse_owner", platform_role: "auditor" };
+    serve({ [ROUTE]: refused(403) });
+    page();
+    expect(await screen.findByTestId("admin-testimonial-consents-refused")).toHaveTextContent("You don't have access.");
   });
 
   test("lists each request with words for its status, media and channels, and filters by status", async () => {
@@ -157,12 +169,34 @@ describe("the page", () => {
     expect(screen.queryByTestId("admin-testimonial-consent-row-tcs_late")).toBeNull();
   });
 
-  test("a failed read says so in the server's words and can be tried again", async () => {
-    api.get.mockRejectedValueOnce(refused(500, "Database unavailable")).mockResolvedValueOnce({ data: { items: [row()] } });
-    page();
-    expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent("Database unavailable");
-    fireEvent.click(screen.getByText("Try again"));
+  test.each([[refused(502)], [new Error("Network Error")]])("a failed first read (%s) shows one short line and Try again, none of the page", async (failure) => {
+    api.get.mockRejectedValueOnce(failure).mockResolvedValueOnce({ data: { items: [row()] } });
+    const { container } = page();
+    const line = await screen.findByTestId("admin-testimonial-consents-error");
+    expect(container).toHaveTextContent(/^This page could not be loaded\. Try again$/);
+    expect(screen.queryByText("Testimonial consents")).toBeNull();
+    expect(screen.queryByText(/EquineSync publishes nothing/)).toBeNull();
+    expect(screen.queryByTestId("admin-testimonial-consents-filter")).toBeNull();
+    fireEvent.click(within(line).getByText("Try again"));
     expect(await screen.findByTestId("admin-testimonial-consent-row-tcs_1")).toBeInTheDocument();
+    expect(screen.getByText("Testimonial consents")).toBeInTheDocument();
+  });
+
+  test("a failed first read with the server's own words shows those words", async () => {
+    api.get.mockRejectedValueOnce(refused(503, "Database unavailable"));
+    const { container } = page();
+    await screen.findByTestId("admin-testimonial-consents-error");
+    expect(container).toHaveTextContent(/^Database unavailable Try again$/);
+  });
+
+  test("a failed re-read after the list showed says so above the page and keeps it", async () => {
+    api.get.mockResolvedValueOnce({ data: { items: [row()] } }).mockRejectedValueOnce(refused(502));
+    page();
+    await screen.findByTestId("admin-testimonial-consent-row-tcs_1");
+    fireEvent.change(screen.getByTestId("admin-testimonial-consents-filter"), { target: { value: "active" } });
+    expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent("The consents could not be loaded.");
+    expect(screen.getByText("Testimonial consents")).toBeInTheDocument();
+    expect(screen.getByTestId("admin-testimonial-consents-filter")).toBeInTheDocument();
   });
 });
 
@@ -184,24 +218,27 @@ describe("one consent", () => {
   });
 
   test("a signed, active one names who signed, as what, and when", async () => {
-    const box = await open(detail({ status: "active", in_force: true, missing: [],
-      subject_signature: { by: "u-ada", account_name: "Ada Rider", typed_name: "Ada R.", at: "2026-12-02T10:00:00+00:00", terms_hash: "h" } }));
+    const box = await open(detail({ status: "active", in_force: true, missing: [], active_from: "2026-12-02T10:00:00+00:00",
+      subject_signature: { by: "u-ada", account_name: "Ada Rider", typed_name: "Ada R.", at: "2026-12-02T10:00:00+00:00", terms_hash: "h".repeat(64) } }));
     expect(within(box).getByTestId("admin-testimonial-consent-in-force-tcs_1")).toHaveTextContent("In force now.");
     expect(within(box).getByTestId("admin-testimonial-consent-signature-tcs_1")).toHaveTextContent('Signed as "Ada R." by the account Ada Rider, 2026-12-02T10:00');
     expect(within(box).queryByTestId("admin-testimonial-consent-withdraw-tcs_1")).toBeNull();
   });
 
   test("in force by its signatures but past its end date is not called in force", async () => {
-    const box = await open(detail({ status: "active", in_force: true, missing: [], ends_on: "2026-01-01" }));
+    // Recorded 1 Jun 2025 to end 1 Jan 2026, signed the next day: get() still says in_force, since it doesn't check the end.
+    const box = await open(detail({ status: "active", in_force: true, missing: [], created_at: "2025-06-01T00:00:00+00:00",
+      ends_on: "2026-01-01", active_from: "2025-06-02T09:00:00+00:00",
+      subject_signature: { by: "u-ada", account_name: "Ada Rider", typed_name: "Ada", at: "2025-06-02T09:00:00+00:00", terms_hash: "h".repeat(64) } }));
     expect(within(box).getByTestId("admin-testimonial-consent-in-force-tcs_1")).toHaveTextContent("Signed, but its end date has passed.");
   });
 
-  test("minors: a missing guardian authorization is named, and the stored-terms reason keeps the server's wording", async () => {
+  test("minors: a missing guardian authorization is named in the server's words", async () => {
     const box = await open(detail({ minor_at_request: true,
       subject_signature: { by: "u-ada", account_name: "Ada Rider", typed_name: "Ada", at: "2026-12-02T10:00:00+00:00" },
-      missing: ["the stored terms do not match what was signed", "an eligible guardian's authorization on these terms"] }));
+      missing: ["an eligible guardian's authorization on these terms"] }));
     expect(within(box).getByTestId("admin-testimonial-consent-in-force-tcs_1")).toHaveTextContent(
-      "Not in force: the stored terms do not match what was signed; missing an eligible guardian's authorization on these terms.");
+      "Not in force: missing an eligible guardian's authorization on these terms.");
     expect(within(box).getByTestId("admin-testimonial-consent-guardian-tcs_1")).toHaveTextContent("No guardian has authorized it.");
     expect(box).toHaveTextContent("The person was a minor when this was requested.");
     // Signed by someone: it can't be withdrawn, only revoked.
@@ -209,7 +246,7 @@ describe("one consent", () => {
   });
 
   test("declined and revoked records say by whom, when and why, with no actions left but the use check", async () => {
-    const box = await open(detail({ status: "revoked", missing: [],
+    const box = await open(detail({ status: "revoked",
       decision: null, revocation: { by: "u-staff", role: "staff", reason: "Emailed us 3 Dec", at: "2026-12-03T09:00:00+00:00" } }));
     expect(box).toHaveTextContent("Revoked by staff, recording a revocation given elsewhere, 2026-12-03T09:00: Emailed us 3 Dec");
     expect(within(box).queryByTestId("admin-testimonial-consent-revoke-tcs_1")).toBeNull();
@@ -225,7 +262,8 @@ describe("one consent", () => {
     expect(api.post).not.toHaveBeenCalled();
     expect(screen.getByText(/Nobody has signed it; it can't be signed afterwards./)).toBeInTheDocument();
     const confirm = screen.getByTestId("admin-testimonial-consent-withdraw-confirm-tcs_1");
-    fireEvent.click(confirm); fireEvent.click(confirm);
+    // Both clicks land before React re-renders, so the button is still enabled: only the handler's gate stops the second.
+    act(() => { fireEvent.click(confirm); expect(confirm).toBeEnabled(); fireEvent.click(confirm); });
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith(`${ROUTE}/tcs_1/withdraw`, undefined, config);
     const before = api.get.mock.calls.length;
@@ -309,7 +347,7 @@ describe("recording a request", () => {
     expect(api.get).toHaveBeenCalledWith("/admin/portal/users", { ...config, params: { q: "ada", limit: 10 } });
     expect(screen.getByTestId("admin-testimonial-consents-person")).toHaveTextContent("For Ada Rider (ada@example.test)");
     const save = screen.getByTestId("admin-testimonial-consents-save");
-    fireEvent.click(save); fireEvent.click(save);
+    act(() => { fireEvent.click(save); expect(save).toBeEnabled(); fireEvent.click(save); });
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith(ROUTE, { subject_user_id: "u-ada", testimonial: "Best barn.", media: ["photo", "quote"],
       channels: ["site"], audience: "Boarders", ends_on: "2027-06-30", incentive: { type: "none" } }, config);
@@ -354,16 +392,40 @@ describe("recording a request", () => {
     expect(screen.getByTestId("admin-testimonial-consents-save")).not.toBeDisabled();
   });
 
-  test("no answer: asks the reader to check the reloaded list before recording it again", async () => {
+  const NOTICE = "We couldn't confirm whether the request was recorded. The list now shows requests waiting for a signature: "
+    + "check it for this one before recording it again.";
+  const reads = () => api.get.mock.calls.filter(([url]) => url === ROUTE);
+
+  test("no answer while another filter is chosen: the list switches to waiting requests, where the new one shows", async () => {
+    let recorded = false;   // whether the server stored it is unknown to the page; here it did
+    listAnd({ [ROUTE]: (cfg) => ({ items: cfg.params.status === "active" ? [row({ id: "tcs_old", status: "active" })]
+      : cfg.params.status === "requested" && recorded ? [row({ id: "tcs_new" })] : [] }) });
+    api.post.mockImplementationOnce(() => { recorded = true; return Promise.reject(refused(502)); });
+    page();
+    fireEvent.change(await screen.findByTestId("admin-testimonial-consents-filter"), { target: { value: "active" } });
+    await screen.findByTestId("admin-testimonial-consent-row-tcs_old");
+    await fill();
+    fireEvent.click(screen.getByTestId("admin-testimonial-consents-save"));
+    expect(await screen.findByTestId("admin-testimonial-consents-form-notice")).toHaveTextContent(NOTICE);
+    expect(await screen.findByTestId("admin-testimonial-consent-row-tcs_new")).toBeInTheDocument();
+    expect(reads().at(-1)).toEqual([ROUTE, { ...config, params: { status: "requested" } }]);
+    expect(screen.getByTestId("admin-testimonial-consents-filter")).toHaveValue("requested");
+    expect(screen.queryByTestId("admin-testimonial-consent-row-tcs_old")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("no answer while waiting requests already show: the same list is read again", async () => {
     listAnd();
     api.post.mockRejectedValueOnce(refused(502));
     page();
+    fireEvent.change(await screen.findByTestId("admin-testimonial-consents-filter"), { target: { value: "requested" } });
+    await waitFor(() => expect(reads().at(-1)[1].params).toEqual({ status: "requested" }));
     await fill();
-    const reads = () => api.get.mock.calls.filter(([url]) => url === ROUTE).length;
-    const before = reads();
+    const before = reads().length;
     fireEvent.click(screen.getByTestId("admin-testimonial-consents-save"));
-    expect(await screen.findByTestId("admin-testimonial-consents-form-notice")).toHaveTextContent("We couldn't confirm whether the request was recorded.");
-    await waitFor(() => expect(reads()).toBe(before + 1));
+    expect(await screen.findByTestId("admin-testimonial-consents-form-notice")).toHaveTextContent(NOTICE);
+    await waitFor(() => expect(reads()).toHaveLength(before + 1));
+    expect(reads().at(-1)[1].params).toEqual({ status: "requested" });
   });
 });
 

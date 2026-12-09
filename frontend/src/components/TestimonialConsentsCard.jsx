@@ -19,7 +19,10 @@ const FIELD = "mt-1 w-full rounded-lg border border-equine-graphite/40 bg-transp
 
 export default function TestimonialConsentsCard({ className = "mt-6" }) {
   const { user } = useAuth() || {};
-  return <TestimonialConsentsWorkspace key={JSON.stringify([user?.id, activeBarn?.get?.(), user?.barn_id])} className={className} />;
+  // The same identity useOperationalContext keeps (hooks/useOperationalRecovery.js): a change of person, barn, role or
+  // platform role mounts a fresh card that reads again, instead of leaving this one locked.
+  const identity = [user?.id, activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null, user?.role, user?.platform_role];
+  return <TestimonialConsentsWorkspace key={JSON.stringify(identity)} className={className} />;
 }
 
 function TestimonialConsentsWorkspace({ className }) {
@@ -50,9 +53,9 @@ function TestimonialConsentsWorkspace({ className }) {
     <Card className={className} id={ANCHOR} data-testid="testimonial-consents-card">
       <h2 className="font-display text-2xl">Testimonial consents</h2>
       <p className="mt-2 text-sm text-equine-inkMuted">
-        Each request names the exact words, how and where they may be used, who for, and until when. Nothing is in
-        force until you sign, and you can revoke it at any time. No payment or credit can be offered for a testimonial.
-        Nothing is published from this page.
+        Each request names the exact words, how and where they may be used, who for, and until when. It is in force
+        only once the person it's about has signed it and, for a minor, one guardian has also authorized it. It can be
+        revoked at any time. No payment or credit can be offered for a testimonial. Nothing is published from this page.
       </p>
       <ul className="mt-5 space-y-4">
         {items.map((item) => (
@@ -82,7 +85,10 @@ function Consent({ item, capture, requestConfig, onSaved, onReload }) {
   const mark = item.your_mark;
   const waiting = item.status === "requested";
   const canSign = waiting && !mark;
-  const canRevoke = item.status === "active" || (waiting && Boolean(mark));
+  // The server lets the person or any current guardian revoke a waiting request as well as an active one. A guardian
+  // can't see another guardian's authorization (each mark stays its own), and the notice a guardian gets says they can
+  // revoke, so a guardian is offered Revoke on every waiting request; the person once anyone has signed.
+  const canRevoke = item.status === "active" || (waiting && (guardian || Boolean(mark) || Boolean(item.other_party_signed)));
 
   const send = async (action, body, done) => {
     if (gate.current) return;
@@ -181,7 +187,7 @@ function Consent({ item, capture, requestConfig, onSaved, onReload }) {
           <p className="text-sm">
             {confirming === "decline"
               ? "Declining is final for this request: it can't be signed afterwards."
-              : "Revoking is final: it can't be signed again."}
+              : "Revoking ends this consent, whoever has signed it. It is final: it can't be signed again."}
           </p>
           <label className="mt-2 block text-sm text-equine-inkMuted">Reason (optional)
             <textarea className={FIELD} rows={2} maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
