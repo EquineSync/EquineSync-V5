@@ -1,9 +1,10 @@
 // FF-21-R003, the lead's ruling C (B22): "no screen may offer a task move that the server would perform ungoverned."
 // Today offers Reassign only while its own read (GET /tasks/today) says care_reassignment_enabled is true, only to the
 // roles POST /tasks/{id}/reassign allows (core/barn_scope.BARN_LEAD_ROLES), and only on open tasks. The move needs a
-// reason, names the person it expects the task to have now, and carries one client_reassign_id per attempt. A refusal
-// whose detail is a string or {code, message} is shown as the server words it (core/care_task_reassignment.py), a
-// list-shaped 422 gets the page's own line, and a 409 reads the board again.
+// reason, names the person it expects the task to have now, and carries one client_reassign_id per attempt. Apart from
+// a 401, which asks the lead to sign in again, a refusal whose detail is a string or {code, message} is shown as the
+// server words it (core/care_task_reassignment.py, and the lead check's 403 from core/barn_scope.py); a list-shaped
+// 422 gets the page's own line, and a 409 reads the board again.
 import React from 'react';
 import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
@@ -56,7 +57,7 @@ const refuse=(status,detail)=>Promise.reject({response:{status,data:{detail}}});
 afterEach(()=>{jest.useRealTimers();});
 // Today's 60-second poll (Today.jsx), under fake timers.
 const poll=async()=>{await act(async()=>{jest.advanceTimersByTime(60_000);});};
-// core/care_task_reassignment.py: the 409 a compare-and-set sends, with the assignment the server holds now.
+// core/care_task_reassignment.py: the 409 the stale check sends, with the assignment the server read.
 const STALE={code:'care_reassign_stale',message:'This task was moved since you opened it; reload it.',current:{assignee_user_id:'groom-2',assignee_role:null}};
 
 describe('the switch decides whether Reassign is offered',()=>{
@@ -261,6 +262,7 @@ describe('one attempt, one id',()=>{
     fill('hay','person:groom-2','Covering');
     await send();
     await send();
+    expect(api.post).toHaveBeenCalledTimes(2);
     const [first,second]=api.post.mock.calls.map(call=>call[1].client_reassign_id);
     expect(second).not.toBe(first);
   });

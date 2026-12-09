@@ -114,6 +114,7 @@ describe('the attempt id',()=>{
     expect(screen.queryByText('Not authenticated')).not.toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
     await send();
+    expect(api.post).toHaveBeenCalledTimes(2);
     expect(ids()[1]).not.toBe(ids()[0]);
   });
 });
