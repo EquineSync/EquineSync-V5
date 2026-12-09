@@ -157,6 +157,8 @@ test("a minor lessee, refused by the services read, gets words that name no kind
   await act(async () => {});
   expect(await screen.findByTestId("owner-change-request-list-note")).toHaveTextContent("Requests asked for with Request a change.");
   expect(screen.getByTestId("owner-change-request-list-note")).not.toHaveTextContent(/visibility/);
+  // Withdrawing runs the same check (_close calls _owner_side), so a refused reader isn't offered it.
+  expect(within(screen.getByTestId("owner-change-request-cor_mine")).queryByRole("button", { name: "Withdraw request" })).not.toBeInTheDocument();
 });
 
 test("a refusal is kept when a later services read fails: it still says nothing about checking", async () => {

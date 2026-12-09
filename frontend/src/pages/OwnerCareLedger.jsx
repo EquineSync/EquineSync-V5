@@ -1015,7 +1015,7 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
         <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
       </div>}
       {list.items.length
-        ? <ul className="space-y-4">{list.items.map((item) => <OwnerChangeRequestRow key={item.id} item={item} horseId={horseId} scope={scope} onReplaced={replace} />)}</ul>
+        ? <ul className="space-y-4">{list.items.map((item) => <OwnerChangeRequestRow key={item.id} item={item} horseId={horseId} scope={scope} askRefused={asking === "off"} onReplaced={replace} />)}</ul>
         : <p role="status">No change requests were returned for this horse.</p>}
     </section>
   </>;
@@ -1221,13 +1221,15 @@ function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClo
   </form>;
 }
 
-function OwnerChangeRequestRow({ item, horseId, scope, onReplaced }) {
+function OwnerChangeRequestRow({ item, horseId, scope, askRefused = false, onReplaced }) {
   // Only the person who asked (or the barn) reads a request's messages or withdraws it (core _visible); an owner a
   // lessee's request was relayed to reads the request itself only. A withdrawal also needs it still submitted.
   const mine = Boolean(scope.user?.id) && item.requested_by?.user_id === scope.user.id;
   // The server holds every message draft and send about a lessee's request (409), so it never has messages.
   const asLessee = item.requested_as === "lessee";
-  const mayWithdraw = item.status === "submitted" && mine;
+  // A withdrawal runs the same check as sending (core _close calls _owner_side), so where the services read refused
+  // (a minor's own request) none is offered.
+  const mayWithdraw = item.status === "submitted" && mine && !askRefused;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
