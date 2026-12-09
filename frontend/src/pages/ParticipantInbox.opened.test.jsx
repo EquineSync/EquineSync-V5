@@ -104,3 +104,32 @@ test("the conversation says that opening it is recorded", async () => {
   expect(await screen.findByTestId("participant-opens-note")).toHaveTextContent(
     "Opening this conversation records that you opened the messages in it you didn't send. Others who can see those messages will see it.");
 });
+
+test("a message the reader already opened in this wording is not posted", async () => {
+  thread.messages[0].opened = true;
+  await mount();
+  await screen.findByTestId("participant-conversation");
+  await act(async () => {});
+  expect(opens()).toEqual([]);
+});
+
+test("a refused open isn't tried again on this page", async () => {
+  api.post.mockRejectedValue({ response: { status: 403 } });
+  await mount();
+  await act(async () => {});
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => {});
+  expect(reads().length).toBeGreaterThanOrEqual(2);
+  expect(opens()).toHaveLength(1);
+});
+
+test("a message whose id no request can carry is skipped, and the rest still open", async () => {
+  const odd = "\uD800";
+  thread.messages.push({ ...clone(thread.messages[0]), id: odd, parent_message_id: MID, correction: undefined });
+  await mount();
+  await screen.findByTestId("participant-conversation");
+  await act(async () => {});
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getAllByText(routes.participant.messages[0].body)).toHaveLength(2);
+  expect(opens()).toEqual([[`/messages/${encodeURIComponent(MID)}/opened`, { expected_version: 2 }, REQUEST]]);
+});

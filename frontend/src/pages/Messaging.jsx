@@ -28,8 +28,9 @@ export default function Messaging() {
 // inbox's own rule (GET /messages/{id}/conversation). Shown only where the
 // page runs in the router, which the app always does. A locked session
 // (protected-draft onLock) clears it with the inbox and reads nothing more.
-// FF-28-R009 PR 1 (dormant): once it shows, onShown records the reader's opens.
-function OpenConversation({ requestContext, refresh, sealed, renderMessage, onShown }) {
+// FF-28-R009 PR 1 (dormant): once it shows, onShown records the reader's opens. A lock bumps `generation` at once, so
+// an answer that lands after it, even before the sealed page is drawn, shows nothing and records nothing.
+function OpenConversation({ requestContext, refresh, sealed, renderMessage, onShown, generation }) {
   const [params] = useSearchParams();
   const id = params.get("conversation");
   const [state, setState] = useState({ id: null, status: "idle", messages: [] });
@@ -39,17 +40,19 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage, onSh
   useEffect(() => {
     if (!id || sealed) { setState({ id: null, status: "idle", messages: [] }); return undefined; }
     let live = true;
+    const version = generation.current;
+    const current = () => live && version === generation.current;
     setState(current => current.id === id ? current : { id, status: "loading", messages: [] });
     api.get(`/messages/${encodeURIComponent(id)}/conversation`, requestContext)
       .then(r => {
-        if (!live) return;
+        if (!current()) return;
         const messages = Array.isArray(r.data?.messages) ? r.data.messages : [];
         setState({ id, status: "ready", messages });
-        shown.current?.(messages);
+        try { shown.current?.(messages); } catch { /* recording an open never hides what is shown */ }
       })
-      .catch(() => { if (live) setState({ id, status: "unavailable", messages: [] }); });
+      .catch(() => { if (current()) setState({ id, status: "unavailable", messages: [] }); });
     return () => { live = false; };
-  }, [id, requestContext, refresh, sealed]);
+  }, [id, requestContext, refresh, sealed, generation]);
   useEffect(() => { if (state.status === "ready" || state.status === "unavailable") heading.current?.focus(); }, [state.id, state.status]);
   if (!id || sealed) return null;
   return (
@@ -165,7 +168,8 @@ function MessagingWorkspace({ user }) {
   const ackedByMe = (m) => (m.read_by || []).some((r) => r.user_id === user?.id && ackedVersion(r) >= (m.correction_version || 1));
   const readLabel = (m, r) => ackedVersion(r) < (m.correction_version || 1) ? `${r.name} (an earlier version)` : r.name;
   // FF-28-R009 PR 1 (dormant): the server sends opened_by only while opens are recorded. The conversation view posts
-  // the reader's first open of each wording on screen, once per page; a failed one is tried on the next read.
+  // the reader's first open of each wording on screen, once per page. A refusal (4xx) isn't tried again on this page;
+  // an open that failed otherwise is, on the next read.
   const openedHere = useRef(new Set());
   const recordOpens = (shown) => {
     for (const m of shown) {
@@ -174,7 +178,7 @@ function MessagingWorkspace({ user }) {
       if (m.opened_by.some((r) => r.user_id === user?.id && ackedVersion(r) >= wording)) continue;
       openedHere.current.add(key);
       api.post(`/messages/${encodeURIComponent(m.id)}/opened`, { expected_version: wording }, requestContext)
-        .catch(() => { openedHere.current.delete(key); });
+        .catch((err) => { const status = err?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); });
     }
   };
 
@@ -214,7 +218,7 @@ function MessagingWorkspace({ user }) {
   return (
     <div data-testid="messaging-page">
       <PageHeader eyebrow="Communication" title="Messaging" subtitle="Internal messages and announcements with role-based visibility." />
-      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} />}
+      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} generation={generation} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1">

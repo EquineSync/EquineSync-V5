@@ -13,7 +13,12 @@ kept, and no view carries ``opened_by`` or ``record_open``.
   whole message row and reads any change to it as "this conversation changed", so an open written there would move
   every other reader's saved reply.
 * ``opened_by`` shows where acknowledgments do: the staff message list and the staff conversation view. The
-  participant inbox carries only ``capabilities.record_open``, so its view knows to post.
+  participant inbox carries ``capabilities.record_open``, so its view knows to post, and on each message ``opened``,
+  whether this reader has opened its current wording, so a second visit posts nothing. Never anyone else's opens.
+* Opens that can't be read never take a view down: the staff views then carry no ``opened_by`` (no line, no posts,
+  as with the switch off) and the participant view says ``opened: false``.
+* With the switch off the route answers 404 before sign-in and before the body, as contact blocks do: server.py mounts
+  it with ``switched_on`` ahead of the facility gate.
 """
 from __future__ import annotations
 
@@ -21,10 +26,10 @@ import hashlib
 import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
-from pymongo.errors import DuplicateKeyError
+from pydantic import BaseModel, Field, StrictInt, ValidationError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core import comms_features
 
@@ -38,6 +43,12 @@ _indexed: set = set()
 
 def enabled() -> bool:
     return comms_features.enabled(comms_features.OPENED_STATE)
+
+
+def switched_on() -> None:
+    """The route's first dependency: with the switch off it is not found, before sign-in and before the body."""
+    if not enabled():
+        raise HTTPException(404, "Not Found", headers=PRIVATE)
 
 
 def _key(barn_id: Any, message_id: Any, user_id: Any, version: int) -> str:
@@ -74,33 +85,61 @@ async def record_open(db, user: Dict[str, Any], message_id: str, expected_versio
     return {**out, "recorded": True}
 
 
+async def _kept(db, query: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return await db[COLLECTION].find(query, {"_id": 0}).sort([("at", 1), ("user_id", 1), ("version", 1)]).to_list(None)
+
+
+async def opened_current(db, row: Dict[str, Any], user_id: Any) -> bool:
+    """Whether ``user_id`` has opened the wording ``row`` shows now. False when that can't be read."""
+    from core.provider_messaging import current_wording  # call time: harnesses stub other core modules
+    try:
+        return bool(await _kept(db, {"_id": _key(row.get("barn_id"), row.get("id"), user_id, current_wording(row))}))
+    except PyMongoError:
+        return False
+
+
 async def annotate(db, rows: List[Dict[str, Any]], projected: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """While the switch is on, each projected staff-view row gains ``opened_by``, oldest first. ``rows`` are the
-    stored messages the projection came from, in the same order; an open counts only in the message's own barn."""
+    stored messages the projection came from, in the same order; an open counts only in the message's own barn. If
+    the opens can't be read, no row gains it."""
     if not enabled():
         return projected
     ids: Dict[Any, List[Any]] = {}
     for row in rows:
         ids.setdefault(row.get("barn_id"), []).append(row.get("id"))
     found: Dict[Any, List[Dict[str, Any]]] = {}
-    for barn_id, message_ids in ids.items():
-        kept = await db[COLLECTION].find({"barn_id": barn_id, "message_id": {"$in": message_ids}}, {"_id": 0}) \
-            .sort([("at", 1), ("user_id", 1), ("version", 1)]).to_list(None)
-        for entry in kept:
-            found.setdefault((barn_id, entry.get("message_id")), []).append({key: entry.get(key) for key in SHOWN})
+    try:
+        for barn_id, message_ids in ids.items():
+            for entry in await _kept(db, {"barn_id": barn_id, "message_id": {"$in": message_ids}}):
+                found.setdefault((barn_id, entry.get("message_id")), []).append({key: entry.get(key) for key in SHOWN})
+    except PyMongoError:
+        return projected
     for row, out in zip(rows, projected):
         out["opened_by"] = found.get((row.get("barn_id"), row.get("id")), [])
     return projected
 
 
 class OpenIn(BaseModel):
-    expected_version: Optional[int] = Field(default=None, ge=1)
+    expected_version: Optional[StrictInt] = Field(default=None, ge=1)
 
 
-def register_routes(router, db, get_current_user) -> None:
+async def _expected_version(request: Request) -> Optional[int]:
+    """The body is read here, after the switch and sign-in: an empty body names no wording."""
+    raw = await request.body()
+    if not raw.strip():
+        return None
+    try:
+        return OpenIn.model_validate(json.loads(raw)).expected_version
+    except (ValueError, ValidationError):
+        raise HTTPException(422, "Send {} or {\"expected_version\": <the wording on screen>}.", headers=PRIVATE) from None
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["messages"], dependencies=[Depends(switched_on)], include_in_schema=enabled())
+
     @router.post("/messages/{message_id}/opened")
-    async def message_opened(message_id: str, body: Optional[OpenIn] = None, user=Depends(get_current_user)):
-        if not enabled():
-            raise HTTPException(404, "Not found", headers=PRIVATE)
-        return JSONResponse(await record_open(db, user, message_id, body.expected_version if body else None),
-                            headers=PRIVATE)
+    async def message_opened(message_id: str, request: Request, user=Depends(get_current_user)):
+        expected = await _expected_version(request)
+        return JSONResponse(await record_open(db, user, message_id, expected), headers=PRIVATE)
+
+    return router

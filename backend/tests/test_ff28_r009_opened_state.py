@@ -25,13 +25,29 @@ FIXTURE = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "
 
 ON = "message_corrections,minor_sender_policy,opened_state"
 OFF = "message_corrections,minor_sender_policy"
-CALLERS = ["owner-1", "owner-2", "mgr", "groom-1", "vet-1", "teen-1", "aunt-1", "mom-1", "far-owner"]
+CALLERS = ["trainer-1", "owner-1", "owner-2", "mgr", "groom-1", "vet-1", "teen-1", "aunt-1", "mom-1", "far-owner"]
 
 
 @pytest.fixture
-def opened(on_mongo, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("COMMS_FEATURES", ON)
+def harness(on_mongo, monkeypatch):  # noqa: F811
+    """test_message_corrections' harness, with the opens route mounted beside the operations router as server.py
+    mounts it."""
+    import routes.operations as operations
+    from core import message_opens
+    build = operations.build_router
+
+    def with_opens(**kwargs):
+        router = build(**kwargs)
+        router.include_router(message_opens.build_router(db=kwargs["db"], get_current_user=kwargs["get_current_user"]))
+        return router
+    monkeypatch.setattr(operations, "build_router", with_opens)
     return on_mongo
+
+
+@pytest.fixture
+def opened(harness, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    return harness
 
 
 async def open_(api, mid, **body):
@@ -54,7 +70,7 @@ async def staff_conversation(api, mid):
     return response.json()
 
 
-def test_switched_off_the_route_answers_404_and_nothing_is_kept_or_shown(on_mongo, monkeypatch):  # noqa: F811
+def test_switched_off_the_route_answers_404_and_nothing_is_kept_or_shown(harness, monkeypatch):
     async def scenario(db, as_, seed, audits):
         monkeypatch.setenv("COMMS_FEATURES", OFF)
         await adults(db)
@@ -67,8 +83,8 @@ def test_switched_off_the_route_answers_404_and_nothing_is_kept_or_shown(on_mong
         assert "opened_by" not in (await staff_list(as_("trainer-1")))[mid]
         assert "opened_by" not in (await staff_conversation(as_("trainer-1"), mid))["messages"][0]
         shown = await conversation(as_("owner-1"), mid)
-        assert "record_open" not in shown["capabilities"]
-    on_mongo(scenario)
+        assert "record_open" not in shown["capabilities"] and "opened" not in shown["messages"][0]
+    harness(scenario)
 
 
 def test_a_readers_first_open_is_kept_once(opened):
@@ -102,14 +118,18 @@ def test_the_senders_own_open_is_not_kept(opened):
     opened(scenario)
 
 
-@pytest.mark.parametrize("addressed", [{"to_user_id": "owner-1", "participant_user_ids": ["owner-1"]}, TEEN],
-                         ids=["owner", "teen"])
-def test_opening_answers_to_the_same_rule_as_acknowledging(opened, addressed):
+@pytest.mark.parametrize("sender, addressed", [
+    ("trainer-1", {"to_user_id": "owner-1", "participant_user_ids": ["owner-1"]}),
+    ("trainer-1", TEEN),
+    ("mgr", {"visibility": "staff_only", "to_user_id": "groom-1"}),
+    ("mgr", {"visibility": "owner_visible"}),
+], ids=["owner", "teen", "staff_only", "barn_notice"])
+def test_opening_answers_to_the_same_rule_as_acknowledging(opened, sender, addressed):
     async def scenario(db, as_, seed, audits):
         await adults(db)
-        mid = await compose(db, seed, "trainer-1", **addressed)
+        mid = await compose(db, seed, sender, **addressed)
         allowed = []
-        for caller in CALLERS:
+        for caller in [c for c in CALLERS if c != sender]:
             before = len(await opens(db))
             response = await open_(as_(caller), mid)
             acknowledged = await as_(caller).post(f"/api/messages/{mid}/read")
@@ -120,7 +140,7 @@ def test_opening_answers_to_the_same_rule_as_acknowledging(opened, addressed):
             else:
                 assert mid not in response.text and "Owner-1" not in response.text
         # The rule is doing work both ways: someone may open it and someone may not.
-        assert allowed and set(allowed) != set(CALLERS)
+        assert allowed and set(allowed) != set(CALLERS) - {sender}
         assert sorted(r["user_id"] for r in await opens(db)) == sorted(allowed)
     opened(scenario)
 
@@ -264,3 +284,85 @@ def test_the_screens_fixture_is_what_the_routes_return(opened):
     assert set(recorded) == set(captured)
     for name, response in captured.items():
         assert shape(response) == shape(recorded[name]), name
+
+
+def test_switched_off_even_an_anonymous_or_malformed_open_finds_no_route(client, isolated_app_database, monkeypatch):
+    """The switch is read before sign-in and before the body, as for contact blocks, so nothing tells the route
+    exists."""
+    from test_participant_inbox_reads import headers, seed
+    monkeypatch.setenv("COMMS_FEATURES", OFF)
+    db = seed(isolated_app_database)
+    owner = headers("owner", "horse_owner")
+    assert client.post("/api/messages/m-1/opened").status_code == 404
+    assert client.post("/api/messages/m-1/opened", json={"expected_version": 1}).status_code == 404
+    assert client.post("/api/messages/m-1/opened", headers=owner, json={"expected_version": 0}).status_code == 404
+    assert client.post("/api/messages/m-1/opened", headers=owner, json={"expected_version": "x"}).status_code == 404
+    assert client.post("/api/messages/m-1/opened", headers={**owner, "Content-Type": "application/json"},
+                       content=b"{not json").status_code == 404
+    assert "message_opens" not in db.list_collection_names()
+
+
+def test_switched_on_a_malformed_open_is_refused_and_nothing_is_kept(opened):
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        api = as_("owner-1")
+        for body in ({"expected_version": 0}, {"expected_version": "x"}, {"expected_version": True}, [1], "x"):
+            assert (await api.post(f"/api/messages/{mid}/opened", json=body)).status_code == 422, body
+        bad = await api.post(f"/api/messages/{mid}/opened", content=b"{not json", headers={"Content-Type": "application/json"})
+        assert bad.status_code == 422
+        assert await opens(db) == []
+        assert (await api.post(f"/api/messages/{mid}/opened", json={})).json()["recorded"] is True
+    opened(scenario)
+
+
+def test_opens_that_cant_be_read_leave_the_views_working(opened, monkeypatch):
+    """With the switch on, a store failure reading opens must not take the inbox down: the views carry no opened_by,
+    so they show no line and post nothing, as with the switch off."""
+    async def scenario(db, as_, seed, audits):
+        from pymongo.errors import PyMongoError
+        from core import message_opens
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await open_(as_("owner-1"), mid)).status_code == 200
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("store unavailable")
+        monkeypatch.setattr(message_opens, "_kept", unreadable)
+        assert "opened_by" not in (await staff_list(as_("trainer-1")))[mid]
+        assert "opened_by" not in (await staff_conversation(as_("trainer-1"), mid))["messages"][0]
+        shown = await conversation(as_("owner-1"), mid)
+        assert shown["messages"][0]["opened"] is False and shown["capabilities"]["record_open"] is True
+    opened(scenario)
+
+
+def test_the_participant_view_says_whether_the_reader_opened_this_wording(opened, monkeypatch):
+    """So a view posts only what it hasn't, and a second visit posts nothing."""
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await conversation(as_("owner-1"), mid))["messages"][0]["opened"] is False
+        assert (await open_(as_("mgr"), mid)).status_code == 200      # someone else's open isn't the reader's
+        assert (await conversation(as_("owner-1"), mid))["messages"][0]["opened"] is False
+        assert (await open_(as_("owner-1"), mid)).status_code == 200
+        before = await conversation(as_("owner-1"), mid)
+        assert before["messages"][0]["opened"] is True
+        assert (await correct(as_("trainer-1"), mid)).status_code == 200
+        assert (await conversation(as_("owner-1"), mid))["messages"][0]["opened"] is False
+        assert (await open_(as_("owner-1"), mid, expected_version=2)).status_code == 200
+        assert (await conversation(as_("owner-1"), mid))["messages"][0]["opened"] is True
+        monkeypatch.setenv("COMMS_FEATURES", OFF)
+        assert "opened" not in (await conversation(as_("owner-1"), mid))["messages"][0]
+    opened(scenario)
+
+
+def test_the_server_mounts_the_route_switched_and_gated(client, isolated_app_database, monkeypatch):
+    """Switched on, the real app reaches the route through the facility gate: a reader's open is kept, and an
+    anonymous one is refused by sign-in."""
+    from test_participant_inbox_reads import headers, row, seed
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    db = seed(isolated_app_database)
+    db.messages.insert_one(row("m-open", "owner"))
+    assert client.post("/api/messages/m-open/opened").status_code == 401
+    answer = client.post("/api/messages/m-open/opened", headers=headers("owner", "horse_owner"), json={"expected_version": 1})
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"message_id": "m-open", "version": 1, "recorded": True}
+    assert [r["user_id"] for r in db.message_opens.find({}, {"_id": 0})] == ["owner"]

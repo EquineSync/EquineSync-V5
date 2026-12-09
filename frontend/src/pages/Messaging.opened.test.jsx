@@ -153,3 +153,45 @@ test("a session locked before the conversation arrives posts no open", async () 
   await act(async () => { arrive({ data: clone(routes.staff_conversation) }); });
   expect(opens()).toEqual([]);
 });
+
+test("a session locked as the conversation arrives posts no open, even before the page redraws", async () => {
+  let arrive;
+  serve({ conversation: new Promise(resolve => { arrive = resolve; }) });
+  await open(`/messaging?conversation=${MID}`);
+  // The lock and the answer land together, before React commits the sealed page.
+  await act(async () => { mockDraft.onLock(); arrive({ data: clone(routes.staff_conversation) }); });
+  expect(opens()).toEqual([]);
+  expect(screen.queryByTestId(`conversation-message-row-${MID}`)).not.toBeInTheDocument();
+});
+
+test("a refused open isn't tried again on this page; one that failed is, on the next read", async () => {
+  serve();
+  api.post.mockImplementation(path => path.endsWith("/opened")
+    ? Promise.reject({ response: { status: 403 } }) : Promise.resolve({ data: {} }));
+  await open(`/messaging?conversation=${MID}`);
+  await screen.findByTestId(`conversation-message-row-${MID}`);
+  await act(async () => { screen.getByTestId(`conversation-message-ack-${MID}`).click(); });
+  await act(async () => {});
+  expect(opens()).toHaveLength(1);
+});
+
+test("an open that failed without an answer is tried again on the next read", async () => {
+  serve();
+  api.post.mockImplementation(path => path.endsWith("/opened")
+    ? Promise.reject(new Error("Network Error")) : Promise.resolve({ data: {} }));
+  await open(`/messaging?conversation=${MID}`);
+  await screen.findByTestId(`conversation-message-row-${MID}`);
+  await act(async () => { screen.getByTestId(`conversation-message-ack-${MID}`).click(); });
+  await act(async () => {});
+  expect(opens()).toHaveLength(2);
+});
+
+test("recording an open never hides the conversation it was recorded for", async () => {
+  const conversation = clone(routes.staff_conversation), odd = "\uD800";   // an id no request can carry
+  conversation.messages[0].id = odd;
+  serve({ conversation });
+  await open(`/messaging?conversation=${MID}`);
+  expect(await screen.findByTestId(`conversation-message-row-${odd}`)).toBeInTheDocument();
+  expect(screen.queryByTestId("message-conversation-unavailable")).not.toBeInTheDocument();
+  expect(opens()).toEqual([]);
+});

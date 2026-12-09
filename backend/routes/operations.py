@@ -2726,9 +2726,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R009: what happened for each person a message names.
     from core import message_outcomes
     message_outcomes.register_routes(router, db, get_current_user)
-    # FF-28-R009 PR 1 (dormant, COMMS_FEATURES=opened_state): a person's first open of each wording.
+    # FF-28-R009 PR 1 (dormant, COMMS_FEATURES=opened_state): the staff list carries who opened each message. The
+    # route that records an open is mounted in server.py, its switch ahead of the facility gate.
     from core import message_opens
-    message_opens.register_routes(router, db, get_current_user)
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):

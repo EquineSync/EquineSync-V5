@@ -195,13 +195,17 @@ function Conversation({ root, barn, request }) {
       setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
         subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
       } : null));
-      // FF-28-R009 PR 1 (dormant): once shown, the reader's first open of each message they didn't send, once per page;
-      // a failed one is tried on the next read. It never acknowledges, and nothing on screen waits for it.
+      // FF-28-R009 PR 1 (dormant): once shown, the reader's first open of each message they didn't send and haven't
+      // opened in this wording (`opened`), once per page. A refusal (4xx) isn't tried again on this page; an open that
+      // failed otherwise is, on the next read. It never acknowledges, and nothing on screen waits for it.
       if (dto.capabilities.record_open === true) for (const m of dto.messages) {
         const wording = m.correction?.version || 1, key = `${m.id}:${wording}`;
-        if (m.author.is_self || openedHere.current.has(key)) continue;
+        if (m.author.is_self || m.opened === true || openedHere.current.has(key)) continue;
+        let path;
+        try { path = `/messages/${encodeURIComponent(m.id)}/opened`; } catch { continue; }   // an id that can't be sent
         openedHere.current.add(key);
-        api.post(`/messages/${encodeURIComponent(m.id)}/opened`, { expected_version: wording }, request).catch(() => { openedHere.current.delete(key); });
+        api.post(path, { expected_version: wording }, request)
+          .catch(e => { const status = e?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); });
       }
     } catch (e) {
       if (generation !== requestEpoch.current) return;
