@@ -6,17 +6,21 @@ import { ROLE_PROFILE_ROLES, SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
 
 const recognizedRoles = new Set(["admin", ...Object.values(ROLE_PROFILE_ROLES).flat(), ...SERVICE_PROVIDER_ROLES]);
 
-const labelOk = (value, limit) => value === undefined || (typeof value === "string" && value.trim() !== "" && value.length <= limit);
+// Counted in characters (code points), as the server counts them.
+const label = (value, limit) =>
+  typeof value === "string" && value.trim() !== "" && [...value].length <= limit ? value : undefined;
 
 async function readConsents(config) {
   const { data } = await api.get("/my-practice-photo-consents", config);
   if (!Array.isArray(data) || !data.every(row =>
     typeof row?.consent_id === "string" && /^[a-f0-9]{64}$/.test(row.consent_id) &&
     typeof row.granted_at === "string" && Number.isFinite(Date.parse(row.granted_at)) &&
-    (row.former_barn === undefined || typeof row.former_barn === "boolean") &&
-    labelOk(row.item_text, 60) && labelOk(row.rider_name, 200) && labelOk(row.reviewer_name, 200)
+    (row.former_barn === undefined || typeof row.former_barn === "boolean")
   )) throw new Error("Invalid consent list");
-  return data;
+  // A label that fails its check is dropped: the row keeps its date and its Withdraw button.
+  return data.map(row => ({ consent_id: row.consent_id, granted_at: row.granted_at, former_barn: row.former_barn,
+    item_text: label(row.item_text, 60), rider_name: label(row.rider_name, 200),
+    reviewer_name: label(row.reviewer_name, 200) }));
 }
 
 // The item, rider and reviewer the server could name from what this person already sees; the date always.
@@ -32,7 +36,7 @@ function ConsentRow({ row, busy, onWithdraw }) {
   const granted = row.former_barn ? "Granted at a former barn" : "Granted";
   const when = new Date(row.granted_at).toLocaleString();
   const parts = describe(row);
-  const summary = [...parts, `${granted.toLowerCase()} ${when}`].join(". ");
+  const summary = [...parts, `${granted} ${when}`].join(". ");
   return <li className="mt-2">
     {parts.length > 0 && <span className="font-medium">{parts.join(". ")}. </span>}
     {granted} <time dateTime={row.granted_at}>{when}</time>{" "}

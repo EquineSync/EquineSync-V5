@@ -24,12 +24,12 @@ test("each consent is named by its item, rider, reviewer and date, with the refe
   expect(first.lastChild).toHaveTextContent("Reference ending aaaaaaa1");
   const when = new Date(labelled.granted_at).toLocaleString();
   const withdraw = within(first).getByRole("button", {
-    name: `Withdraw photo consent: “Two-point position, 3 x 1 minute” for Tia. Reviewer: Sam Trainer. granted ${when}` });
+    name: `Withdraw photo consent: “Two-point position, 3 x 1 minute” for Tia. Reviewer: Sam Trainer. Granted ${when}` });
   expect(withdraw).toHaveTextContent(/^Withdraw$/);
   expect(withdraw.getAttribute("aria-label")).not.toMatch(/aaaaaaa1/);
   // Nothing the server could name: the date stays, the reference still never labels the button.
   expect(second).toHaveTextContent(/^Granted at a former barn .* Withdraw Reference ending bbbbbbbb$/);
-  expect(within(second).getByRole("button", { name: /^Withdraw photo consent: granted at a former barn / }))
+  expect(within(second).getByRole("button", { name: /^Withdraw photo consent: Granted at a former barn / }))
     .not.toHaveAccessibleName(/bbbbbbbb/);
   api.delete.mockResolvedValue({ status: 204 });
   api.get.mockResolvedValue({ data: [bare] });
@@ -40,16 +40,35 @@ test("each consent is named by its item, rider, reviewer and date, with the refe
   await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
 });
 
+test("an item text of 60 characters is shown whole, however many code units it takes", async () => {
+  const text = "No stirrups 🐴 sitting trot, two full laps on each rein today";
+  expect([...text]).toHaveLength(60);
+  expect(text.length).toBe(61);
+  api.get.mockResolvedValue({ data: [{ ...labelled, item_text: text }] });
+  render(<PracticePhotoConsents />);
+  expect(await screen.findByRole("listitem")).toHaveTextContent(`“${text}” for Tia.`);
+});
+
 test.each([
-  ["empty item text", { item_text: " " }],
-  ["an item text longer than the server sends", { item_text: "x".repeat(61) }],
-  ["a non-string rider", { rider_name: 7 }],
-  ["an empty reviewer", { reviewer_name: "" }],
-])("a list with %s is refused and nothing is shown", async (_label, change) => {
-  api.get.mockResolvedValue({ data: [{ ...labelled, ...change }] });
+  ["empty item text", { item_text: " " }, /^Granted /],
+  ["an item text over 60 characters", { item_text: "x".repeat(61) }, /^Granted /],
+  ["a non-string rider", { rider_name: 7 }, /^“Two-point position, 3 x 1 minute”\. Reviewer: Sam Trainer\. Granted /],
+  ["an empty reviewer", { reviewer_name: "" }, /^“Two-point position, 3 x 1 minute” for Tia\. Granted /],
+  ["a reviewer name over 200 characters", { reviewer_name: "y".repeat(201) }, /^“Two-point position, 3 x 1 minute” for Tia\. Granted /],
+])("%s is dropped; the row keeps its date, Withdraw and reference", async (_label, change, shown) => {
+  api.get.mockResolvedValue({ data: [{ ...labelled, ...change }, bare] });
+  render(<PracticePhotoConsents />);
+  const [row, other] = await screen.findAllByRole("listitem");
+  expect(row).toHaveTextContent(shown);
+  expect(row).toHaveTextContent(/ Withdraw Reference ending aaaaaaa1$/);
+  expect(within(row).getByRole("button", { name: /^Withdraw photo consent: / })).toBeEnabled();
+  expect(other).toHaveTextContent(/^Granted at a former barn /);
+});
+
+test("a malformed consent id still refuses the whole list", async () => {
+  api.get.mockResolvedValue({ data: [{ ...labelled, consent_id: "not-an-id" }, bare] });
   render(<PracticePhotoConsents />);
   await act(async () => {});
   expect(api.get).toHaveBeenCalledWith("/my-practice-photo-consents", { _expectedUser: "guardian", _expectedBarn: "barn-a" });
   expect(screen.queryByRole("region", { name: "Practice photo consents" })).toBeNull();
-  expect(screen.queryByText(/Two-point|Tia|Trainer/)).toBeNull();
 });

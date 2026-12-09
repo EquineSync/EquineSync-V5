@@ -276,7 +276,7 @@ test("fresh Your data lets the current grantor withdraw a former barn consent du
   show({ consents: async () => ({ data: rows }), user: { id: "original", role: "groom", barn_id: "home" } });
   expect(await screen.findByText(/Granted at a former barn/)).toBeVisible();
   expect(screen.getByText("Reference ending bbbbbbbb")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: /^Withdraw photo consent: granted at a former barn / }));
+  fireEvent.click(screen.getByRole("button", { name: /^Withdraw photo consent: Granted at a former barn / }));
   expect(await screen.findByText("Photo consent withdrawn.")).toBeVisible();
   expect(await screen.findByText("No outstanding practice photo consents to withdraw here.")).toBeVisible();
   expect(api.delete).toHaveBeenCalledWith("/practice-media/" + id, { _expectedUser: "original", _expectedBarn: "home" });

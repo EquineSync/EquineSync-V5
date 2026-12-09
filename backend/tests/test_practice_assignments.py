@@ -971,6 +971,9 @@ def test_grantor_can_withdraw_at_home_after_losing_access_to_issuing_barn(client
     [entry] = ok(client.get(listing, headers=home))
     assert set(entry) == {"consent_id", "granted_at", "former_barn"} and entry["former_barn"] is True
     assert entry["consent_id"] == consent
+    monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
+    assert ok(client.get(listing, headers=home)) == [entry]  # a former barn's consent is never labelled
+    monkeypatch.setenv("TRAINING_FEATURES", "")
     assert client.delete(withdrawal, headers=home).status_code == 204
     assert ok(client.get(listing, headers=home)) == []
     assert "content" not in db.private_practice_media.find_one({"_id": consent})
@@ -994,10 +997,31 @@ def test_consent_list_labels_only_what_the_grantor_already_sees(client, db, medi
     assert entry["consent_id"] == mine and isinstance(entry["granted_at"], str)
     assert {k: v for k, v in entry.items() if k not in ("consent_id", "granted_at")} == {
         "item_text": "Two-point position, 3 x 1 minute", "reviewer_name": "trainer_pa"}
+    # A role the lesson workspace refuses still gets the list, with dates only.
+    db.users.update_one({"id": "guardian_pa"}, {"$set": {"role": "groom"}})
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert set(entry) == {"consent_id", "granted_at"}
+    db.users.update_one({"id": "guardian_pa"}, {"$set": {"role": "parent"}})
+    # The grantor's own rider record still types a minor's age: the family view refuses it, so it is not a
+    # second rider whose list they keep, and riders are still not named.
+    db.student_profiles.insert_one({"id": "s_self", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "guardian_pa"})
+    db.riders.insert_one({"id": "r_self", "barn_id": BARN, "full_name": "Self", "student_profile_id": "s_self", "age": 16})
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert "rider_name" not in entry and entry["item_text"] == "Two-point position, 3 x 1 minute"
     # A second rider whose practice the grantor keeps: each consent now names its rider.
     _guarded_minor(db, "r_max", "Max", "guardian_pa")
     [entry] = ok(client.get(listing, headers=h("guardian_pa")))
     assert entry["rider_name"] == "Tia" and entry["item_text"] == "Two-point position, 3 x 1 minute"
+    # A name the screen would refuse is never sent: a rider falls back to "Rider", a reviewer is left out.
+    for stored in ("   ", "x" * 201, None):
+        db.riders.update_one({"id": "r_minor"}, {"$set": {"full_name": stored}})
+        assert ok(client.get(listing, headers=h("guardian_pa")))[0]["rider_name"] == "Rider"
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"full_name": " Tia  Rose "}})
+    assert ok(client.get(listing, headers=h("guardian_pa")))[0]["rider_name"] == "Tia Rose"
+    db.users.update_one({"id": "trainer_pa"}, {"$set": {"full_name": "y" * 201}})
+    assert "reviewer_name" not in ok(client.get(listing, headers=h("guardian_pa")))[0]
+    db.users.update_one({"id": "trainer_pa"}, {"$set": {"full_name": "trainer_pa"}})
+    db.riders.update_one({"id": "r_minor"}, {"$set": {"full_name": "Tia"}})
     # Another family in the same barn, with its own consent: neither list shows the other's.
     _guarded_minor(db, "r_cal", "Cal", "stranger_pa")
     long_text = "Walk to trot transitions on a twenty metre circle, keeping an even contact throughout"
@@ -1013,11 +1037,25 @@ def test_consent_list_labels_only_what_the_grantor_already_sees(client, db, medi
     assert len(their_entry["item_text"]) <= 60 and "Tia" not in json.dumps(their_entry)
     for uid in ("trainer_pa", "manager_pa", "other_bm"):
         assert ok(client.get(listing, headers=h(uid))) == []
+    # The media switch off leaves the family view open, so the labels stay.
+    monkeypatch.setenv("TRAINING_FEATURES", "practice")
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert entry["item_text"] == "Two-point position, 3 x 1 minute" and entry["reviewer_name"] == "trainer_pa"
     # The practice switch off: the family view is closed, so only the dates remain.
     monkeypatch.setenv("TRAINING_FEATURES", "practice_media")
     [entry] = ok(client.get(listing, headers=h("guardian_pa")))
     assert set(entry) == {"consent_id", "granted_at"}
     monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
+    # Any failure while labelling still lists every consent with its date.
+    from core import practice_media
+
+    async def broken(*_args):
+        raise RuntimeError("label read failed")
+    labels = practice_media._labels
+    monkeypatch.setattr(practice_media, "_labels", broken)
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert set(entry) == {"consent_id", "granted_at"} and entry["consent_id"] == mine
+    monkeypatch.setattr(practice_media, "_labels", labels)
     # A reviewer who is no longer a trainer here is not named; the item still is.
     db.users.update_one({"id": "trainer_pa"}, {"$set": {"role": "barn_manager"}})
     [entry] = ok(client.get(listing, headers=h("guardian_pa")))
