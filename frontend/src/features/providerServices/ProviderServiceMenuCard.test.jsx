@@ -44,9 +44,9 @@ test("stays away while the switch is off or the reader is not a provider", async
   }
 });
 
-// Who can ask depends on provider_visits, another module, and that module's only read for the provider is a Premium
-// capability that writes an audit row on each refusal (ProviderVisitsPointer avoids it for that reason). The card
-// neither reads it nor says who can ask.
+// Who can ask depends on provider_visits, another module, and its visit list read for the provider is a Premium
+// capability that writes an audit row on each refusal (ProviderVisitsPointer reads the visit requests instead, for that
+// reason). The card neither reads it nor says who can ask.
 test("never reads the provider's visit list, and makes no claim about who can ask", async () => {
   api.get.mockResolvedValue(menu([]));
   render(<ProviderServiceMenuCard />);
