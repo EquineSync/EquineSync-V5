@@ -137,8 +137,8 @@ function closureWords(closure) {
 
 // Barn leads read the barn's own setting (barn.on: null until a read has answered). Other staff cannot read it and learn
 // it is off only from the server's refusal, so the form says so before they need it. A lead refused as off reads the
-// setting again, so once that read answers an "off" refusal and an "on" setting never show side by side; if that read
-// fails, the settings say they may be out of date, and the refusal stays.
+// setting again, and the refusal goes only when an answer to a read or save started after it says the setting is on;
+// while none has, the refusal stays, and if a read fails the settings say they may be out of date.
 function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
   const reads = lead && barn.on !== null;
   const barnOn = reads ? barn.on : null;
@@ -364,12 +364,12 @@ function HelpRequests({ horseNames, me, management }) {
   );
 }
 
-function HelpSettings({ management, seq, onLoaded, onFailed, reloadKey }) {
+function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }) {
   const [state, setState] = useState({ loading: true, data: null, error: null, stale: false });
   const [staff, setStaff] = useState(null);
   // Reads and saves are numbered as they start (seq, which the page shares with the Ask form). An answer shows only if
-  // it is newer than the one showing, so an older answer never replaces a newer one, and a failure that is not the
-  // newest leaves a good answer alone.
+  // it is newer than every answer shown or set aside, so an older answer never replaces a newer one, and a failure that
+  // is not the newest leaves a good answer alone.
   const latest = seq;
   const shown = useRef(0);
   // Once this card is gone its answers are not this page's any more (a lead role can come back with a new card).
@@ -426,12 +426,12 @@ function HelpSettings({ management, seq, onLoaded, onFailed, reloadKey }) {
       const mine = ++latest.current;
       const r = await api.put(SETTINGS, { need_help_enabled: form.on, recipient_user_ids: form.ids,
         ...(numberOffered ? { emergency_phone: form.phone.trim() || null } : {}) });
-      if (!live.current) return;
+      if (!live.current) { onGone(); return; }   // the card that shows the setting now reads it, after this save
       const answered = typeof r?.data?.need_help_enabled === "boolean" && show(mine, r.data);
       if (!answered || latest.current > mine) {
-        // A read that started after this save may have been answered by the server before the save was written, so
-        // none still on its way is shown: a read started now decides, and if it fails the save's answer stays, marked
-        // as possibly out of date.
+        // A read that started after this save may have been answered by the server before the save was written, and
+        // another lead may have saved since, so neither this answer nor a read still on its way is trusted to be the
+        // latest: a read started now decides. If it fails, what shows stays, marked as possibly out of date.
         shown.current = Math.max(shown.current, latest.current);
         load();
       }
@@ -547,7 +547,8 @@ export default function CareNeedHelp() {
               <AskForHelp horses={pickable} lead={lead} barn={barn} seq={settingsSeq} management={management} onRefusedOff={readSettingsAgain} />
               <DirectContact horses={pickable} />
               {lead ? <HelpRequests horseNames={horseNames} me={user?.id} management={management} /> : null}
-              {lead ? <HelpSettings management={management} seq={settingsSeq} onLoaded={onSettings} onFailed={onSettingsFailed} reloadKey={reloadKey} /> : null}
+              {lead ? <HelpSettings management={management} seq={settingsSeq} onLoaded={onSettings} onFailed={onSettingsFailed}
+                onGone={readSettingsAgain} reloadKey={reloadKey} /> : null}
             </>
           )}
     </div>
