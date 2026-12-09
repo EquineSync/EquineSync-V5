@@ -192,6 +192,16 @@ def test_the_actors_own_removal_stays_the_fences_404(client, db, reach):
     assert edit(client, "health-reminders", "health-reminders-comet", "groom_removed", notes="x").status_code == 404
 
 
+def test_a_delegates_own_removal_stays_the_fences_404(client, db, reach):
+    # The fence answers first, so a delegate removed from the horse learns no more than "Horse not found".
+    db.horses.update_one({"id": "h_fenced"}, {"$push": {"removed_custodian_user_ids": "bo_d"}})
+    delegate(db, "mgr_removed", "bo_d")   # nor does the delegator reach it
+    for response in (create(client, "health-reminders", "bo_d", "Comet"),
+                     edit(client, "health-reminders", "health-reminders-dasher", "bo_d", horse_name="Comet")):
+        assert response.status_code == 404 and response.json()["detail"] == "Horse not found", response.text
+    assert row(db, "health-reminders", "health-reminders-dasher")["data"]["horse_name"] == "Dasher"
+
+
 def test_renaming_onto_a_horse_the_actor_was_removed_from_stays_the_fences_404(client, db, reach):
     delegate(db, "mgr_other", "groom_removed")   # the delegator reaches Comet; the actor was removed from it
     response = edit(client, "health-reminders", "health-reminders-dasher", "groom_removed", horse_name="Comet")
@@ -259,9 +269,11 @@ def test_a_record_with_a_server_written_horse_is_that_horses(client, db, reach):
     add_record(db, "farrier_history", "visit-comet", "Dasher", {"farrier_name": "Pat"}, horse_id="h_fenced")
     add_record(db, "farrier_history", "visit-dasher", "Dasher", {"farrier_name": "Pat"}, horse_id="h_open")
     add_record(db, "farrier_history", "visit-none", None, {"farrier_name": "Pat"}, horse_id=None)
+    add_record(db, "farrier_history", "visit-both", "Dasher", {"farrier_name": "Pat"}, horse_ids=["h_open", "h_fenced"])
     delegate(db, "mgr_removed", "bo_d")
     for response in (edit(client, "farrier-history", "visit-comet", "bo_d", notes="changed"),
                      archive(client, "farrier-history", "visit-comet", "bo_d"),
+                     archive(client, "farrier-history", "visit-both", "bo_d"),   # a visit to several horses
                      archive(client, "farrier-history", "visit-none", "bo_d")):   # no horse at all: could be any
         assert refused(response), response.text
     # Renamed onto a horse the delegator doesn't reach, or onto a name that is no horse's: the new name counts too.
@@ -269,6 +281,23 @@ def test_a_record_with_a_server_written_horse_is_that_horses(client, db, reach):
         response = edit(client, "farrier-history", "visit-dasher", "bo_d", horse_name=name)
         assert refused(response), response.text
     assert edit(client, "farrier-history", "visit-dasher", "bo_d", notes="changed").status_code == 200
+
+
+def test_an_archived_horses_records_stay_its_own(client, db, reach):
+    db.horses.insert_one({"id": "h_old", "barn_id": BARN, "name": "Old Timer", "status": "archived",
+                          "owner_user_id": "owner_f", "removed_custodian_user_ids": ["mgr_other"]})
+    add_record(db, "health_reminders", "reminder-old", "Old Timer", {"reminder_type": "vaccine", "due_date": "2026-12-01"})
+    delegate(db, "mgr_other", "bo_d")   # removed from the archived horse only
+    for response in (create(client, "health-reminders", "bo_d", "Old Timer"),
+                     archive(client, "health-reminders", "reminder-old", "bo_d")):
+        assert refused(response), response.text
+
+
+def test_a_barn_name_is_that_horses_name(client, db, reach):
+    db.horses.update_one({"id": "h_open"}, {"$set": {"barn_name": "Prancer"}})
+    delegate(db, "mgr_removed", "bo_d")   # removed from Comet, not from Dasher, who goes by Prancer in the barn
+    assert create(client, "health-reminders", "mgr_removed", "Prancer").status_code == 200   # their own fence: open
+    assert create(client, "health-reminders", "bo_d", "Prancer").status_code == 200
 
 
 def test_a_horse_a_client_named_by_id_counts_before_and_after_a_change(client, db, reach):
