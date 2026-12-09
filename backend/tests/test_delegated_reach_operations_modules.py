@@ -271,6 +271,18 @@ def test_an_archived_horses_records_stay_its_own(client, db, reach):
         assert refused(response), response.text
 
 
+def test_a_horse_merged_into_another_is_that_horse_too(client, db, reach):
+    # A stall row stamped with a horse later merged into Comet is followed through the merge, as location_ids reads it.
+    db.horses.insert_one({"id": "h_dup", "barn_id": BARN, "name": "Comet (duplicate)", "status": "archived",
+                          "lifecycle_state": "merged", "merged_into_horse_id": "h_fenced", "owner_user_id": "owner_f"})
+    add_record(db, "stall_assignments", "stall-merged", {"stall_id": "S8", "horse_name": "Comet (duplicate)"},
+               horse_id="h_dup")
+    delegate(db, "mgr_removed", "ws_d", (OPS,))
+    for response in (edit(client, "stall-map", "stall-merged", "ws_d", status="cancelled"),
+                     archive(client, "stall-map", "stall-merged", "ws_d")):
+        assert refused(response), response.text
+
+
 def test_a_horse_a_client_names_by_id_must_be_reached_too(client, db, reach):
     delegate(db, "mgr_removed", "ws_d", (OPS,))
     for extra in ({"horse_id": "h_fenced"}, {"horse_ids": ["h_open", "h_fenced"]}):
@@ -285,6 +297,9 @@ def test_a_name_that_is_not_text_is_read_for_the_horses_it_holds(client, db, rea
         response = client.post("/api/feature-modules/waitlist/records", headers=h("ws_d"),
                                json={"data": {"client_name": "Pat", "horse_name": value}})
         assert refused(response), response.text
+    response = client.post("/api/feature-modules/waitlist/records", headers=h("ws_d"),
+                           json={"data": {"client_name": "Pat", "horse_name": ["Prospect Pony"]}})
+    assert response.status_code == 200, response.text   # a list's names are read as names: this one is no horse's
     # A name of no readable kind could be any horse here, so every horse someone was removed from.
     delegate(db, "tr_removed", "groom_d", (TRAINING,))
     response = client.post("/api/feature-modules/competitions/records", headers=h("groom_d"),
@@ -376,6 +391,8 @@ def test_the_reach_refusal_comes_before_the_turnout_plan_authority(client, db, r
     for response in (create(client, "pasture-schedule", "ws_d", "Comet"),
                      edit(client, "pasture-schedule", "pasture-schedule-comet", "ws_d", start_time="08:00")):
         assert refused(response), response.text
+    response = setup(client, "pasture-schedule", "ws_d", "reach-setup-turnout", pasture="West", horse_names="Comet")
+    assert response.status_code == 403 and response.json()["detail"]["message"] == REFUSED, response.text
     # Where the delegator reaches the horse, the turnout plan's own authority still answers.
     response = create(client, "pasture-schedule", "ws_d", "Dasher")
     assert response.status_code == 403 and response.json()["detail"]["code"] == "plan_authority_required", response.text
