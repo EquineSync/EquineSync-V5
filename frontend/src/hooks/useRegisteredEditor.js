@@ -27,12 +27,17 @@ const scopeHeld = "This action's original context is unavailable. Keep the saved
 
 // Only explicit, server-registered commands may mutate domain records. Recovery
 // reads receipts; it never repeats a write whose outcome is uncertain.
+// resendOnRecovery (#1888, Question 1, approved 9 Dec 2026): the held attempt keeps
+// its exact input in the private draft, and once the receipt read finds the claim
+// the identical command is sent once. The server never runs a claimed command again:
+// it authorizes, repairs (a lost link, an email that failed to queue) and records it.
 export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
   onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
-  retainOriginalScope = false, validateDomainResult }) {
+  retainOriginalScope = false, validateDomainResult, resendOnRecovery = false }) {
   const domainProtocol = retainOriginalScope === true;
+  const resend = resendOnRecovery === true && !domainProtocol;
   const [pendingCreate, setPending] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -113,6 +118,13 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     onSubmit: async () => { setError("Review this form and use its action button before leaving."); return false; },
   });
   const prefix = action => `${routePrefix}/editor-commands/${encodeURIComponent(adapter)}/${encodeURIComponent(action)}`;
+  const commandBody = (attempt, version, data) => ({ request_id: attempt.request_id, base_version: version,
+    context: { subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion }, data,
+    ...(domainProtocol ? { original_scope: attempt.original_scope } : {}) });
+  // The receipt read found this attempt's own claim, settled or not.
+  const foundClaim = (receipt, attempt) => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
+    && receipt.request_id === attempt.request_id && receipt.adapter === adapter && receipt.action === attempt.action
+    && (receipt.state === "completed" || receipt.state === "pending");
   // A released attempt's page reload is waited for, so the action stays busy (and its controls off) until the page
   // shows what the base now describes. A failed reload cannot undo the receipt: the release stands either way.
   const rejected = async () => { try { await onRejected?.(); } catch { /* the page reports its own failed read */ } };
@@ -270,6 +282,12 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       } } : scope.requestConfig;
       const response = await api.get(`${prefix(attempt.action)}/${encodeURIComponent(attempt.request_id)}`, config);
       if (!current()) return null;
+      if (resend && attempt.data !== undefined && foundClaim(response.data, attempt)) {
+        // The identical command, once: its answer, not the read, settles the attempt.
+        const again = await api.post(prefix(attempt.action), commandBody(attempt, pendingVersion(attempt), attempt.data), scope.requestConfig);
+        if (!current()) return null;
+        return await finish(again.data, attempt, current, generation);
+      }
       return await finish(response.data, attempt, current, generation);
     } catch (failure) {
       if (current() && (!domainProtocol || pendingRef.current === attempt)) setError(operationError(failure));
@@ -293,7 +311,8 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     const generation = attemptGeneration.current;
     let assigned = false;
     let attempt = { request_id: globalThis.crypto?.randomUUID?.() || `editor-${Date.now()}-${Math.random().toString(36).slice(2)}`, action, state: "unknown",
-      ...(domainProtocol ? { original_scope: Object.freeze(originalScope) } : {}) };
+      ...(domainProtocol ? { original_scope: Object.freeze(originalScope) } : {}),
+      ...(resend ? { data: JSON.parse(JSON.stringify(data)) } : {}) };
     if (domainProtocol) attempt = immutableAttempt(attempt);
     try {
       await recovery.preserve(value(attempt, version));
@@ -301,9 +320,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       attempt = assignPending(attempt, version);
       const assignedGeneration = attemptGeneration.current;
       assigned = true;
-      const response = await api.post(prefix(action), { request_id: attempt.request_id, base_version: version,
-        context: { subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion }, data,
-        ...(domainProtocol ? { original_scope: attempt.original_scope } : {}) }, scope.requestConfig);
+      const response = await api.post(prefix(action), commandBody(attempt, version, data), scope.requestConfig);
       if (!current()) return null;
       const result = await finish(response.data, attempt, current, assignedGeneration);
       if(result && current())accepted.current.set(acceptedKey,result.data);

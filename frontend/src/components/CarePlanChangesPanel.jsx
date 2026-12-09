@@ -54,7 +54,10 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   const editor = useCareEditor({ name: "plan_change", subjectId: horseId,
     form: { section, field, value, reason, effective, notify },
     setForm: saved => { revise(); setSection(saved.section || "feeding"); setField(saved.field || "grain_feed_type"); setValue(saved.value || ""); setReason(saved.reason || ""); setEffective(saved.effective || ""); setNotify(false); },
-    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => { historyRequest.current += 1; setHistory(null); revise(); } });
+    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => { historyRequest.current += 1; setHistory(null); revise(); },
+    // #1888, Question 1 (approved 9 Dec 2026): a held save is sent again, identically and once, after its receipt read
+    // finds the claim, so a lost link or an owner email that failed to queue is repaired from here.
+    resendOnRecovery: true });
   editorRef.current = editor;
   const shownCopy = ownerCopy && ownerCopy.horseId === horseId && !editor.locked && ownerCopy.current() ? ownerCopy : null;
   const read = editor.read;

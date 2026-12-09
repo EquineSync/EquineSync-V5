@@ -338,8 +338,10 @@ def validate_payload(adapter, payload, context=None):
                 # Feature-owned opt-in only. A retained original selector is
                 # transport data, never current action/read authority.
                 retained_scope = adapter in getattr(module, "ORIGINAL_SCOPE_ADAPTERS", ())
+                # The same for a held command's exact input (core/recovery_care_editors.EXACT_INPUT_ADAPTERS).
+                exact_input = adapter in getattr(module, "EXACT_INPUT_ADAPTERS", ())
                 _object(pending, {"request_id", "action", "state"}
-                        | ({"original_scope"} if retained_scope else set()))
+                        | ({"original_scope"} if retained_scope else set()) | ({"data"} if exact_input else set()))
                 if retained_scope:
                     original = pending.get("original_scope")
                     _object(original, {"actor_id", "barn_id"})
