@@ -27,7 +27,7 @@ OTHER_MANAGER = _user("manager-2", "barn_manager", barn_id="barn-2")
 REFUSED = [_user("groom-1", "groom"), _user("owner-1", "horse_owner"), _user("vet-1", "veterinarian"),
            _user("farrier-1", "farrier"), _user("trainer-1", "trainer"), _user("rider-1", "rider"),
            _user("parent-1", "parent")]
-SECRET = "Give Comet the blue pills"   # a task's own title: never shown here
+TASK_TITLE = "Give Comet the blue pills"   # a task's own title: never shown here
 QUIET_UNTIL = "2099-12-09T13:00:00+00:00"   # quiet hours that have not ended whenever this runs
 CLAIM_UNTIL = "2099-12-09T13:00:00+00:00"   # a pass's claim that has not lapsed whenever this runs
 
@@ -35,7 +35,7 @@ CLAIM_UNTIL = "2099-12-09T13:00:00+00:00"   # a pass's claim that has not lapsed
 def _event(event_id, minute, **over):
     row = {"id": event_id, "event_type": "task.completed", "category": "feed", "barn_id": BARN,
            "subject_horse_ids": ["horse-1"], "occurred_at": f"2026-12-09T08:{minute:02d}:00+00:00",
-           "payload_snapshot": {"title": SECRET, "priority": "high"}, "recipient_count": 3,
+           "payload_snapshot": {"title": TASK_TITLE, "priority": "high"}, "recipient_count": 3,
            "dispatched_at": f"2026-12-09T08:{minute:02d}:30+00:00", "dispatched_channels": ["in_app", "email"],
            "dispatch_attempts": 0}
     row.update(over)
@@ -76,13 +76,13 @@ def _db():
         _event("ev-fenced", 40, subject_horse_ids=["horse-fenced"]),
     ])
     db.seed("notifications", [
-        {"id": "n1", "event_id": "ev-mixed", "user_id": "u1", "title": SECRET, "read_at": "2026-12-09T09:00:00+00:00"},
-        {"id": "n2", "event_id": "ev-mixed", "user_id": "u2", "title": SECRET, "read_at": "2026-12-09T09:05:00+00:00"},
-        {"id": "n3", "event_id": "ev-mixed", "user_id": "u3", "title": SECRET, "read_at": None},
+        {"id": "n1", "event_id": "ev-mixed", "user_id": "u1", "title": TASK_TITLE, "read_at": "2026-12-09T09:00:00+00:00"},
+        {"id": "n2", "event_id": "ev-mixed", "user_id": "u2", "title": TASK_TITLE, "read_at": "2026-12-09T09:05:00+00:00"},
+        {"id": "n3", "event_id": "ev-mixed", "user_id": "u3", "title": TASK_TITLE, "read_at": None},
         # kid-2 is under 13: only their guardian's copy was written. kid-1's notice reached no one (held, below).
-        {"id": "n4", "event_id": "ev-held", "user_id": "mum-2", "guardian_copy_for": "kid-2", "title": SECRET,
+        {"id": "n4", "event_id": "ev-held", "user_id": "mum-2", "guardian_copy_for": "kid-2", "title": TASK_TITLE,
          "read_at": None},
-        {"id": "n5", "event_id": "ev-other-barn", "user_id": "u9", "title": SECRET, "read_at": None},
+        {"id": "n5", "event_id": "ev-other-barn", "user_id": "u9", "title": TASK_TITLE, "read_at": None},
     ])
     db.seed(notifications.DELIVERY_COLLECTION, [
         _delivery("ev-mixed", "u1", "accepted"),
@@ -178,8 +178,8 @@ def test_newest_first_and_no_one_named(on):
     ids = [event["id"] for event in response.json()["events"]]
     assert ids == ["ev-mixed", "ev-held", "ev-stopped", "ev-retrying", "ev-quiet", "ev-waiting", "ev-tenant"]
     text = response.text
-    for private in (SECRET, "u1", "u2", "kid-1", "@example.test", "Manager 1", "payload_snapshot", "user_id"):
-        assert private not in text
+    for hidden in (TASK_TITLE, "u1", "u2", "kid-1", "@example.test", "Manager 1", "payload_snapshot", "user_id"):
+        assert hidden not in text
     assert response.json()["events"][0]["title"] == "Feed task for Comet"
 
 
@@ -228,8 +228,12 @@ def test_an_email_reads_as_being_sent_only_while_a_pass_holds_its_event(on, clai
     retrying = _events(_client(db, MANAGER).get(URL))["ev-retrying"]
     assert retrying["email"]["states"] == {state: 1}
     assert retrying["dispatch"]["state"] == "retrying"
-    # The in-memory store ignores projections, so the read's own projection must name the claim (MongoDB would drop it).
-    assert ledger.EVENT_FIELDS.get("dispatch_claim") == 1
+    # The in-memory store ignores projections, so the read's own projections are pinned whole (MongoDB would drop a
+    # field left out: without dispatched_at every done event would read as unfinished).
+    assert ledger.EVENT_FIELDS == {"_id": 0, "id": 1, "event_type": 1, "category": 1, "subject_horse_ids": 1, "occurred_at": 1,
+                                   "recipient_count": 1, "dispatched_at": 1, "dispatched_channels": 1,
+                                   "dispatch_attempts": 1, "hold_until": 1, "dispatch_claim": 1}
+    assert ledger.DELIVERY_FIELDS == {"_id": 0, "event_id": 1, "channel": 1, "state": 1, "reason": 1, "closed_reason": 1}
 
 
 @pytest.mark.parametrize("user,manager", [(MANAGER, True), (ADMIN, True), (BARN_OWNER, False)],
@@ -376,9 +380,11 @@ def test_an_unknown_outcome_is_recorded_as_unknown_and_never_sent_again(monkeypa
 def test_a_disabled_email_adapter_is_reported_unavailable_and_sent_once_by_a_later_pass_while_the_event_is_still_tried(
         on, monkeypatch):
     """FF-40-R007, the email adapter: with sending not available the email step answers not_configured, never
-    accepted. A pass ends its event unless someone's email still waits for quiet hours (notifications._dispatch_event),
-    so only then is there a later pass. Here u1's quiet hours ended and the pass that took u1's email found no mailer,
-    while u2's email still waits: the read says the event is waiting, and the next email step sends u1's once."""
+    accepted. A pass ends its event unless someone's email still waits for quiet hours or the pass stops on an error
+    (notifications._dispatch_event, dispatch_claimed), so only then is there a later pass. The dispatch state below is
+    seeded as such a pass leaves it; the passes themselves are tested over MongoDB (test_dispatch_delivery_ledger).
+    Here u1's quiet hours ended and the pass that took u1's email found no mailer, while u2's email still waits: the
+    read says the event is waiting, and the next email step sends u1's once."""
     monkeypatch.setattr("core.task_event_scope.applies", lambda _event_type: False)
     db = _db()
     db.seed("users", [{"id": "u1", "email": "u1@example.test", "full_name": "U One"}])

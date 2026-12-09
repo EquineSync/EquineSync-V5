@@ -41,6 +41,7 @@ FINISHED = ("done", "stopped")
 EVENT_FIELDS = {"_id": 0, "id": 1, "event_type": 1, "category": 1, "subject_horse_ids": 1, "occurred_at": 1,
                 "recipient_count": 1, "dispatched_at": 1, "dispatched_channels": 1, "dispatch_attempts": 1,
                 "hold_until": 1, "dispatch_claim": 1}
+DELIVERY_FIELDS = {"_id": 0, "event_id": 1, "channel": 1, "state": 1, "reason": 1, "closed_reason": 1}
 
 
 def size_of(limit: Any) -> int:
@@ -137,8 +138,7 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
             if row.get("guardian_copy_for"):
                 counts["guardian_copies"] += 1
         for row in await db[delivery_collection].find({"event_id": {"$in": ids}, "channel": {"$in": [EMAIL, INBOX]}},
-                                                      {"_id": 0, "event_id": 1, "channel": 1, "state": 1, "reason": 1,
-                                                       "closed_reason": 1}).to_list(None):
+                                                      DELIVERY_FIELDS).to_list(None):
             if row.get("channel") == INBOX:
                 if row.get("state") == HELD and row.get("event_id") in in_app:
                     in_app[row["event_id"]]["held"] += 1
