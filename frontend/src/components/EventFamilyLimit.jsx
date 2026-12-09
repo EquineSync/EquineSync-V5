@@ -40,7 +40,10 @@ export default function EventFamilyLimit({ riderId, name, budget, canShare, vers
   const shared = budget?.share_with_trainer === true;
   return <section className="mt-4 space-y-2">
     <p>{budget ? "Spending limit · " + eventMoney(budget.max_cents) : "No spending limit is set."}</p>
-    {budget && (shared || canShare) && <p>{shared ? "Shared with " + name + "’s trainer." : "Not shared with " + name + "’s trainer."}</p>}
+    {/* A share kept after the trainer left is still the family's choice (lead, 9 Dec), but no trainer sees it now. */}
+    {budget && (shared || canShare) && <p>{!shared ? "Not shared with " + name + "’s trainer."
+      : canShare ? "Shared with " + name + "’s trainer."
+        : "Marked as shared, but " + name + " has no trainer at this barn now, so no trainer sees it."}</p>}
     <p>If {name} is a child, every guardian who can sign {name} up for events shares this one limit and can see and change it. {sentence(name)} does not see it.</p>
     {shared || canShare
       ? <p>A shared limit is seen only by {name}’s own trainer, not by barn managers, administrators or people given training-management access.

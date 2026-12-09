@@ -22,11 +22,11 @@ const itinerary = { group: { event: { id: "show" }, divisions: [], duty_sections
   personal: { entries: [], trips: [], stabling: [], duties: [], documents: [] }, itinerary_version: "v1",
   acknowledged_version: "v1", location_sharing: { can_consent: true, consented: false, note: "No location is collected." } };
 
-function open(section, staff) {
+function open(section, staff, estimate = costs) {
   mockUser = { id: staff ? "trainer" : "guardian", barn_id: "barn", role: staff ? "trainer" : "parent", minor_status: "adult" };
   const event = { id: "show", title: "Local show", status: "closed", can_manage: staff, [staff ? "entries" : "my_entries"]: [entry] };
   const replies = { "/training-events/capabilities": { available: true }, [base]: event,
-    [base + "/logistics"]: transport, [base + "/estimate"]: costs, [base + "/itinerary"]: itinerary, "/staff-portal/staff-directory": [] };
+    [base + "/logistics"]: transport, [base + "/estimate"]: estimate, [base + "/itinerary"]: itinerary, "/staff-portal/staff-directory": [] };
   api.get.mockImplementation(async path => ({ data: replies[path] }));
   api.post.mockResolvedValue({ data: transport });
   api.put.mockResolvedValue({ data: costs });
@@ -37,10 +37,14 @@ function open(section, staff) {
 
 beforeEach(() => jest.clearAllMocks());
 
-test("FF-36-R006 an existing share names only the rider's own trainer as its audience", async () => {
-  open("costs", false);
+test.each([
+  [["rider"], "Shared with Casey’s trainer."],
+  // The share stays the family's choice, but with no trainer now no one is shown it.
+  [undefined, "Marked as shared, but Casey has no trainer at this barn now, so no trainer sees it."],
+])("FF-36-R006 an existing share names only the rider's own trainer as its audience (trainer: %p)", async (linked, line) => {
+  open("costs", false, { ...costs, trainer_linked: linked });
   await screen.findByRole("heading", { name: "Casey" });
-  expect(screen.queryByText("Shared with Casey’s trainer.")).not.toBeNull();
+  expect(screen.queryByText(line)).not.toBeNull();
   expect(screen.queryByText("A shared limit is seen only by Casey’s own trainer, not by barn managers, administrators or people given training-management access. Sharing doesn’t authorise spending or set a cap.")).not.toBeNull();
   expect(screen.queryByText("If you share it, trainers and managers at this barn, barn administrators, and people given training-management access here can see it.")).toBeNull();
 });
