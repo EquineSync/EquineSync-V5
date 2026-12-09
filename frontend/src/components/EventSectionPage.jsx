@@ -35,6 +35,7 @@ const refusals = {
   family_accepts_terms: "Only the family can accept the work-fee terms.",
   horse_loaded: "Record unloading before removing this horse from the trip.",
   no_result: "Record the result first.",
+  no_rider_trainer: "This rider has no trainer at this barn now, so the limit can’t be shared. Save it without sharing.",
   not_entered: "Only an entered pair can have a result.",
   observation_not_correctable: "Choose a current observation of the same kind and horse.",
   section_off: "This duty section is switched off.",
