@@ -41,6 +41,9 @@ import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { visitBy } from "../lib/visitAttribution";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import CareOwnerRequestDetails, { END_REVIEW_OUTCOMES, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor,
+  newRequestId, refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 
 const SECTION_LABELS = {
   feeding:           "Feeding",
@@ -747,6 +750,12 @@ export default function CareLedgerTab({ horseId }) {
       {/* Owner requests — Phase HorseOps-1E. Manager/admin only. */}
       {MUTATOR_ROLES.has(role) && !isOwner ? (
         <OwnerRequestsSection horseId={horseId} />
+      ) : null}
+
+      {/* FF-11-R002/R007/R008: typed owner care requests. Barn management and the horse's trainer (the server's
+          reads_all; a trainer the horse isn't assigned to gets the list's 404). Nothing shows while the switch is off. */}
+      {(MANAGEMENT_ROLES.has(role) || role === "trainer") && !isOwner ? (
+        <CareOwnerRequestsSection horseId={horseId} />
       ) : null}
 
       {drawer ? (
@@ -2218,5 +2227,287 @@ function OwnerRequestsSection({ horseId }) {
         </ul>
       )}
     </section>
+  );
+}
+
+
+// =====================================================================
+// FF-11-R002/R004/R007/R008 — typed owner care requests, barn side.
+// =====================================================================
+// Barn management, or the trainer assigned to the horse, reads every request on it, cancels one with a reason, writes
+// to the person who asked and records the end-of-dates review (core/care_owner_requests.py reads_all). Every route
+// answers 404 while CARE_OWNER_REQUESTS_ENABLED is off, and the list does to anyone it doesn't serve: nothing shows.
+const REQUEST_FIELD = "min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver";
+const RELATIONS = { owner: "Owner", trainer: "Trainer", barn_management: "Barn management", assigned_care_staff: "Assigned care staff" };
+const UNCONFIRMED = "nothing is sent again on its own";
+
+export function CareOwnerRequestsSection({ horseId }) {
+  const [list, setList] = useState({ state: "loading", items: [] });
+  const [retry, setRetry] = useState(0);
+  // A lock (another person, role or barn) clears what was shown; an answer from before it is never applied.
+  const scope = useOperationalContext(() => setList({ state: "locked", items: [] }));
+  const { capture, requestConfig } = scope;
+  const reads = useRef(0);
+  useEffect(() => {
+    const order = ++reads.current, current = capture();
+    (async () => {
+      try {
+        const { data } = await api.get(careRequestsPath(horseId), requestConfig);
+        if (!current() || order !== reads.current) return;
+        const items = listFor(data, horseId);
+        setList(items ? { state: "on", items } : { state: "failed", items: [] });
+      } catch (error) {
+        if (current() && order === reads.current) setList({ state: answeredOff(error) ? "off" : "failed", items: [] });
+      }
+    })();
+  }, [horseId, retry, capture, requestConfig]);
+  const replace = (next) => setList((now) => ({ ...now, items: now.items.map((item) => (item.id === next.id ? next : item)) }));
+  if (list.state !== "on" && list.state !== "failed") return null;
+  return (
+    <section data-testid="horse-ledger-section-care_owner_requests" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div className="label-eyebrow">Owner care requests</div>
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted">Barn management + the horse's trainer</span>
+      </div>
+      {list.state === "failed" ? (
+        <p role="alert" className="text-[12.5px] text-equine-inkMuted">Owner care requests could not be loaded. Try again in a moment.</p>
+      ) : list.items.length === 0 ? (
+        <div className="text-[12.5px] text-equine-inkMuted italic">No owner care requests for this horse.</div>
+      ) : (
+        <ul className="space-y-3">
+          {list.items.map((item) => <BarnCareRequestRow key={item.id} item={item} horseId={horseId} scope={scope} onReplaced={replace} />)}
+        </ul>
+      )}
+      <button type="button" className="btn-secondary min-h-11 mt-3" onClick={() => setRetry((n) => n + 1)}>
+        {list.state === "failed" ? "Try again" : "Refresh requests"}
+      </button>
+    </section>
+  );
+}
+
+function BarnCareRequestRow({ item, horseId, scope, onReplaced }) {
+  const [panel, setPanel] = useState(null);   // "cancel" | "review" | "message"
+  const [notice, setNotice] = useState("");
+  const { messages, show, hide } = useRequestMessages(horseId, item.id, scope);
+  const open = item.status === "submitted";
+  const reviewDue = open && item.temporary_state?.review_required === true;
+  const openPanel = (name) => { setNotice(""); setPanel(name); };
+  const done = (next, words) => { setPanel(null); setNotice(words); if (next) onReplaced(next); };
+  return (
+    <li data-testid={`barn-care-request-${item.id}`} className="space-y-2 py-2 border-b border-equine-silver/5 last:border-b-0">
+      <CareOwnerRequestDetails item={item} audience="barn" />
+      {notice && <p role="status" className="text-[12.5px]">{notice}</p>}
+      {!panel && (
+        <div className="flex flex-wrap gap-2">
+          {open && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("cancel")}>Cancel request</button>}
+          {reviewDue && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("review")}>Record the end review</button>}
+          <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the person who asked</button>
+          <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>
+        </div>
+      )}
+      {panel === "cancel" && <CancelCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
+        onDone={(next) => done(next, "The request was cancelled.")} />}
+      {panel === "review" && <EndReviewCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
+        onDone={(next) => done(next, "The end review was recorded.")} />}
+      {panel === "message" && <MessageCareRequester item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
+        onSent={() => { done(null, "Message sent."); if (messages) show(); }} />}
+      {messages && <RequestMessages state={messages} viewerId={scope.user?.id} />}
+    </li>
+  );
+}
+
+// One explicit POST about a request; the answer is applied only in the context it was asked in, and never twice.
+function useRequestCommand(scope) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const gate = useRef(false);
+  const run = async (work, failure) => {
+    if (gate.current || scope.locked) return;
+    const current = scope.capture();
+    gate.current = true; setBusy(true); setError("");
+    try { await work(current); } catch (e) { if (current()) setError(failure(e)); }
+    finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  return { busy, error, setError, run };
+}
+
+function CancelCareRequest({ item, horseId, scope, onDone, onClose }) {
+  const [reason, setReason] = useState("");
+  const command = useRequestCommand(scope);
+  const submit = (event) => {
+    event.preventDefault();
+    if (!reason.trim()) { command.setError("A reason is required to cancel a request."); return; }
+    command.run(async (current) => {
+      const { data } = await api.post(requestPath(horseId, item.id, "/cancel"), { reason: reason.trim() }, scope.requestConfig);
+      if (!current()) return;
+      if (!isRequestFor(data?.request, horseId, item.id)) throw new Error("The answer did not confirm the cancellation.");
+      onDone(data.request);
+    }, (e) => (refused(e) ? serverText(e, "The request was not cancelled.")
+      : `The cancellation could not be confirmed. Refresh the requests to see where it stands; ${UNCONFIRMED}.`));
+  };
+  return (
+    <form onSubmit={submit} className="space-y-2" aria-label="Cancel this request">
+      <label className="block text-[12.5px] text-equine-inkMuted">Reason (the person who asked sees it)
+        <textarea value={reason} maxLength={500} rows={3} disabled={command.busy} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <p className="text-[12px] text-equine-inkMuted">Cancelling closes the request for good.</p>
+      {command.error && <p role="alert" className="text-[12.5px] text-equine-clay">{command.error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Cancelling…" : "Cancel the request"}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Keep it open</button>
+      </div>
+    </form>
+  );
+}
+
+function EndReviewCareRequest({ item, horseId, scope, onDone, onClose }) {
+  const [outcome, setOutcome] = useState("");
+  const [note, setNote] = useState("");
+  const command = useRequestCommand(scope);
+  const submit = (event) => {
+    event.preventDefault();
+    if (!outcome) { command.setError("Choose what followed the end of the dates."); return; }
+    if (!note.trim()) { command.setError("A note is required. The person who asked sees it."); return; }
+    command.run(async (current) => {
+      const { data } = await api.post(requestPath(horseId, item.id, "/end-review"), { outcome, note: note.trim() }, scope.requestConfig);
+      if (!current()) return;
+      if (!isRequestFor(data?.request, horseId, item.id)) throw new Error("The answer did not confirm the review.");
+      onDone(data.request);
+    }, (e) => (refused(e) ? serverText(e, "The review was not recorded.")
+      : `The review could not be confirmed. Refresh the requests to see where it stands; ${UNCONFIRMED}.`));
+  };
+  return (
+    <form onSubmit={submit} className="space-y-2" aria-label="Record the end review">
+      <fieldset disabled={command.busy} className="space-y-1">
+        <legend className="text-[12.5px] text-equine-inkMuted">After the end of the dates</legend>
+        {Object.entries(END_REVIEW_OUTCOMES).map(([value, label]) => (
+          <label key={value} className="flex items-center gap-2 min-h-11 text-[13px]">
+            <input type="radio" name={`end-review-${item.id}`} checked={outcome === value} onChange={() => setOutcome(value)} /> {label}
+          </label>
+        ))}
+      </fieldset>
+      <label className="block text-[12.5px] text-equine-inkMuted">Note (the person who asked sees it)
+        <textarea value={note} maxLength={500} rows={3} disabled={command.busy} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setNote(e.target.value)} />
+      </label>
+      <p className="text-[12px] text-equine-inkMuted">Recording the review changes no care plan, and the request's status stays as it is.</p>
+      {command.error && <p role="alert" className="text-[12.5px] text-equine-clay">{command.error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Saving…" : "Record the review"}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Close</button>
+      </div>
+    </form>
+  );
+}
+
+function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
+  const [draft, setDraft] = useState({ state: "loading" });
+  const [reload, setReload] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const [body, setBody] = useState("");
+  // While a send's answer is unclear: its request_id and exact input, checked through the message receipt before a
+  // resend is offered, and sent again only by a click.
+  const [attempt, setAttempt] = useState(null);
+  const command = useRequestCommand(scope);
+  const { capture, requestConfig } = scope;
+  useEffect(() => {
+    const current = capture();
+    setDraft({ state: "loading" });
+    (async () => {
+      try {
+        const { data } = await api.get(requestPath(horseId, item.id, "/messages/draft"), requestConfig);
+        if (!current()) return;
+        if (data?.care_owner_request_id !== item.id || !Array.isArray(data?.contacts)) throw new Error("The draft could not be read.");
+        const ids = data.contacts.map((c) => c.user_id);
+        setDraft({ state: "ready", subject: data.subject, contacts: data.contacts, version: data.recipient_context_version,
+                   suggested: (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) });
+        setSelected((now) => (now === null ? (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) : now.filter((id) => ids.includes(id))));
+      } catch (e) {
+        if (current()) setDraft({ state: "failed", text: refused(e) ? serverText(e, "A message about this request can't be started here.")
+          : "The message draft could not be loaded. Try again in a moment." });
+      }
+    })();
+  }, [horseId, item.id, reload, capture, requestConfig]);
+  const chosen = selected || [];
+  const post = (next) => command.run(async (current) => {
+    setAttempt({ ...next, checked: false });
+    try {
+      const { data } = await api.post(requestPath(horseId, item.id, "/messages"), { ...next.payload, request_id: next.request_id }, requestConfig);
+      if (!current()) return;
+      if (!data?.id) throw new Error("The answer did not confirm the message.");
+      onSent();
+    } catch (e) {
+      if (!current()) return;
+      if (refused(e) && e?.response?.data?.detail?.code !== "command_pending") {
+        setAttempt(null);
+        command.setError(serverText(e, "The message was not sent."));
+        if (e?.response?.status === 409) setReload((n) => n + 1);   // contacts changed since the draft: read them again
+      } else {
+        command.setError(refused(e) ? serverText(e, "This send is already being made.")
+          : `We couldn't confirm the message was sent. Check it before sending again; ${UNCONFIRMED}.`);
+      }
+    }
+  }, () => `We couldn't confirm the message was sent. Check it before sending again; ${UNCONFIRMED}.`);
+  const send = (event) => {
+    event.preventDefault();
+    if (attempt || draft.state !== "ready") return;
+    if (!chosen.length) { command.setError("Choose who the message goes to."); return; }
+    if (!body.trim()) { command.setError("Write the message before sending."); return; }
+    post({ request_id: newRequestId(), payload: { selected_recipient_ids: chosen, recipient_context_version: draft.version, body: body.trim() } });
+  };
+  const check = () => command.run(async (current) => {
+    try {
+      const { data } = await api.get(`/messages/send-receipts/${encodeURIComponent(attempt.request_id)}`, requestConfig);
+      if (!current()) return;
+      if (data?.state === "completed" && data?.result?.id) { onSent(); return; }
+      if (data?.state === "rejected") { setAttempt(null); command.setError(data.message || "The send was declined."); return; }
+      command.setError(data?.message || "The send outcome is not yet confirmed.");
+    } catch (e) {
+      if (!current()) return;
+      if (answeredOff(e)) {
+        setAttempt((now) => ({ ...now, checked: true }));
+        command.setError("No send was recorded with this reference yet. You can send it again: it keeps the same reference, so it is never sent twice.");
+      } else command.setError(refused(e) ? serverText(e, "The check was refused.") : "The check could not be completed. Check again in a moment; nothing was sent again.");
+    }
+  }, () => "The check could not be completed. Check again in a moment; nothing was sent again.");
+  const resend = () => { if (attempt?.checked) post({ request_id: attempt.request_id, payload: attempt.payload }); };
+  const held = command.busy || Boolean(attempt) || scope.locked;
+  const toggle = (id) => setSelected((now) => ((now || []).includes(id) ? now.filter((value) => value !== id) : [...(now || []), id]));
+  if (draft.state !== "ready") return (
+    <div className="space-y-2">
+      {draft.state === "loading" ? <p role="status" className="text-[12.5px]">Loading the message draft…</p>
+        : <p role="alert" className="text-[12.5px] text-equine-clay">{draft.text}</p>}
+      <div className="flex flex-wrap gap-2">
+        {draft.state === "failed" && <button type="button" className="btn-secondary min-h-11" onClick={() => setReload((n) => n + 1)}>Try again</button>}
+        <button type="button" className="btn-secondary min-h-11" onClick={onClose}>Close</button>
+      </div>
+    </div>
+  );
+  return (
+    <form onSubmit={send} className="space-y-2" aria-label="Message the person who asked">
+      <p className="text-[12.5px]">Subject: {draft.subject}</p>
+      <fieldset disabled={held} className="space-y-1">
+        <legend className="text-[12.5px] text-equine-inkMuted">Send to</legend>
+        {draft.contacts.length === 0 && <p className="text-[12.5px] text-equine-inkMuted">No current care contact can be messaged about this horse.</p>}
+        {draft.contacts.map((c) => (
+          <label key={c.user_id} className="flex items-center gap-2 min-h-11 text-[13px]">
+            <input type="checkbox" checked={chosen.includes(c.user_id)} onChange={() => toggle(c.user_id)} />
+            <span>{c.name} · {RELATIONS[c.relation] || String(c.relation || "contact").replace(/_/g, " ")}
+              {draft.suggested.includes(c.user_id) ? " · reaches the person who asked" : ""}
+              {c.through_guardian ? ` · you message their guardian: ${(c.required_guardians || []).map((p) => p.name).join(", ")}` : ""}</span>
+          </label>
+        ))}
+        <label className="block text-[12.5px] text-equine-inkMuted">Message
+          <textarea value={body} maxLength={2000} rows={4} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setBody(e.target.value)} />
+        </label>
+      </fieldset>
+      <p className="text-[12px] text-equine-inkMuted">Nothing is stored until you send. A sent message is kept in Messages, linked to this request.</p>
+      {command.error && <p role="alert" className="text-[12.5px] text-equine-clay">{command.error}</p>}
+      <div className="flex flex-wrap gap-2">
+        {!attempt && <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Sending…" : "Send message"}</button>}
+        {attempt && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={check}>Check the message</button>}
+        {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={resend}>Send it again</button>}
+        {(!attempt || attempt.checked) && <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Close</button>}
+      </div>
+    </form>
   );
 }
