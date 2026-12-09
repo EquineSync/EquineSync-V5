@@ -1232,6 +1232,9 @@ function OwnerChangeRequestRow({ item, horseId, scope, askRefused = false, onRep
   // none is offered, and a confirmation opened before that answer closes.
   const mayWithdraw = item.status === "submitted" && mine && !askRefused;
   const [confirming, setConfirming] = useState(false);
+  // That refusal also ends the question: a later read that allows withdrawing offers Withdraw again, not the
+  // confirmation the reader was shown before.
+  useEffect(() => { if (!mayWithdraw) setConfirming(false); }, [mayWithdraw]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const gate = useRef(false);

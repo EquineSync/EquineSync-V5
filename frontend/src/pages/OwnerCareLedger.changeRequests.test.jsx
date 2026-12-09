@@ -195,7 +195,13 @@ test("a withdrawal confirmation opened before the services read refuses closes w
   await act(async () => answer(failure(403, "A minor's request is made by their guardian")));
   expect(within(mine).queryByRole("button", { name: "Yes, withdraw it" })).not.toBeInTheDocument();
   expect(within(mine).queryByRole("button", { name: "Withdraw request" })).not.toBeInTheDocument();
-  expect(api.post).not.toHaveBeenCalled();
+  // A later read that allows withdrawing (once they are no longer a minor) offers Withdraw again; the earlier
+  // question doesn't come back on its own.
+  routes[SERVICES] = asks("owner");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh requests" }));
+  const again = screen.getByTestId("owner-change-request-cor_1");
+  expect(await within(again).findByRole("button", { name: "Withdraw request" })).toBeInTheDocument();
+  expect(within(again).queryByRole("button", { name: "Yes, withdraw it" })).not.toBeInTheDocument();
 });
 
 test("a 200 that isn't a list of this horse's requests is a failed read, never on", async () => {
