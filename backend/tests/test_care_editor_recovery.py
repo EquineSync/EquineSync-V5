@@ -313,9 +313,10 @@ NO_INPUT = object()
     ('plan_change', {**PLAN_DATA, 'reason': 7}, 422),
     ('plan_change', {**PLAN_DATA, 'effective_date': 20261210}, 422),
     ('passport', {'passport_number': 'P-1'}, 422),
+    ('passport', PLAN_DATA, 422),
     ('passport', NO_INPUT, 200),
 ], ids=['told', 'plain', 'no_input', 'unregistered_field', 'not_an_object', 'notify_not_a_choice', 'audience_not_a_list',
-        'audience_not_ids', 'sections_not_an_object', 'section_not_an_object', 'field_not_a_value', 'field_a_list_of_values', 'reason_not_text', 'date_not_text', 'another_editor', 'another_editor_no_input'])
+        'audience_not_ids', 'sections_not_an_object', 'section_not_an_object', 'field_not_a_value', 'field_a_list_of_values', 'reason_not_text', 'date_not_text', 'another_editor', 'another_editor_with_a_plan_input', 'another_editor_no_input'])
 def test_only_a_held_care_plan_save_keeps_its_exact_input_on_its_attempt(_require_mongo, name, data, status):
     async def check(db):
         await seed(db)
