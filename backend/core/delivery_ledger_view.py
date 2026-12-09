@@ -5,8 +5,8 @@ outcome on its own: an in-app row per event and recipient (``notifications``; ``
 guardian's copy says ``guardian_copy_for``), an email delivery record per event and recipient
 (``notifications.DELIVERY_COLLECTION``), and there too a record for a minor's in-app notice that no guardian could
 receive (channel ``inbox``, held). Nothing read them, so an email whose outcome is not known, a minor no guardian could
-receive a notice for, or an event whose automatic attempts stopped was seen by no one. This read gives the barn's management those outcomes for its own barn's recent task events (lead,
-9 Dec 2026, B30 ruling B):
+receive a notice for, or an event whose automatic attempts stopped was seen by no one. This read gives the barn's
+management those outcomes for its own barn's recent task events (lead, 9 Dec 2026, B30 ruling B):
 
 - Barn management only: ``barn:manage``, the capability on the barn's own email and SMS clock (``PUT /barn``).
 - Their barn (``tenancy.resolve_barn_id``), matched as the dispatcher reads an event's barn
@@ -164,7 +164,8 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
             "id": row["id"],
             "event_type": row.get("event_type"),
             "category": row.get("category"),
-            "title": await task_event_scope.generic_title(db, row.get("category"), _horse_ids(row.get("subject_horse_ids")), memo),
+            "title": await task_event_scope.generic_title(db, row.get("category"),
+                                                          _horse_ids(row.get("subject_horse_ids")), memo),
             "occurred_at": row.get("occurred_at"),
             "recipient_count": row.get("recipient_count"),
             "dispatch": dispatch[row["id"]],
