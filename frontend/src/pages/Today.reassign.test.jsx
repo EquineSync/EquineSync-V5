@@ -307,12 +307,13 @@ describe('the move expects the person the task had when the form opened',()=>{
     jest.useFakeTimers();
     api.post.mockImplementation(()=>refuse(409,STALE));
     await show();await openForm();
-    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent('Now with Gale Groom');
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^With Gale Groom when you opened this$/);
     fill('hay','role:trainer','Covering');
     hayAssignee='groom-2';   // another lead moved it
     const reads=todayReads;
     await poll();
     expect(todayReads).toBe(reads+1);
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^With Gale Groom when you opened this$/);
     await send();
     expect(api.post.mock.calls[0][1].expected_assignee_user_id).toBe('groom-1');
     expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This task was moved since you opened it; reload it.');
@@ -343,7 +344,7 @@ describe('the move expects the person the task had when the form opened',()=>{
     staffAnswer=()=>refuse(403,'Permission denied');
     await show();await openForm();
     expect(screen.queryByTestId('reassign-hay-holder')).not.toBeInTheDocument();
-    expect(screen.queryByText(/Now with/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Now with|when you opened this/)).not.toBeInTheDocument();
   });
   test('a task with no person names nobody',async()=>{
     await show();await openForm('gate');

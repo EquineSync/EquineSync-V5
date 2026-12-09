@@ -183,7 +183,9 @@ export default function ReassignTask({ task, reassign }) {
       {showForm && (
         <div role="group" aria-label={`Reassign ${title}`} className="mt-2 rounded-xl border border-equine-hairline bg-equine-card p-3 space-y-2">
           <p className="text-equine-inkMuted">The move is recorded with your reason.</p>
-          {holder && <p data-testid={`${testid}-holder`}>Now with {holder}</p>}
+          {/* Before a 409 the move expects the holder from when the form opened, which a later board read may have
+              changed; after one, Try again expects the board's holder, so "now" is true. */}
+          {holder && <p data-testid={`${testid}-holder`}>{moved ? `Now with ${holder}` : `With ${holder} when you opened this`}</p>}
           <label className="block">
             <span className="block font-medium">Move to</span>
             <select value={target} onChange={(e) => reassign.edit(task.id, { target: e.target.value })} disabled={busy}

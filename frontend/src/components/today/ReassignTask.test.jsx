@@ -47,7 +47,7 @@ describe('answers after the sign-in or barn changed',()=>{
     const {onChanged}=mount();
     await openForm();fill('role:groom','Covering');await send();
     live=false;
-    await act(async()=>{fail({response:{status:409,data:{detail:{code:'care_reassign_stale',message:'This task was moved since you opened it; reload it.',current:{assignee_user_id:null,assignee_role:'groom'}}}}});});
+    await act(async()=>{fail({response:{status:409,data:{detail:{code:'care_reassign_stale',message:'This task was moved since you opened it; reload it.',current:{assignee_user_id:'groom-1',assignee_role:null}}}}});});
     expect(screen.queryByText('This task was moved since you opened it; reload it.')).not.toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
   });
@@ -139,6 +139,56 @@ describe('a task that closes',()=>{
   test('with nothing said, shows nothing',()=>{
     mount({shown:{...task,status:'completed'}});
     expect(screen.queryByTestId('reassign-hay')).not.toBeInTheDocument();
+  });
+});
+
+const STAFF={data:{items:[{id:'groom-1',full_name:'Gina Groom',role:'groom'},{id:'groom-2',full_name:'Hal Hand',role:'groom'}]}};
+const STALE={response:{status:409,data:{detail:{code:'care_reassign_stale',message:'This task was moved since you opened it; reload it.',
+  current:{assignee_user_id:'groom-2',assignee_role:null}}}}};
+
+describe('the holder line and the 409 words',()=>{
+  test('before a 409 the holder is the one from when the form opened, even after a board read; after it, the board\'s',async()=>{
+    api.get.mockResolvedValue(STAFF);
+    api.post.mockRejectedValue(STALE);
+    const {view,onChanged}=mount({shown:{...task,assignee_user_id:'groom-1'}});
+    await openForm();
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^With Gina Groom when you opened this$/);
+    view.rerender(<Harness shown={{...task,assignee_user_id:'groom-2'}} onChanged={onChanged}/>);   // another lead moved it
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^With Gina Groom when you opened this$/);
+    fill('role:groom','Covering');await send();
+    expect(api.post.mock.calls[0][1].expected_assignee_user_id).toBe('groom-1');
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent(/^Now with Hal Hand$/);
+  });
+  test('the server\'s 409 words stay through edits until Try again; a form\'s own words go on the next edit',async()=>{
+    api.post.mockRejectedValue(STALE);
+    mount({shown:{...task,assignee_user_id:'groom-1'}});
+    await openForm();
+    fireEvent.change(screen.getByTestId('reassign-hay-target'),{target:{value:'role:groom'}});
+    await send();   // no reason yet: the form's own words
+    expect(screen.getByTestId('reassign-hay-problem')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('reassign-hay-reason'),{target:{value:'Covering'}});
+    expect(screen.queryByTestId('reassign-hay-problem')).not.toBeInTheDocument();
+    await send();   // the server refuses: the task moved
+    fireEvent.change(screen.getByTestId('reassign-hay-reason'),{target:{value:'Covering the evening'}});
+    expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This task was moved since you opened it; reload it.');
+    expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try again');
+  });
+});
+
+describe('the staff list',()=>{
+  const listed=()=>screen.queryByRole('option',{name:'Gina Groom (groom)'});
+  test('a list already read stays while it is read again, and when that read fails',async()=>{
+    let fail;
+    api.get.mockResolvedValueOnce(STAFF).mockImplementationOnce(()=>new Promise((_resolve,reject)=>{fail=reject;}));
+    mount();
+    await openForm();
+    expect(listed()).toBeInTheDocument();
+    await keep();
+    await openForm();   // reads the list again
+    expect(api.get).toHaveBeenCalledTimes(2);
+    expect(listed()).toBeInTheDocument();
+    await act(async()=>{fail({response:{status:500,data:{}}});});
+    expect(listed()).toBeInTheDocument();
   });
 });
 

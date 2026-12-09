@@ -8,7 +8,7 @@
  * a promise of delivery; a row the response reports off says its channels are not in use. A field the response does
  * not give is not shown, so an empty or partial answer claims nothing.
  */
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { PageHeader } from "../components/Primitives";
@@ -133,26 +133,26 @@ export function NoticeConfiguration({ data }) {
 
 export default function CareNotices() {
   const [read, setRead] = useState({ state: "loading", data: null });
-  const reads = useRef(0);
-  const scope = useOperationalContext(() => { reads.current += 1; setRead({ state: "locked", data: null }); });
+  const scope = useOperationalContext(() => setRead({ state: "locked", data: null }));
   const { capture, requestConfig } = scope;
 
   const load = useCallback(async () => {
     const current = capture(); if (!current()) return;
-    const mine = ++reads.current;
     setRead((previous) => ({ ...previous, state: previous.data ? "answered" : "loading" }));
     try {
       const { data } = await api.get("/care/notice-configuration", requestConfig);
-      if (current() && mine === reads.current) setRead({ state: "answered", data });
+      if (current()) setRead({ state: "answered", data });
     } catch (error) {
-      if (!current() || mine !== reads.current) return;
+      if (!current()) return;
       const status = error?.response?.status;
       setRead({ state: status === 401 ? "signedOut" : status === 403 ? "forbidden" : status === 404 ? "missing" : "failed",
         data: null });
     }
   }, [capture, requestConfig]);
 
-  useEffect(() => { load(); return () => { reads.current += 1; }; }, [load]);
+  // Reads never overlap with the same identity: Try again shows only once a read has failed, and StrictMode's second
+  // run of this effect follows an unmount, after which capture() drops the first read's answer.
+  useEffect(() => { load(); }, [load]);
 
   return (
     <div className="max-w-4xl mx-auto pb-16" data-testid="care-notices-page">
@@ -162,7 +162,7 @@ export default function CareNotices() {
       {read.state === "forbidden" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-forbidden">You don't have access.</p>}
       {read.state === "signedOut" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-signed-out">Sign in again to see this.</p>}
       {read.state === "missing" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-missing">This isn't available here.</p>}
-      {read.state === "locked" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-locked">Your sign-in or active barn changed. Reload this page to see the set-up for the barn you are in now.</p>}
+      {read.state === "locked" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-locked">Your sign-in or active barn changed. Reload this page.</p>}
       {read.state === "failed" && (
         <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-failed">
           The care notice set-up could not be loaded.{" "}

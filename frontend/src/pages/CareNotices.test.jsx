@@ -150,15 +150,16 @@ test('Try again after a failed read reads again and shows the answer',async()=>{
 });
 
 // index.js mounts the app in StrictMode, which runs the first read's effect twice: the older answer, landing last,
-// is not shown. capture() and the page's read counter both set it aside.
+// is not shown. StrictMode's unmount between the two runs moves capture() on, so the first read's answer is dropped.
 test('of two overlapping reads, the older answer landing last is not shown',async()=>{
   const answers=[];
   reply=()=>new Promise(resolve=>{answers.push(resolve);});
   await act(async()=>{render(<React.StrictMode><MemoryRouter><CareNotices/></MemoryRouter></React.StrictMode>);});
   expect(answers).toHaveLength(2);
-  await act(async()=>{answers[1]({data:{...RESPONSE,sms_used:false}});});
-  await act(async()=>{answers[0]({data:{...RESPONSE,sms_used:true}});});
-  expect(screen.getByTestId('care-notices-sms')).toHaveTextContent('Not used by any notice listed here');
+  // Quiet hours turned off between the two reads (care_notice_configuration's quiet_hours when they are off).
+  await act(async()=>{answers[1]({data:RESPONSE});});
+  await act(async()=>{answers[0]({data:{...RESPONSE,quiet_hours:{enabled:false,start:null,end:null,timezone:null,applies_to:QUIET.applies_to}}});});
+  expect(screen.getByTestId('care-notices-quiet')).toHaveTextContent('On, 21:00 to 06:00 (America/New_York)');
 });
 
 // barn_clock.quiet_hours_state sends start, end and timezone together; a half window is still never printed.
@@ -217,7 +218,7 @@ test('an answer from before the sign-in changed is not shown, and the page says 
   await act(async()=>{view.rerender(<MemoryRouter><CareNotices/></MemoryRouter>);});
   await act(async()=>{answer({data:RESPONSE});});
   expect(screen.queryByTestId('care-notices-configuration')).not.toBeInTheDocument();
-  expect(screen.getByTestId('care-notices-locked')).toHaveTextContent('Your sign-in or active barn changed. Reload this page to see the set-up for the barn you are in now.');
+  expect(screen.getByTestId('care-notices-locked')).toHaveTextContent(/^Your sign-in or active barn changed\. Reload this page\.$/);
   expect(api.get).toHaveBeenCalledTimes(1);   // a locked page reads nothing more
 });
 
