@@ -49,10 +49,33 @@ test("an item text of 60 characters is shown whole, however many code units it t
   expect(await screen.findByRole("listitem")).toHaveTextContent(`“${text}” for Tia.`);
 });
 
+test("no period ever follows the item's closing quote, with or without a rider", async () => {
+  const id = n => "c".repeat(63) + n;
+  const shown = [
+    [{ item_text: "Trot poles." }, "“Trot poles.” Granted"],
+    [{ item_text: "Two-point position", reviewer_name: "Sam Trainer" }, "“Two-point position.” Reviewer: Sam Trainer. Granted"],
+    [{ item_text: "Trot poles.", rider_name: "Tia", reviewer_name: "Sam Trainer" },
+      "“Trot poles.” for Tia. Reviewer: Sam Trainer. Granted"],
+    [{ item_text: "Can you sit the trot?" }, "“Can you sit the trot?” Granted"],
+    [{ item_text: "Walk to trot transitions on a twenty metre circle, keeping…", reviewer_name: "Sam Trainer" },
+      "“Walk to trot transitions on a twenty metre circle, keeping…” Reviewer: Sam Trainer. Granted"],
+  ];
+  api.get.mockResolvedValue({ data: shown.map(([labels], n) => ({ consent_id: id(n), granted_at: labelled.granted_at, ...labels })) });
+  render(<PracticePhotoConsents />);
+  const rows = await screen.findAllByRole("listitem");
+  const when = new Date(labelled.granted_at).toLocaleString();
+  shown.forEach(([, text], n) => {
+    const line = `${text} ${when}`;
+    expect(rows[n].textContent.slice(0, line.length)).toBe(line);
+    expect(within(rows[n]).getByRole("button", { name: `Withdraw photo consent: ${text} ${when}` })).toBeEnabled();
+    expect(rows[n].textContent).not.toMatch(/”\./);
+  });
+});
+
 test.each([
   ["empty item text", { item_text: " " }, /^Granted /],
   ["an item text over 60 characters", { item_text: "x".repeat(61) }, /^Granted /],
-  ["a non-string rider", { rider_name: 7 }, /^“Two-point position, 3 x 1 minute”\. Reviewer: Sam Trainer\. Granted /],
+  ["a non-string rider", { rider_name: 7 }, /^“Two-point position, 3 x 1 minute\.” Reviewer: Sam Trainer\. Granted /],
   ["an empty reviewer", { reviewer_name: "" }, /^“Two-point position, 3 x 1 minute” for Tia\. Granted /],
   ["a reviewer name over 200 characters", { reviewer_name: "y".repeat(201) }, /^“Two-point position, 3 x 1 minute” for Tia\. Granted /],
 ])("%s is dropped; the row keeps its date, Withdraw and reference", async (_label, change, shown) => {

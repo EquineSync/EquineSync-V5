@@ -23,22 +23,28 @@ async function readConsents(config) {
     reviewer_name: label(row.reviewer_name, 200) }));
 }
 
+// Each part is a sentence. An item quoted last in its part keeps the stop inside the quote, so no period
+// ever follows the closing quote.
+const STOP = /[.!?…]$/u;
+const sentence = part => (/[.!?…]”?$/u.test(part) ? part : `${part}.`);
+
 // The item, rider and reviewer the server could name from what this person already sees; the date always.
 function describe(row) {
   const parts = [];
   if (!row.item_text) return parts;  // the server names a rider or reviewer only with the item
-  parts.push(`“${row.item_text}”` + (row.rider_name ? ` for ${row.rider_name}` : ""));
+  const text = row.item_text.trim();
+  parts.push(row.rider_name ? `“${text}” for ${row.rider_name}` : `“${STOP.test(text) ? text : `${text}.`}”`);
   if (row.reviewer_name) parts.push(`Reviewer: ${row.reviewer_name}`);
-  return parts;
+  return parts.map(sentence);
 }
 
 function ConsentRow({ row, busy, onWithdraw }) {
   const granted = row.former_barn ? "Granted at a former barn" : "Granted";
   const when = new Date(row.granted_at).toLocaleString();
   const parts = describe(row);
-  const summary = [...parts, `${granted} ${when}`].join(". ");
+  const summary = [...parts, `${granted} ${when}`].join(" ");
   return <li className="mt-2">
-    {parts.length > 0 && <span className="font-medium">{parts.join(". ")}. </span>}
+    {parts.length > 0 && <span className="font-medium">{parts.join(" ")} </span>}
     {granted} <time dateTime={row.granted_at}>{when}</time>{" "}
     <button type="button" className="underline" disabled={busy} aria-label={`Withdraw photo consent: ${summary}`}
       onClick={() => onWithdraw(row.consent_id)}>Withdraw</button>{" "}
