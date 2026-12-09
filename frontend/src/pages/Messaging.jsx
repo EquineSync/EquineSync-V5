@@ -173,7 +173,7 @@ function MessagingWorkspace({ user }) {
       )}
       <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
         <div className="text-[12px] text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
-          {(m.read_by || []).length > 0 ? `Read by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
+          {(m.read_by || []).length > 0 ? `Acknowledged by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
         </div>
         {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`${scope}message-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Acknowledge</button>}
         {!mine(m) && ackedByMe(m) && <span className="text-[12px] text-equine-ink" data-testid={`${scope}message-acked-${m.id}`}>Acknowledged</span>}
