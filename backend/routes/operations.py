@@ -1768,8 +1768,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not initial:
             raise HTTPException(404, "Lesson not found")
         # #1780: the delegator's reach, for every horse the lesson names (and again in the write, for a horse named since)
-        if not _changed_since_review(initial):
-            await lesson_reach.require(db, user, initial)
+        await lesson_reach.require(db, user, initial, completion=lesson_id)
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         completed_at = body.completed_at or now
@@ -1798,8 +1797,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             except HTTPException:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Completion not recorded. The lesson changed; review its current state.")
             # #1780: a horse recorded since the first check is asked too; after the source check, so a Lessons screen
-            # command whose lesson changed since its review is "not applied", as before.
-            await lesson_reach.require_again(db, user, initial, existing)
+            # command whose lesson changed since its review says so when it is "not applied".
+            await lesson_reach.require_again(db, user, initial, existing, completion=lesson_id)
             if coverage.parties_review(existing):
                 coverage.reject(user,lesson_id,"lesson_parties_review_required","Completion not recorded — the substituted lesson parties and coverage need review.")
             # FF-14-R002: with allowance_counting on, rider and student agreements are counted, not refused, and
@@ -1982,17 +1981,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     lesson_substitution_guard.attach_training(router, _training_substitution_reach)
 
-    def _changed_since_review(row: Dict[str, Any]) -> bool:
-        """#1780: whether the Lessons screen's command running this route reviewed ``row`` as it was before a change.
-        Its write then answers "not applied" by its own source check, as before; the horses it was reviewed with were
-        asked when the command was accepted (recovery_finance.authorize). False outside a command."""
-        from core.finance_editor_commands import assert_source_record
-        try:
-            assert_source_record("lessons", row)
-        except HTTPException:
-            return True
-        return False
-
     async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None, also=None):
         """The one lesson move: compare-and-set on the lesson as read, the time kept in
         reschedule_history, the lesson event and the audit row. ``provenance`` (the
@@ -2124,8 +2112,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         initial_scope = await _session_scope(user, lesson_id)
         initial = await db.lessons.find_one(initial_scope, {"_id":0})
         if not initial: raise HTTPException(404,"Lesson not found")
-        if not _changed_since_review(initial):   # #1780: the delegator's reach, for every horse the lesson names
-            await lesson_reach.require(db, user, initial)
+        await lesson_reach.require(db, user, initial, completion=lesson_id)   # #1780: the delegator's reach, for every horse the lesson names
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         event_id = new_id()
@@ -2145,7 +2132,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             try: assert_source_record("lessons",existing)
             except HTTPException:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson changed; review its current state.")
-            await lesson_reach.require_again(db, user, initial, existing)   # #1780: as in complete, after the source check
+            await lesson_reach.require_again(db, user, initial, existing, completion=lesson_id)   # #1780: as in complete, after the source check
             if existing.get("reopen_command"):
                 coverage.reject(user,lesson_id,"lesson_restore_review_required","An earlier undo still needs review. No new undo was recorded.")
             await coverage.bind_authority(db,user,existing,session)
