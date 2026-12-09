@@ -223,6 +223,15 @@ def _register_action(router, db, get_current_user, adapter, action, route):
             # Only for a lesson this user may change: another trainer's lesson is the route's 404, never a refusal.
             if selected and await lesson_substitution_guard.in_scope(router, user, selected['id']):
                 await lesson_substitution_guard.check(router, user, selected, parsed.payload)
+        from core import lesson_reach
+        if adapter == 'training_action' and action == 'substitute' and lesson_reach.asked(user):
+            # #1780: a horse out of a delegate's reach is a rejected command too, never one left pending
+            # (core/lesson_substitution_guard.py). Asked only of a delegate with the switch on (whose scope is the whole
+            # barn), so everyone else's command is as before; the session's own checks stay the route's.
+            from core import lesson_substitution_guard
+            selected = next((row for row in expected.get('training', []) if row.get('id') == parsed.target_id), None)
+            if selected:
+                await lesson_substitution_guard.check_training_reach(router, user, selected, parsed.payload)
         if adapter == 'lesson_completion' and action == 'complete':
             from core import lesson_coverage_safety as coverage
             selected = next((row for row in expected.get('lessons', []) if row.get('id') == parsed.target_id), None)

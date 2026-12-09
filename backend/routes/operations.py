@@ -1767,7 +1767,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         initial = await db.lessons.find_one(scope, {"_id": 0})
         if not initial:
             raise HTTPException(404, "Lesson not found")
-        # #1780: the delegator's reach, for every horse the lesson names; a horse changed since is a changed lesson (the write's compare-and-set)
+        # #1780: the delegator's reach, for every horse the lesson names (and again in the write, for a horse named since)
         await lesson_reach.require(db, user, initial)
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
@@ -1783,6 +1783,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             existing = await db.lessons.find_one(current_scope, {"_id": 0}, session=session)
             if not existing:
                 raise HTTPException(404, "Lesson not found")
+            await lesson_reach.require_again(db, user, initial, existing)   # #1780: a horse recorded since the first check is asked too
             if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
                 raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
             cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
@@ -1970,6 +1971,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core import lesson_substitution_guard
     lesson_substitution_guard.attach(router, _substitution_plan, _reschedule_in_scope)
 
+    async def _training_substitution_reach(user, existing, body) -> None:
+        """#1780: the delegator's reach for a training substitution, the horse it would move to included, for its
+        editor command's preflight; substitute_training asks the same itself, after the same horse lookup."""
+        substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        await lesson_reach.require(db, user, existing, also=((substitute_horse or {}).get("id"),))
+
+    lesson_substitution_guard.attach_training(router, _training_substitution_reach)
+
     async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None, also=None):
         """The one lesson move: compare-and-set on the lesson as read, the time kept in
         reschedule_history, the lesson event and the audit row. ``provenance`` (the
@@ -2111,6 +2120,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             scope = await _session_scope(user,lesson_id)
             existing = await db.lessons.find_one(scope,{"_id":0},session=session)
             if not existing: raise HTTPException(404,"Lesson not found")
+            await lesson_reach.require_again(db, user, initial, existing)   # #1780: a horse recorded since the first check is asked too
             if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson trainer changed; refresh status.")
             if op_identity.replayed(existing,"reopen",op,user,outcome_holds=not existing.get("completed")):
@@ -2238,6 +2248,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             existing = await db.lessons.find_one(scope, {"_id": 0}, session=session)
             if not existing:
                 raise HTTPException(404, "Lesson not found")
+            await lesson_reach.require_again(db, user, initial, existing)   # #1780: a horse recorded since the first check is asked too
             if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
                 raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
             if await recorded(existing, session):

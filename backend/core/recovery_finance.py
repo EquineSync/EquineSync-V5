@@ -62,7 +62,8 @@ async def authorize(db, user, context):
         if not found:
             reject('The lesson or training session is unavailable.', 404)
         # #1780: the delegator's reach too, for every horse the lesson or session names: its source, command, receipt
-        # and private draft. A horse a substitution would add is asked in the command's own check.
+        # and private draft. A horse a substitution would add is asked in the command's preflight
+        # (core/lesson_substitution_guard.py), for a lesson and a training session alike.
         await lesson_reach.require(db, user, found)
         if adapter == 'lesson_completion':
             if subject != record:

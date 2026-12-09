@@ -18,7 +18,7 @@ from typing import Any, Dict, Iterable, Optional, Set
 
 from core import delegation
 from core.horse_ledger_grants import FENCE_FIELDS, fences_nobody
-from core.permissions import CAPABILITIES, user_role
+from core.permissions import CAPABILITIES, has_capability, user_role
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +36,9 @@ def horse_ids(*rows: Optional[Dict[str, Any]], also: Iterable[Any] = ()) -> Set[
     return {i for i in (named | set(also)) if isinstance(i, str) and i}
 
 
-def _asked(user: Dict[str, Any]) -> bool:
-    """Whether this check applies: the switch is on and ``user`` doesn't hold training:write by their own role."""
+def asked(user: Dict[str, Any]) -> bool:
+    """Whether this check applies: the switch is on and ``user`` doesn't hold training:write by their own role. It
+    reads nothing."""
     return delegation.reach_enforced() and user_role(user) not in CAPABILITIES[CAPABILITY]
 
 
@@ -45,16 +46,26 @@ async def require(db, user: Dict[str, Any], *rows: Optional[Dict[str, Any]], als
     """Refuse ``user`` unless they hold training:write for every horse ``rows`` name, and those in ``also``. A route
     asks it once it has found the lesson or session in its own scope, so not finding it stays a 404, and before
     anything is written."""
-    if not _asked(user):
+    if not asked(user):
         return
     await delegation.require_for_horse_ids(db, user, CAPABILITY, horse_ids(*rows, also=also))
 
 
+async def require_again(db, user: Dict[str, Any], checked: Optional[Dict[str, Any]],
+                        current: Optional[Dict[str, Any]]) -> None:
+    """In a write that reads its lesson again after ``require`` asked about ``checked``: ask about ``current`` too when
+    the horses it names changed in between (another writer recorded one), so nothing is written for a horse nobody
+    asked about. The same lesson naming the same horses asks nothing more."""
+    if horse_ids(current) != horse_ids(checked):
+        await require(db, user, current)
+
+
 async def out_of_reach(db, user: Dict[str, Any], ids: Iterable[Any]) -> Set[str]:
     """For an import: the horses among ``ids`` that ``user`` doesn't hold training:write for, each judged on its own
-    (the horses nobody was removed from share one answer, as in ``require_for_horse_ids``). Empty with the switch off
-    and for a role holder, without reading anything. A store that cannot answer refuses the import with 503."""
-    if not _asked(user):
+    (the horses nobody was removed from share one answer, as in ``require_for_horse_ids``). Empty, without reading
+    anything, with the switch off, for a role holder, and for someone who doesn't hold training:write at all (the
+    import's own permission check refuses them). A store that cannot answer refuses the import with 503."""
+    if not asked(user) or not has_capability(user, CAPABILITY):
         return set()
     wanted = sorted({i for i in ids if isinstance(i, str) and i})
     if not wanted:
