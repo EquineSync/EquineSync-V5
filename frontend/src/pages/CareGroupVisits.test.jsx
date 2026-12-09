@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { GroupVisitsList, GroupVisitDetail, OwnerGroupVisit, timingText } from "./CareGroupVisits";
 import { withGroupVisits, GROUP_VISITS_ITEM, OWNER_GROUP_VISITS_ITEM } from "../components/Sidebar";
@@ -390,7 +390,8 @@ describe("moving a group visit to another day", () => {
 
   test("any other refused move shows the server's words and keeps the chosen time to correct", async () => {
     detail({ status: "sent", request: { id: "pvr_1", status: "open" } });
-    api.patch.mockRejectedValue({ response: { status: 422, data: { detail: "timing.window_end must be after timing.window_start" } } });
+    api.patch.mockRejectedValue({ response: { status: 422, data: { detail: { code: "group_visit_invalid",
+      message: "timing.window_end must be after timing.window_start" } } } });
     renderAt("/care/group-visits/cgv_1");
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
     fireEvent.change(screen.getByTestId("group-visit-reschedule-mode"), { target: { value: "window" } });
@@ -438,12 +439,55 @@ describe("moving a group visit to another day", () => {
     fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
     untick();
     await waitFor(() => expect(reads()).toBe(2));
-    expect(await screen.findByRole("status"))
-      .toHaveTextContent("The visit's time was changed meanwhile. Open the form again to start from the new time.");
+    expect(await screen.findByTestId("group-visit-moved-note"))
+      .toHaveTextContent("The visit's time is no longer the one the form opened on. Open the form again to start from its current time.");
     expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
     expect(screen.getByTestId("group-visit-reschedule-day")).toHaveValue("2026-11-25");
+    expect(screen.queryByTestId("group-visit-moved-note")).toBeNull();
     expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  test("the closed-form note keeps its own line beside another action's result", async () => {
+    let reads = 0;
+    api.get.mockImplementation((url) => {
+      if (url === "/horses") return Promise.resolve({ data: [] });
+      reads += 1;
+      const roster = [{ horse_id: "h1", checked: true }];
+      return Promise.resolve({ data: reads === 1 ? group({ roster })
+        : group({ roster, version: 5, timing: { mode: "day", day: "2026-11-25" }, signup_opened_at: "2026-11-10T09:00:00+00:00" }) });
+    });
+    api.post.mockResolvedValue({ data: { group_visit: group(), told: 2 } });
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    fireEvent.click(screen.getByTestId("group-visit-open-signup"));
+    expect(await screen.findByTestId("group-visit-moved-note")).toBeInTheDocument();
+    expect(screen.getByText("Told 2 people on the owner side.")).toBeInTheDocument();
+  });
+
+  // Reopened at once after a refusal, before the reload answers: the form opens on the old time and version, then
+  // closes when the reload brings the new time. A save before that would carry the old version and be refused.
+  test("a form reopened before the reload answers closes when the new time arrives", async () => {
+    let reads = 0;
+    let release;
+    api.get.mockImplementation((url) => {
+      if (url === "/horses") return Promise.resolve({ data: [] });
+      reads += 1;
+      if (reads === 1) return Promise.resolve({ data: group() });
+      return new Promise((resolve) => { release = () => resolve({ data: group({ version: 5, timing: { mode: "day", day: "2026-11-25" } }) }); });
+    });
+    api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "group_visit_changed", message: "The group visit changed meanwhile; reload it." } } } });
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
+    fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
+    await screen.findByRole("alert");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+    expect(screen.getByTestId("group-visit-reschedule-day")).toHaveValue("2026-11-20");
+    await act(async () => { release(); });
+    await waitFor(() => expect(screen.queryByTestId("group-visit-reschedule")).toBeNull());
+    expect(screen.getByTestId("group-visit-moved-note")).toBeInTheDocument();
+    expect(api.patch).toHaveBeenCalledTimes(1);
   });
 
   test("a move refused because the provider planned the visit meanwhile leaves the provider's line and no form", async () => {

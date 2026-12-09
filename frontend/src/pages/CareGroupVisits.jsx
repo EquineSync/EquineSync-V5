@@ -352,6 +352,7 @@ function GroupVisitPage({ gid }) {
   // The move being chosen: the version and time the form opened on. A save is checked against that version, never a
   // later one, so it can't replace a time the form has not shown.
   const [moving, setMoving] = useState(null);
+  const [movedNote, setMovedNote] = useState(null);   // its own line: never replaces another action's result
   useEffect(() => {
     api.get("/horses", withMergedHorses()).then((r) => setHorses(Array.isArray(r.data) ? r.data : r.data?.items || [])).catch(() => setHorses([]));
   }, []);
@@ -381,7 +382,7 @@ function GroupVisitPage({ gid }) {
     if (sameTiming(g.timing, moving.timing)) setMoving((m) => m && { ...m, version: g.version });
     else {
       setMoving(null);
-      setMessage("The visit's time was changed meanwhile. Open the form again to start from the new time.");
+      setMovedNote("The visit's time is no longer the one the form opened on. Open the form again to start from its current time.");
     }
   }, [g, moving]);
   if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
@@ -418,9 +419,10 @@ function GroupVisitPage({ gid }) {
       </div>
       {!closed ? (
         moving ? <RescheduleForm timing={moving.timing} busy={busy} onSave={reschedule} onClose={() => setMoving(null)} />
-          : <div><button type="button" className={button} disabled={busy} onClick={() => setMoving({ version: g.version, timing: g.timing })}
+          : <div><button type="button" className={button} disabled={busy} onClick={() => { setMovedNote(null); setMoving({ version: g.version, timing: g.timing }); }}
             data-testid="group-visit-reschedule-open">Change the day or time</button></div>
       ) : null}
+      {movedNote ? <p role="status" className="text-equine-inkMuted" data-testid="group-visit-moved-note">{movedNote}</p> : null}
       {/* Planned by the provider and not cancelled since: from here every change is theirs (Providers refuses a move once
           the visit is cancelled or has a result recorded, so nothing here says a move is still possible). */}
       {planned && g.status !== "cancelled" && ["planned", "missed"].includes(g.visit?.state) ? (
