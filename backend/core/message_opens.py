@@ -15,7 +15,7 @@ kept, and no view carries ``opened_by`` or ``record_open``.
 * ``opened_by`` shows where acknowledgments do: the staff message list and the staff conversation view. The
   participant inbox's conversation view (only it: not its list, and nothing else that projects a conversation) carries
   ``capabilities.record_open``, so it knows to post, and on each message ``opened``, whether this reader has opened
-  the wording shown, read in one query, so a second visit posts nothing. Never anyone else's opens.
+  the wording shown, read in one query, so a second visit posts nothing. It never carries anyone else's opens.
 * Opens that can't be read never take a view down: the staff views then carry no ``opened_by`` (no line, no posts,
   as with the switch off) and the participant view says ``opened: false``.
 * With the switch off the route answers 404 before sign-in and before the body, as contact blocks do: server.py mounts
@@ -47,9 +47,10 @@ def enabled() -> bool:
 
 
 def switched_on() -> None:
-    """The route's first dependency: with the switch off it is not found, before sign-in and before the body."""
+    """The route's first dependency: with the switch off it is not found, before sign-in and before the body, with the
+    same answer as a path that isn't there."""
     if not enabled():
-        raise HTTPException(404, "Not Found", headers=PRIVATE)
+        raise HTTPException(404, "Not Found")
 
 
 def _key(barn_id: Any, message_id: Any, user_id: Any, version: int) -> str:
@@ -157,9 +158,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         expected = await _expected_version(request)
         return JSONResponse(await record_open(db, user, message_id, expected), headers=PRIVATE)
 
-    # Last: any other method is not found, switched on or off, as for contact blocks (no 405 naming POST).
-    async def no_such_method():
-        raise HTTPException(404, "Not Found", headers=PRIVATE)
-    router.add_api_route("/messages/{message_id}/opened", no_such_method, methods=["GET"], include_in_schema=False,
-                         route_class_override=_AnyMethod)
+    # Last: any other method, and anything under the path, is not found, switched on or off, as for contact blocks: no
+    # 405 naming POST, no redirect for a trailing slash.
+    async def no_such_route():
+        raise HTTPException(404, "Not Found")
+    for path in ("/messages/{message_id}/opened", "/messages/{message_id}/opened/{rest:path}"):
+        router.add_api_route(path, no_such_route, methods=["GET"], include_in_schema=False, route_class_override=_AnyMethod)
     return router

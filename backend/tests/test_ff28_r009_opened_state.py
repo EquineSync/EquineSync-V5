@@ -407,3 +407,27 @@ def test_a_method_the_route_doesnt_take_is_not_found(client, isolated_app_databa
         for who in ([headers("owner", "horse_owner")] if on else [{}, headers("owner", "horse_owner")]):
             answer = client.request(method, "/api/messages/m-1/opened", headers=who)
             assert answer.status_code == 404, (method, who, answer.status_code, answer.headers.get("allow"))
+
+
+def test_switched_off_a_trailing_slash_or_more_path_finds_nothing_either(client, isolated_app_database, monkeypatch):
+    """No redirect to the route, and nothing beyond it is claimed: as for contact blocks."""
+    from test_participant_inbox_reads import headers, seed
+    monkeypatch.setenv("COMMS_FEATURES", OFF)
+    seed(isolated_app_database)
+    for path in ("/api/messages/m-1/opened/", "/api/messages/m-1/opened/x", "/api/messages/m-1/opened/x/y"):
+        for method in ("GET", "POST", "DELETE"):
+            for who in ({}, headers("owner", "horse_owner")):
+                answer = client.request(method, path, headers=who, follow_redirects=False)
+                assert answer.status_code == 404, (path, method, who, answer.status_code, answer.headers.get("location"))
+
+
+def test_switched_off_the_answer_is_the_same_as_for_a_path_that_isnt_there(client, isolated_app_database, monkeypatch):
+    from test_participant_inbox_reads import headers, seed
+    monkeypatch.setenv("COMMS_FEATURES", OFF)
+    seed(isolated_app_database)
+    for who in ({}, headers("owner", "horse_owner")):
+        dormant = client.post("/api/messages/m-1/opened", headers=who)
+        absent = client.post("/api/messages/m-1/nothing-here", headers=who)
+        assert (dormant.status_code, dormant.json()) == (absent.status_code, absent.json())
+        assert [name for name in dormant.headers if name not in ("date", "x-request-id")] == \
+            [name for name in absent.headers if name not in ("date", "x-request-id")]
