@@ -108,6 +108,9 @@ test("a failed list read hides Request a change, so Ask the barn keeps all four 
   await waitFor(() => expect(servicesRead().length).toBeGreaterThan(0));
   await act(async () => {});
   expect(await screen.findByTestId("owner-change-requests-failed")).toBeInTheDocument();
+  // An owner can ask for a visibility change, so their failed list names those too.
+  expect(within(screen.getByTestId("owner-change-requests-failed")).getByRole("alert")).toHaveTextContent(
+    "Care change, service and visibility requests could not be loaded for this horse.");
   expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
   expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent requests" })).toBeInTheDocument();
   await openDrawer();

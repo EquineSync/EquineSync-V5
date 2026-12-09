@@ -137,6 +137,14 @@ test("a lessee's list note stays a lessee's while the services read fails: every
   expect(within(horse).getByTestId('owner-change-request-list-note')).toHaveTextContent('Care changes and services you asked for with Request a change.');
 });
 
+test("a lessee's failed list names no visibility requests: a lessee can't ask for one",async()=>{
+  careRoute({[LIST]:err(500),[SERVICES]:{items:[],asking_as:'lessee'}});
+  show();
+  const failed=await within(await screen.findByTestId('leased-horse-h1')).findByTestId('owner-change-requests-failed');
+  expect(within(failed).getByRole('alert')).toHaveTextContent('Your care change and service requests could not be loaded for this horse. Try again in a moment.');
+  expect(failed).not.toHaveTextContent('visibility');
+});
+
 test('a rider-role lessee whose lease does not grant care requests sees no Request a change and no list',async()=>{
   careRoute({[LIST]:err(404),[SERVICES]:err(403)});
   show();

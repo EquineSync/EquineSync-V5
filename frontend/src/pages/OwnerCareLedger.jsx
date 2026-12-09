@@ -973,7 +973,8 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
   };
 
   if (list.state === "failed") return <section data-testid="owner-change-requests-failed" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-2">
-    <p role="alert">Care change, service and visibility requests could not be loaded for this horse. Try again in a moment.</p>
+    {/* A lessee's list holds only their own requests, and a lessee can't ask for a visibility change (care_owner_requests.submit). */}
+    <p role="alert">{lessee || asking === "lessee" ? "Your care change and service requests" : "Care change, service and visibility requests"} could not be loaded for this horse. Try again in a moment.</p>
     <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
   </section>;
   if (list.state !== "on") return null;
