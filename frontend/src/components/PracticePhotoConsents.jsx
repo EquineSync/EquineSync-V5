@@ -6,14 +6,40 @@ import { ROLE_PROFILE_ROLES, SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
 
 const recognizedRoles = new Set(["admin", ...Object.values(ROLE_PROFILE_ROLES).flat(), ...SERVICE_PROVIDER_ROLES]);
 
+const labelOk = (value, limit) => value === undefined || (typeof value === "string" && value.trim() !== "" && value.length <= limit);
+
 async function readConsents(config) {
   const { data } = await api.get("/my-practice-photo-consents", config);
   if (!Array.isArray(data) || !data.every(row =>
     typeof row?.consent_id === "string" && /^[a-f0-9]{64}$/.test(row.consent_id) &&
     typeof row.granted_at === "string" && Number.isFinite(Date.parse(row.granted_at)) &&
-    (row.former_barn === undefined || typeof row.former_barn === "boolean")
+    (row.former_barn === undefined || typeof row.former_barn === "boolean") &&
+    labelOk(row.item_text, 60) && labelOk(row.rider_name, 200) && labelOk(row.reviewer_name, 200)
   )) throw new Error("Invalid consent list");
   return data;
+}
+
+// The item, rider and reviewer the server could name from what this person already sees; the date always.
+function describe(row) {
+  const parts = [];
+  if (!row.item_text) return parts;  // the server names a rider or reviewer only with the item
+  parts.push(`“${row.item_text}”` + (row.rider_name ? ` for ${row.rider_name}` : ""));
+  if (row.reviewer_name) parts.push(`Reviewer: ${row.reviewer_name}`);
+  return parts;
+}
+
+function ConsentRow({ row, busy, onWithdraw }) {
+  const granted = row.former_barn ? "Granted at a former barn" : "Granted";
+  const when = new Date(row.granted_at).toLocaleString();
+  const parts = describe(row);
+  const summary = [...parts, `${granted.toLowerCase()} ${when}`].join(". ");
+  return <li className="mt-2">
+    {parts.length > 0 && <span className="font-medium">{parts.join(". ")}. </span>}
+    {granted} <time dateTime={row.granted_at}>{when}</time>{" "}
+    <button type="button" className="underline" disabled={busy} aria-label={`Withdraw photo consent: ${summary}`}
+      onClick={() => onWithdraw(row.consent_id)}>Withdraw</button>{" "}
+    <span className="text-[12px] text-equine-inkMuted">Reference ending {row.consent_id.slice(-8)}</span>
+  </li>;
 }
 
 function GrantorConsents() {
@@ -62,12 +88,9 @@ function GrantorConsents() {
       Refresh practice photo consents</button>
     {withdrawn && <p role="status">Photo consent withdrawn.</p>}
     {message && <p role="status">{message}</p>}
-    {rows && (rows.length ? <ul>{rows.map(row => <li className="mt-2" key={row.consent_id}>
-      {row.former_barn ? "Granted at a former barn" : "Granted"}{" "}
-      <time dateTime={row.granted_at}>{new Date(row.granted_at).toLocaleString()}</time>{" "}
-      <button type="button" className="underline" disabled={busy} onClick={() => load(row.consent_id)}>
-        Withdraw photo consent ending {row.consent_id.slice(-8)}</button>
-    </li>)}</ul> : <p>No outstanding practice photo consents to withdraw here.</p>)}
+    {rows && (rows.length ? <ul>{rows.map(row =>
+      <ConsentRow key={row.consent_id} row={row} busy={busy} onWithdraw={load} />)}</ul>
+      : <p>No outstanding practice photo consents to withdraw here.</p>)}
   </section>;
 }
 

@@ -310,13 +310,73 @@ async def _withdrawal_scope(db, user):
     return {**scope, "barn_id": {"$type": "string", "$nin": ["", *other]}}
 
 
+LABEL_CHARS = 60
+
+
+def _shortened(text):
+    text = " ".join(text.split())
+    if len(text) <= LABEL_CHARS:
+        return text
+    cut = text[:LABEL_CHARS - 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,;:.") + "…"
+
+
+async def _labels(db, user, rows):
+    """Labels from what the grantor can already see here, and nothing else.
+
+    A consent made in this barn is labelled from its item only while the family
+    practice view would show that item: the practice switch is on, the item is
+    active, and its rider is one whose practice list the grantor keeps here. The
+    reviewer is named only while still a current trainer in this barn, as on the
+    photo form. A former barn's consent, or any other, keeps only its date.
+    """
+    here = resolve_barn_id(user)
+    wanted = [row for row in rows if row.get("barn_id") == here]
+    if not wanted or not training_features.enabled(training_features.PRACTICE):
+        return {}
+    try:
+        seen = await own_lessons.visible_riders(db, user)
+    except HTTPException:
+        return {}
+    riders = {r["id"]: r for r in seen if not await pa.minor_without_guardian(db, user, r)}
+    item_ids = sorted({row["item_id"] for row in wanted if isinstance(row.get("item_id"), str)})
+    items = {i["id"]: i async for i in db[pa.ITEMS].find({"barn_id": here, "id": {"$in": item_ids}, "status": "active"},
+                                                         {"_id": 0, "id": 1, "rider_id": 1, "text": 1})}
+    reviewers, labels = {}, {}
+    for row in wanted:
+        item, rider = items.get(row.get("item_id")), riders.get(row.get("rider_id"))
+        if (not item or not rider or item.get("rider_id") != rider["id"] or not isinstance(item.get("text"), str)
+                or not item["text"].strip()):
+            continue
+        label = {"item_text": _shortened(item["text"])}
+        if len(riders) > 1:
+            label["rider_name"] = rider.get("full_name") or "Rider"
+        reviewer = row.get("reviewer_id")
+        if isinstance(reviewer, str) and reviewer not in reviewers:
+            try:
+                reviewers[reviewer] = (await _photo_member(db, user, reviewer, {"trainer"})).get("full_name")
+            except HTTPException:
+                reviewers[reviewer] = None
+        name = reviewers.get(reviewer)
+        if isinstance(name, str) and name.strip():
+            label["reviewer_name"] = name.strip()
+        labels[row["_id"]] = label
+    return labels
+
+
 async def outstanding(db, user):
-    # This personal withdrawal surface serves no rider, reviewer or file details.
+    # This personal withdrawal surface serves no file details. Its labels come only from
+    # what the grantor can already see (_labels), never from a former barn.
     query = {**await _withdrawal_scope(db, user), "revoked_at": None, "expires_at": {"$gt": datetime.now(timezone.utc)}}
-    rows = db[COLLECTION].find(query, {"effective_at": 1, "barn_id": 1}).sort([("effective_at", -1), ("_id", 1)])
+    fields = {"effective_at": 1, "barn_id": 1, "item_id": 1, "rider_id": 1, "reviewer_id": 1}
+    rows = await db[COLLECTION].find(query, fields).sort([("effective_at", -1), ("_id", 1)]).to_list(None)
+    labels = await _labels(db, user, rows)
     return [{"consent_id": row["_id"], "granted_at": row["effective_at"].replace(tzinfo=timezone.utc),
+             **labels.get(row["_id"], {}),
              **({"former_barn": True} if row["barn_id"] != resolve_barn_id(user) else {})}
-            async for row in rows]
+            for row in rows]
 
 
 async def _withdraw(db, query):

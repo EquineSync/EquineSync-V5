@@ -976,6 +976,63 @@ def test_grantor_can_withdraw_at_home_after_losing_access_to_issuing_barn(client
     assert "content" not in db.private_practice_media.find_one({"_id": consent})
 
 
+def _guarded_minor(db, rider_id, name, guardian):
+    student = "s_" + rider_id
+    db.student_profiles.insert_one({"id": student, "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    db.riders.insert_one({"id": rider_id, "barn_id": BARN, "full_name": name, "student_profile_id": student,
+                          "minor_status": "minor_13_to_17", "trainer_id": "trainer_pa"})
+    db.guardian_links.insert_one({"id": "gl_" + rider_id, "barn_id": BARN, "guardian_user_id": guardian,
+                                  "student_profile_id": student, "status": "active", "consent_status": "granted",
+                                  "authority_scopes": ["LESSON_PARTICIPATION", "MEDIA_RELEASE"]})
+
+
+def test_consent_list_labels_only_what_the_grantor_already_sees(client, db, media_case, monkeypatch):
+    item, _content, terms = media_case
+    listing = "/api/my-practice-photo-consents"
+    mine = ok(_grant(client, item, terms))["consent_id"]
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert entry["consent_id"] == mine and isinstance(entry["granted_at"], str)
+    assert {k: v for k, v in entry.items() if k not in ("consent_id", "granted_at")} == {
+        "item_text": "Two-point position, 3 x 1 minute", "reviewer_name": "trainer_pa"}
+    # A second rider whose practice the grantor keeps: each consent now names its rider.
+    _guarded_minor(db, "r_max", "Max", "guardian_pa")
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert entry["rider_name"] == "Tia" and entry["item_text"] == "Two-point position, 3 x 1 minute"
+    # Another family in the same barn, with its own consent: neither list shows the other's.
+    _guarded_minor(db, "r_cal", "Cal", "stranger_pa")
+    long_text = "Walk to trot transitions on a twenty metre circle, keeping an even contact throughout"
+    theirs_item = ok(add(client, rider="r_cal", rid="pa-add-cal", text=long_text))
+    theirs = ok(client.post(f"/api/practice-items/{theirs_item['id']}/media-consents", headers=h("stranger_pa"),
+                            json={**terms, "version": theirs_item["version"]}))["consent_id"]
+    mine_now = ok(client.get(listing, headers=h("guardian_pa")))
+    assert [r["consent_id"] for r in mine_now] == [mine]
+    assert "Cal" not in json.dumps(mine_now) and "Walk to trot" not in json.dumps(mine_now)
+    [their_entry] = ok(client.get(listing, headers=h("stranger_pa")))
+    assert their_entry["consent_id"] == theirs and "rider_name" not in their_entry
+    assert their_entry["item_text"] == "Walk to trot transitions on a twenty metre circle, keeping…"
+    assert len(their_entry["item_text"]) <= 60 and "Tia" not in json.dumps(their_entry)
+    for uid in ("trainer_pa", "manager_pa", "other_bm"):
+        assert ok(client.get(listing, headers=h(uid))) == []
+    # The practice switch off: the family view is closed, so only the dates remain.
+    monkeypatch.setenv("TRAINING_FEATURES", "practice_media")
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert set(entry) == {"consent_id", "granted_at"}
+    monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
+    # A reviewer who is no longer a trainer here is not named; the item still is.
+    db.users.update_one({"id": "trainer_pa"}, {"$set": {"role": "barn_manager"}})
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert "reviewer_name" not in entry and entry["item_text"] == "Two-point position, 3 x 1 minute"
+    # An archived item is no longer on the family view, so its consent keeps only its date.
+    archived = ok(change(client, item, "pa-archive", user="manager_pa", status="archived"))
+    assert archived["status"] == "archived"
+    [entry] = ok(client.get(listing, headers=h("guardian_pa")))
+    assert set(entry) == {"consent_id", "granted_at"} and entry["consent_id"] == mine
+    # A guardian link that no longer stands closes the family view too.
+    db.guardian_links.update_one({"id": "gl_r_cal"}, {"$set": {"status": "revoked"}})
+    [their_entry] = ok(client.get(listing, headers=h("stranger_pa")))
+    assert set(their_entry) == {"consent_id", "granted_at"} and their_entry["consent_id"] == theirs
+
+
 def test_committed_photo_report_recovers_after_lost_ack(client, db, media_case, monkeypatch):
     from fastapi import HTTPException
     from core import practice_assignments as pa
