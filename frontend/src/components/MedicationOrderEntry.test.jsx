@@ -163,7 +163,7 @@ test("a save keeps the order privately first, then sends it with its request id,
   fill();
   await press();
   expect(draft.preserve).toHaveBeenCalledWith({ form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] },
-    submission: PENDING });
+    submission: PENDING }, { accountAcknowledgement: true });   // on the account, not only this device: kept across devices
   expect(api.post).toHaveBeenCalledWith("/medications", { horse_id: "h-1", ...BODY, request_id: RID }, CONFIG);
   expect(order).toEqual(["preserve", "post", "complete"]);
   expect(onCreated).toHaveBeenCalledWith({ id: "m-1", name: "Bute" });
@@ -250,7 +250,8 @@ test.each([[404, "Horse not found"], [409, "Conflict"], [409, { code: "some_othe
 // The server's coded answers to a save under a request id that already made an order (core/medication_orders
 // _existing_for_request): the save the draft kept is settled, so it is never sent again.
 const REUSED = "This save had already made an order, so nothing new was saved. Check the medication list before entering it again.";
-const OTHER_BARN = "This save had already made an order in the horse's previous barn, so nothing was saved here. Enter it again if this barn needs it.";
+// A move carries every order with the horse (core/horse_moves.carry_health_history): this barn already has this one.
+const OTHER_BARN = "This save had already made an order before the horse moved barns, so nothing new was saved. Check the medication list before entering it again.";
 const coded = (code) => ({ response: { status: 409, data: { detail: { code, message: "The server's own words" } } } });
 
 test.each([["medication_request_reused", REUSED], ["medication_request_other_barn", OTHER_BARN]])(
@@ -276,6 +277,21 @@ test.each([["medication_request_reused", REUSED], ["medication_request_other_bar
     await press();
     expect(api.post.mock.calls[1][1]).toEqual({ horse_id: "h-1", ...BODY, request_id: "fresh-request-0002" });
   });
+
+test("a save the leave dialog sends that the server says already made an order is done: the person may leave", async () => {
+  answer(OPS);
+  draft.restore = { form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] }, submission: PENDING };
+  api.post.mockRejectedValue(coded("medication_request_reused"));
+  mount();
+  await openForm();
+  // The leave dialog saves through the form's own onSubmit (InputRecoveryContext) and leaves only on true.
+  const { onSubmit } = useProtectedDraft.mock.calls[useProtectedDraft.mock.calls.length - 1][0];
+  let settled;
+  await act(async () => { settled = await onSubmit(); });
+  expect(settled).toBe(true);
+  expect(draft.complete).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("status")).toHaveTextContent(REUSED);
+});
 
 test("a first save the server says already made an order is settled too, and never sent again", async () => {
   answer(OPS);

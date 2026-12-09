@@ -140,6 +140,12 @@ def test_a_retry_spanning_a_new_order_field_still_returns_its_order(client, ops,
     assert again.json() == first.json() and ops.medications.count_documents({}) == 1
 
 
+def test_every_order_field_decides_which_save_a_retry_is():
+    """The fixed list a retry is compared on holds every field an order has: a field added to orders and not to it would
+    let a request id return an order that differs in that field. Adding one is a decision (and a FINGERPRINT_VERSION)."""
+    assert {"horse_id", *orders.ORDER_FIELDS} == set(orders.FINGERPRINT_FIELDS)
+
+
 def test_c55_off_barn_staff_retry_as_well(client, ops, monkeypatch):
     monkeypatch.delenv(orders.AUTHORS_ENV)
     first, again = _post(client, "groom", "groom"), _post(client, "groom", "groom")
