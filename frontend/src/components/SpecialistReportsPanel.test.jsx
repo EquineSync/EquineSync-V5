@@ -1,6 +1,6 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import SpecialistReportsPanel from "./SpecialistReportsPanel";
+import SpecialistReportsPanel, { forgetHeldOperations } from "./SpecialistReportsPanel";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
@@ -34,6 +34,7 @@ const show = () => render(<SpecialistReportsPanel incidentId="i1" horseId="h1" /
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
 beforeEach(() => {
+  forgetHeldOperations();
   jest.clearAllMocks();
   api.get.mockReset();
   api.post.mockReset();
@@ -332,6 +333,27 @@ describe("recording", () => {
     expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
   });
 
+  test("a new report's held operation belongs to the person who tried it, not to whoever signs in next on this page", async () => {
+    as("groom");
+    serve(Promise.resolve({ data: [] }));
+    api.post.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({ data: { report: report({ id: "sir_9" }), replayed: false } });
+    const first = show();
+    fireEvent.click(await screen.findByTestId("specialist-start"));
+    await screen.findByTestId("specialist-new-horses");
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke" } });
+    fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
+    await within(screen.getByTestId("specialist-new-form")).findByRole("alert");
+    first.unmount();
+    as("groom", { id: "groom-2" });   // another person signs in on the same page
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-start"));
+    await screen.findByTestId("specialist-new-horses");
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke" } });
+    fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+  });
+
   test("a new report's operation outlives the panel, which the incident unmounts while it reloads", async () => {
     as("groom");
     serve(Promise.resolve({ data: [] }));
@@ -444,7 +466,7 @@ describe("recording", () => {
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
     expect(api.post.mock.calls[2][1]).toMatchObject({ operation_id: first.operation_id, expected_version: 4 });
     expect(await within(form).findByRole("alert"))
-      .toHaveTextContent("This report changed meanwhile. It now shows the latest entries; check them, then save again.");
+      .toHaveTextContent("This report changed meanwhile, so it is being read again. Check the latest entries, then save again.");
     await waitFor(() => expect(reads).toBe(2));
     fireEvent.click(within(screen.getByTestId("specialist-observation-form")).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(4));
@@ -566,18 +588,21 @@ describe("recording", () => {
     const form = screen.getByTestId("specialist-handoff-form");
     expect(within(within(form).getByTestId("specialist-handoff-state")).getAllByRole("option").map((o) => o.value)).toEqual(["sent", "acknowledged"]);
     const save = within(form).getByRole("button", { name: "Save" });
-    expect(save).toBeEnabled();   // sent, with what was recorded
+    expect(save).toBeDisabled();   // what is recorded is not offered again
+    expect(within(form).getByTestId("specialist-handoff-form-hint")).toHaveTextContent("This is the handoff as recorded. Change something");
+    fireEvent.change(within(form).getByTestId("specialist-handoff-state"), { target: { value: "acknowledged" } });
+    expect(save).toBeDisabled();
+    fireEvent.change(within(form).getByLabelText("When the authority acknowledged it"), { target: { value: "2026-12-09T09:00" } });
+    fireEvent.change(within(form).getByLabelText("Their acknowledgement (a reference)"), { target: { value: "Case 77" } });
+    expect(save).toBeEnabled();
     for (const field of ["How it was sent", "Proof of sending (a reference)"]) {
       const box = within(form).getByLabelText(field);
       const was = box.value;
       fireEvent.change(box, { target: { value: " " } });
       expect(save).toBeDisabled();
       fireEvent.change(box, { target: { value: was } });
+      expect(save).toBeEnabled();
     }
-    fireEvent.change(within(form).getByTestId("specialist-handoff-state"), { target: { value: "acknowledged" } });
-    expect(save).toBeDisabled();
-    fireEvent.change(within(form).getByLabelText("When the authority acknowledged it"), { target: { value: "2026-12-09T09:00" } });
-    fireEvent.change(within(form).getByLabelText("Their acknowledgement (a reference)"), { target: { value: "Case 77" } });
     fireEvent.click(save);
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
     expect(api.post.mock.calls[0][1]).toMatchObject({ authority_name: "State vet office", state: "acknowledged", channel: "email",
@@ -646,10 +671,14 @@ describe("recording", () => {
     await waitFor(() => expect(reads).toBe(2));
     expect(await within(rowA).findByText(/The recorded handoff changed/)).toBeInTheDocument();
     expect(within(rowA).getByLabelText("Authority")).toHaveValue("State vet office");
-    fireEvent.click(within(rowA).getByRole("button", { name: "Save" }));
+    const save = within(rowA).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();   // saving it unchanged would record the same handoff again, under this person
+    fireEvent.change(within(rowA).getByLabelText("Proof of sending (a reference)"), { target: { value: "Sent mail 15" } });
+    fireEvent.click(save);
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
     expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
-    expect(api.post.mock.calls[2][1]).toMatchObject({ state: "sent", expected_version: 6, sent_at: "2026-12-09T08:00:00+00:00" });
+    expect(api.post.mock.calls[2][1]).toMatchObject({ state: "sent", expected_version: 6, sent_at: "2026-12-09T08:00:00+00:00",
+      evidence_ref: "Sent mail 15" });
   });
 
   test("a draft handoff sends nothing about a send", async () => {

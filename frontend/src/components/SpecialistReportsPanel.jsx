@@ -38,10 +38,11 @@ const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 const named = (ids, names) => ids.filter((id) => names[id]);
 const UNNAMED = "a horse not in your list";
 const NAME_NOT_LOADED = "a horse (name not loaded)";
-const STALE = "This report changed meanwhile. It now shows the latest entries; check them, then save again.";
-// A new report's operation id per incident, kept while this page is open: the incident view unmounts this panel while
-// it reloads (after a lock, for example), and a retry after a lost answer must still send the same id.
+const STALE = "This report changed meanwhile, so it is being read again. Check the latest entries, then save again.";
+// A new report's operation id per person and incident, kept while this page is open: the incident view unmounts this
+// panel while it reloads (after a lock, for example), and a retry after a lost answer must still send the same id.
 const heldOperations = new Map();
+export const forgetHeldOperations = () => heldOperations.clear();   // for tests: each starts with none held
 
 // One attempt is one operation id with the report version it was checked against. The server's replay check covers
 // both, so a retry after a lost answer sends the same pair and a saved entry comes back as itself. Any edit, or a
@@ -70,7 +71,7 @@ function useEntry({ report, path, initial, onSaved, onStale }) {
       if (status >= 400 && status < 500) setAttempt(null);
       if (status === 409) {   // the report moved on: a stale version, or a rule checked against what now stands
         setError(err?.response?.data?.detail?.code === "specialist_incident_stale" ? STALE
-          : errorText(err, "That conflicts with the report as it now stands. It shows the latest entries; check them."));
+          : errorText(err, "That conflicts with the report as it now stands, so it is being read again. Check the latest entries."));
         onStale();
       } else {
         setError(errorText(err, "That did not go through. Try again."));
@@ -257,14 +258,18 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
     && (!acked || (valid(e.form.acknowledged_at) && e.form.acknowledgement_ref.trim()));
   // The recorded send time is sent back as it was unless the person changed it (the field shows only minutes).
   const sentAt = current?.sent_at && !e.form.sent_at_edited ? current.sent_at : instant(e.form.sent_at);
+  const body = { authority_name: e.form.authority_name.trim(), state: chosen,
+    channel: sent ? e.form.channel.trim() : null, sent_at: sent ? sentAt : null,
+    evidence_ref: sent ? e.form.evidence_ref.trim() : null,
+    acknowledged_at: acked ? instant(e.form.acknowledged_at) : null,
+    acknowledgement_ref: acked ? e.form.acknowledgement_ref.trim() : null };
+  // The server records an unchanged handoff again as a new entry under this person, so the one already recorded (after
+  // a restart, perhaps this person's own save whose answer was lost) is not offered for saving.
+  const same = Boolean(current) && Object.keys(body).every((k) => (body[k] ?? null) === (current[k] ?? null));
   return (
     <Shell title="Record the handoff to the authority" testid="specialist-handoff-form" busy={e.busy} error={e.error} onCancel={onClose}
-      ready={ready}
-      onSubmit={() => e.send({ authority_name: e.form.authority_name.trim(), state: chosen,
-        channel: sent ? e.form.channel.trim() : null, sent_at: sent ? sentAt : null,
-        evidence_ref: sent ? e.form.evidence_ref.trim() : null,
-        acknowledged_at: acked ? instant(e.form.acknowledged_at) : null,
-        acknowledgement_ref: acked ? e.form.acknowledgement_ref.trim() : null })}>
+      ready={ready && !same} hint={same ? "This is the handoff as recorded. Change something to record a new entry." : null}
+      onSubmit={() => e.send(body)}>
       <p className="text-[12px] text-equine-inkMuted">Sent means it actually went, with proof of sending; acknowledged means the authority replied. A handoff never goes back a step.</p>
       <label className={label}>Authority<input className={input} maxLength={200} value={e.form.authority_name} onChange={e.set("authority_name")} /></label>
       <label className={label}>Where it stands
@@ -297,7 +302,7 @@ function localFrom(iso) {
 }
 
 // A new report has no version to protect it, so its operation id is the only guard against saving it twice. The id is
-// held by the panel and kept through edits, Cancel and refusals (a refusal writes nothing, but an earlier attempt whose
+// held for this person and incident (outside the panel, see heldOperations) and kept through edits, Cancel and refusals (a refusal writes nothing, but an earlier attempt whose
 // answer was lost may have saved with it) until a save succeeds. If an earlier attempt did save and the details have
 // since changed, the server refuses the reused id: the list is read again to show that report, and what was typed stays,
 // with a new id, in case it is a different report.
@@ -454,8 +459,9 @@ export default function SpecialistReportsPanel({ incidentId, horseId }) {
   const [state, setState] = useState({ seen: false, rows: [], error: null });
   const [horses, setHorses] = useState({ known: false, list: [], failed: false });
   const [starting, setStarting] = useState(false);
-  const [createOp, setCreateOp] = useState(() => heldOperations.get(incidentId) || newOperation());
-  useEffect(() => { heldOperations.set(incidentId, createOp); }, [incidentId, createOp]);
+  const holdKey = `${user?.id || ""}:${incidentId}`;
+  const [createOp, setCreateOp] = useState(() => heldOperations.get(holdKey) || newOperation());
+  useEffect(() => { heldOperations.set(holdKey, createOp); }, [holdKey, createOp]);
   const load = useCallback(() => {
     if (!canEvidence) return;
     api.get(`/incidents/${incidentId}/specialist-reports`)
