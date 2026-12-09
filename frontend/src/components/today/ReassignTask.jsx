@@ -5,15 +5,19 @@
  * With the switch off the server would move the task with no reason, no staff check, no protection against two moves
  * at once and no record, so nothing is offered (the lead's ruling C, B22).
  *
- * - The move names the person it expects the task to have now (expected_assignee_user_id, the compare-and-set the
- *   server reads), so a move made since the board was read is refused with a 409; the board is then read again.
- * - client_reassign_id: one id per attempt. A resend after no clear answer sends the same id, so the server replays the
- *   move instead of making a second one; a change to the form, or a refusal, starts a new attempt.
+ * - The move names the person the task had when the form opened (expected_assignee_user_id, the compare-and-set the
+ *   server reads). A board read while the form is open never changes it, so a move made meanwhile is refused (409).
+ *   After a 409 the form stays open with the server's words, and only the lead's "Try again" takes the task as the
+ *   board now shows it.
+ * - client_reassign_id: one id per attempt, kept with the move it was made for. A resend of that same move after no
+ *   clear answer sends the same id, so the server replays it; another move, a refusal or closing the form ends it.
+ * - The forms live in Today (useReassignForms), keyed by task id, so a card that remounts (its group changes or
+ *   collapses, a filter, bulk mode) keeps its choice, reason and attempt, and an answer still out lands in its form.
  * - Answers that arrive after the page's sign-in or barn changed are ignored (useOperationalContext's capture()).
  */
 import React, { useRef, useState } from "react";
 import { api } from "../../lib/api";
-import { normalizeStaffDirectory, staffLabel } from "../../lib/staffDirectory";
+import { normalizeStaffDirectory, staffLabel, staffNameById } from "../../lib/staffDirectory";
 
 // core/permissions.STAFF_ASSIGNMENT_TARGET_ROLES: the roles the server lets a task move to.
 export const STAFF_ROLE_CHOICES = [
@@ -26,6 +30,12 @@ export const REASON_REQUIRED = "Say why this task is moving.";
 export const REASON_TOO_LONG = "The reason must be at most 500 characters.";
 // TERMINAL_TASK_STATUSES in task_engine.py: a closed task cannot be moved.
 const CLOSED = ["completed", "skipped", "cancelled"];
+// The body sends null for the field not chosen, which the server stores as cleared (care_task_reassignment.reassign).
+export const TO_PERSON = "The task moves to this person only; its staff role is cleared.";
+export const TO_ROLE = "The task moves to anyone with this role; its assigned person is cleared.";
+
+const EMPTY = { open: false, expected: null, target: "", reason: "", attempt: null, attemptFor: null,
+  busy: false, problem: "", done: "", moved: false };
 
 const newAttemptId = () => globalThis.crypto?.randomUUID?.()
   || `reassign-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -40,132 +50,149 @@ export const refusalWords = (error) => {
 };
 
 const roleLabel = (role) => (STAFF_ROLE_CHOICES.find(([value]) => value === role) || [role, String(role).replace(/_/g, " ")])[1];
+const split = (target) => [target.slice(0, target.indexOf(":")), target.slice(target.indexOf(":") + 1)];
 
-export default function ReassignTask({ task, capture, requestConfig, locked, onChanged }) {
-  const [open, setOpen] = useState(false);
+/** Every task's reassign form, for one Today page. The staff list is read once per form opened and shared. */
+export function useReassignForms({ capture, requestConfig, locked, onChanged }) {
+  const store = useRef({});
+  const [, redraw] = useState(0);
+  const sending = useRef(new Set());
   const [staff, setStaff] = useState(null);   // null, "loading", "failed", "refused" (403) or the staff rows
-  const [target, setTarget] = useState("");   // "person:<id>" or "role:<role>"
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
-  const [done, setDone] = useState("");
-  const attempt = useRef(null);
-  const sending = useRef(false);
   const reads = useRef(0);
-  const closed = CLOSED.includes(task.status);
 
+  const get = (id) => store.current[id] || EMPTY;
+  const patch = (id, changes) => {
+    store.current = { ...store.current, [id]: { ...get(id), ...changes } };
+    redraw((n) => n + 1);
+  };
+  const people = Array.isArray(staff) ? staff : [];
+  const nameOf = (id) => (id ? staffNameById(people, id) : "");
+
+  // Two forms opened together read twice; only the newest answer is kept. A list already read stays while it reads.
   const readStaff = async () => {
     const mine = ++reads.current;
     const current = capture();
-    setStaff("loading");
+    setStaff((previous) => (Array.isArray(previous) ? previous : "loading"));
     try {
       const { data } = await api.get("/staff-portal/staff-directory", requestConfig);
       if (!current() || mine !== reads.current) return;
       setStaff(normalizeStaffDirectory(data).filter((row) => row && typeof row.id === "string" && row.id));
     } catch (error) {
       if (!current() || mine !== reads.current) return;
-      setStaff(error?.response?.status === 403 ? "refused" : "failed");
+      const refused = error?.response?.status === 403;
+      setStaff((previous) => (refused ? "refused" : Array.isArray(previous) ? previous : "failed"));
     }
   };
 
-  const start = () => {
-    if (locked) return;
-    setOpen(true); setDone(""); setProblem("");
+  const open = (task) => {
+    if (locked || get(task.id).busy) return;
+    // The person the task has now: the move expects this, whatever later board reads show.
+    patch(task.id, { open: true, expected: task.assignee_user_id || null, target: "", reason: "", problem: "",
+      done: "", moved: false });
     readStaff();
   };
 
-  // Another choice or other words are another move: an attempt's id stays with the move it was sent for.
-  const choose = (value) => { if (value !== target) attempt.current = null; setTarget(value); setProblem(""); };
-  const explain = (value) => { if (value !== reason) attempt.current = null; setReason(value); setProblem(""); };
-
-  const people = Array.isArray(staff) ? staff : [];
-  const describe = (value) => {
-    const [kind, id] = [value.slice(0, value.indexOf(":")), value.slice(value.indexOf(":") + 1)];
-    if (kind === "role") return `anyone with the ${roleLabel(id).toLowerCase()} role`;
-    const person = people.find((row) => row.id === id);
-    return person ? staffLabel(person) : "the person you chose";
+  const edit = (id, changes) => {
+    const form = get(id);
+    if (form.busy) return;
+    patch(id, { ...changes, problem: form.moved ? form.problem : "" });   // the server's 409 words stay until Try again
   };
 
-  const send = async () => {
-    if (sending.current || locked) return;
-    const words = reason.trim();
-    if (!target) { setProblem("Choose a person or a staff role."); return; }
-    if (!words) { setProblem(REASON_REQUIRED); return; }
-    if (words.length > REASON_LIMIT) { setProblem(REASON_TOO_LONG); return; }
+  const send = async (task) => {
+    const id = task.id;
+    const form = get(id);
+    if (locked || sending.current.has(id) || !form.open) return;
+    const words = form.reason.trim();
+    if (!form.target) { patch(id, { problem: "Choose a person or a staff role." }); return; }
+    if (!words) { patch(id, { problem: REASON_REQUIRED }); return; }
+    if (words.length > REASON_LIMIT) { patch(id, { problem: REASON_TOO_LONG }); return; }
+    // After a 409, "Try again" is the lead's choice to move the task from where the board now shows it.
+    const expected = form.moved ? (task.assignee_user_id || null) : form.expected;
+    const move = JSON.stringify([form.target, words]);
+    const attempt = form.attempt && form.attemptFor === move ? form.attempt : newAttemptId();
+    const [kind, value] = split(form.target);
+    const person = kind === "person" ? people.find((row) => row.id === value) : null;
+    const where = kind === "role" ? `anyone with the ${roleLabel(value).toLowerCase()} role`
+      : person ? staffLabel(person) : "the person you chose";
     const current = capture();
-    sending.current = true; setBusy(true); setProblem("");
-    attempt.current = attempt.current || newAttemptId();
-    const kind = target.slice(0, target.indexOf(":"));
-    const value = target.slice(target.indexOf(":") + 1);
-    const where = describe(target);
+    sending.current.add(id);
+    patch(id, { expected, moved: false, attempt, attemptFor: move, busy: true, problem: "" });
     try {
-      const { data } = await api.post(`/tasks/${encodeURIComponent(task.id)}/reassign`, {
+      const { data } = await api.post(`/tasks/${encodeURIComponent(id)}/reassign`, {
         assignee_user_id: kind === "person" ? value : null,
         assignee_role: kind === "role" ? value : null,
         reason: words,
-        client_reassign_id: attempt.current,
-        expected_assignee_user_id: task.assignee_user_id || null,
+        client_reassign_id: attempt,
+        expected_assignee_user_id: expected,
       }, requestConfig);
       if (!current()) return;
-      attempt.current = null;
-      setOpen(false); setTarget(""); setReason(""); setStaff(null);
       // Only a governed move answers with its record; any other answer is said as it is.
-      setDone(data && typeof data === "object" && data.reassignment
+      patch(id, { ...EMPTY, done: data && typeof data === "object" && data.reassignment
         ? `Moved to ${where}. Your reason is recorded with the move.`
-        : "The task moved, but the server did not record a reason for it.");
+        : "The task moved, but the server did not record a reason for it." });
       onChanged?.();
     } catch (error) {
       if (!current()) return;
       const status = error?.response?.status;
       if (status === 401) {
-        attempt.current = null;
-        setProblem("Sign in again, then try this move again.");
+        patch(id, { attempt: null, attemptFor: null, problem: "Sign in again, then try this move again." });
+      } else if (status === 409) {   // the task changed since the form opened: said, and the board is read again
+        patch(id, { attempt: null, attemptFor: null, problem: refusalWords(error), moved: true });
+        onChanged?.();
       } else if (status && status < 500) {   // a refusal: this attempt is over, and another try is a new move
-        attempt.current = null;
-        setProblem(refusalWords(error));
-        if (status === 409) onChanged?.();   // the task changed since it was read: show it as it is now
-      } else {   // no clear answer: it may have landed, so a retry sends the same id and the server replays it
-        setProblem("This move may not have gone through. Try again: the same move is sent, never a second one.");
+        patch(id, { attempt: null, attemptFor: null, problem: refusalWords(error) });
+      } else {   // no clear answer: it may have landed, so the same move resent carries the same id and is replayed
+        patch(id, { problem: "This move may not have gone through. Try again: the same move is sent, never a second one." });
       }
     } finally {
-      sending.current = false;
-      if (current()) setBusy(false);
+      sending.current.delete(id);
+      if (current()) patch(id, { busy: false });
     }
   };
 
-  const keep = () => {
-    if (busy) return;
-    reads.current += 1;   // a staff read still out is set aside
-    const unsure = Boolean(attempt.current);
-    attempt.current = null;
-    setOpen(false); setTarget(""); setReason(""); setProblem(""); setStaff(null);
-    if (unsure) onChanged?.();   // an unanswered attempt may have landed: the board reads what is true now
+  const keep = (id) => {
+    const form = get(id);
+    if (form.busy) return;
+    patch(id, { open: false, target: "", reason: "", problem: "", moved: false, attempt: null, attemptFor: null });
+    if (form.attempt) onChanged?.();   // an unanswered attempt may have landed: the board reads what is true now
   };
 
-  // A closed task offers no move; a refusal or result already said stays until the card goes.
+  return { get, staff, people, nameOf, locked, readStaff, open, edit, send, keep };
+}
+
+export default function ReassignTask({ task, reassign }) {
+  const form = reassign.get(task.id);
+  const closed = CLOSED.includes(task.status);
+  const { busy, problem, done, target, reason, moved } = form;
+  // A closed task offers no move; a refusal or result already said stays.
   if (closed && !problem && !done) return null;
-  const showForm = open && !closed;
+  const showForm = form.open && !closed;
   const testid = `reassign-${task.id}`;
+  const title = task.title || "this task";
+  // Who has it, as the move expects: named only where the staff list this reader can see names them.
+  const holder = reassign.nameOf(moved ? (task.assignee_user_id || null) : form.expected);
+  const staff = reassign.staff;
   return (
     <div className="ml-[54px] mt-1 text-[12.5px] text-equine-ink" data-testid={testid}>
       {done && <p role="status" data-testid={`${testid}-done`}>{done}</p>}
       {!showForm && problem && <p role="alert" data-testid={`${testid}-problem`}>{problem}</p>}
       {!showForm && !closed && (
-        <button type="button" className="btn-secondary min-h-[44px] mt-1" onClick={start} disabled={locked}
-          data-testid={`${testid}-open`}>Reassign</button>
+        <button type="button" className="btn-secondary min-h-[44px] mt-1" onClick={() => reassign.open(task)}
+          disabled={reassign.locked || busy} aria-label={`Reassign ${title}`} data-testid={`${testid}-open`}>Reassign</button>
       )}
       {showForm && (
-        <div role="group" aria-label={`Reassign ${task.title || "this task"}`} className="mt-2 rounded-xl border border-equine-hairline bg-equine-card p-3 space-y-2">
+        <div role="group" aria-label={`Reassign ${title}`} className="mt-2 rounded-xl border border-equine-hairline bg-equine-card p-3 space-y-2">
           <p className="text-equine-inkMuted">The move is recorded with your reason.</p>
+          {holder && <p data-testid={`${testid}-holder`}>Now with {holder}</p>}
           <label className="block">
             <span className="block font-medium">Move to</span>
-            <select value={target} onChange={(e) => choose(e.target.value)} disabled={busy}
+            <select value={target} onChange={(e) => reassign.edit(task.id, { target: e.target.value })} disabled={busy}
               className="mt-1 w-full min-h-[44px] rounded-lg border border-equine-hairline bg-equine-card text-equine-ink px-2"
               data-testid={`${testid}-target`}>
               <option value="">Choose a person or a staff role</option>
-              {people.length > 0 && (
+              {reassign.people.length > 0 && (
                 <optgroup label="A person on the barn's staff">
-                  {people.map((person) => <option key={person.id} value={`person:${person.id}`}>{staffLabel(person)}</option>)}
+                  {reassign.people.map((person) => <option key={person.id} value={`person:${person.id}`}>{staffLabel(person)}</option>)}
                 </optgroup>
               )}
               <optgroup label="Anyone with a staff role">
@@ -173,26 +200,30 @@ export default function ReassignTask({ task, capture, requestConfig, locked, onC
               </optgroup>
             </select>
           </label>
+          {target && <p className="text-equine-inkMuted" data-testid={`${testid}-clears`}>{target.startsWith("person:") ? TO_PERSON : TO_ROLE}</p>}
           {staff === "loading" && <p role="status" className="text-equine-inkMuted">Loading the barn's staff…</p>}
           {staff === "refused" && <p className="text-equine-inkMuted" data-testid={`${testid}-staff-refused`}>The staff list isn't open to your role, so choose a staff role.</p>}
           {staff === "failed" && (
             <p role="alert" data-testid={`${testid}-staff-failed`}>
               The staff list could not be loaded, so only staff roles are listed.{" "}
-              <button type="button" className="underline" onClick={readStaff} disabled={busy}>Try again</button>
+              <button type="button" className="underline" onClick={reassign.readStaff} disabled={busy}
+                data-testid={`${testid}-staff-retry`}>Try again</button>
             </p>
           )}
           <label className="block">
             <span className="block font-medium">Why is it moving? (required)</span>
-            <textarea value={reason} onChange={(e) => explain(e.target.value)} disabled={busy} maxLength={REASON_LIMIT}
-              rows={2} className="mt-1 w-full rounded-lg border border-equine-hairline bg-equine-card text-equine-ink px-2 py-1.5"
+            <textarea value={reason} onChange={(e) => reassign.edit(task.id, { reason: e.target.value })} disabled={busy}
+              maxLength={REASON_LIMIT} rows={2}
+              className="mt-1 w-full rounded-lg border border-equine-hairline bg-equine-card text-equine-ink px-2 py-1.5"
               data-testid={`${testid}-reason`} />
             <span className="block text-[11.5px] text-equine-inkMuted">{reason.length} of {REASON_LIMIT} characters</span>
           </label>
           {problem && <p role="alert" data-testid={`${testid}-problem`}>{problem}</p>}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn-secondary min-h-[44px]" onClick={send} disabled={busy || locked}
-              data-testid={`${testid}-send`}>{busy ? "Moving…" : "Move this task"}</button>
-            <button type="button" className="btn-secondary min-h-[44px]" onClick={keep} disabled={busy}
+            <button type="button" className="btn-secondary min-h-[44px]" onClick={() => reassign.send(task)}
+              disabled={busy || reassign.locked} data-testid={`${testid}-send`}>
+              {busy ? "Moving…" : moved ? "Try again" : "Move this task"}</button>
+            <button type="button" className="btn-secondary min-h-[44px]" onClick={() => reassign.keep(task.id)} disabled={busy}
               data-testid={`${testid}-keep`}>Keep it as it is</button>
           </div>
         </div>

@@ -99,8 +99,9 @@ function NoticeRow({ row, index }) {
 
 function QuietHours({ quiet }) {
   if (!isRecord(quiet)) return null;
-  const hours = [isWords(quiet.start) && isWords(quiet.end) ? `${quiet.start} to ${quiet.end}` : "",
-    isWords(quiet.timezone) ? `(${quiet.timezone})` : ""].filter(Boolean).join(" ");
+  // The time zone qualifies the window's times, so it is given only with a whole window.
+  const hours = isWords(quiet.start) && isWords(quiet.end)
+    ? `${quiet.start} to ${quiet.end}${isWords(quiet.timezone) ? ` (${quiet.timezone})` : ""}` : "";
   return (
     <>
       {quiet.enabled === true && <Line label="Barn quiet hours" testid="care-notices-quiet">On{hours ? `, ${hours}` : ""}</Line>}
@@ -160,10 +161,12 @@ export default function CareNotices() {
       {read.state === "loading" && <p role="status" className="text-[13px] text-equine-inkMuted">Loading…</p>}
       {read.state === "forbidden" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-forbidden">You don't have access.</p>}
       {read.state === "signedOut" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-signed-out">Sign in again to see this.</p>}
+      {read.state === "missing" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-missing">This isn't available here.</p>}
+      {read.state === "locked" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-locked">Your sign-in or active barn changed. Reload this page to see the set-up for the barn you are in now.</p>}
       {read.state === "failed" && (
         <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-failed">
           The care notice set-up could not be loaded.{" "}
-          <button type="button" className="underline" onClick={load}>Try again</button>
+          <button type="button" className="underline" onClick={load} data-testid="care-notices-retry">Try again</button>
         </p>
       )}
       {read.state === "answered" && <NoticeConfiguration data={read.data} />}

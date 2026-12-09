@@ -4,7 +4,7 @@
 // reason, names the person it expects the task to have now, and carries one client_reassign_id per attempt. Refusals
 // are shown in the server's own words (core/care_task_reassignment.py), and a 409 reads the board again.
 import React from 'react';
-import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 let mockUser={id:'lead',role:'barn_manager',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockUser})}));
@@ -27,14 +27,18 @@ const open={id:'hay',category:'feed',title:'Morning hay',status:'due',scheduled_
 const unassigned={id:'gate',category:'custom',title:'Check gate',status:'due',scheduled_at:'2026-12-09T12:00:00Z'};
 const done={id:'stalls',category:'stall_clean',title:'Muck stalls',status:'completed',scheduled_at:'2026-12-09T08:00:00Z'};
 const STAFF={items:[{id:'groom-1',full_name:'Gale Groom',role:'groom'},{id:'groom-2',full_name:'Gina Groom',role:'groom'}]};
-let switchField; let todayReads; let staffAnswer;
-const day=()=>({groups:{due_now:[open,unassigned],completed_today:[done]},counts:{},timezone:'America/New_York',
-  ...(switchField===undefined?{}:{care_reassignment_enabled:switchField})});
+let switchField; let todayReads; let staffAnswer; let hayAssignee; let hayGroup; let todayAnswer;
+// The board: hay (with hayAssignee) in hayGroup, the gate in due_now, the stalls done.
+const day=()=>{
+  const groups={due_now:[unassigned],completed_today:[done]};
+  groups[hayGroup]=[{...open,assignee_user_id:hayAssignee},...(groups[hayGroup]||[])];
+  return {groups,counts:{},timezone:'America/New_York',...(switchField===undefined?{}:{care_reassignment_enabled:switchField})};
+};
 beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();
-  mockUser={id:'lead',role:'barn_manager',barn_id:'barn'};switchField=true;todayReads=0;
-  staffAnswer=()=>Promise.resolve({data:STAFF});
+  mockUser={id:'lead',role:'barn_manager',barn_id:'barn'};switchField=true;todayReads=0;hayAssignee='groom-1';hayGroup='due_now';
+  staffAnswer=()=>Promise.resolve({data:STAFF});todayAnswer=()=>Promise.resolve({data:day()});
   api.get.mockImplementation(path=>{
-    if(path==='/tasks/today'){todayReads+=1;return Promise.resolve({data:day()});}
+    if(path==='/tasks/today'){todayReads+=1;return todayAnswer();}
     if(path==='/horses')return Promise.resolve({data:[]});
     if(path==='/staff-portal/staff-directory')return staffAnswer();
     return Promise.reject({response:{status:404}});
@@ -48,6 +52,11 @@ const fill=(id,target,reason)=>{
 };
 const send=async(id='hay')=>{await act(async()=>{fireEvent.click(screen.getByTestId(`reassign-${id}-send`));});};
 const refuse=(status,detail)=>Promise.reject({response:{status,data:{detail}}});
+afterEach(()=>{jest.useRealTimers();});
+// Today's 60-second poll (Today.jsx), under fake timers.
+const poll=async()=>{await act(async()=>{jest.advanceTimersByTime(60_000);});};
+// core/care_task_reassignment.py: the 409 a compare-and-set sends, with the assignment the server holds now.
+const STALE={code:'care_reassign_stale',message:'This task was moved since you opened it; reload it.',current:{assignee_user_id:'groom-2',assignee_role:null}};
 
 describe('the switch decides whether Reassign is offered',()=>{
   test('switch off: the board offers no Reassign control, even to a lead',async()=>{
@@ -190,13 +199,14 @@ describe('refusals, in the server\'s own words',()=>{
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('Say why this task is moving.');
   });
+  // core/care_task_reassignment.py sends `current` with stale and conflict only (:180-182, :214-215).
   test.each([
-    ['care_reassign_stale','This task was moved since you opened it; reload it.'],
-    ['care_reassign_conflict','This task was just moved by someone else; reload it.'],
-    ['care_reassign_busy','This task is changing; try again.'],
-    ['care_task_closed','This task is completed; it can no longer be moved.'],
-  ])('a 409 (%s) is shown, not swallowed, and the board is read again',async(code,message)=>{
-    api.post.mockImplementation(()=>refuse(409,{code,message,current:{assignee_user_id:'secret-person-9',assignee_role:null}}));
+    ['care_reassign_stale','This task was moved since you opened it; reload it.',true],
+    ['care_reassign_conflict','This task was just moved by someone else; reload it.',true],
+    ['care_reassign_busy','This task is changing; try again.',false],
+    ['care_task_closed','This task is completed; it can no longer be moved.',false],
+  ])('a 409 (%s) is shown, not swallowed, and the board is read again',async(code,message,withCurrent)=>{
+    api.post.mockImplementation(()=>refuse(409,{code,message,...(withCurrent?{current:{assignee_user_id:'secret-person-9',assignee_role:null}}:{})}));
     await show();await openForm();
     const reads=todayReads;
     fill('hay','person:groom-2','Covering');
@@ -273,10 +283,169 @@ describe('the Care notices link',()=>{
     await show();
     expect(screen.getByTestId('today-care-notices-link')).toHaveAttribute('href','/care/notices');
   });
-  test.each(['groom','working_student','horse_owner','parent'])('%s gets no Care notices link',async(role)=>{
+  test.each(['groom','working_student'])('%s gets no Care notices link',async(role)=>{
     mockUser={id:'someone',role,barn_id:'barn'};
     await show();
     expect(screen.queryByTestId('today-care-notices-link')).not.toBeInTheDocument();
     expect(screen.queryByText('Care notices')).not.toBeInTheDocument();
   });
+  // The /today route never mounts Today for these roles (App.js); were it reached, the server refuses them the board
+  // (task_engine.today_view: barn_scope.require_barn_staff, 403 "Barn staff only"), and still no link or move shows.
+  test.each(['horse_owner','parent'])('%s, refused the board, gets no Care notices link and no Reassign',async(role)=>{
+    mockUser={id:'someone',role,barn_id:'barn'};
+    todayAnswer=()=>refuse(403,'Barn staff only');
+    await act(async()=>{render(<MemoryRouter><Today/></MemoryRouter>);});
+    await waitFor(()=>expect(todayReads).toBeGreaterThan(0));
+    expect(screen.queryByTestId('today-care-notices-link')).not.toBeInTheDocument();
+    expect(screen.queryByText('Care notices')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('reassign-hay-open')).not.toBeInTheDocument();
+  });
+});
+
+describe('the move expects the person the task had when the form opened',()=>{
+  test('a poll that moves the task while the form is open does not change what the move expects; the server refuses it',async()=>{
+    jest.useFakeTimers();
+    api.post.mockImplementation(()=>refuse(409,STALE));
+    await show();await openForm();
+    expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent('Now with Gale Groom');
+    fill('hay','role:trainer','Covering');
+    hayAssignee='groom-2';   // another lead moved it
+    const reads=todayReads;
+    await poll();
+    expect(todayReads).toBe(reads+1);
+    await send();
+    expect(api.post.mock.calls[0][1].expected_assignee_user_id).toBe('groom-1');
+    expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This task was moved since you opened it; reload it.');
+    expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Covering');   // the form stays open
+    expect(screen.getByTestId('reassign-hay-send')).toHaveTextContent('Try again');
+  });
+  test('after a 409, the board read again is shown, and only Try again sends the task as it is now',async()=>{
+    api.post.mockImplementationOnce(()=>refuse(409,STALE))
+      .mockImplementationOnce(()=>Promise.resolve({data:{task:{},reassignment:{id:'trs_5'},replayed:false}}));
+    await show();await openForm();
+    fill('hay','role:trainer','Covering');
+    hayAssignee='groom-2';
+    await send();
+    await waitFor(()=>expect(screen.getByTestId('reassign-hay-holder')).toHaveTextContent('Now with Gina Groom'));
+    expect(api.post).toHaveBeenCalledTimes(1);   // the reload sends nothing
+    await send();
+    expect(api.post.mock.calls.map(call=>call[1].expected_assignee_user_id)).toEqual(['groom-1','groom-2']);
+    expect(screen.getByTestId('reassign-hay-done')).toHaveTextContent('Moved to anyone with the trainer role.');
+  });
+  test('who has the task is named only where the staff list this reader sees names them',async()=>{
+    hayAssignee='someone-not-listed';
+    await show();await openForm();
+    expect(screen.queryByTestId('reassign-hay-holder')).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('someone-not-listed');
+  });
+  test('a reader the staff list refuses is not told who has the task',async()=>{
+    mockUser={id:'lead',role:'trainer',barn_id:'barn'};
+    staffAnswer=()=>refuse(403,'Permission denied');
+    await show();await openForm();
+    expect(screen.queryByTestId('reassign-hay-holder')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Now with/)).not.toBeInTheDocument();
+  });
+  test('a task with no person names nobody',async()=>{
+    await show();await openForm('gate');
+    expect(screen.queryByTestId('reassign-gate-holder')).not.toBeInTheDocument();
+  });
+});
+
+describe('a form outlives its card',()=>{
+  test('the task moves to another group mid-form and keeps its choice and reason',async()=>{
+    jest.useFakeTimers();
+    await show();await openForm();
+    fill('hay','person:groom-2','Covering the show');
+    hayGroup='overdue_critical';
+    await poll();
+    expect(screen.getByTestId('group-overdue_critical')).toContainElement(screen.getByTestId('reassign-hay-reason'));
+    expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Covering the show');
+    expect(screen.getByTestId('reassign-hay-target')).toHaveValue('person:groom-2');
+  });
+  test('a collapsed group, a category filter and bulk mode each hide the form without losing it',async()=>{
+    jest.useFakeTimers();
+    await show();await openForm();
+    fill('hay','role:groom','Covering');
+    hayGroup='later_today';   // collapsed by default (lib/todayMeta.js)
+    await poll();
+    expect(screen.queryByTestId('reassign-hay-reason')).not.toBeInTheDocument();
+    fireEvent.click(within(screen.getByTestId('group-later_today')).getAllByRole('button',{name:'Expand group'})[0]);
+    expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Covering');
+    fireEvent.click(screen.getByTestId('filter-chip-custom'));
+    expect(screen.queryByTestId('reassign-hay-reason')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('filter-chip-all'));
+    expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Covering');
+    fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
+    expect(screen.queryByTestId('reassign-hay-reason')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
+    expect(screen.getByTestId('reassign-hay-reason')).toHaveValue('Covering');
+  });
+  test('an answer that lands while the card is hidden is kept and reads the board again',async()=>{
+    let answer;
+    api.post.mockImplementation(()=>new Promise(resolve=>{answer=resolve;}));
+    await show();await openForm();
+    fill('hay','role:groom','Covering');
+    await send();
+    fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
+    expect(screen.queryByTestId('reassign-hay')).not.toBeInTheDocument();
+    const reads=todayReads;
+    await act(async()=>{answer({data:{task:{},reassignment:{id:'trs_6'},replayed:false}});});
+    await waitFor(()=>expect(todayReads).toBe(reads+1));
+    fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
+    expect(screen.getByTestId('reassign-hay-done')).toHaveTextContent('Moved to anyone with the groom role. Your reason is recorded with the move.');
+  });
+  test('an unclear answer while the card is hidden keeps the attempt, so the resend is the same move',async()=>{
+    let fail;
+    api.post.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{fail=reject;}))
+      .mockImplementationOnce(()=>Promise.resolve({data:{task:{},reassignment:{id:'trs_7'},replayed:true}}));
+    await show();await openForm();
+    fill('hay','role:groom','Covering');
+    await send();
+    fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
+    await act(async()=>{fail(new Error('Network Error'));});
+    fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
+    expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('This move may not have gone through.');
+    await send();
+    const [first,second]=api.post.mock.calls.map(call=>call[1].client_reassign_id);
+    expect(second).toBe(first);
+  });
+});
+
+describe('the staff list',()=>{
+  test('a failed read says so, lists only roles, and Try again reads it again',async()=>{
+    staffAnswer=()=>Promise.reject({response:{status:500}});
+    await show();await openForm();
+    expect(screen.getByTestId('reassign-hay-staff-failed')).toHaveTextContent('The staff list could not be loaded, so only staff roles are listed. Try again');
+    const people=()=>Array.from(screen.getByTestId('reassign-hay-target').querySelectorAll('option')).filter(o=>o.value.startsWith('person:'));
+    expect(people()).toEqual([]);
+    staffAnswer=()=>Promise.resolve({data:STAFF});
+    await act(async()=>{fireEvent.click(screen.getByTestId('reassign-hay-staff-retry'));});
+    expect(screen.queryByTestId('reassign-hay-staff-failed')).not.toBeInTheDocument();
+    expect(people().map(o=>o.textContent)).toEqual(['Gale Groom (groom)','Gina Groom (groom)']);
+  });
+  test('of two reads out at once, only the newest answer is listed',async()=>{
+    const answers=[];
+    staffAnswer=()=>new Promise(resolve=>{answers.push(resolve);});
+    await show();
+    await openForm('hay');await openForm('gate');
+    expect(answers).toHaveLength(2);
+    await act(async()=>{answers[1]({data:{items:[{id:'groom-2',full_name:'Gina Groom',role:'groom'}]}});});
+    await act(async()=>{answers[0]({data:{items:[{id:'old-1',full_name:'Former Hand',role:'groom'}]}});});
+    expect(screen.queryByText('Former Hand (groom)')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('reassign-hay-target')).getByText('Gina Groom (groom)')).toBeInTheDocument();
+  });
+});
+
+test('a move to a person says the staff role is cleared, and to a role that the person is',async()=>{
+  await show();await openForm();
+  fill('hay','person:groom-1');
+  expect(screen.getByTestId('reassign-hay-clears')).toHaveTextContent('The task moves to this person only; its staff role is cleared.');
+  fill('hay','role:groom');
+  expect(screen.getByTestId('reassign-hay-clears')).toHaveTextContent('The task moves to anyone with this role; its assigned person is cleared.');
+});
+
+test('each Reassign button names its task',async()=>{
+  await show();
+  expect(screen.getByRole('button',{name:'Reassign Morning hay'})).toBe(screen.getByTestId('reassign-hay-open'));
+  expect(screen.getByRole('button',{name:'Reassign Check gate'})).toBe(screen.getByTestId('reassign-gate-open'));
 });

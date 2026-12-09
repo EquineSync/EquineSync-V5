@@ -119,13 +119,55 @@ test('a 403 shows the access message and nothing else',async()=>{
   expect(screen.queryByTestId('care-notices-configuration')).not.toBeInTheDocument();
 });
 
-test('a 404 shows nothing new',async()=>{
+test('a 404 says only that this is not available here',async()=>{
   reply=()=>Promise.reject({response:{status:404,data:{detail:'Not Found'}}});
   await show();
+  expect(screen.getByTestId('care-notices-missing')).toHaveTextContent(/^This isn't available here\.$/);
+  expect(screen.queryByText('Not Found')).not.toBeInTheDocument();
   expect(screen.queryByTestId('care-notices-configuration')).not.toBeInTheDocument();
   expect(screen.queryByTestId('care-notices-forbidden')).not.toBeInTheDocument();
   expect(screen.queryByTestId('care-notices-failed')).not.toBeInTheDocument();
   expect(screen.queryByText('Loading…')).not.toBeInTheDocument();
+});
+
+test('a 401 asks for a new sign-in and shows nothing else',async()=>{
+  reply=()=>Promise.reject({response:{status:401,data:{detail:'Not authenticated'}}});
+  await show();
+  expect(screen.getByTestId('care-notices-signed-out')).toHaveTextContent(/^Sign in again to see this\.$/);
+  expect(screen.queryByText('Not authenticated')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('care-notices-configuration')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('care-notices-failed')).not.toBeInTheDocument();
+});
+
+test('Try again after a failed read reads again and shows the answer',async()=>{
+  reply=()=>Promise.reject({response:{status:500}});
+  await show();
+  reply=()=>Promise.resolve({data:RESPONSE});
+  await act(async()=>{screen.getByTestId('care-notices-retry').click();});
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(screen.queryByTestId('care-notices-failed')).not.toBeInTheDocument();
+  expect(screen.getByTestId('care-notices-configuration')).toBeInTheDocument();
+});
+
+// index.js mounts the app in StrictMode, which runs the first read's effect twice: the older answer, landing last,
+// is not shown. capture() and the page's read counter both set it aside.
+test('of two overlapping reads, the older answer landing last is not shown',async()=>{
+  const answers=[];
+  reply=()=>new Promise(resolve=>{answers.push(resolve);});
+  await act(async()=>{render(<React.StrictMode><MemoryRouter><CareNotices/></MemoryRouter></React.StrictMode>);});
+  expect(answers).toHaveLength(2);
+  await act(async()=>{answers[1]({data:{...RESPONSE,sms_used:false}});});
+  await act(async()=>{answers[0]({data:{...RESPONSE,sms_used:true}});});
+  expect(screen.getByTestId('care-notices-sms')).toHaveTextContent('Not used by any notice listed here');
+});
+
+// barn_clock.quiet_hours_state sends start, end and timezone together; a half window is still never printed.
+test('quiet hours with part of the window give only what is complete',async()=>{
+  reply=()=>Promise.resolve({data:{...RESPONSE,quiet_hours:{...QUIET,end:null}}});
+  await show();
+  expect(screen.getByTestId('care-notices-quiet')).toHaveTextContent(/^Barn quiet hours:\s*On$/);
+  expect(screen.queryByText(/21:00/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/America\/New_York/)).not.toBeInTheDocument();
 });
 
 test('a failed read says only that it could not be loaded',async()=>{
@@ -167,7 +209,7 @@ test('a partial row shows only the fields it gives',async()=>{
   }
 });
 
-test('an answer from before the sign-in changed is not shown',async()=>{
+test('an answer from before the sign-in changed is not shown, and the page says why',async()=>{
   let answer;
   reply=()=>new Promise(resolve=>{answer=resolve;});
   const view=await show();
@@ -175,6 +217,17 @@ test('an answer from before the sign-in changed is not shown',async()=>{
   await act(async()=>{view.rerender(<MemoryRouter><CareNotices/></MemoryRouter>);});
   await act(async()=>{answer({data:RESPONSE});});
   expect(screen.queryByTestId('care-notices-configuration')).not.toBeInTheDocument();
+  expect(screen.getByTestId('care-notices-locked')).toHaveTextContent('Your sign-in or active barn changed. Reload this page to see the set-up for the barn you are in now.');
+  expect(api.get).toHaveBeenCalledTimes(1);   // a locked page reads nothing more
+});
+
+test('a page whose sign-in changed after it answered no longer shows that answer',async()=>{
+  const view=await show();
+  expect(screen.getByTestId('care-notices-configuration')).toBeInTheDocument();
+  mockUser={id:'lead',role:'trainer',barn_id:'barn'};   // the same person, another role: another context
+  await act(async()=>{view.rerender(<MemoryRouter><CareNotices/></MemoryRouter>);});
+  expect(screen.queryByTestId('care-notices-configuration')).not.toBeInTheDocument();
+  expect(screen.getByTestId('care-notices-locked')).toBeInTheDocument();
 });
 
 describe('entry points',()=>{

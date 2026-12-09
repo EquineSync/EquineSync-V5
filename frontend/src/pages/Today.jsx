@@ -40,6 +40,7 @@ import SignInAgain from "../components/SignInAgain";
 import WidgetBoundary from "../components/WidgetBoundary";
 import { readFailure } from "../lib/readFailure";
 import { isBarnLead } from "../lib/barnLeads";
+import { useReassignForms } from "../components/today/ReassignTask";
 
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
 // groups, each (where given) a list of task records with their own ids; and the horses, a list of records.
@@ -216,6 +217,9 @@ export default function Today() {
   }, [capture, requestConfig, showFailure]);
 
   useEffect(() => { reload(); }, [reload]);
+
+  // FF-21-R003: each task's reassign form, kept here so a card that remounts keeps it (and an answer still out lands).
+  const reassignForms = useReassignForms({ capture, requestConfig, locked: scope.locked, onChanged: reload });
 
   // The answer the task list could not draw. While it is still the answer held, the list is out. Bulk mode ends, as
   // on a refused refresh, so nothing is sent for tasks that are not shown. A failed refresh is then said by the
@@ -408,8 +412,7 @@ export default function Today() {
   // FF-21-R003 (the lead's ruling C, B22): Reassign only for the roles the route allows (require_barn_lead), and only
   // while this read says the move is governed. A missing or non-true field is off, as production has it today.
   const lead = isBarnLead(scope.user);
-  const reassign = lead && data?.care_reassignment_enabled === true
-    ? { capture, requestConfig, locked: scope.locked, onChanged: reload } : null;
+  const reassign = lead && data?.care_reassignment_enabled === true ? reassignForms : null;
 
   return (
     <div data-testid="today-page" className="pb-24 lg:pb-12 max-w-4xl mx-auto">

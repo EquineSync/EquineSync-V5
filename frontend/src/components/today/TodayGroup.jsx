@@ -13,8 +13,9 @@ import ReassignTask from "./ReassignTask";
  * select every visible task in this group; tap again to clear them.
  * Shaves 6–8 taps off a typical turnout round (OPERATIONAL_SIMULATION §3.1).
  *
- * FF-21-R003: `reassign` (Today passes it only to barn leads, and only while the server says the move is governed)
- * puts a Reassign control under each task card, outside the card's swipe area. Not in bulk mode.
+ * FF-21-R003: `reassign` (Today's useReassignForms, passed only to barn leads and only while the server says the move
+ * is governed) puts a Reassign control under each task card, outside the card's swipe area. Not in bulk mode; the
+ * forms themselves live in Today, so hiding a card here loses nothing.
  */
 const TodayGroup = ({
   groupKey, items, horses, onComplete, onSkip,
@@ -97,7 +98,7 @@ const TodayGroup = ({
                   onFeedReviewChange={onFeedReviewChange}
                   instructionReviews={instructionReviews}
                 />
-                {reassign && !bulkMode && <ReassignTask task={t} {...reassign} />}
+                {reassign && !bulkMode && <ReassignTask task={t} reassign={reassign} />}
               </React.Fragment>
             ))}
           </div>
