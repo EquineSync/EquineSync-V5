@@ -7,7 +7,7 @@ import useFinanceEditor from "../hooks/useFinanceEditor";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import FinanceRecovery from "../components/FinanceRecovery";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
-import { ProviderPlanLink, showsPlanLink } from "../components/ProviderPlanOffer";
+import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../components/ProviderPlanOffer";
 import { statusTone } from "../lib/invoices";
 
 // Provider invoicing (routes/service_provider_payments.py) with the KYC-3
@@ -273,6 +273,7 @@ export default function ProviderInvoices() {
 
   if (editor.locked) return <p>Protected provider inputs are locked. Reopen after signing in.</p>;
   return (
+    <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="provider-invoices-page">
       <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-[13px]">
         <ArrowLeft className="w-4 h-4" /> Provider center
@@ -518,5 +519,6 @@ export default function ProviderInvoices() {
       )}
       </fieldset>
     </div>
+    </ProviderCheckoutScope>
   );
 }

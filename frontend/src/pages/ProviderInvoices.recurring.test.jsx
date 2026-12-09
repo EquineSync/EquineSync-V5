@@ -1,6 +1,6 @@
 // FD-2026-09-28-38 item 5: the recurring section is gated by the capability and posts a template.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -15,8 +15,10 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "auth
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:action=>action()}) }));
 jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>({files:[],ready:true,busy:false,clearDisplay:jest.fn()})}));
 
-function mockApi(state) {
+// `me`: GET /subscriptions/me, which says whether the web Checkout would open (the plan links show only then).
+function mockApi(state, me = { checkout_open: true }) {
   api.get.mockImplementation((url) => {
+    if (url === "/subscriptions/me") return Promise.resolve({ data: me });
     if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
     if (url === "/service-provider/operating-center") return Promise.resolve({ data: { shared_horses: [{ id: "h1", name: "Bella" }], grants: [], entitlements: { capabilities: { recurring_invoices: state } } } });
     if (url === "/service-provider/invoices") return Promise.resolve({ data: [] });
@@ -43,7 +45,7 @@ test("off the plan the locked section links to Membership", async () => {
   const locked = await screen.findByTestId("provider-recurring-locked");
   expect(locked).toHaveTextContent("Upgrade on Membership");
   expect(locked).not.toHaveTextContent("Billing");
-  const link = screen.getByTestId("provider-recurring-plan-link");
+  const link = await screen.findByTestId("provider-recurring-plan-link");
   expect(link).toHaveAttribute("href", "/billing/subscription");
   expect(link.textContent).toBe("Choose the Provider plan on Membership");
 });
@@ -52,7 +54,7 @@ test("off the plan the branding card links to Membership too", async () => {
   mockApi("locked");
   render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
   const branding = await screen.findByTestId("provider-branding-locked");
-  expect(branding.querySelector('[data-testid="provider-branding-plan-link"]')).toHaveAttribute("href", "/billing/subscription");
+  expect(await within(branding).findByTestId("provider-branding-plan-link")).toHaveAttribute("href", "/billing/subscription");
 });
 
 test("a recurring-invoice capability not yet available gets no link", async () => {
@@ -114,4 +116,19 @@ test.each([
   if (shown) expect(await screen.findByTestId(shown)).toBeInTheDocument();
   else await waitFor(() => expect(screen.queryByTestId("provider-recurring-end-prec_1")).toBeNull());
   expect(toast.error).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["closed", { checkout_open: false }],
+  ["not said", {}],
+])("while the web Checkout would refuse (%s), the locked sections keep their words and offer no link", async (_name, me) => {
+  mockApi("locked", me);
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const locked = await screen.findByTestId("provider-recurring-locked");
+  await screen.findByTestId("provider-branding-locked");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.anything()));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(locked).toHaveTextContent("Recurring invoices and automatic payment reminders are part of the Provider plan.");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
+  expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
 });

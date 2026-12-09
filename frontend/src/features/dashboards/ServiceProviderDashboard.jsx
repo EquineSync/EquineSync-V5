@@ -11,7 +11,7 @@ import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
-import { ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
+import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
 import {useAuth} from "../../context/AuthContext";
@@ -95,6 +95,7 @@ function ProviderWorkspace() {
   const isPremium = Boolean(entitlements.premium);
 
   return (
+    <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="dashboard-service-provider">
       <PageHeader
         eyebrow={`Provider, ${providerName}`}
@@ -245,6 +246,7 @@ function ProviderWorkspace() {
         </>
       )}
     </div>
+    </ProviderCheckoutScope>
   );
 }
 

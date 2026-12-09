@@ -58,7 +58,9 @@ const show = async () => {
     || screen.queryByTestId("subscription-own-plan-in-force")).toBeInTheDocument());
 };
 const person = (role, extra = {}) => ({ id: `u-${role}`, role, barn_id: "acct_x", minor_status: "adult", ...extra });
-const noPlan = (extra = {}) => ({ barn_id: "acct_x", subscription: null, account: OWN, stripe_plan_in_force: false, plan_in_force_tiers: [], ...extra });
+// `checkout_open`: POST /subscriptions/checkout would open a web Checkout (a test key, or a live key with the switch on).
+const noPlan = (extra = {}) => ({ barn_id: "acct_x", subscription: null, account: OWN, stripe_plan_in_force: false, plan_in_force_tiers: [],
+  checkout_open: true, ...extra });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -236,4 +238,33 @@ test("inside the app the button opens the store's sheet for the Provider plan, a
   await act(async () => { fireEvent.click(within(offer).getByTestId("subscription-provider-plan-store-btn")); });
   expect(presentStorePaywall).toHaveBeenCalledWith("service_provider_premium");
   expect(api.post).not.toHaveBeenCalled();
+});
+
+describe("on the web while Checkout would refuse (GET /subscriptions/me says it is closed, or does not say), nothing new shows", () => {
+  test.each([
+    ["closed", { checkout_open: false }],
+    ["not said", { checkout_open: undefined }],
+    ["not said, awaiting review", { checkout_open: undefined }, { role_status: "pending_review" }, "pending"],
+    ["closed, with the plan list unread", { checkout_open: false }, {}, "failed"],
+  ])("%s", async (_name, extra, userExtra = {}, plansRead = "ok") => {
+    mockUser = person("veterinarian", userExtra);
+    serve(noPlan(extra), { plansRead });
+    await show();
+    expect(screen.getByTestId("subscription-own-no-plan-words").textContent).toBe("You don't have a plan of your own.");
+    expect(screen.queryByTestId("subscription-provider-plan")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue to (monthly|annual) payment/ })).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/coming soon|available soon/i);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("inside the app the store's sheet is still offered: the switch governs the web's Checkout only", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    presentStorePaywall.mockResolvedValue({ outcome: "cancelled" });
+    mockUser = person("veterinarian");
+    serve(noPlan({ checkout_open: false }));
+    await show();
+    await act(async () => { fireEvent.click(within(screen.getByTestId("subscription-provider-plan")).getByTestId("subscription-provider-plan-store-btn")); });
+    expect(presentStorePaywall).toHaveBeenCalledWith("service_provider_premium");
+  });
 });

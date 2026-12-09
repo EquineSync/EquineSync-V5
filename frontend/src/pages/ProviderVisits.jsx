@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { api, fmtDateTime } from "../lib/api";
 import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, timingHasPassed, timingLabel } from "../lib/providerVisits";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
-import { ProviderPlanLink } from "../components/ProviderPlanOffer";
+import { ProviderCheckoutScope, ProviderPlanLink } from "../components/ProviderPlanOffer";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { CancelVisitForm, FIELD, FormNotice, PlanVisitForm, RescheduleForm, ResultForm } from "./ProviderVisitForms";
 
@@ -291,6 +291,7 @@ export default function ProviderVisits() {
   const offOrEmpty = visits === null && requests === null && !locked;
   const ordered = [...(requests || [])].sort((a, b) => Number(b.status === "open") - Number(a.status === "open"));
   return (
+    <ProviderCheckoutScope>
     <div data-testid="provider-visits-page">
       {back}
       {header}
@@ -330,5 +331,6 @@ export default function ProviderVisits() {
         </Card>
       )}
     </div>
+    </ProviderCheckoutScope>
   );
 }

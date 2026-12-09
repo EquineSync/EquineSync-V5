@@ -4,22 +4,56 @@
 // (POST /subscriptions/checkout). The server keeps every billing rule, the trial included: an invited provider has
 // none, and the page is not told which applies, so nothing here promises a trial or a charge today. Stripe's
 // Checkout states both before anything is paid.
-import React, { useId } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { Card } from "./Primitives";
 import PurchaseTerms from "./PurchaseTerms";
+import { api } from "../lib/api";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
-import { STORE_BILLING_UNAVAILABLE_NOTE } from "../lib/nativeShell";
+import { isNativeShell, STORE_BILLING_UNAVAILABLE_NOTE } from "../lib/nativeShell";
 import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
 
 export const PROVIDER_PLAN = "service_provider_premium";
 // Where a provider chooses the Provider plan (the sidebar's "Membership").
 export const PROVIDER_PLAN_PATH = "/billing/subscription";
 
-// The way from a card the Provider plan unlocks to the page where it is chosen. Shown only beside the locked wording:
-// a capability that is not yet available is not opened by any plan, so it gets no link.
+// Lead's ruling of 9 Dec 2026: no screen offers a web plan purchase that POST /subscriptions/checkout would refuse
+// because live Checkout is closed. GET /subscriptions/me says whether it would open (`checkout_open`, the predicate that
+// endpoint's guard asks); anything else, an absent field included, reads as closed. It governs the web's Stripe
+// Checkout only: inside the app the store's own sheet is used, so nothing is read there.
+export const checkoutOpen = (me) => me?.checkout_open === true;
+
+const CheckoutScope = createContext(null);
+
+// A page's plan links share one read of GET /subscriptions/me, made only once a link is to be shown, so a provider
+// whose cards are all unlocked never asks. A link outside this scope shows nothing.
+export function ProviderCheckoutScope({ children }) {
+  const native = isNativeShell();
+  const [wanted, setWanted] = useState(false);
+  const [open, setOpen] = useState(false);
+  const { capture, requestConfig } = useOperationalContext(() => setOpen(false));
+  useEffect(() => {
+    if (!wanted || native) return;
+    const current = capture();
+    api.get("/subscriptions/me", requestConfig)
+      .then(({ data }) => { if (current()) setOpen(checkoutOpen(data)); })
+      .catch(() => {});   // unread: it stays closed
+  }, [wanted, native, capture, requestConfig]);
+  const want = useCallback(() => setWanted(true), []);
+  const value = useMemo(() => ({ open: native || open, want }), [native, open, want]);
+  return <CheckoutScope.Provider value={value}>{children}</CheckoutScope.Provider>;
+}
+
+// The way from a card the Provider plan unlocks to the page where it is chosen. Shown only beside the locked wording
+// (a capability that is not yet available is not opened by any plan, so it gets no link), and only while the plan can
+// be bought there.
 export function ProviderPlanLink({ testid }) {
+  const scope = useContext(CheckoutScope);
+  const want = scope?.want;
+  useEffect(() => { if (want) want(); }, [want]);
+  if (!scope?.open) return null;
   return (
     <Link to={PROVIDER_PLAN_PATH} data-testid={testid} className="mt-2 inline-block underline underline-offset-4 text-equine-ink">
       Choose the Provider plan on Membership
@@ -60,10 +94,12 @@ export function providerPlanOffered({ user, me, ownOnly, nativeShell = false }) 
   return true;
 }
 
-export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, storeBilling, heldForReview, busyAction, onPay }) {
+export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, storeBilling, checkoutOpen: open, heldForReview, busyAction, onPay }) {
   const describedBy = useId();
   // A plan list that was read and does not list the Provider plan: it is not sold here, so nothing is offered.
   if (!plan && !plansUnread) return null;
+  // On the web while Checkout would refuse (production keeps it closed until the switch is on): nothing new shows.
+  if (!nativeShell && !open) return null;
   const name = plan?.name || "Provider";
   const cycles = plan ? checkoutableCycles(plan) : [];
   let body;

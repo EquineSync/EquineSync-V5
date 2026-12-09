@@ -26,7 +26,9 @@ const CENTER = "/service-provider/operating-center";
 const refused = (status, detail) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: { detail } } });
 const premium = () => refused(403, routes.premium_refusal.detail);
 const serve = (answers = {}) => api.get.mockImplementation((url) => {
-  const body = { [VISITS]: routes.visits, [REQUESTS]: routes.requests, [CENTER]: routes.center, ...answers }[url];
+  // GET /subscriptions/me says whether the web Checkout would open; a plan link shows only when it says so.
+  const body = { [VISITS]: routes.visits, [REQUESTS]: routes.requests, [CENTER]: routes.center, "/subscriptions/me": { checkout_open: true },
+    ...answers }[url];
   return body instanceof Error ? Promise.reject(body) : Promise.resolve({ data: body });
 });
 const show = () => render(<MemoryRouter><ProviderVisits /></MemoryRouter>);
@@ -1049,7 +1051,7 @@ describe("the way to the Provider plan", () => {
     serve({ [CENTER]: freeCenter });
     show();
     const card = await screen.findByTestId("provider-visits-locked");
-    expect(within(card).getByTestId("provider-visits-plan-link")).toHaveAttribute("href", "/billing/subscription");
+    expect(await within(card).findByTestId("provider-visits-plan-link")).toHaveAttribute("href", "/billing/subscription");
     expect(within(card).getByTestId("provider-visits-plan-link").textContent).toBe("Choose the Provider plan on Membership");
   });
 
@@ -1067,6 +1069,21 @@ describe("the way to the Provider plan", () => {
     serve({ [CENTER]: refused(500, "boom"), [VISITS]: refused(403, { ...routes.premium_refusal.detail, state }) });
     show();
     await screen.findByTestId("provider-visits-locked");
+    if (linked) await screen.findByTestId("provider-visits-plan-link");
+    await settle();
     expect(Boolean(screen.queryByTestId("provider-visits-plan-link"))).toBe(linked);
+  });
+
+  test.each([
+    ["closed", { checkout_open: false }],
+    ["not said", {}],
+    ["unread", refused(500, "boom")],
+  ])("while the web Checkout would refuse (%s), the free plan's locked card offers no link", async (_name, me) => {
+    serve({ [CENTER]: freeCenter, "/subscriptions/me": me });
+    show();
+    await screen.findByTestId("provider-visits-locked");
+    await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === "/subscriptions/me")).toBe(true));
+    await settle();
+    expect(screen.queryByTestId("provider-visits-plan-link")).toBeNull();
   });
 });

@@ -51,7 +51,7 @@ import {
 } from "../native/storeBilling";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import SubscriptionDebtCard from "../components/SubscriptionDebtCard";
-import ProviderPlanOffer, { PROVIDER_PLAN, awaitingReview, providerPlanOffered } from "../components/ProviderPlanOffer";
+import ProviderPlanOffer, { PROVIDER_PLAN, awaitingReview, checkoutOpen, providerPlanOffered } from "../components/ProviderPlanOffer";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
@@ -358,6 +358,7 @@ function SubscriptionBillingWorkspace() {
       plansUnread={plansUnread}
       nativeShell={nativeShell}
       storeBilling={storeBilling}
+      checkoutOpen={checkoutOpen(me)}
       heldForReview={awaitingReview(user)}
       busyAction={busyAction}
       onPay={launchCheckout}

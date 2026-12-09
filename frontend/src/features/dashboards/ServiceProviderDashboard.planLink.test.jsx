@@ -18,6 +18,8 @@ jest.mock("../../components/onboarding/OperationalRecoveryStatus", () => () => n
 jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, busy: false, draftId: "d", sync: async () => true, clearDisplay: () => {}, preserve: async () => null, remove: async () => {} }) }));
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "p1", role: "veterinarian", full_name: "Dr Avery" } }) }));
 jest.mock("../../hooks/useWorkspaceEditor", () => () => ({ busy: false, error: null, disabled: false, sourceError: null, execute: jest.fn() }));
+let mockNative = false;
+jest.mock("../../lib/nativeShell", () => ({ ...jest.requireActual("../../lib/nativeShell"), isNativeShell: () => mockNative }));
 jest.setTimeout(20000);
 
 // Each card, the capability that opens it, and the test ids of its locked card and its link.
@@ -33,18 +35,22 @@ const ALL = (state) => Object.fromEntries(CARDS.map(({ capability }) => [capabil
 const centerWith = (capabilities) => ({ ...routes.successor_center, handovers_enabled: false, entitlements: { capabilities },
   provider: { id: "p1", name: "Dr Avery", role: "veterinarian" }, counts: {}, recent_vet_records: [], recent_farrier_records: [], visit_notes: [],
   shared_horses: [{ id: "h1", name: "Juniper" }] });
-const serveCenter = (capabilities) => api.get.mockImplementation((url) => Promise.resolve({
-  data: url === "/service-provider/operating-center" ? centerWith(capabilities) : { items: [] } }));
+// GET /subscriptions/me says whether the web Checkout would open; the links show only when it says so.
+const OPEN = () => Promise.resolve({ data: { checkout_open: true } });
+const serveCenter = (capabilities, me = OPEN) => api.get.mockImplementation((url) => (url === "/subscriptions/me" ? me()
+  : Promise.resolve({ data: url === "/service-provider/operating-center" ? centerWith(capabilities) : { items: [] } })));
+const meReads = () => api.get.mock.calls.filter(([url]) => url === "/subscriptions/me").length;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const show = () => render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => { jest.clearAllMocks(); mockNative = false; });
 
 describe.each(CARDS)("the $card card", ({ card, capability }) => {
   test("off the plan, the locked card links to Membership", async () => {
     serveCenter(ALL("locked"));
     show();
     const locked = await screen.findByTestId(`provider-${card}-locked`);
-    const link = within(locked).getByTestId(`provider-${card}-plan-link`);
+    const link = await within(locked).findByTestId(`provider-${card}-plan-link`);
     expect(link).toHaveAttribute("href", "/billing/subscription");
     expect(link.textContent).toBe("Choose the Provider plan on Membership");
     expect(locked).toHaveTextContent("Membership");
@@ -65,4 +71,45 @@ describe.each(CARDS)("the $card card", ({ card, capability }) => {
     expect(screen.queryByTestId(`provider-${card}-locked`)).toBeNull();
     expect(screen.queryByTestId(`provider-${card}-plan-link`)).toBeNull();
   });
+});
+
+describe("while the web Checkout would refuse, the locked cards keep their words and offer no link", () => {
+  test.each([
+    ["closed", () => Promise.resolve({ data: { checkout_open: false } })],
+    ["not said", () => Promise.resolve({ data: { subscription: null } })],
+    ["unread (a server error)", () => Promise.reject({ response: { status: 500 } })],
+    ["unread (no answer)", () => Promise.reject(new Error("Network Error"))],
+  ])("%s", async (_name, me) => {
+    serveCenter(ALL("locked"), me);
+    show();
+    const locked = await screen.findByTestId("provider-notes-locked");
+    await settle();
+    expect(locked).toHaveTextContent("Visit notes and client notes are part of the Provider plan.");
+    CARDS.forEach(({ card }) => expect(screen.queryByTestId(`provider-${card}-plan-link`)).toBeNull());
+    expect(document.body).not.toHaveTextContent(/coming soon|available soon/i);
+  });
+});
+
+test("every link on the page shares one read of whether Checkout would open", async () => {
+  serveCenter(ALL("locked"));
+  show();
+  await screen.findByTestId("provider-documents-plan-link");
+  await settle();
+  expect(meReads()).toBe(1);
+});
+
+test("a provider whose cards are all open is never asked about Checkout", async () => {
+  serveCenter(ALL("granted"));
+  show();
+  await screen.findByTestId("dashboard-service-provider");
+  await settle();
+  expect(meReads()).toBe(0);
+});
+
+test("inside the app the links show without that read: the store's sheet is not governed by it", async () => {
+  mockNative = true;
+  serveCenter(ALL("locked"), () => Promise.resolve({ data: { checkout_open: false } }));
+  show();
+  expect(await screen.findByTestId("provider-notes-plan-link")).toHaveAttribute("href", "/billing/subscription");
+  expect(meReads()).toBe(0);
 });
