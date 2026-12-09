@@ -1,7 +1,8 @@
 // G1 WS-E: staff record a reasoned change and see the prior value; the owner sees fields, not values.
 import React from "react";
 const mockCareExecute = jest.fn();
-jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
+const mockCareOptions = [];
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => (mockCareOptions.push(options), {
   read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
   // As the real hook does, a refused or held save resolves to null rather than throwing (useRegisteredEditor.execute).
   guardLeave: action => action(), execute: async (action, data) => {
@@ -288,4 +289,13 @@ test("a receipt saying the owner was not told is reported as such, and a told re
   toast.success.mockClear();
   await userEvent.click(screen.getByTestId("care-plan-submit"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; the owner has been told"));
+});
+
+// #1888, Question 1 (approved 9 Dec 2026): a held save is sent again, identically and once, after its receipt read finds
+// the claim, so a lost link or an email that failed to queue is repaired from the app (useRegisteredEditor).
+test("the care-plan editor opts in to sending a held save again after its receipt read", async () => {
+  api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await screen.findByTestId("care-plan-changes-empty");
+  expect(mockCareOptions.at(-1)).toMatchObject({ name: "plan_change", subjectId: "h1", resendOnRecovery: true });
 });
