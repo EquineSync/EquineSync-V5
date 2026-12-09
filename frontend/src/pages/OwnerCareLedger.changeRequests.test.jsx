@@ -148,7 +148,10 @@ test("a minor lessee, refused by the services read, gets words that name no kind
   expect(failed).toHaveTextContent("Change requests could not be loaded for this horse. Try again in a moment.");
   expect(failed).not.toHaveTextContent(/visibility|Your/);
   view.unmount();
-  serve({ [LIST]: () => ({ data: { items: [request()] } }), [SERVICES]: refused });
+  // A lessee's list holds only their own requests (list_for filters on requested_by.user_id).
+  const own = request({ id: "cor_mine", requested_as: "lessee", requested_by: { user_id: "lessee-1", name: "Lee Lessee" },
+    status_history: [{ status: "submitted", at: "2026-11-01T10:00:00+00:00", by: "lessee-1" }] });
+  serve({ [LIST]: () => ({ data: { items: [own] } }), [SERVICES]: refused });
   render(page()); await settled();
   await waitFor(() => expect(servicesRead().length).toBeGreaterThan(0));
   await act(async () => {});

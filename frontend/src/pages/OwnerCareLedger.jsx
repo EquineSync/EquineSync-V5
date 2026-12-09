@@ -907,7 +907,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
 // (CARE_OWNER_REQUESTS_ENABLED on); a 404 (the switch off, or a reader the list refuses) shows nothing new, and any
 // other failure says the read failed and offers nothing. Request a change itself shows only while the services read
 // answers: it runs the same check as sending (the owner side, a minor owner's verified guardian, or a lessee whose lease
-// grants care requests), and says which (asking_as). Its 403 (staff, a minor owner, a lessee without the grant) or
+// grants care requests), and says which (asking_as). Its 403 (staff, a minor owner or lessee, a lessee without the grant) or
 // 404 shows no Request a change, whatever the list shows.
 // A failed read after the list showed keeps what was shown (and a form holding an unclear send) and says the refresh
 // failed; a first read that fails shows only the failure. A 404 is the server saying the requests are off.
