@@ -115,3 +115,32 @@ test("a later read that answers takes the out-of-date mark away", async () => {
   await waitFor(() => expect(screen.queryByTestId("document-handoffs-received-stale")).toBeNull());
   expect(screen.getByTestId("document-handoffs-received-pdh1")).toBeInTheDocument();
 });
+
+describe("after the person or barn on screen changes", () => {
+  const firstCapture = mockContext.capture;
+  afterEach(() => { mockContext.capture = firstCapture; });
+
+  test("opening a document carries the screen's context, so a file for an earlier person is not shown", async () => {
+    const mine = () => true;
+    mockContext.capture = () => mine;
+    api.get.mockResolvedValue({ data: { items: [handoff()] } });
+    openProtectedFile.mockResolvedValue(undefined);
+    render(<DocumentHandoffsReceived horseId="h1" />);
+    fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
+    await waitFor(() => expect(openProtectedFile).toHaveBeenCalledTimes(1));
+    expect(openProtectedFile.mock.calls[0][2].current).toBe(mine);
+  });
+
+  test("a document that fails to open after the context changed says nothing and reads nothing again", async () => {
+    let live = true;
+    mockContext.capture = () => () => live;
+    api.get.mockResolvedValue({ data: { items: [handoff()] } });
+    openProtectedFile.mockImplementationOnce(async () => { live = false; throw refused(404); });
+    render(<DocumentHandoffsReceived horseId="h1" />);
+    fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
+    await waitFor(() => expect(openProtectedFile).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(api.get).toHaveBeenCalledTimes(1);
+  });
+});

@@ -2,7 +2,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import HorseVisitPrepPanel, { mayAnswerVisitPrep, VISIT_PREP_CLOSED } from "./HorseVisitPrepPanel";
-import { api } from "../lib/api";
+import { activeBarn, api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
@@ -360,5 +360,46 @@ describe("a save answered beside reads of the lists", () => {
     await waitFor(() => expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded"));
     await settle();
     expect(reads()).toBe(2);
+  });
+});
+
+// The operation context changes on a switch of person, barn or role, or when recovery seals the page; a change of role
+// or a seal leaves the panel mounted, so a save that lands afterwards must not be applied.
+describe("after the person or barn on screen changes", () => {
+  const firstCapture = mockContext.capture;
+  afterEach(() => { mockContext.capture = firstCapture; activeBarn.clear(); });
+
+  test("a record the server answers after the context changed is not applied and the form stays open", async () => {
+    let live = true;
+    mockContext.capture = () => () => live;
+    api.get.mockResolvedValue({ data: { items: [list()] } });
+    let answer;
+    api.post.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    render(<HorseVisitPrepPanel horseId="h1" />);
+    fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
+    const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
+    fireEvent.click(within(form).getByLabelText("Done"));
+    fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    live = false;
+    const after = list({ tasks: [{ ...list().tasks[0], outcome: "done", recorded_by: "u1", recorded_at: "2026-12-14T07:05:00+00:00" }, list().tasks[1]] });
+    await act(async () => { answer({ data: after }); });
+    await settle();
+    expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).not.toHaveTextContent("Done, recorded");
+    expect(screen.getByTestId("horse-visit-prep-record-vp1-t1")).toBeInTheDocument();
+    expect(reads()).toBe(1);
+  });
+
+  test("a different person, or a different barn, gets the panel read afresh", async () => {
+    api.get.mockResolvedValue({ data: { items: [list()] } });
+    const { rerender } = render(<HorseVisitPrepPanel horseId="h1" />);
+    await screen.findByTestId("horse-visit-prep");
+    expect(reads()).toBe(1);
+    mockUser = { id: "u2", role: "groom", barn_id: "b1" };
+    rerender(<HorseVisitPrepPanel horseId="h1" />);
+    await waitFor(() => expect(reads()).toBe(2));
+    act(() => activeBarn.set("b2"));
+    rerender(<HorseVisitPrepPanel horseId="h1" />);
+    await waitFor(() => expect(reads()).toBe(3));
   });
 });
