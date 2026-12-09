@@ -32,6 +32,8 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import DocumentHandoffsReceived from "../components/DocumentHandoffsReceived";
+import HorseVisitPrepPanel from "../components/HorseVisitPrepPanel";
 import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel";
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
@@ -317,6 +319,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           a handover or dormant-provider row above it, rare and read at the same moment, can move that landing. */}
       <OwnerProviderVisitsPanel horseId={horseId} />
       <ProviderRecommendationsPanel key={horseId} horseId={horseId} side="owner" />
+      {/* FF-26-R004: a provider's visit prep for this horse (hidden while there is none, or the feature is off). */}
+      <HorseVisitPrepPanel horseId={horseId} testid="owner-visit-prep" />
       {/* FF-13-R001 (D1): the horse's training programs; the owner side accepts or declines a proposal and may end one.
           Below the provider visits so it never moves their landing; hidden while programs are off. */}
       <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
@@ -384,6 +388,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
         <HealthReviewGrantToggle horseId={horseId} />
         <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
+        {/* FF-26-R006: documents a provider handed to this person for this horse (hidden while there are none). */}
+        <DocumentHandoffsReceived horseId={horseId} testid="owner-document-handoffs" />
       </section>}
       {purpose?.key === "requests" && <RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />}
       {purpose && <Link className="inline-flex min-h-11 items-center underline" to={`/owner/horses/${encodeURIComponent(horseId)}?from=${purpose.key}`}>View full horse care</Link>}
