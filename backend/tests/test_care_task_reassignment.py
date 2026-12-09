@@ -784,3 +784,44 @@ def test_the_reassigned_event_keeps_when_its_reason_was_typed(on):
     event = next(e for e in db.task_events.rows if e["event_type"] == "task.reassigned")
     record = db[ctr.COLLECTION].rows[0]
     assert record["reassigned_at"] and event["payload_snapshot"]["reassigned_at"] == record["reassigned_at"]
+
+
+# --- the task board's switch (B22, lead's ruling C) ------------------------------------------------
+# GET /tasks/today says whether the move is governed, so the board offers Reassign only then: off, the route
+# moves a task with no reason, no staff check, no compare-and-set and no record.
+
+def _board(db, user=GROOM):
+    r = _client(db, user).get("/api/tasks/today")
+    assert r.status_code == 200, r.text[:300]
+    return r.json()
+
+
+def test_the_board_says_the_switch_is_off_when_it_is_off(monkeypatch):
+    monkeypatch.delenv(ctr.ENV, raising=False)
+    assert _board(_seeded_db())["care_reassignment_enabled"] is False
+    for value in ("0", "false", "off", ""):
+        monkeypatch.setenv(ctr.ENV, value)
+        assert _board(_seeded_db())["care_reassignment_enabled"] is False, value
+
+
+def test_the_board_says_the_switch_is_on_when_it_is_on(monkeypatch):
+    for value in ("1", "true", "yes", "on", " TRUE "):
+        monkeypatch.setenv(ctr.ENV, value)
+        assert _board(_seeded_db(), MANAGER)["care_reassignment_enabled"] is True, value
+
+
+def test_the_board_reads_the_switch_through_the_module_itself(monkeypatch):
+    """No copy of the env parsing: the field is whatever care_task_reassignment.enabled() answers."""
+    monkeypatch.delenv(ctr.ENV, raising=False)
+    monkeypatch.setattr(ctr, "enabled", lambda env=None: True)
+    assert _board(_seeded_db())["care_reassignment_enabled"] is True
+    monkeypatch.setenv(ctr.ENV, "1")
+    monkeypatch.setattr(ctr, "enabled", lambda env=None: False)
+    assert _board(_seeded_db())["care_reassignment_enabled"] is False
+
+
+def test_the_switch_field_is_only_a_boolean_beside_the_board(on):
+    """The rest of the board's answer is unchanged by the field."""
+    body = _board(_seeded_db())
+    assert set(body) == {"anchor_date", "timezone", "local_date", "groups", "counts", "care_reassignment_enabled"}
+    assert isinstance(body["care_reassignment_enabled"], bool)

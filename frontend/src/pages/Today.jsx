@@ -39,6 +39,7 @@ import ReadProblem from "../components/ReadProblem";
 import SignInAgain from "../components/SignInAgain";
 import WidgetBoundary from "../components/WidgetBoundary";
 import { readFailure } from "../lib/readFailure";
+import { isBarnLead } from "../lib/barnLeads";
 
 // FF-01-R006 (R006-1b), the lead (23 Nov 2026): Today's own task read answered in its own shape, never a crash: its
 // groups, each (where given) a list of task records with their own ids; and the horses, a list of records.
@@ -404,6 +405,11 @@ export default function Today() {
   }, [data]);
   const selectedFeedHeld = data && GROUP_ORDER.flatMap(key=>data.groups[key]||[])
     .some(task=>selected.has(task.id)&&!feedReady(task));
+  // FF-21-R003 (the lead's ruling C, B22): Reassign only for the roles the route allows (require_barn_lead), and only
+  // while this read says the move is governed. A missing or non-true field is off, as production has it today.
+  const lead = isBarnLead(scope.user);
+  const reassign = lead && data?.care_reassignment_enabled === true
+    ? { capture, requestConfig, locked: scope.locked, onChanged: reload } : null;
 
   return (
     <div data-testid="today-page" className="pb-24 lg:pb-12 max-w-4xl mx-auto">
@@ -424,6 +430,8 @@ export default function Today() {
         <Link to="/feed" className="btn-secondary min-h-[44px] inline-flex items-center">Feeding</Link>
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
+        {/* FF-21-R007: the barn's care notice set-up, for the leads GET /care/notice-configuration answers. */}
+        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care notices</Link>}
       </nav>
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
       <DayPlanCard />
@@ -535,6 +543,7 @@ export default function Today() {
               onSelectGroup={selectGroup}
               onFeedReviewChange={reportFeedReview}
               instructionReviews={instructionReviews.byHorse}
+              reassign={reassign}
             />
           ))}
           {!totalActionable && (

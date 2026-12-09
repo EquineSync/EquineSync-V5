@@ -64,6 +64,8 @@ import Reports from "./pages/Reports";
 import ReviewQueue from "./pages/ReviewQueue";
 import Today from "./pages/Today";
 import Care from "./pages/Care";
+import CareNotices from "./pages/CareNotices";
+import { BARN_LEAD_ROLES } from "./lib/barnLeads";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import MyRequests from "./pages/MyRequests";
@@ -438,6 +440,8 @@ function App() {
               <Route path="/today" element={permit(<Today />, BN17D_DIRECT_ROUTE_ROLES.barnOperations)} />
               {/* FF-09-R009: the Care home (care views by horse, location or person). */}
               <Route path="/care" element={permit(<Care />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
+              {/* FF-21-R007: the barn's care notice set-up, read-only, for the leads the server answers. */}
+              <Route path="/care/notices" element={permit(<CareNotices />, BARN_LEAD_ROLES)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
               {/* Founder 14b: the receipts of identity changes this person asked for (identity_authority). Any signed-in
                   person: someone who asked as a trainer keeps a limited receipt after their role changes, and the server
