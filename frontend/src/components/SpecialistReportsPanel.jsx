@@ -240,8 +240,8 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const states = HANDOFF_ORDER.slice(current ? HANDOFF_ORDER.indexOf(current.state) : 0);
   const e = useEntry({ report, path: "handoff", onSaved, onStale, initial: () => ({
     authority_name: current?.authority_name || "", state: states[0], channel: current?.channel || "",
-    sent_at: current?.sent_at ? localFrom(current.sent_at) : "", sent_at_edited: false, evidence_ref: current?.evidence_ref || "",
-    acknowledged_at: current?.acknowledged_at ? localFrom(current.acknowledged_at) : "", acknowledged_at_edited: false,
+    sent_at: current?.sent_at ? localFrom(current.sent_at) : "", evidence_ref: current?.evidence_ref || "",
+    acknowledged_at: current?.acknowledged_at ? localFrom(current.acknowledged_at) : "",
     acknowledgement_ref: current?.acknowledgement_ref || "" }) });
   const handoffNow = JSON.stringify(current || null);
   const seenHandoff = useRef(handoffNow);
@@ -257,9 +257,11 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   const ready = e.form.authority_name.trim()
     && (!sent || (e.form.channel.trim() && valid(e.form.sent_at) && e.form.evidence_ref.trim()))
     && (!acked || (valid(e.form.acknowledged_at) && e.form.acknowledgement_ref.trim()));
-  // Recorded times are sent back as they were unless the person changed them (the fields show only minutes).
-  const sentAt = current?.sent_at && !e.form.sent_at_edited ? current.sent_at : instant(e.form.sent_at);
-  const ackedAt = current?.acknowledged_at && !e.form.acknowledged_at_edited ? current.acknowledged_at : instant(e.form.acknowledged_at);
+  // A recorded time is sent back as it was while its field still shows it (the fields show only minutes, and a local
+  // time can name two instants when the clocks go back), so only a time the person changed is read from the field.
+  const keep = (k) => (current?.[k] && e.form[k] === localFrom(current[k]) ? current[k] : instant(e.form[k]));
+  const sentAt = keep("sent_at");
+  const ackedAt = keep("acknowledged_at");
   const body = { authority_name: e.form.authority_name.trim(), state: chosen,
     channel: sent ? e.form.channel.trim() : null, sent_at: sent ? sentAt : null,
     evidence_ref: sent ? e.form.evidence_ref.trim() : null,
@@ -282,14 +284,14 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
         <label className={label}>How it was sent<input className={input} maxLength={60} value={e.form.channel} onChange={e.set("channel")} /></label>
         <label className={label}>When it was sent
           <input type="datetime-local" className={input} value={e.form.sent_at}
-            onChange={(ev) => { e.set("sent_at")(ev); e.set("sent_at_edited")(true); }} /></label>
+            onChange={e.set("sent_at")} /></label>
         <label className={label}>Proof of sending (a reference)
           <input className={input} maxLength={200} value={e.form.evidence_ref} onChange={e.set("evidence_ref")} /></label>
       </> : null}
       {acked ? <>
         <label className={label}>When the authority acknowledged it
           <input type="datetime-local" className={input} value={e.form.acknowledged_at}
-            onChange={(ev) => { e.set("acknowledged_at")(ev); e.set("acknowledged_at_edited")(true); }} /></label>
+            onChange={e.set("acknowledged_at")} /></label>
         <label className={label}>Their acknowledgement (a reference)
           <input className={input} maxLength={200} value={e.form.acknowledgement_ref} onChange={e.set("acknowledgement_ref")} /></label>
       </> : null}

@@ -653,6 +653,25 @@ describe("recording", () => {
     expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
   });
 
+  test("a corrected acknowledgement time on an acknowledged handoff is sent as typed", async () => {
+    as("admin");
+    const acked = { authority_name: "State vet office", state: "acknowledged", channel: "email", sent_at: "2026-12-09T08:00:00+00:00",
+      evidence_ref: "Sent mail 14", acknowledged_at: "2026-12-09T09:00:00+00:00", acknowledgement_ref: "Case 77" };
+    serve(Promise.resolve({ data: [report({ handoff: acked })] }));
+    api.post.mockResolvedValueOnce({ data: { report: report({ version: 7 }), replayed: false } });
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-handoff"));
+    const form = screen.getByTestId("specialist-handoff-form");
+    const save = within(form).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    fireEvent.change(within(form).getByLabelText("When the authority acknowledged it"), { target: { value: "2026-12-09T09:30" } });
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post.mock.calls[0][1]).toMatchObject({ sent_at: "2026-12-09T08:00:00+00:00",
+      acknowledged_at: new Date(2026, 11, 9, 9, 30).toISOString(), acknowledgement_ref: "Case 77" });
+  });
+
   test("another report's reload restarts an open handoff form, says so, and its next save is a new entry", async () => {
     as("admin");
     const sentNow = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-12-09T08:00:00+00:00", evidence_ref: "Sent mail 14" };
@@ -694,7 +713,7 @@ describe("recording", () => {
     const form = screen.getByTestId("specialist-handoff-form");
     const when = within(form).getByLabelText("When it was sent");
     const was = when.value;
-    fireEvent.change(when, { target: { value: "2026-12-09T07:00" } });
+    fireEvent.change(when, { target: { value: `2026-12-08${was.slice(10)}` } });   // a day earlier, in any time zone
     expect(within(form).getByRole("button", { name: "Save" })).toBeEnabled();
     fireEvent.change(when, { target: { value: was } });
     expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
