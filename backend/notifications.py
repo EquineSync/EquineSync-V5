@@ -475,6 +475,7 @@ EMAIL_HELD = "held"
 EMAIL_NOT_CONFIGURED = "not_configured"
 EMAIL_DEFERRED = "deferred"
 EMAIL_NOT_SENT = "not_sent"
+INBOX_WRITTEN = "written"   # an in-app notice held on one pass and received on a later one
 EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED, EMAIL_UNKNOWN)
 # The mailer's answer (mailer.send with preserve_ambiguity) in the ledger's words (B30 review, 9 Dec): accepted only
 # when the email service took it; a refusal (a 4xx, or a sandbox that may not send to this address) is failed; an
@@ -546,6 +547,11 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
             await db[DELIVERY_COLLECTION].update_one({"_id": key}, {"$setOnInsert": {
                 "event_id": event["id"], "user_id": recipient_user_id, "channel": "inbox", "state": EMAIL_HELD,
                 "reason": HELD_GUARDIAN_UNDELIVERABLE, "created_at": _iso(_now())}}, upsert=True)
+        else:
+            # Someone received it on this pass (a guardian was verified since an earlier pass held it, say): the hold
+            # recorded then no longer stands. Only a held record changes.
+            await db[DELIVERY_COLLECTION].update_one({"_id": key, "state": EMAIL_HELD}, {"$set": {
+                "state": INBOX_WRITTEN, "updated_at": _iso(_now())}})
         return getattr(result, "upserted_id", None) is not None
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.insert_one(db, doc, already_routed=_message_event(event))
@@ -632,7 +638,9 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
                 f'<span style="color:#6E5A99">Sync</span></p>'
             ),
             text=body_text,
-            preserve_ambiguity=True,
+            # With the ledger on, a possibly-accepted failure is kept apart from a refusal (_email_outcome); with it
+            # off the outcome is not kept, so the mailer is called (and logs) as it was before.
+            preserve_ambiguity=_ledger_on(),
         )
         if inspect.isawaitable(result):
             result = await result
@@ -1170,13 +1178,14 @@ async def ensure_indexes(db):
     await db.sms_delivery_events.create_index([("message_sid", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("phone_hash", 1), ("created_at", -1)])
     # B30: barn management's delivery ledger (core/delivery_ledger_view) reads a page of task events by barn, newest
-    # first, then those events' rows. Guarded: a failure here must never stop the indexes after it.
-    try:
-        await db.notifications.create_index([("event_id", 1)])
-        await db[DELIVERY_COLLECTION].create_index([("event_id", 1), ("channel", 1)])
-        await db.task_events.create_index([("barn_id", 1), ("occurred_at", -1)])
-    except Exception:
-        logger.exception("Could not create delivery ledger indexes")
+    # first, then those events' rows. Each is guarded on its own: one refused never stops another, or those after.
+    for collection, keys in (("notifications", [("event_id", 1)]),
+                             (DELIVERY_COLLECTION, [("event_id", 1), ("channel", 1)]),
+                             ("task_events", [("barn_id", 1), ("occurred_at", -1)])):
+        try:
+            await db[collection].create_index(keys)
+        except Exception:
+            logger.exception("Could not create delivery ledger index on %s", collection)
     # Last and guarded: a failure here must never stop the indexes above.
     try:
         await ensure_push_proof_claim_indexes(db)

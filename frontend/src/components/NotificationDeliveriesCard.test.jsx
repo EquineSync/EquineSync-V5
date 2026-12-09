@@ -20,8 +20,8 @@ const mixed = event("ev-mixed", {
   in_app: { created: 3, read: 2, guardian_copies: 0, held: 0 },
   email: { states: { accepted: 1, failed: 1, outcome_unknown: 1 }, held: {}, not_sent: {} },
 });
-const NOT_AGAIN = "Not sent again automatically. If it matters, tell them another way.";
-const NEXT_PASS = "Tried again on the event's next pass, if they're still a recipient.";
+const NOT_AGAIN = "Not tried again automatically. If it matters, tell them another way.";
+const NEXT_PASS = "Tried again on the event's next pass, if they still get this email.";
 
 beforeEach(() => {
   mockUser = { id: "manager-1", role: "barn_manager", barn_id: "barn-1" };
@@ -72,6 +72,9 @@ test("never says delivered, and offers no resend or drain: only Refresh", async 
   const card = screen.getByTestId("notification-deliveries-card");
   expect(card.textContent).not.toMatch(/deliver/i);
   expect(card).toHaveTextContent("Accepted means the email service took the email; nothing records that it reached an inbox.");
+  // FF-40-R007: consent is the person's own settings, read on each pass; nobody they leave out is counted as sent.
+  expect(card).toHaveTextContent(
+    "Email goes only to people whose notification settings include it, read again on every pass; the others aren't counted under email.");
   expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["Refresh"]);
 });
 
@@ -106,7 +109,7 @@ test.each([
 
 test.each([
   ["dispatch_failed", "Not sent: it was waiting for quiet hours when the tries stopped", NOT_AGAIN],
-  ["no_longer_a_recipient", "Not sent: they stopped being a recipient while it waited for quiet hours", null],
+  ["no_longer_a_recipient", "Not sent: by the time quiet hours ended, they no longer got this email", null],
   ["something_new", "Not sent", null],
 ])("each reason an email was not sent, in words: %s", async (reason, words, step) => {
   api.get.mockResolvedValue(answer([event("ev", { email: { states: { not_sent: 1 }, held: {}, not_sent: { [reason]: 1 } } })]));
@@ -117,13 +120,15 @@ test.each([
   expect(screen.queryByTestId("delivery-ev-other-not_sent")).toBeNull();
 });
 
+// Each with a dispatch state the server returns it beside: "sending" only while a pass holds an unfinished event.
+const RETRYING = { state: "retrying", attempts: 1, max_attempts: 3 };
 test.each([
-  ["sending", "Being sent"],
-  ["deferred", "Waiting for quiet hours"],
-  ["not_configured", "Not sent: email sending wasn't set up when this was handled"],
-  ["a_new_state", "Another outcome"],
-])("each email state in words: %s", async (state, words) => {
-  api.get.mockResolvedValue(answer([event("ev", { email: { states: { [state]: 1 }, held: {}, not_sent: {} } })]));
+  ["sending", "Being sent", RETRYING],
+  ["deferred", "Waiting for quiet hours", { state: "waiting_quiet_hours", until: "2026-12-09T13:00:00Z" }],
+  ["not_configured", "Not sent: email sending wasn't available when this was handled", RETRYING],
+  ["a_new_state", "Another outcome", RETRYING],
+])("each email state in words: %s", async (state, words, dispatch) => {
+  api.get.mockResolvedValue(answer([event("ev", { dispatch, email: { states: { [state]: 1 }, held: {}, not_sent: {} } })]));
   await show();
   expect(screen.getByTestId("delivery-email-ev")).toHaveTextContent(`${words}1 person`);
 });

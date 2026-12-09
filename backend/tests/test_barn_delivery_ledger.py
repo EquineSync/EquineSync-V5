@@ -29,6 +29,7 @@ REFUSED = [_user("groom-1", "groom"), _user("owner-1", "horse_owner"), _user("ve
            _user("parent-1", "parent")]
 SECRET = "Give Comet the blue pills"   # a task's own title: never shown here
 QUIET_UNTIL = "2099-12-09T13:00:00+00:00"   # quiet hours that have not ended whenever this runs
+CLAIM_UNTIL = "2099-12-09T13:00:00+00:00"   # a pass's claim that has not lapsed whenever this runs
 
 
 def _event(event_id, minute, **over):
@@ -89,12 +90,15 @@ def _db():
         _delivery("ev-mixed", "u3", "outcome_unknown"),
         _delivery("ev-held", "kid-1", "held", reason="held_guardian_undeliverable"),
         _delivery("ev-held", "kid-2", "held", reason="held_minor_rule"),
+        # kid-2's guardian's copy: its own outcome, counted with the others (core/minor_communication).
+        _delivery("ev-held", "mum-2", "accepted", delivery_kind="guardian_copy"),
         _delivery("ev-stopped", "u1", "not_sent", closed_reason="dispatch_failed"),
         # Deferred, then no longer resolved for this email (notifications._close_stale_deferrals).
         _delivery("ev-stopped", "u2", "not_sent", closed_reason="no_longer_a_recipient"),
         # Taken by a pass that never recorded its outcome; the event has stopped, so no pass ever will.
         _delivery("ev-stopped", "u3", "sending"),
-        # Taken by a pass of an event still being tried: the next pass decides it.
+        # Taken by a pass of an event still being tried, and no pass holds the event now: the next one marks it
+        # outcome_unknown without sending it.
         _delivery("ev-retrying", "u1", "sending"),
         # A minor's in-app notice that no guardian may receive (notifications._deliver_inbox).
         {"_id": "ev-held:kid-1:inbox", "event_id": "ev-held", "user_id": "kid-1", "channel": "inbox", "state": "held",
@@ -189,7 +193,7 @@ def test_a_success_on_one_channel_beside_a_failure_on_another_shows_both(on):
 
 def test_held_reasons_are_counted_apart(on):
     held = _events(_client(_db(), MANAGER).get(URL))["ev-held"]
-    assert held["email"] == {"states": {"held": 2},
+    assert held["email"] == {"states": {"held": 2, "accepted": 1},
                              "held": {"held_guardian_undeliverable": 1, "held_minor_rule": 1}, "not_sent": {}}
     # The in-app hold is kept with the app's outcome, never among the email's.
     assert held["in_app"] == {"created": 1, "read": 0, "guardian_copies": 1, "held": 1}
@@ -205,12 +209,25 @@ def test_each_dispatch_state(on):
     assert events["ev-stopped"]["email"] == {"states": {"not_sent": 2, "outcome_unknown": 1}, "held": {},
                                              "not_sent": {"dispatch_failed": 1, "no_longer_a_recipient": 1}}
     assert events["ev-retrying"]["dispatch"] == {"state": "retrying", "attempts": 1, "max_attempts": max_attempts}
-    assert events["ev-retrying"]["email"]["states"] == {"sending": 1}
+    assert events["ev-retrying"]["email"]["states"] == {"outcome_unknown": 1}
     assert events["ev-quiet"]["dispatch"] == {"state": "waiting_quiet_hours", "until": QUIET_UNTIL}
     assert events["ev-quiet"]["email"]["states"] == {"deferred": 1}
     assert events["ev-waiting"]["dispatch"] == {"state": "waiting"}
     assert events["ev-waiting"]["in_app"] == {"created": 0, "read": 0, "guardian_copies": 0, "held": 0}
     assert events["ev-waiting"]["email"] == {"states": {}, "held": {}, "not_sent": {}}
+
+
+@pytest.mark.parametrize("claim,state", [(None, "outcome_unknown"),
+                                         ({"token": "t", "until": "2026-12-09T08:00:00+00:00"}, "outcome_unknown"),
+                                         ({"token": "t", "until": CLAIM_UNTIL}, "sending")],
+                         ids=["no claim", "claim lapsed", "pass working"])
+def test_an_email_reads_as_being_sent_only_while_a_pass_holds_its_event(on, claim, state):
+    db = _db()
+    if claim:
+        next(row for row in db["task_events"].rows if row["id"] == "ev-retrying")["dispatch_claim"] = claim
+    retrying = _events(_client(db, MANAGER).get(URL))["ev-retrying"]
+    assert retrying["email"]["states"] == {state: 1}
+    assert retrying["dispatch"]["state"] == "retrying"
 
 
 @pytest.mark.parametrize("user,manager", [(MANAGER, True), (ADMIN, True), (BARN_OWNER, False)],
@@ -297,7 +314,7 @@ def _mail_world(monkeypatch):
                                             ({"status": "unknown"}, "outcome_unknown"),
                                             ({"status": "dev_logged"}, "not_configured")],
                          ids=["sent", "error", "unknown", "dev_logged"])
-def test_the_email_step_records_what_the_mailer_answered(monkeypatch, answer, outcome):
+def test_the_email_step_records_what_the_mailer_answered(on, monkeypatch, answer, outcome):
     db, event = _mail_world(monkeypatch)
     calls = []
 
@@ -308,6 +325,18 @@ def test_the_email_step_records_what_the_mailer_answered(monkeypatch, answer, ou
     assert got == outcome
     # The mailer keeps a possibly-accepted failure apart from a refusal (mailer.send).
     assert calls[0]["preserve_ambiguity"] is True and calls[0]["to"] == "u1@example.test"
+
+
+def test_with_the_switch_off_the_mailer_is_called_as_before(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    db, event = _mail_world(monkeypatch)
+    calls = []
+
+    async def send(**kwargs):
+        calls.append(kwargs)
+        return {"status": "sent"}
+    asyncio.run(notifications._deliver_email(db, "u1", event, {"send": send}, to_email="u1@example.test"))
+    assert calls[0]["preserve_ambiguity"] is False
 
 
 def test_the_email_step_still_never_raises(monkeypatch):
@@ -423,28 +452,48 @@ def test_a_minors_in_app_notice_no_guardian_may_receive_is_recorded_as_held(monk
 
 
 @pytest.mark.parametrize("routed", ["written", "guardian_only"])
-def test_an_in_app_notice_someone_received_records_no_hold(monkeypatch, routed):
+def test_an_in_app_notice_someone_received_records_no_hold_and_clears_an_earlier_one(monkeypatch, routed):
     _inbox_world(monkeypatch, lambda in_app_notices: (
         type("R", (), {"upserted_id": "x"})() if routed == "written"
         else in_app_notices._Result(upserted_id="g", guardian_only=True)))
     db = _Writes()
     event = {"id": "ev-x", "event_type": "task.completed", "category": "feed", "barn_id": BARN}
     assert asyncio.run(notifications._deliver_inbox(db, "kid-2", event)) is True
-    assert db.calls == []
+    key = notifications._delivery_key("ev-x", "kid-2", "inbox")
+    [(_, collection, filter, update, upsert)] = db.calls
+    # Only a held record changes, and none is made.
+    assert collection == notifications.DELIVERY_COLLECTION and filter == {"_id": key, "state": "held"}
+    assert update["$set"]["state"] == "written" and upsert is False
 
 
-def test_the_ledgers_reads_have_indexes_and_a_refusal_stops_no_other_index():
+def test_a_hold_a_later_pass_delivered_no_longer_shows(on, monkeypatch):
+    db = _db()
+    held = next(row for row in db[notifications.DELIVERY_COLLECTION].rows if row["channel"] == "inbox")
+    held["_id"] = notifications._delivery_key("ev-held", "kid-1", "inbox")   # the seed's ids are only labels
+    assert _events(_client(db, MANAGER).get(URL))["ev-held"]["in_app"]["held"] == 1
+    # A guardian was verified; the next pass writes the notice (core/in_app_notices answers it written).
+    _inbox_world(monkeypatch, lambda in_app_notices: type("R", (), {"upserted_id": "x"})())
+    event = next(row for row in db["task_events"].rows if row["id"] == "ev-held")
+    assert asyncio.run(notifications._deliver_inbox(db, "kid-1", event)) is True
+    assert held["state"] == "written"
+    assert _events(_client(db, MANAGER).get(URL))["ev-held"]["in_app"]["held"] == 0
+
+
+@pytest.mark.parametrize("refused", [("notifications", [("event_id", 1)]),
+                                     ("notification_deliveries", [("event_id", 1), ("channel", 1)])],
+                         ids=["notifications", "deliveries"])
+def test_the_ledgers_reads_have_indexes_and_a_refusal_stops_no_other_index(refused):
     db = _Writes()
     asyncio.run(notifications.ensure_indexes(db))
     made = {(name, str(keys)) for _, name, keys in db.calls}
     assert ("notifications", str([("event_id", 1)])) in made
     assert (notifications.DELIVERY_COLLECTION, str([("event_id", 1), ("channel", 1)])) in made
     assert ("task_events", str([("barn_id", 1), ("occurred_at", -1)])) in made
-    refused = _Writes(fail=("notifications", [("event_id", 1)]))
-    asyncio.run(notifications.ensure_indexes(refused))
-    names = [name for _, name, _ in refused.calls]
-    assert notifications.PUSH_PROOF_REQUEST_COLLECTION in names
-    assert ("task_events", str([("barn_id", 1), ("occurred_at", -1)])) not in {(n, str(k)) for _, n, k in refused.calls}
+    one_refused = _Writes(fail=refused)
+    asyncio.run(notifications.ensure_indexes(one_refused))
+    still = {(name, str(keys)) for _, name, keys in one_refused.calls}
+    assert made - still == {(refused[0], str(refused[1]))}
+    assert notifications.PUSH_PROOF_REQUEST_COLLECTION in {name for _, name, _ in one_refused.calls}
 
 
 def test_the_switch_is_checked_before_the_page_size_is_read(monkeypatch):

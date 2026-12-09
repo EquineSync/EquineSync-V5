@@ -40,7 +40,7 @@ UNKNOWN = "outcome_unknown"
 FINISHED = ("done", "stopped")
 EVENT_FIELDS = {"_id": 0, "id": 1, "event_type": 1, "category": 1, "subject_horse_ids": 1, "occurred_at": 1,
                 "recipient_count": 1, "dispatched_at": 1, "dispatched_channels": 1, "dispatch_attempts": 1,
-                "hold_until": 1}
+                "hold_until": 1, "dispatch_claim": 1}
 
 
 def size_of(limit: Any) -> int:
@@ -112,7 +112,10 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
     events = [row for row in rows[:size] if row.get("id")]
     ids = [row["id"] for row in events]
 
-    dispatch = {row["id"]: dispatch_state(row, max_attempts) for row in events}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    dispatch = {row["id"]: dispatch_state(row, max_attempts, now_iso) for row in events}
+    # A pass holds the event's claim while it works (notifications.dispatch_claimed: ISO text against now).
+    in_flight = {row["id"]: str((row.get("dispatch_claim") or {}).get("until") or "") > now_iso for row in events}
     # created: every in-app row the event made; guardian_copies: those that are a guardian's copy for a minor;
     # held: a minor's notice no guardian could receive, so it reached no one.
     in_app: Dict[str, Dict[str, int]] = {event_id: {"created": 0, "read": 0, "guardian_copies": 0, "held": 0}
@@ -144,8 +147,9 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
             if outcome is None:
                 continue
             state = row.get("state") or "unrecorded"
-            if state == SENDING and dispatch[row["event_id"]]["state"] in FINISHED:
-                # A pass that took it and then lost its write; no later pass marks it, so its outcome is not known.
+            if state == SENDING and (dispatch[row["event_id"]]["state"] in FINISHED or not in_flight[row["event_id"]]):
+                # A pass took it and lost its write. No pass is working on the event now, and the next one marks it
+                # outcome_unknown without sending it (notifications._ledgered_email), so its outcome is not known.
                 state = UNKNOWN
             outcome["states"][state] = outcome["states"].get(state, 0) + 1
             why = {HELD: ("held", "reason"), NOT_SENT: ("not_sent", "closed_reason")}.get(state)

@@ -26,7 +26,7 @@ export const EVENT_WORDS = {
 };
 
 const ANOTHER_WAY = "If it matters, tell them another way.";
-const NOT_AGAIN = `Not sent again automatically. ${ANOTHER_WAY}`;
+const NOT_AGAIN = `Not tried again automatically. ${ANOTHER_WAY}`;
 
 // notifications.dispatch_claimed / _dispatch_event: where the dispatch stands. Done or stopped is final.
 const FINISHED = new Set(["done", "stopped"]);
@@ -42,13 +42,13 @@ const DISPATCH = {
 // notifications.EMAIL_* states, in the order they are listed, each with its next step, which can depend on whether the
 // event is finished. A failed or not-set-up email is claimed again by the event's next pass
 // (notifications._ledgered_email); once the event is finished there is none.
-const untilFinished = (finished) => (finished ? NOT_AGAIN : "Tried again on the event's next pass, if they're still a recipient.");
+const untilFinished = (finished) => (finished ? NOT_AGAIN : "Tried again on the event's next pass, if they still get this email.");
 const EMAIL_STATES = [
   ["accepted", "success", "Accepted by the email service"],
   ["outcome_unknown", "warning", "Outcome not known", () => "Not sent again automatically. Check with the person before sending it again."],
   ["failed", "critical", "Not sent: the email service refused it or an error stopped it", untilFinished],
-  // No key set up (the mailer only logs it), or a pass run without email (the platform's manual drain).
-  ["not_configured", "neutral", "Not sent: email sending wasn't set up when this was handled", untilFinished],
+  // No key set up (the mailer only logs it), or a pass run without a mailer (the platform's manual drain).
+  ["not_configured", "neutral", "Not sent: email sending wasn't available when this was handled", untilFinished],
   ["sending", "info", "Being sent"],
   ["deferred", "info", "Waiting for quiet hours"],
 ];
@@ -73,7 +73,8 @@ const OTHER_HELD = () => ["neutral", "Not sent: held"];
 // notifications: a not-sent row's closed_reason.
 const NOT_SENT = {
   dispatch_failed: ["warning", "Not sent: it was waiting for quiet hours when the tries stopped", NOT_AGAIN],
-  no_longer_a_recipient: ["neutral", "Not sent: they stopped being a recipient while it waited for quiet hours"],
+  // notifications._close_stale_deferrals: email turned off, account ended, or guardian changed meanwhile.
+  no_longer_a_recipient: ["neutral", "Not sent: by the time quiet hours ended, they no longer got this email"],
 };
 const OTHER_NOT_SENT = ["neutral", "Not sent"];
 
@@ -189,6 +190,8 @@ function DeliveriesWorkspace({ className = "" }) {
       <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">
         Your barn&apos;s recent task notices, with the app and email counted separately, so one never hides the other.
         People aren&apos;t named here. Accepted means the email service took the email; nothing records that it reached an inbox.
+        Email goes only to people whose notification settings include it, read again on every pass; the others aren&apos;t
+        counted under email.
       </p>
       {stale && (
         <p className="text-[13px] text-equine-clay mt-3" role="status" data-testid="notification-deliveries-stale">
