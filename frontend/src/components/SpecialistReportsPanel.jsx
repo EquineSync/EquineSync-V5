@@ -39,6 +39,9 @@ const named = (ids, names) => ids.filter((id) => names[id]);
 const UNNAMED = "a horse not in your list";
 const NAME_NOT_LOADED = "a horse (name not loaded)";
 const STALE = "This report changed meanwhile. It now shows the latest entries; check them, then save again.";
+// A new report's operation id per incident, kept while this page is open: the incident view unmounts this panel while
+// it reloads (after a lock, for example), and a retry after a lost answer must still send the same id.
+const heldOperations = new Map();
 
 // One attempt is one operation id with the report version it was checked against. The server's replay check covers
 // both, so a retry after a lost answer sends the same pair and a saved entry comes back as itself. Any edit, or a
@@ -65,8 +68,9 @@ function useEntry({ report, path, initial, onSaved, onStale }) {
     } catch (err) {
       const status = err?.response?.status;
       if (status >= 400 && status < 500) setAttempt(null);
-      if (err?.response?.data?.detail?.code === "specialist_incident_stale") {
-        setError(STALE);
+      if (status === 409) {   // the report moved on: a stale version, or a rule checked against what now stands
+        setError(err?.response?.data?.detail?.code === "specialist_incident_stale" ? STALE
+          : errorText(err, "That conflicts with the report as it now stands. It shows the latest entries; check them."));
         onStale();
       } else {
         setError(errorText(err, "That did not go through. Try again."));
@@ -174,13 +178,13 @@ function InstructionForm({ report, names, onSaved, onStale, onClose }) {
     <Shell title="Add an instruction you were given" testid="specialist-instruction-form" busy={e.busy} error={e.error} onCancel={onClose}
       ready={e.form.text.trim() && e.form.issued_by_name.trim() && e.form.issued_by_role.trim() && valid(e.form.issued_at) && (!needsHorses || horses.length)}
       hint={needsHorses && !horses.length ? (choices.length ? "A restriction needs at least one horse chosen below."
-        : "No horse you can choose fits this kind any more. Choose another kind.") : null}
+        : "No horse you can choose fits this kind any more (see the report above). Cancel, or choose another kind.") : null}
       onSubmit={() => e.send({ kind, text: e.form.text.trim(), issued_by_name: e.form.issued_by_name.trim(),
         issued_by_role: e.form.issued_by_role.trim(), issued_at: instant(e.form.issued_at),
         instruction_ref: e.form.instruction_ref.trim() || null, horse_ids: horses })}>
       <p className="text-[12px] text-equine-inkMuted">Enter it as the qualified person gave it. It is recorded as entered by you.</p>
       <label className={label}>Kind
-        <select className={input} value={kind} onChange={e.set("kind")} data-testid="specialist-instruction-kind">
+        <select className={input} value={kind} onChange={(ev) => { e.set("kind")(ev); e.set("horse_ids")([]); }} data-testid="specialist-instruction-kind">
           {kinds.map((k) => <option key={k} value={k}>{INSTRUCTION_KINDS[k]}</option>)}
         </select></label>
       {!affected.length ? (
@@ -243,7 +247,7 @@ function HandoffForm({ report, onSaved, onStale, onClose }) {
   useEffect(() => {   // another lead moved the handoff on (a stale save reloads the report): start from where it now stands
     if (seenHandoff.current === handoffNow) return;
     seenHandoff.current = handoffNow;
-    restart("This handoff changed meanwhile, so the form now starts from where it stands. Check it, then save.");
+    restart("The recorded handoff changed, so the form now starts from it. If it shows what you entered, your save went through; otherwise check it, then save.");
   }, [handoffNow, restart]);
   const chosen = states.includes(e.form.state) ? e.form.state : states[0];
   const sent = chosen !== "draft";
@@ -317,6 +321,7 @@ function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onU
   const ready = valid(form.observed_at) && form.observation.trim() && (form.horse_ids.length || places.length) && placesOk;
   const ids = horses.map((h) => h.id);
   const submit = async () => {
+    preset.current = true;   // what was sent stays what is sent: a retry must carry the same details
     setBusy(true); setError(null);
     try {
       const r = await api.post("/specialist-incidents", { operation_id: operation, incident_id: incidentId, kind: form.kind,
@@ -329,7 +334,7 @@ function NewReportForm({ incidentId, horseId, horses, operation, onAnswered, onU
       if (err?.response?.data?.detail?.code === "specialist_incident_operation_reused") {
         onAnswered();
         onSavedEarlier();
-        setError("Your earlier attempt had already saved a report (the list above is read again to show it), so this was not saved. If this is a different report, save again.");
+        setError("Your earlier attempt had already saved a report (the list above is read again to show it), so this was not saved. If this is a different report, save again; otherwise cancel, and add what changed as an observation on it.");
       } else if (status >= 400 && status < 500) {
         setError(errorText(err, "The report could not be saved. Try again."));   // refused: nothing written; the id stays
       } else {
@@ -449,7 +454,8 @@ export default function SpecialistReportsPanel({ incidentId, horseId }) {
   const [state, setState] = useState({ seen: false, rows: [], error: null });
   const [horses, setHorses] = useState({ known: false, list: [], failed: false });
   const [starting, setStarting] = useState(false);
-  const [createOp, setCreateOp] = useState(newOperation);
+  const [createOp, setCreateOp] = useState(() => heldOperations.get(incidentId) || newOperation());
+  useEffect(() => { heldOperations.set(incidentId, createOp); }, [incidentId, createOp]);
   const load = useCallback(() => {
     if (!canEvidence) return;
     api.get(`/incidents/${incidentId}/specialist-reports`)

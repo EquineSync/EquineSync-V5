@@ -178,6 +178,7 @@ describe("reading a report", () => {
     serve(Promise.resolve({ data: [report({ affected_horse_ids: ["h1", "h9"], restrictions: { h1: { restricted: true, since: "x" }, h9: { restricted: true, since: "x" } } })] }));
     show();
     fireEvent.click(await screen.findByTestId("specialist-open-move"));
+    expect(screen.getByTestId("specialist-report-sir_1")).toHaveTextContent("Affected: Comet, a horse not in your list, Barn B");
     const move = screen.getByTestId("specialist-move-form");
     expect(within(move).getByLabelText("Horse").querySelectorAll("option").length).toBe(1);
     expect(within(move).getByRole("option", { name: "Comet" })).toBeInTheDocument();
@@ -271,6 +272,7 @@ describe("recording", () => {
     fireEvent.click(within(form()).getByRole("button", { name: "Save" }));
     expect(await screen.findByTestId("specialist-report-sir_9")).toBeInTheDocument();
     expect(within(form()).getByRole("alert")).toHaveTextContent("Your earlier attempt had already saved a report");
+    expect(within(form()).getByRole("alert")).toHaveTextContent("otherwise cancel, and add what changed as an observation on it");
     expect(screen.getByTestId("specialist-new-observation")).toHaveValue("Hail on the arena roof");
     fireEvent.click(within(form()).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
@@ -308,6 +310,46 @@ describe("recording", () => {
     save();
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(4));
     expect(api.post.mock.calls[3][1].operation_id).not.toBe(ops[0]);
+  });
+
+  test("names that arrive after a save was tried change nothing, so the retry is the same report", async () => {
+    as("groom");
+    let names;
+    serve(Promise.resolve({ data: [] }), () => new Promise((resolve) => { names = resolve; }));
+    api.post.mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce({ data: { report: report({ id: "sir_9", affected_horse_ids: [] }), replayed: true } });
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-start"));
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke" } });
+    fireEvent.change(screen.getByTestId("specialist-new-locations"), { target: { value: "Hay loft" } });
+    const save = () => fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
+    save();
+    await within(screen.getByTestId("specialist-new-form")).findByRole("alert");
+    await act(async () => { names({ data: HORSES }); });
+    expect(await within(screen.getByTestId("specialist-new-horses")).findByRole("checkbox", { name: "Comet" })).not.toBeChecked();
+    save();
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
+  });
+
+  test("a new report's operation outlives the panel, which the incident unmounts while it reloads", async () => {
+    as("groom");
+    serve(Promise.resolve({ data: [] }));
+    api.post.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({ data: { report: report({ id: "sir_9" }), replayed: true } });
+    const first = show();
+    fireEvent.click(await screen.findByTestId("specialist-start"));
+    await screen.findByTestId("specialist-new-horses");
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke" } });
+    fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
+    await within(screen.getByTestId("specialist-new-form")).findByRole("alert");
+    first.unmount();
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-start"));
+    await screen.findByTestId("specialist-new-horses");
+    fireEvent.change(screen.getByTestId("specialist-new-observation"), { target: { value: "Smoke" } });
+    fireEvent.click(within(screen.getByTestId("specialist-new-form")).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1].operation_id).toBe(api.post.mock.calls[0][1].operation_id);
   });
 
   test("a form opened before horse names arrive starts from the incident's horse once they do", async () => {
@@ -468,7 +510,8 @@ describe("recording", () => {
     as("trainer");
     let reads = 0;
     serve(() => Promise.resolve({ data: [report(++reads === 1 ? {} : { version: 5, restrictions: { h1: { restricted: false, since: "y" } } })] }));
-    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "specialist_incident_stale", message: "x" } } } });
+    // Another lead ended it meanwhile: the server checks the restriction before the version, and says so in plain words.
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Only a horse under a recorded restriction can have it ended" } } });
     show();
     fireEvent.click(await screen.findByTestId("specialist-open-instruction"));
     const form = screen.getByTestId("specialist-instruction-form");
@@ -480,10 +523,24 @@ describe("recording", () => {
     fireEvent.change(within(form).getByLabelText("Their role"), { target: { value: "Veterinarian" } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(reads).toBe(2));
-    expect(await within(form).findByTestId("specialist-instruction-form-hint")).toHaveTextContent("No horse you can choose fits this kind any more.");
+    expect(await within(form).findByTestId("specialist-instruction-form-hint")).toHaveTextContent("No horse you can choose fits this kind any more (see the report above). Cancel");
+    expect(within(form).getByRole("alert")).toHaveTextContent("Only a horse under a recorded restriction can have it ended");
     expect(within(form).getByTestId("specialist-instruction-kind")).toHaveValue("restriction_end");
     expect(within(form).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("changing the kind starts with no horse chosen, so a pick for one kind never carries into another", async () => {
+    as("trainer");
+    serve(Promise.resolve({ data: [report()] }));
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-instruction"));
+    const form = screen.getByTestId("specialist-instruction-form");
+    await within(form).findByRole("checkbox", { name: "Bramble" });
+    fireEvent.change(within(form).getByTestId("specialist-instruction-kind"), { target: { value: "restriction_end" } });
+    fireEvent.click(within(within(form).getByTestId("specialist-instruction-horses")).getByRole("checkbox", { name: "Comet" }));
+    fireEvent.change(within(form).getByTestId("specialist-instruction-kind"), { target: { value: "restriction_start" } });
+    expect(within(within(form).getByTestId("specialist-instruction-horses")).getByRole("checkbox", { name: "Comet" })).not.toBeChecked();
   });
 
   test("a restriction is ended only for a horse the reader can choose; until one is chosen Save says why", async () => {
@@ -534,7 +591,8 @@ describe("recording", () => {
     let reads = 0;
     serve(() => Promise.resolve({ data: [report(++reads === 1 ? { handoff: null } : { version: 6,
       handoff: { ...sentNow, state: "acknowledged", acknowledged_at: "2026-12-09T09:00:00+00:00", acknowledgement_ref: "Case 77" } })] }));
-    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "specialist_incident_stale", message: "x" } } } });
+    // The server refuses a step back before it checks the version, in plain words.
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "A handoff that was sent or acknowledged cannot go back" } } });
     show();
     fireEvent.click(await screen.findByTestId("specialist-open-handoff"));
     let form = screen.getByTestId("specialist-handoff-form");
@@ -549,7 +607,7 @@ describe("recording", () => {
     const select = within(form).getByTestId("specialist-handoff-state");
     await waitFor(() => expect(select).toHaveValue("acknowledged"));
     expect(within(select).getAllByRole("option").map((o) => o.value)).toEqual(["acknowledged"]);
-    expect(within(form).getByRole("alert")).toHaveTextContent("This handoff changed meanwhile, so the form now starts from where it stands.");
+    expect(within(form).getByRole("alert")).toHaveTextContent("The recorded handoff changed, so the form now starts from it. If it shows what you entered, your save went through");
     // What was typed for the old state is gone: the form shows the handoff as recorded.
     const recorded = new Date(sentNow.sent_at);
     recorded.setMinutes(recorded.getMinutes() - recorded.getTimezoneOffset());
@@ -586,7 +644,7 @@ describe("recording", () => {
     fireEvent.change(within(rowB).getByLabelText("What you saw, in your own words"), { target: { value: "Cough" } });
     fireEvent.click(within(rowB).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(reads).toBe(2));
-    expect(await within(rowA).findByText(/This handoff changed meanwhile/)).toBeInTheDocument();
+    expect(await within(rowA).findByText(/The recorded handoff changed/)).toBeInTheDocument();
     expect(within(rowA).getByLabelText("Authority")).toHaveValue("State vet office");
     fireEvent.click(within(rowA).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
