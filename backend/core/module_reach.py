@@ -1,0 +1,136 @@
+"""#1780, the delegator's reach for a feature module's record (the acting lead's decision of 7 Dec on #1780): delegated
+authority reaches no further than the delegator's own, checked per horse when it is used.
+
+With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving a record needs the module's write capability
+for every horse each version of the record may be about, each judged on its own
+(``core.delegation.require_for_horse_ids``). The actor holds it for a horse by their own role, or by a live delegation
+whose delegator holds it for that horse now (``core.delegation.holds_for_horse``). So a delegate writes no record about
+a horse their delegator was removed from, and a delegator demoted to a role without the capability passes on nothing.
+
+The six health modules keep their own reading (``core.health_module_fence.require_reach``), which mirrors their fence.
+This module adds the six that are written under ``operations:write`` or ``training:write`` and name a horse: stall map,
+waitlist and pasture schedule; training plans, competitions and ride GPS. They have no fence, so their horses are read
+from what the record says:
+- a server-written top-level ``horse_id`` (a stall row's stamp) or ``horse_ids`` (a pasture block's) decides;
+- otherwise every horse in the barn, archived ones included, whose name or barn name is one of the record's names (a
+  pasture block lists several, split as turnout plans split them);
+- a name that answers to no horse here (a prospect on the waitlist, a misspelling) names no horse;
+- a name that isn't text is read for the text names it holds (a list), or else as any horse here someone was removed
+  from;
+- for a renamed record, the new names read the same way too;
+- any horse a client named by id (a training plan's verified ``horse_id`` among them);
+- and, for a horse merged into another, that horse too.
+
+A record that names no horse still needs the capability from a source that holds it now. Someone who writes by their
+own role is not asked: these modules have no fence of their own. A store that cannot answer refuses with 503
+(``ReachUnchecked``). With the switch off it reads nothing and changes nothing."""
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Optional, Set
+
+from core import delegation
+from core import health_module_fence as health_fence
+from core.health_module_fence import _ids, _normal, client_horse_ids
+from core.horse_ledger_grants import FENCE_FIELDS, fences_nobody
+from core.permissions import CAPABILITIES, user_role
+
+logger = logging.getLogger(__name__)
+
+# The feature modules written under a delegable capability whose records name a horse, by the field that names it.
+NAME_FIELDS: Dict[str, str] = {
+    "stall-map": "horse_name",
+    "waitlist": "horse_name",
+    "pasture-schedule": "horse_names",
+    "training-plans": "horse_name",
+    "competitions": "horse_name",
+    "ride-gps": "horse_name",
+}
+
+
+async def _barn_horses(db, barn_id: str):
+    """Every horse in the barn, archived and merged ones included, with its names and what fences it."""
+    return await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1,
+                                                       "merged_into_horse_id": 1, **FENCE_FIELDS}).to_list(None)
+
+
+def _names(module_key: str, value: Any) -> Optional[List[str]]:
+    """The names a record gives its horses, or ``None`` when it holds something that is not a name at all."""
+    if value is None:
+        return []
+    from routes.backlog import _split_horse_names  # call time: routes.backlog imports this module
+    out: List[str] = []
+    for item in value if isinstance(value, (list, tuple)) else [value]:
+        if item is None:
+            continue
+        if not isinstance(item, str):
+            return None
+        out += _split_horse_names(item) if NAME_FIELDS[module_key] == "horse_names" else [item]
+    return out
+
+
+async def require_reach(db, user: Dict[str, Any], mod: Dict[str, Any], barn_id: str, record: Dict[str, Any], *,
+                        before: Optional[Dict[str, Any]] = None) -> None:
+    """Refuse ``user`` writing ``record`` (as it will be, and for a change ``before``, as it stands) in module ``mod``
+    unless they hold its write capability for every horse it may be about. See the module's docstring."""
+    if mod.get("collection") in health_fence.COLLECTIONS:
+        await health_fence.require_reach(db, user, mod["collection"], barn_id, record, before=before)
+        return
+    key = mod.get("key")
+    if key not in NAME_FIELDS or not delegation.reach_enforced():
+        return
+    capability = mod["write_permission"]
+    if user_role(user) in CAPABILITIES[capability]:
+        return
+    try:
+        horses = await _barn_horses(db, barn_id)
+    except Exception:
+        logger.exception("the horses a feature record may be about could not be read")
+        raise delegation.ReachUnchecked(delegation.AUTHORITY_UNCHECKED) from None
+    by_name: Dict[str, Set[str]] = {}
+    merged: Dict[str, str] = {}
+    anyone_removed: Set[str] = set()
+    for horse in horses:
+        horse_id = horse.get("id")
+        if not isinstance(horse_id, str) or not horse_id:
+            continue
+        for name in (horse.get("name"), horse.get("barn_name")):
+            if _normal(name):
+                by_name.setdefault(_normal(name), set()).add(horse_id)
+        into = horse.get("merged_into_horse_id")
+        if isinstance(into, str) and into:
+            merged[horse_id] = into
+        if not fences_nobody(horse):
+            anyone_removed.add(horse_id)
+    field = NAME_FIELDS[key]
+
+    def named(row: Dict[str, Any]) -> Any:
+        return (row.get("data") or {}).get(field)
+
+    def about(row: Dict[str, Any], *, by_its_name: bool) -> Set[str]:
+        ids = set() if by_its_name else _ids(row.get("horse_id")) | _ids(row.get("horse_ids"))
+        if not ids:
+            names = _names(key, named(row))
+            if names is None:
+                ids = set(anyone_removed)
+            else:
+                for name in names:
+                    ids |= by_name.get(_normal(name), set())
+        return ids | client_horse_ids(row.get("data"))
+
+    def same_names(a: Any, b: Any) -> bool:
+        first, second = _names(key, a), _names(key, b)
+        if first is None or second is None:
+            return a == b
+        return [_normal(name) for name in first] == [_normal(name) for name in second]
+
+    horse_ids = about(record, by_its_name=False)
+    if before is not None:
+        horse_ids |= about(before, by_its_name=False)
+        if not same_names(named(before), named(record)):
+            horse_ids |= about(record, by_its_name=True)
+    following = set(horse_ids)
+    while following:   # a horse merged into another: that one too, as a stored id is followed through a merge
+        following = {merged[horse_id] for horse_id in following if horse_id in merged} - horse_ids
+        horse_ids |= following
+    await delegation.require_for_horse_ids(db, user, capability, horse_ids)
