@@ -152,6 +152,31 @@ async def verified_guardian(db, user, rider: Dict[str, Any]) -> bool:
     return False
 
 
+async def _guard_contact_block(db, user, rider: Dict[str, Any]) -> None:
+    """FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): trainer text that would reach someone who has blocked its
+    author gets the neutral refusal, and nothing is written. The readers are found as the family's own read finds
+    them (own_lessons.visible_riders), widely: the account that holds the rider record, the rider's own login, the
+    user the rider's student profile (in this barn) is linked to, or, when it is linked to nobody, anyone whose user
+    row names it, and every guardian with an active link to it."""
+    from core import contact_blocks
+    if not contact_blocks.enabled():
+        return
+    people = {rider.get("account_user_id"), rider.get("user_id")}
+    sid = rider.get("student_profile_id")
+    if sid:
+        student = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]},
+                                                     {"_id": 0, "linked_user_id": 1})
+        people.add((student or {}).get("linked_user_id"))
+        if student is not None and student.get("linked_user_id") is None:   # a user row naming it reads it only then
+            people.update(u.get("id") for u in await db.users.find({"student_profile_id": sid},
+                                                                   {"_id": 0, "id": 1}).to_list(50))
+        if student is not None:                       # guardians read through a profile in the rider's barn only
+            people.update(link.get("guardian_user_id") for link in await db.guardian_links.find(
+                {"student_profile_id": sid, "status": "active"}, {"_id": 0, "guardian_user_id": 1}).to_list(50))
+    await contact_blocks.refuse_if_blocked(db, barn_id=rider["barn_id"], sender_id=user.get("id"),
+                                           recipient_ids=[p for p in people if p])
+
+
 async def _guard_minor_contact(db, user, rider: Dict[str, Any]) -> None:
     """Trainer text reaching a minor honours the guardian's contact restrictions."""
     from core import minor_contact_restrictions as mcr
@@ -205,6 +230,7 @@ async def add_item(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, A
         if prior.get("create_body_hash") != body_hash:
             raise te._changed("request_id_reused", "This request id was already used for a different item.")
         return _item_view(prior, staff=True)
+    await _guard_contact_block(db, user, rider)        # after the replay: an item stored before a block replays
     # A trainer-confirmed AI draft (FF-16-R003): the server checks the draft; a client never sets the mark itself.
     drafted: Dict[str, Any] = {}
     if body.get("ai_draft") is not None:
@@ -274,6 +300,9 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     update["$inc"] = {"version": 1, **({"text_version": 1} if "text" in sets else {})}
     if "text" in sets:
         await _guard_minor_contact(db, user, rider)
+    if sets.get("status", row.get("status")) == "active" and ("text" in sets or row.get("status") != "active"):
+        # new words on a listed item, or an archived item put back (the family never sees archived items)
+        await _guard_contact_block(db, user, rider)
     result = await db[ITEMS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
     if result.modified_count != 1:
         raise te._changed("item_changed", "This item changed. Review it again.")
@@ -391,6 +420,8 @@ async def respond(db, user, report_id: str, body: Dict[str, Any]) -> Dict[str, A
             return await _respond_view(db, user, row)  # an exact retry
         if body.get("replaces_responded_at") != row["response"].get("responded_at"):
             raise te._changed("response_changed", "This report already has a response. Review it before replacing it.")
+    if shared:
+        await _guard_contact_block(db, user, rider)    # after the exact retry, which replays
     match = {"id": row["id"], "barn_id": row["barn_id"], "response": row.get("response")}
     update: Dict[str, Any] = {"$set": {"response": response}}
     if row.get("response"):  # a replaced response stays in the history

@@ -260,15 +260,27 @@ async def _handled(db, user: Dict[str, Any], barn_id: str, broadcast_id: str) ->
     return row
 
 
+async def _account_current(db, user_id: Any) -> bool:
+    """The account can sign in at all (a suspended or ended one reads nothing: get_current_user refuses it)."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    return principal_is_current(await db.users.find_one({"id": user_id}, PRINCIPAL_STATUS_PROJECTION,
+                                                        sort=[("_id", 1)]))
+
+
+async def _staff_row_here(db, user_id: Any, barn_id: str) -> bool:
+    """An active staff membership row in this barn: the fact a handler's reads rest on (_require_current_staff)."""
+    rows = await db.account_memberships.find({
+        "user_id": user_id, "account_type": "facility", **audiences.placed_at(barn_id),
+        "membership_status": "active", "role": {"$in": sorted(barn_scope.BARN_STAFF_ROLES)}},
+        {"_id": 0, "role_status": 1}).to_list(10)
+    return any(str(r.get("role_status") or "active").lower() == "active" for r in rows)
+
+
 async def _require_current_staff(db, user: Dict[str, Any], barn_id: str) -> None:
     """A handler acts only while they are current staff of the barn."""
     require_active(user)
     barn_scope.require_barn_staff(user, UNAVAILABLE)
-    rows = await db.account_memberships.find({
-        "user_id": user.get("id"), "account_type": "facility", **audiences.placed_at(barn_id),
-        "membership_status": "active", "role": {"$in": sorted(barn_scope.BARN_STAFF_ROLES)}},
-        {"_id": 0, "role_status": 1}).to_list(10)
-    if not any(str(r.get("role_status") or "active").lower() == "active" for r in rows):
+    if not await _staff_row_here(db, user.get("id"), barn_id):
         raise HTTPException(404, UNAVAILABLE)
 
 
@@ -381,6 +393,29 @@ async def _still_reachable(db, user_id: str, barn_id: str) -> bool:
     return bool(student_users) and bool(await audiences._facility_clients(db, barn_id, only=student_users))
 
 
+async def _refuse_if_blocked(db, broadcast: Dict[str, Any], thread_id: str, author: str, request_id: str, *,
+                             readers=None, thread: Optional[Dict[str, Any]] = None) -> None:
+    """FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new message in a thread read by someone who has blocked
+    its author gets the neutral refusal. A retry of one already written is answered as before. ``readers``: who will
+    read it, or ``thread``'s audience now."""
+    from core import contact_blocks
+    if not contact_blocks.enabled():
+        return
+    if await db[THREAD_MESSAGES].find_one({"_id": _key("bcm", thread_id, author, request_id)}, {"_id": 1}):
+        return
+    if readers is None:
+        readers = await _audience_of(db, thread, broadcast)
+    blocked = await contact_blocks.blocked_among(db, barn_id=broadcast["barn_id"], sender_id=author,
+                                                 recipient_ids=readers)
+    handlers = set(broadcast.get("handler_user_ids") or [])
+    for uid in blocked:
+        # A handler reads the thread only while their account is current and thread_detail's own staff check holds
+        # (the same rows); one who no longer does reads nothing, so their block reaches nothing.
+        if uid not in handlers or (await _account_current(db, uid)
+                                   and await _staff_row_here(db, uid, broadcast["barn_id"])):
+            raise contact_blocks.refusal()
+
+
 async def _audience_of(db, thread: Dict[str, Any], broadcast: Dict[str, Any]) -> List[str]:
     """Who may read this thread now: the client, current handlers, and the
     client's guardians as of now (never a stale snapshot)."""
@@ -401,6 +436,8 @@ async def reply_as_recipient(db, user: Dict[str, Any], broadcast_id: str, *, bod
         raise HTTPException(403, "You can no longer reply to this broadcast.")
     tid = _key("bct", broadcast_id, client)
     guardians = await _guardians_for(db, broadcast["barn_id"], client)
+    await _refuse_if_blocked(db, broadcast, tid, client, request_id,
+                             readers={client, *(broadcast.get("handler_user_ids") or []), *guardians})
     now = _now()
     await db[THREADS].update_one({"_id": tid}, {
         "$setOnInsert": {"id": tid, "broadcast_id": broadcast_id, "barn_id": broadcast["barn_id"],
@@ -485,6 +522,7 @@ async def reply_in_thread(db, user: Dict[str, Any], thread_id: str, *, body: Any
         pass
     elif not await _still_reachable(db, uid, broadcast["barn_id"]):
         raise HTTPException(403, "You can no longer reply to this broadcast.")
+    await _refuse_if_blocked(db, broadcast, thread["id"], uid, request_id, thread=thread)
     message, created = await _post(db, thread, user, body, request_id)
     if created:
         await db[THREADS].update_one({"id": thread_id}, {"$set": {"updated_at": _now()}})
