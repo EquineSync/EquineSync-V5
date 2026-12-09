@@ -12,7 +12,6 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { activeBarn, api, fmtDate, fmtDateTime } from "../../lib/api";
 import { getPlatformRole } from "../../lib/permissions";
-import { privilegedSessionCode } from "../../lib/privilegedSession";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 
 export const ROUTE = "/admin/pilot-close-scorecard";
@@ -24,6 +23,15 @@ export const ROW_STATUS = {
   manual: "Not measured in the app",
   founder: "The founder's decision",
 };
+// Support ticket statuses (routes/admin_portal/support.py _SUPPORT_VALID_STATUSES) and the RF19 report's statuses
+// (core/rf19_staging_uat_evidence_capture.py), in words. Anything else is shown with its underscores as spaces.
+const TICKET_STATUS = { new: "New", in_progress: "In progress", waiting: "Waiting", resolved: "Resolved" };
+const JOURNEY_STATUS = {
+  ready: "Ready",
+  blocked_pending_official_staging_evidence: "Blocked until official staging evidence is supplied",
+  ready_for_founder_uat_review: "Ready for the founder's UAT review",
+};
+const words = (map, value) => map[value] || String(value ?? "").replace(/_/g, " ");
 const BUCKETS = [["blocker", "Classified as blockers"], ["review", "For founder review"], ["non_blocking", "Classified non-blocking"]];
 const CAPTION = "text-[11px] tracking-[0.22em] uppercase text-equinesync-graphite/75 font-medium";
 const NOTE = "text-[12.5px] text-equinesync-graphite/80";
@@ -47,21 +55,17 @@ function Scorecard() {
         const body = response?.data;
         if (current() && Array.isArray(body?.rows)) setAnswer({ body });
       })
-      .catch((error) => {
-        // Only a role refusal shows, in the server's words. Off (404), no answer or a server failure shows nothing, so a
-        // failure while the switch is off adds no section to Reports; a privileged-session refusal is the admin shell's.
-        if (!current() || error?.response?.status !== 403 || privilegedSessionCode(error)) return;
-        const detail = error.response.data?.detail;
-        setAnswer({ refused: typeof detail === "string" && detail ? detail : "You don't have access." });
-      });
+      // Any failure shows nothing. Off is a 404, but the facility gate runs before the switch and can answer 403 while it
+      // is off; only the two viewer roles ever ask, so a role refusal can't arrive; a privileged-session refusal is the
+      // admin shell's. A section only for an answer adds nothing to Reports while the switch is off.
+      .catch(() => {});
   }, [capture, requestConfig]);
 
   if (!answer) return null;
   return (
     <section className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6" data-testid="admin-pilot-scorecard">
       <div className={CAPTION}>Pilot-close scorecard</div>
-      {answer.refused && <p className="mt-2 text-[13px] text-equinesync-graphite break-words" data-testid="admin-pilot-scorecard-refused">{answer.refused}</p>}
-      {answer.body && <Body body={answer.body} />}
+      <Body body={answer.body} />
     </section>
   );
 }
@@ -139,7 +143,7 @@ function Body({ body }) {
               {findings[key].map((t) => (
                 <li key={t.admin_ref} className={NOTE} data-testid={`admin-pilot-scorecard-ticket-${t.admin_ref}`}>
                   <span className="font-mono">{t.admin_ref}</span> · {t.subject || "No subject"}
-                  {t.severity != null && ` · severity ${t.severity}`}{t.category ? ` · ${t.category}` : ""}{t.status ? ` · ${t.status}` : ""}
+                  {t.severity != null && ` · severity ${t.severity}`}{t.category ? ` · ${t.category}` : ""}{t.status ? ` · ${words(TICKET_STATUS, t.status)}` : ""}
                   {t.created_at ? ` · opened ${fmtDate(t.created_at)}` : ""}
                   {" · "}<Link className="underline" to={`/admin/portal/support?ticket=${encodeURIComponent(t.admin_ref)}`}>Open in Support</Link>
                 </li>
@@ -153,10 +157,10 @@ function Body({ body }) {
         <div className={CAPTION}>RF19 journeys</div>
         {journeys.available === true ? (
           <details className="mt-2">
-            <summary className={`${NOTE} cursor-pointer`}>{journeys.ready} of {journeys.total} ready; report status {journeys.overall_status}</summary>
+            <summary className={`${NOTE} cursor-pointer`}>{journeys.ready} of {journeys.total} ready; report status: {words(JOURNEY_STATUS, journeys.overall_status)}</summary>
             <ul className="mt-1 space-y-1">
               {(journeys.rows || []).map((j) => (
-                <li key={j.key} className={NOTE}>{j.area || j.key}: {j.status}{j.blocker ? ` (${j.blocker})` : ""}</li>
+                <li key={j.key} className={NOTE}>{j.area || j.key}: {words(JOURNEY_STATUS, j.status)}{j.blocker ? ` (${j.blocker})` : ""}</li>
               ))}
             </ul>
           </details>

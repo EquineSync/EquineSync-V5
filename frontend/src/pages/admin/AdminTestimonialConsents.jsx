@@ -72,27 +72,23 @@ function Entry() {
         const items = response?.data?.items;
         if (current() && Array.isArray(items)) setAnswer({ waiting: items.length });
       })
-      .catch((error) => { if (current() && refusedRole(error)) setAnswer({ refused: detailOf(error, NO_ACCESS) }); });
+      // Any failure shows nothing: only the two roles the routes admit render this, so a role refusal can't arrive,
+      // and a privileged-session refusal is the admin shell's.
+      .catch(() => {});
   }, [capture, requestConfig]);
   if (!answer) return null;
   return (
     <div className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6" data-testid="admin-testimonial-consents-entry">
       <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/75 font-medium">Testimonial consents</div>
-      {answer.refused ? (
-        <p className="mt-2 text-[13px] text-equinesync-graphite break-words" data-testid="admin-testimonial-consents-entry-refused">{answer.refused}</p>
-      ) : (
-        <>
-          <p className="mt-2 text-[13px] text-equinesync-graphite/80 max-w-2xl">
-            Each person's written permission before their testimonial is used, and its withdrawal or revocation.{" "}
-            <span data-testid="admin-testimonial-consents-waiting">
-              {answer.waiting >= 500 ? "500 or more" : answer.waiting} waiting for a signature.
-            </span>
-          </p>
-          <Link to={PAGE} className="mt-3 inline-block text-[13px] text-equinesync-graphite underline" data-testid="admin-testimonial-consents-open">
-            Open testimonial consents
-          </Link>
-        </>
-      )}
+      <p className="mt-2 text-[13px] text-equinesync-graphite/80 max-w-2xl">
+        Each person's written permission before their testimonial is used, and its withdrawal or revocation.{" "}
+        <span data-testid="admin-testimonial-consents-waiting">
+          {answer.waiting >= 500 ? "500 or more" : answer.waiting} waiting for a signature.
+        </span>
+      </p>
+      <Link to={PAGE} className="mt-3 inline-block text-[13px] text-equinesync-graphite underline" data-testid="admin-testimonial-consents-open">
+        Open testimonial consents
+      </Link>
     </div>
   );
 }
@@ -112,6 +108,7 @@ function ConsentsPage() {
   const [creating, setCreating] = useState(false);
   const latest = useRef(0);
   const listed = useRef(false);   // has a read succeeded since the page (or the session) began
+  const shownFor = useRef(null);   // the filter the rows shown were read for
   const { capture, requestConfig } = useOperationalContext(() => {
     latest.current += 1; listed.current = false; setItems(null); setOpen(null); setCreating(false); setErr(null); setView("loading");
   });
@@ -123,7 +120,7 @@ function ConsentsPage() {
     try {
       const { data } = await api.get(ROUTE, { ...requestConfig, params: status ? { status } : {} });
       if (!current() || ticket !== latest.current) return;
-      listed.current = true; setItems(Array.isArray(data?.items) ? data.items : []); setView("ready");
+      listed.current = true; shownFor.current = status; setItems(Array.isArray(data?.items) ? data.items : []); setView("ready");
     } catch (error) {
       if (!current() || ticket !== latest.current) return;
       if (error?.response?.status === 404) { setItems(null); setView("off"); }
@@ -132,6 +129,7 @@ function ConsentsPage() {
         // A first read that fails says only that; the page's own words wait for a good answer (the switch may be off).
         setErr(detailOf(error, listed.current ? "The consents could not be loaded." : "This page could not be loaded."));
         if (!listed.current) setView("failed");
+        else if (shownFor.current !== status) { shownFor.current = null; setItems(null); }   // another filter's rows: not shown under this one
       }
     }
   }, [capture, requestConfig, status]);
@@ -200,7 +198,7 @@ function ConsentsPage() {
             <RequestForm capture={capture} requestConfig={requestConfig} onClose={() => setCreating(false)} onChanged={() => newest.current()}
               onUnclear={showWaiting} />
           )}
-          <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+          {Array.isArray(items) && <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
             {items.length === 0 && <div className="p-10 text-center text-[13px] text-equinesync-graphite/75" data-testid="admin-testimonial-consents-empty">Nothing here.</div>}
             {items.length >= 500 && <div className="px-4 py-2 text-[12px] text-equinesync-graphite/80" data-testid="admin-testimonial-consents-capped">Showing the newest 500.</div>}
             {items.map((row) => (
@@ -223,7 +221,7 @@ function ConsentsPage() {
                 {open === row.id && <Detail id={row.id} capture={capture} requestConfig={requestConfig} onChanged={() => newest.current()} />}
               </div>
             ))}
-          </div>
+          </div>}
         </>
       )}
     </div>
@@ -286,8 +284,9 @@ function RequestForm({ capture, requestConfig, onClose, onChanged, onUnclear }) 
     } catch (error) {
       if (!current()) return;
       if (unclearAnswer(error)) {
-        setNotice("We couldn't confirm whether the request was recorded. The list now shows requests waiting for a "
-          + "signature: check it for this one before recording it again.");
+        // Says only what is true if the waiting list then fails to load too; the list switches to it either way.
+        setNotice("We couldn't confirm whether the request was recorded. Check the requests waiting for a signature "
+          + "for this one before recording it again.");
         onUnclear();
       } else {
         setNotice(detailOf(error, "The request could not be recorded."));
@@ -399,6 +398,8 @@ function Detail({ id, capture, requestConfig, onChanged }) {
   const [reason, setReason] = useState("");
   const [check, setCheck] = useState({ medium: "quote", channel: "site", on: "" });
   const [result, setResult] = useState(null);
+  const checking = useRef(0);   // only the newest check's answer shows, and a changed field clears it
+  const pick = (key, value) => { checking.current += 1; setResult(null); setCheck((c) => ({ ...c, [key]: value })); };
   const gate = useRef(false);
   const path = `${ROUTE}/${encodeURIComponent(id)}`;
 
@@ -441,13 +442,16 @@ function Detail({ id, capture, requestConfig, onChanged }) {
   const usable = async (event) => {
     event.preventDefault();
     const current = capture();
+    const ticket = ++checking.current;
+    const asked = { ...check };
+    const latest = () => current() && ticket === checking.current;
     setResult(null);
     try {
-      const params = { medium: check.medium, channel: check.channel, ...(check.on ? { on: check.on } : {}) };
+      const params = { medium: asked.medium, channel: asked.channel, ...(asked.on ? { on: asked.on } : {}) };
       const { data } = await api.get(`${path}/usable`, { ...requestConfig, params });
-      if (current()) setResult(data && typeof data.usable === "boolean" ? data : { error: "The check gave no answer." });
+      if (latest()) setResult(data && typeof data.usable === "boolean" ? { ...data, asked } : { error: "The check gave no answer." });
     } catch (error) {
-      if (current()) setResult({ error: detailOf(error, "The check could not be made.") });
+      if (latest()) setResult({ error: detailOf(error, "The check could not be made.") });
     }
   };
 
@@ -514,17 +518,17 @@ function Detail({ id, capture, requestConfig, onChanged }) {
       )}
       <form onSubmit={usable} className="flex items-end gap-2 flex-wrap" data-testid={`admin-testimonial-consent-usable-${id}`}>
         <label className={LABEL}>Check a use: medium
-          <select className={FIELD} value={check.medium} onChange={(event) => setCheck((c) => ({ ...c, medium: event.target.value }))}>
+          <select className={FIELD} value={check.medium} onChange={(event) => pick("medium", event.target.value)}>
             {MEDIA.map((m) => <option key={m} value={m}>{MEDIUM_LABEL[m]}</option>)}
           </select>
         </label>
         <label className={LABEL}>Channel
-          <select className={FIELD} value={check.channel} onChange={(event) => setCheck((c) => ({ ...c, channel: event.target.value }))}>
+          <select className={FIELD} value={check.channel} onChange={(event) => pick("channel", event.target.value)}>
             {CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABEL[c]}</option>)}
           </select>
         </label>
         <label className={LABEL}>On (today if empty)
-          <input className={FIELD} type="date" value={check.on} onChange={(event) => setCheck((c) => ({ ...c, on: event.target.value }))} />
+          <input className={FIELD} type="date" value={check.on} onChange={(event) => pick("on", event.target.value)} />
         </label>
         <button type="submit" className={QUIET} data-testid={`admin-testimonial-consent-usable-submit-${id}`}>Check</button>
       </form>
@@ -532,7 +536,10 @@ function Detail({ id, capture, requestConfig, onChanged }) {
         <div className={NOTE} role="status" data-testid={`admin-testimonial-consent-usable-result-${id}`}>
           {result.error ? result.error : (
             <>
-              <p className="font-medium text-equinesync-graphite">{result.usable ? "Covered by this consent." : "Not covered by this consent."}</p>
+              <p className="font-medium text-equinesync-graphite">
+                {result.usable ? "Covered by this consent" : "Not covered by this consent"}: {MEDIUM_LABEL[result.asked.medium] || result.asked.medium}
+                {" on "}{CHANNEL_LABEL[result.asked.channel] || result.asked.channel}, {result.asked.on ? fmtDate(result.asked.on) : "today"}.
+              </p>
               {(result.reasons || []).length > 0 && <ul className="list-disc pl-5">{result.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
             </>
           )}

@@ -25,7 +25,7 @@ const TESTIMONIALS = "/admin/testimonial-consents";
 const config = { _expectedUser: "es-staff", _expectedBarn: null };
 const ref = (n) => `st_65a0000000000000000000${n}`;
 const ticket = (n, over = {}) => ({ admin_ref: ref(n), subject: `Ticket ${n}`, severity: "high",
-  category: "bug", status: "open", created_at: "2026-12-01T00:00:00+00:00", ...over });
+  category: "bug", status: "in_progress", created_at: "2026-12-01T00:00:00+00:00", ...over });
 const answer = (over = {}) => ({
   generated_at: "2026-12-09T08:00:00+00:00",
   verdict: "not_ready",
@@ -45,7 +45,7 @@ const answer = (over = {}) => ({
   ],
   findings: { counts: { blocker: 1, review: 0, non_blocking: 2 }, blocker: [ticket(1)], review: [],
     non_blocking: [ticket(2, { severity: "low" }), ticket(3, { severity: null, category: null })], truncated: false },
-  journeys: { available: false, reason: "FileNotFoundError", overall_status: null, rows: [], ready: 0, total: 0 },
+  journeys: { available: false, reason: "PermissionError", overall_status: null, rows: [], ready: 0, total: 0 },
   non_blocking_classes: ["cosmetic copy"],
   not_pilot_close_blockers: ["post-pilot metrics"],
   ...over,
@@ -113,18 +113,6 @@ describe("switch and roles", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  test("a role refusal from the server shows the server's own words", async () => {
-    serve(refused(403, "Platform role required: platform_admin, super_admin"));
-    section();
-    expect(await screen.findByTestId("admin-pilot-scorecard-refused")).toHaveTextContent("Platform role required: platform_admin, super_admin");
-  });
-
-  test("a role refusal with no words of its own reads plainly", async () => {
-    serve(refused(403));
-    section();
-    expect(await screen.findByTestId("admin-pilot-scorecard-refused")).toHaveTextContent("You don't have access.");
-  });
-
   test("a privileged-session refusal is left to the admin shell", async () => {
     serve(refused(403, "Privileged session required", { "x-privileged-session": "no_session" }));
     const { container } = section();
@@ -132,14 +120,17 @@ describe("switch and roles", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  test.each([[refused(500, "Database unavailable")], [refused(502)], [new Error("Network Error")]])(
+  // The facility gate runs before the switch (server.py: include-level PRODUCT_FACILITY_DEPS), so its 403 can arrive
+  // while the scorecard is off; core/tenancy.py words it "Facility unavailable" or names the payment restriction.
+  test.each([[refused(500, "Database unavailable")], [refused(502)], [new Error("Network Error")],
+    [refused(403, "Facility unavailable")], [refused(403, "Account access restricted — subscription payment required")]])(
     "a first read that fails (%s) adds nothing to Reports, as if the switch were off", async (failure) => {
       serve(failure);
       render(<MemoryRouter><AdminReports /></MemoryRouter>);
       await waitFor(() => expect(scorecardCalls()).toHaveLength(1));
       await settle();
       expect(screen.queryByTestId("admin-pilot-scorecard")).toBeNull();
-      expect(screen.queryByText(/scorecard|Database unavailable/i)).toBeNull();
+      expect(screen.queryByText(/scorecard|Database unavailable|Facility unavailable|Account access restricted/i)).toBeNull();
     });
 });
 
@@ -166,7 +157,7 @@ describe("what it shows", () => {
     expect(screen.getByTestId("admin-pilot-scorecard-status-hard_launch_blockers")).toHaveTextContent("Needs the founder's review");
     expect(screen.getByTestId("admin-pilot-scorecard-row-hard_launch_blockers")).toHaveTextContent("The founder confirms none is open.");
     expect(screen.getByTestId("admin-pilot-scorecard-journeys-unread")).toHaveTextContent(
-      "Not read: the RF19 evidence report could not be read (FileNotFoundError).");
+      "Not read: the RF19 evidence report could not be read (PermissionError).");
   });
 
   test("tickets are named by admin_ref only, with a link into Support, and the subject and severity as sent", async () => {
@@ -174,11 +165,11 @@ describe("what it shows", () => {
     section();
     const blockers = await screen.findByTestId("admin-pilot-scorecard-list-blocker");
     const first = within(blockers).getByTestId(`admin-pilot-scorecard-ticket-${ref(1)}`);
-    expect(first).toHaveTextContent(`${ref(1)} · Ticket 1 · severity high · bug · open · opened 2026-12-01`);
+    expect(first).toHaveTextContent(`${ref(1)} · Ticket 1 · severity high · bug · In progress · opened 2026-12-01`);
     expect(within(first).getByText("Open in Support")).toHaveAttribute("href", `/admin/portal/support?ticket=${ref(1)}`);
     expect(screen.getByTestId("admin-pilot-scorecard-count-blocker")).toHaveTextContent("1");
     expect(screen.getByTestId("admin-pilot-scorecard-count-non_blocking")).toHaveTextContent("2");
-    expect(screen.getByTestId(`admin-pilot-scorecard-ticket-${ref(3)}`)).toHaveTextContent("Ticket 3 · open");
+    expect(screen.getByTestId(`admin-pilot-scorecard-ticket-${ref(3)}`)).toHaveTextContent("Ticket 3 · In progress");
     expect(screen.queryByTestId("admin-pilot-scorecard-list-review")).toBeNull();
     expect(screen.queryByTestId("admin-pilot-scorecard-truncated")).toBeNull();
   });
@@ -198,7 +189,9 @@ describe("what it shows", () => {
     expect(await screen.findByTestId("admin-pilot-scorecard-verdict")).toHaveTextContent("Verdict: Ready for founder review");
     expect(screen.getByTestId("admin-pilot-scorecard")).toHaveTextContent("This is not a pilot close: the founder decides that, and the app doesn't record it.");
     expect(screen.getByTestId("admin-pilot-scorecard")).not.toHaveTextContent(/pilot (is )?closed/i);
-    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).toHaveTextContent("2 of 2 ready; report status ready_for_founder_uat_review");
+    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).toHaveTextContent("2 of 2 ready; report status: Ready for the founder's UAT review");
+    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).toHaveTextContent("Boarding: Ready");
+    expect(screen.getByTestId("admin-pilot-scorecard-journeys")).not.toHaveTextContent(/_/);
     expect(screen.queryByTestId("admin-pilot-scorecard-not-met")).toBeNull();
   });
 

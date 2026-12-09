@@ -34,6 +34,10 @@ const row = (over = {}) => ({
   subject_signature: null, guardian_authorization: null, decision: null, revocation: null,
   created_at: "2026-12-01T00:00:00+00:00", ...over,
 });
+const signed = (over = {}) => ({ by: "u-ada", account_name: "Ada Rider", typed_name: "Ada", terms_hash: "h".repeat(64),
+  at: "2026-12-02T10:00:00+00:00", ...over });
+const active = (over = {}) => row({ status: "active", subject_signature: signed(), active_from: "2026-12-02T10:00:00+00:00", ...over });
+const inForce = (over = {}) => detail({ ...active(), in_force: true, missing: [], ...over });
 const detail = (over = {}) => ({ ...row(), in_force: false, missing: ["the person's signature on these terms"], ...over });
 const refused = (status, text, headers) => Object.assign(new Error(text || "refused"), { response: { status, data: text ? { detail: text } : {}, headers: headers || {} } });
 const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
@@ -88,18 +92,14 @@ describe("the entry on Reports", () => {
     expect(screen.queryByTestId("admin-testimonial-consents-entry")).toBeNull();
   });
 
-  test("a role refusal from the server shows the server's own words", async () => {
-    serve({ [ROUTE]: refused(403, "Platform role required: platform_admin, super_admin") });
-    render(<MemoryRouter><TestimonialConsentsEntry /></MemoryRouter>);
-    expect(await screen.findByTestId("admin-testimonial-consents-entry-refused")).toHaveTextContent("Platform role required: platform_admin, super_admin");
-    expect(screen.queryByTestId("admin-testimonial-consents-open")).toBeNull();
-  });
-
-  test("a role refusal with no words of its own reads plainly", async () => {
-    serve({ [ROUTE]: refused(403) });
-    render(<MemoryRouter><TestimonialConsentsEntry /></MemoryRouter>);
-    expect(await screen.findByTestId("admin-testimonial-consents-entry-refused")).toHaveTextContent("You don't have access.");
-  });
+  test.each([[refused(500, "Database unavailable")], [refused(502)], [new Error("Network Error")]])(
+    "a failed read (%s) leaves Reports without the entry", async (failure) => {
+      serve({ [ROUTE]: failure });
+      const { container } = render(<MemoryRouter><TestimonialConsentsEntry /></MemoryRouter>);
+      await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === ROUTE)).toHaveLength(1));
+      await settle();
+      expect(container).toBeEmptyDOMElement();
+    });
 
   test("a privileged-session refusal is left to the admin shell", async () => {
     serve({ [ROUTE]: refused(403, "Privileged session required", { "x-privileged-session": "expired_idle" }) });
@@ -125,7 +125,7 @@ describe("the page", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  test.each(["support_admin", "auditor"])("a %s opening it directly is told in the server's words", async (role) => {
+  test.each(["support_admin", "read_only_auditor"])("a %s opening it directly is told in the server's words", async (role) => {
     mockUser = { id: "es-staff", role: "horse_owner", platform_role: role };
     serve({ [ROUTE]: refused(403, "Platform role required: platform_admin, super_admin") });
     page();
@@ -134,14 +134,14 @@ describe("the page", () => {
   });
 
   test("a refusal with no words of its own reads plainly", async () => {
-    mockUser = { id: "es-staff", role: "horse_owner", platform_role: "auditor" };
+    mockUser = { id: "es-staff", role: "horse_owner", platform_role: "read_only_auditor" };
     serve({ [ROUTE]: refused(403) });
     page();
     expect(await screen.findByTestId("admin-testimonial-consents-refused")).toHaveTextContent("You don't have access.");
   });
 
   test("lists each request with words for its status, media and channels, and filters by status", async () => {
-    serve({ [ROUTE]: (cfg) => ({ items: cfg.params.status === "active" ? [row({ id: "tcs_9", status: "active" })]
+    serve({ [ROUTE]: (cfg) => ({ items: cfg.params.status === "active" ? [active({ id: "tcs_9" })]
       : [row(), row({ id: "tcs_2", status: "revoked", minor_at_request: true })] }) });
     page();
     expect(await screen.findByTestId("admin-testimonial-consent-status-tcs_1")).toHaveTextContent("Waiting for a signature");
@@ -165,7 +165,7 @@ describe("the page", () => {
     fireEvent.change(screen.getByTestId("admin-testimonial-consents-filter"), { target: { value: "active" } });
     fireEvent.change(screen.getByTestId("admin-testimonial-consents-filter"), { target: { value: "declined" } });
     expect(await screen.findByTestId("admin-testimonial-consents-empty")).toBeInTheDocument();
-    await act(async () => { slow({ data: { items: [row({ id: "tcs_late", status: "active" })] } }); });
+    await act(async () => { slow({ data: { items: [active({ id: "tcs_late" })] } }); });
     expect(screen.queryByTestId("admin-testimonial-consent-row-tcs_late")).toBeNull();
   });
 
@@ -235,8 +235,7 @@ describe("one consent", () => {
 
   test("minors: a missing guardian authorization is named in the server's words", async () => {
     const box = await open(detail({ minor_at_request: true,
-      subject_signature: { by: "u-ada", account_name: "Ada Rider", typed_name: "Ada", at: "2026-12-02T10:00:00+00:00" },
-      missing: ["an eligible guardian's authorization on these terms"] }));
+      subject_signature: signed(), missing: ["an eligible guardian's authorization on these terms"] }));
     expect(within(box).getByTestId("admin-testimonial-consent-in-force-tcs_1")).toHaveTextContent(
       "Not in force: missing an eligible guardian's authorization on these terms.");
     expect(within(box).getByTestId("admin-testimonial-consent-guardian-tcs_1")).toHaveTextContent("No guardian has authorized it.");
@@ -282,7 +281,7 @@ describe("one consent", () => {
   });
 
   test("recording a revocation needs a reason and sends it trimmed; a refusal shows the server's words", async () => {
-    await open(detail({ status: "active" }));
+    await open(inForce());
     const save = screen.getByTestId("admin-testimonial-consent-revoke-save-tcs_1");
     expect(save).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/Record a revocation given outside the app/), { target: { value: "  Phoned 4 Dec  " } });
@@ -306,7 +305,7 @@ describe("one consent", () => {
   });
 
   test("the use check asks the server and shows its reasons as given", async () => {
-    await open(detail({ status: "active" }));
+    await open(inForce());
     api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: false,
       reasons: ["the consent ended on 2027-12-31", "the consent does not cover the ads channel"] } }));
     fireEvent.change(screen.getByLabelText("Channel"), { target: { value: "ads" } });
@@ -314,11 +313,48 @@ describe("one consent", () => {
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-usable-submit-tcs_1"));
     const result = await screen.findByTestId("admin-testimonial-consent-usable-result-tcs_1");
     expect(api.get).toHaveBeenLastCalledWith(`${ROUTE}/tcs_1/usable`, { ...config, params: { medium: "quote", channel: "ads", on: "2028-01-05" } });
-    expect(result).toHaveTextContent("Not covered by this consent.");
+    expect(result).toHaveTextContent("Not covered by this consent: Written quote on Ads, 2028-01-05.");
     expect(result).toHaveTextContent("the consent does not cover the ads channel");
     api.get.mockImplementationOnce(() => Promise.reject(refused(422, "on is a date (YYYY-MM-DD).")));
     fireEvent.click(screen.getByTestId("admin-testimonial-consent-usable-submit-tcs_1"));
     await waitFor(() => expect(screen.getByTestId("admin-testimonial-consent-usable-result-tcs_1")).toHaveTextContent("on is a date (YYYY-MM-DD)."));
+  });
+});
+
+describe("the use check's answer", () => {
+  const open = async (answer) => {
+    serve({ [ROUTE]: { items: [active()] }, [`${ROUTE}/tcs_1`]: answer });
+    page();
+    fireEvent.click(await screen.findByTestId("admin-testimonial-consent-row-tcs_1"));
+    return screen.findByTestId("admin-testimonial-consent-detail-tcs_1");
+  };
+  const submit = () => fireEvent.click(screen.getByTestId("admin-testimonial-consent-usable-submit-tcs_1"));
+  const result = () => screen.queryByTestId("admin-testimonial-consent-usable-result-tcs_1");
+
+  test("names what was checked, and a changed field clears it until checked again", async () => {
+    await open(inForce());
+    api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: true, reasons: [] } }));
+    submit();
+    await waitFor(() => expect(result()).toHaveTextContent("Covered by this consent: Written quote on Website, today."));
+    fireEvent.change(screen.getByLabelText(/Check a use: medium/), { target: { value: "video" } });
+    expect(result()).toBeNull();
+    api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: false, reasons: ["the consent does not cover video"] } }));
+    submit();
+    await waitFor(() => expect(result()).toHaveTextContent("Not covered by this consent: Video on Website, today."));
+  });
+
+  test("a slower earlier answer never replaces the newest check's", async () => {
+    await open(inForce());
+    let first;
+    api.get.mockImplementationOnce(() => new Promise((resolve) => { first = resolve; }));
+    submit();
+    fireEvent.change(screen.getByLabelText("Channel"), { target: { value: "ads" } });
+    api.get.mockImplementationOnce(() => Promise.resolve({ data: { usable: false, reasons: ["the consent does not cover the ads channel"] } }));
+    submit();
+    await waitFor(() => expect(result()).toHaveTextContent("Not covered by this consent: Written quote on Ads, today."));
+    await act(async () => { first({ data: { usable: true, reasons: [] } }); });
+    expect(result()).toHaveTextContent("Not covered by this consent: Written quote on Ads, today.");
+    expect(result()).not.toHaveTextContent("Covered by this consent:");
   });
 });
 
@@ -392,13 +428,13 @@ describe("recording a request", () => {
     expect(screen.getByTestId("admin-testimonial-consents-save")).not.toBeDisabled();
   });
 
-  const NOTICE = "We couldn't confirm whether the request was recorded. The list now shows requests waiting for a signature: "
-    + "check it for this one before recording it again.";
+  const NOTICE = "We couldn't confirm whether the request was recorded. Check the requests waiting for a signature "
+    + "for this one before recording it again.";
   const reads = () => api.get.mock.calls.filter(([url]) => url === ROUTE);
 
   test("no answer while another filter is chosen: the list switches to waiting requests, where the new one shows", async () => {
     let recorded = false;   // whether the server stored it is unknown to the page; here it did
-    listAnd({ [ROUTE]: (cfg) => ({ items: cfg.params.status === "active" ? [row({ id: "tcs_old", status: "active" })]
+    listAnd({ [ROUTE]: (cfg) => ({ items: cfg.params.status === "active" ? [active({ id: "tcs_old" })]
       : cfg.params.status === "requested" && recorded ? [row({ id: "tcs_new" })] : [] }) });
     api.post.mockImplementationOnce(() => { recorded = true; return Promise.reject(refused(502)); });
     page();
@@ -411,6 +447,23 @@ describe("recording a request", () => {
     expect(reads().at(-1)).toEqual([ROUTE, { ...config, params: { status: "requested" } }]);
     expect(screen.getByTestId("admin-testimonial-consents-filter")).toHaveValue("requested");
     expect(screen.queryByTestId("admin-testimonial-consent-row-tcs_old")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("no answer, and the waiting list can't be read either: another filter's rows are not left under it", async () => {
+    listAnd({ [ROUTE]: (cfg) => (cfg.params.status === "active" ? { items: [active({ id: "tcs_old" })] }
+      : cfg.params.status === "requested" ? refused(502) : { items: [] }) });
+    api.post.mockRejectedValueOnce(refused(502));
+    page();
+    fireEvent.change(await screen.findByTestId("admin-testimonial-consents-filter"), { target: { value: "active" } });
+    await screen.findByTestId("admin-testimonial-consent-row-tcs_old");
+    await fill();
+    fireEvent.click(screen.getByTestId("admin-testimonial-consents-save"));
+    expect(await screen.findByTestId("admin-testimonial-consents-form-notice")).toHaveTextContent(NOTICE);
+    expect(await screen.findByTestId("admin-testimonial-consents-error")).toHaveTextContent("The consents could not be loaded.");
+    expect(screen.getByTestId("admin-testimonial-consents-filter")).toHaveValue("requested");
+    expect(screen.queryByTestId("admin-testimonial-consent-row-tcs_old")).toBeNull();
+    expect(screen.queryByTestId("admin-testimonial-consents-empty")).toBeNull();   // not "Nothing here": it wasn't read
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
