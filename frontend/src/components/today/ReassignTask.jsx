@@ -188,8 +188,7 @@ export default function ReassignTask({ task, reassign }) {
       {showForm && (
         <div role="group" aria-label={`Reassign ${title}`} className="mt-2 rounded-xl border border-equine-hairline bg-equine-card p-3 space-y-2">
           <p className="text-equine-inkMuted">The move is recorded with your reason.</p>
-          {/* Before a 409 the move expects the holder from when the form opened, which a later board read may have
-              changed; after one, Try again expects the board's holder, so "now" is true. */}
+          {/* `holder` is the person the next send moves the task from (see `from` above). */}
           {holder && <p data-testid={`${testid}-holder`}>This moves it from {holder}.</p>}
           <label className="block">
             <span className="block font-medium">Move to</span>
