@@ -188,7 +188,7 @@ def _core(db, *calls, wrap=None):
                 try:
                     return await orders.create_medication_order(handle, actor, horse={"id": "h_adult"}, fields=dict(ORDER),
                                                                 request_id=request_id)
-                except HTTPException as error:
+                except Exception as error:   # noqa: BLE001 - a refusal or a crash is an outcome the test reads
                     return error
             return await asyncio.gather(*(one(actor, request_id) for actor, request_id in calls))
         finally:
