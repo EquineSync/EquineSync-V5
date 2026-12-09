@@ -2,7 +2,7 @@
 // POST /directory/providers/{id}/reviews and GET /directory/reviews/mine return (core/provider_directory.py
 // search(), leave_review(), my_reviews()). Refusal texts are the server's own.
 import React from "react";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ProviderDirectory from "./ProviderDirectory";
 import { api } from "../../lib/api";
@@ -10,12 +10,16 @@ import { toast } from "sonner";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn-a" }, fmtDate: (d) => `date:${d}` }));
-jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", role: "horse_owner", barn_id: "barn-a" } }) }));
+const OWNER = { id: "u1", role: "horse_owner", barn_id: "barn-a" };
+let mockUser = OWNER;
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 const mockConfig = { _expectedUser: "u1" };
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;
 const mockContext = { capture: mockCapture, requestConfig: mockConfig };
-jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
+// The hook keeps the callback it is given, so a test can seal the page as a person, barn or role change does.
+let mockOnLock = null;
+jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: (onLock) => { mockOnLock = onLock; return mockContext; } }));
 
 const SEARCH = "/directory/providers";
 const MINE = "/directory/reviews/mine";
@@ -41,7 +45,7 @@ const serve = () => api.get.mockImplementation((url, config) => {
 const searches = () => api.get.mock.calls.filter(([url]) => url === SEARCH);
 
 beforeEach(() => {
-  jest.clearAllMocks(); mockCurrent = true;
+  jest.clearAllMocks(); mockCurrent = true; mockOnLock = null; mockUser = OWNER;
   answers = { [SEARCH]: page([item()]), [MINE]: off };
   serve();
 });
@@ -95,8 +99,8 @@ test("an answer for someone who has since changed is dropped", async () => {
   expect(container).toBeEmptyDOMElement();
 });
 
-// --- R004: the server's filters, its order, its words; what it does not know reads "Unknown".
-test("shows the results in the server's order with its own ordering words, and unknowns in words", async () => {
+// --- R004: the server's filters, its order, its words; a field the provider kept private reads "Not shared".
+test("shows the results in the server's order with its own ordering words, and fields not shared in words", async () => {
   answers[SEARCH] = page([
     item({ listing_id: "pls_a", display_name: "Avery Equine Vet", bio: "Ambulatory practice.", services: ["Dentistry", "Lameness"], service_area_states: ["KY", "TN"],
       phone: "555-0100", email: "office@avery.example", website: "https://avery.example" }),
@@ -111,10 +115,11 @@ test("shows the results in the server's order with its own ordering words, and u
   expect(screen.getByTestId("directory-result-pls_a-service_area_states")).toHaveTextContent("KY, TN");
   expect(within(screen.getByTestId("directory-result-pls_a-website")).getByRole("link")).toHaveAttribute("href", "https://avery.example");
   expect(screen.getByTestId("directory-result-pls_b")).toHaveTextContent("Farrier");
-  for (const field of ["bio", "services", "service_area_states", "phone", "email", "website", "availability"]) {
-    expect(screen.getByTestId(`directory-result-pls_b-${field}`)).toHaveTextContent("Unknown");
+  // core/provider_directory.py public_view: search carries only the public fields, so a missing one was kept private.
+  for (const field of ["bio", "services", "service_area_states", "phone", "email", "website"]) {
+    expect(screen.getByTestId(`directory-result-pls_b-${field}`)).toHaveTextContent("Not shared");
   }
-  expect(screen.getByTestId("directory-result-pls_a-availability")).toHaveTextContent("Unknown");
+  expect(screen.getByTestId("directory-results")).not.toHaveTextContent(/Unknown|Availability/);   // the server keeps no availability
   expect(screen.getByTestId("provider-directory-page")).not.toHaveTextContent(/rank|rating|star|top rated|featured|sponsored|recommended|best/i);
   expect(screen.getByTestId("directory-end")).toHaveTextContent("That is every listing that matches.");
 });
@@ -203,13 +208,60 @@ test("a search that meets the switch turned off takes the page away", async () =
   await waitFor(() => expect(container).toBeEmptyDOMElement());
 });
 
-test("a later search that fails says so and keeps the results", async () => {
+test("a later search that fails says so and keeps the results; Try again searches the same filters again", async () => {
   show();
   await screen.findByTestId("directory-result-pls_a");
+  fireEvent.change(screen.getByLabelText("Kind of provider"), { target: { value: "vet" } });
   answers[SEARCH] = { response: { status: 500, data: {} } };
   fireEvent.click(screen.getByTestId("directory-search"));
-  expect(await screen.findByTestId("directory-failed")).toHaveTextContent("The directory could not be searched.");
+  const failed = await screen.findByTestId("directory-failed");
+  expect(failed).toHaveTextContent("The directory could not be searched.");
   expect(screen.getByTestId("directory-result-pls_a")).toBeInTheDocument();
+  answers[SEARCH] = page([item({ listing_id: "pls_v", display_name: "Vale Vets" })]);
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("directory-result-pls_v")).toBeInTheDocument();
+  expect(screen.queryByTestId("directory-failed")).toBeNull();
+  expect(screen.queryByTestId("directory-result-pls_a")).toBeNull();
+  expect(searches().at(-1)[1]).toEqual({ ...mockConfig, params: { limit: 50, category: "vet" } });   // the search that failed
+});
+
+test("Try again after a failed Show more asks for the same next page and adds it", async () => {
+  answers[SEARCH] = page([item()], { next: "cursor-1" });
+  show();
+  await screen.findByTestId("directory-result-pls_a");
+  answers[SEARCH] = { response: { status: 503, data: {} } };
+  fireEvent.click(screen.getByTestId("directory-more"));
+  const failed = await screen.findByTestId("directory-failed");
+  answers[SEARCH] = page([item({ listing_id: "pls_b", display_name: "Blake Shoeing" })]);
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("directory-result-pls_b")).toBeInTheDocument();
+  expect(screen.getByTestId("directory-result-pls_a")).toBeInTheDocument();
+  expect(searches().at(-1)[1]).toEqual({ ...mockConfig, params: { limit: 50, after: "cursor-1" } });
+});
+
+// --- Sealed by a person, barn or role change, then shown again afresh.
+test("when the page is sealed it goes, and a role change shows it again, read afresh", async () => {
+  answers[MINE] = { data: { items: [] } };
+  const { rerender } = show();
+  await screen.findByTestId("directory-my-reviews");
+  act(() => mockOnLock());
+  expect(screen.queryByTestId("provider-directory-page")).toBeNull();
+  mockUser = { ...OWNER, role: "trainer" };
+  rerender(<MemoryRouter><ProviderDirectory /></MemoryRouter>);
+  expect(await screen.findByTestId("directory-my-reviews")).toBeInTheDocument();
+  expect(searches()).toHaveLength(2);
+  expect(api.get.mock.calls.filter(([url]) => url === MINE)).toHaveLength(2);
+});
+
+test("a platform role or primary barn change also reads afresh; the same person re-rendering does not", async () => {
+  const { rerender } = show();
+  await screen.findByTestId("directory-result-pls_a");
+  rerender(<MemoryRouter><ProviderDirectory /></MemoryRouter>);
+  await settle();
+  expect(searches()).toHaveLength(1);
+  mockUser = { ...OWNER, platform_role: "support_admin" };
+  rerender(<MemoryRouter><ProviderDirectory /></MemoryRouter>);
+  await waitFor(() => expect(searches()).toHaveLength(2));
 });
 
 // --- R005: held reviews, shown only where the reviews route answers; never published, no score.
@@ -292,6 +344,53 @@ test("a double tap sends one review", async () => {
   expect(api.post).toHaveBeenCalledTimes(1);
   finish({ data: held() });
   await waitFor(() => expect(screen.queryByTestId("directory-review-form-pls_a")).toBeNull());
+});
+
+test("cancelling a review closes the form, sends nothing, and opening it again starts empty", async () => {
+  answers[MINE] = { data: { items: [] } };
+  show();
+  fireEvent.click(await screen.findByTestId("directory-review-open-pls_a"));
+  const form = screen.getByTestId("directory-review-form-pls_a");
+  fireEvent.change(within(form).getByLabelText("Rating, 1 to 5"), { target: { value: "2" } });
+  fireEvent.change(within(form).getByLabelText("What you want to say (optional)"), { target: { value: "Draft words" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByTestId("directory-review-form-pls_a")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("directory-review-open-pls_a"));
+  expect(screen.getByLabelText("Rating, 1 to 5")).toHaveValue("");
+  expect(screen.getByLabelText("What you want to say (optional)")).toHaveValue("");
+});
+
+test("a later read of your reviews that fails keeps what was shown, says so, and Try again reads it again", async () => {
+  answers[MINE] = { data: { items: [held({ id: "plr_0" })] } };
+  api.post.mockResolvedValue({ data: held() });
+  show();
+  await screen.findByTestId("directory-my-review-plr_0");
+  fireEvent.click(screen.getByTestId("directory-review-open-pls_a"));
+  fireEvent.change(screen.getByLabelText("Rating, 1 to 5"), { target: { value: "4" } });
+  answers[MINE] = { response: { status: 500, data: {} } };
+  fireEvent.click(screen.getByTestId("directory-review-send-pls_a"));
+  const failed = await screen.findByTestId("directory-my-reviews-failed");
+  expect(failed).toHaveTextContent("Your reviews could not be loaded.");
+  expect(screen.getByTestId("directory-my-review-plr_0")).toBeInTheDocument();
+  answers[MINE] = { data: { items: [held(), held({ id: "plr_0" })] } };
+  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("directory-my-review-plr_1")).toBeInTheDocument();
+  expect(screen.queryByTestId("directory-my-reviews-failed")).toBeNull();
+});
+
+test("a later read of your reviews that meets the reviews switch turned off takes every review part away", async () => {
+  answers[MINE] = { data: { items: [] } };
+  api.post.mockResolvedValue({ data: held() });
+  show();
+  fireEvent.click(await screen.findByTestId("directory-review-open-pls_a"));
+  fireEvent.change(screen.getByLabelText("Rating, 1 to 5"), { target: { value: "4" } });
+  answers[MINE] = off;
+  fireEvent.click(screen.getByTestId("directory-review-send-pls_a"));
+  await waitFor(() => expect(screen.queryByTestId("directory-my-reviews")).toBeNull());
+  expect(screen.queryByTestId("directory-review-open-pls_a")).toBeNull();
+  expect(screen.queryByTestId("directory-my-reviews-failed")).toBeNull();
+  expect(screen.getByTestId("directory-result-pls_a")).toBeInTheDocument();
 });
 
 test("a review that meets the reviews switch turned off takes every review part away", async () => {

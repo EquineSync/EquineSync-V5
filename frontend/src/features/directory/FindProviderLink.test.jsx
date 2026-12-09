@@ -1,6 +1,6 @@
 // FF-27-R004: the probe-gated way in to /directory (GET /directory/providers?limit=1, core/provider_directory.py search()).
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import FindProviderLink from "./FindProviderLink";
 import { api } from "../../lib/api";
@@ -10,13 +10,15 @@ const mockConfig = { _expectedUser: "u1" };
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;
 const mockContext = { capture: mockCapture, requestConfig: mockConfig };
-jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
+// The hook keeps the callback it is given, so a test can seal the link as a person, barn or role change does.
+let mockOnLock = null;
+jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: (onLock) => { mockOnLock = onLock; return mockContext; } }));
 
 const show = () => render(<MemoryRouter><FindProviderLink /></MemoryRouter>);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const ORDERING = { basis: "display name (case-folded, character-code order), then listing id", explanation: "x", paid_placement: false };
 
-beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; });
+beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; mockOnLock = null; });
 
 test("stays away while the switch is off, on a refusal, a blip or a foreign answer", async () => {
   for (const answer of [
@@ -54,4 +56,12 @@ test("an answer for someone who has since changed is dropped", async () => {
   finish({ data: { items: [] } });
   await settle();
   expect(container).toBeEmptyDOMElement();
+});
+
+test("when the screen is sealed by a person, barn or role change, the link goes", async () => {
+  api.get.mockResolvedValue({ data: { items: [], ordering: ORDERING, filters: { category: null, state: null }, next: null } });
+  show();
+  await screen.findByTestId("find-provider-link");
+  act(() => mockOnLock());
+  expect(screen.queryByTestId("find-provider")).toBeNull();
 });

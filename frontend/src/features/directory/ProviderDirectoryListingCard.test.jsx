@@ -2,7 +2,7 @@
 // /service-provider/directory/listing* return (core/provider_directory.py own(), save_draft(), submit(), withdraw()).
 // Refusal texts are the server's own (core/provider_directory.py, core/paywall_gate.py).
 import React from "react";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import ProviderDirectoryListingCard, { fieldsFrom, formFrom } from "./ProviderDirectoryListingCard";
 import { api } from "../../lib/api";
 import { toast } from "sonner";
@@ -13,7 +13,9 @@ const mockConfig = {};
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;   // stable across renders, as the real hook's is
 const mockContext = { capture: mockCapture, requestConfig: mockConfig };
-jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
+// The hook keeps the callback it is given, so a test can seal the card as a person, barn or role change does.
+let mockOnLock = null;
+jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: (onLock) => { mockOnLock = onLock; return mockContext; } }));
 
 const ROUTE = "/service-provider/directory/listing";
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -31,7 +33,7 @@ const show = () => render(<ProviderDirectoryListingCard />);
 const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 beforeEach(() => {
-  jest.clearAllMocks(); mockCurrent = true;
+  jest.clearAllMocks(); mockCurrent = true; mockOnLock = null;
   api.get.mockResolvedValue(own(null));
 });
 
@@ -149,15 +151,16 @@ test("with no draft the form starts from the newest version, and sending needs a
   expect(screen.getByLabelText("Phone")).toHaveValue("555-0100");
   expect(screen.getByLabelText("Show phone in search")).not.toBeChecked();
   expect(screen.getByTestId("provider-directory-submit")).toBeDisabled();
+  expect(screen.getByTestId("provider-directory-no-draft")).toHaveTextContent("There is no draft to send. Save a draft first.");
 });
 
 test.each([
   ["unlisted", "Not in search", "Not shown in search. It is shown once a platform reviewer publishes a version you send."],
   ["listed", "In search", "Shown in search to signed-in EquineSync users, with only the fields you marked public in the published version."],
-  ["withdrawn", "Withdrawn from search", "Withdrawn, so it is not shown in search."],
+  ["withdrawn", "Withdrawn from search", "Withdrawn, so it is not shown in search. Send a version for review to opt in again; it is shown again once a reviewer publishes it."],
   ["restricted", "Restricted: hidden from search", "A platform reviewer restricted this listing, so it is not shown in search."],
 ])("the listing's state %s reads in words", async (state, label, words) => {
-  api.get.mockResolvedValue(own({ state }, []));
+  api.get.mockResolvedValue(own({ state, withdrawn: state === "withdrawn" }, []));
   show();
   expect(await screen.findByTestId("provider-directory-listing-state")).toHaveTextContent(label);
   expect(screen.getByTestId("provider-directory-state-words")).toHaveTextContent(words);
@@ -170,6 +173,54 @@ test.each([
   api.get.mockResolvedValue(own({}, [version({ id: "plv_9", status })]));
   show();
   expect(await screen.findByTestId("provider-directory-version-plv_9")).toHaveTextContent(words);
+});
+
+// --- Withdrawn, then sent again: the state stays "withdrawn" until a publish (core submit() clears only the flag).
+const PUBLISHED = { published_version_id: "plv_1", public_fields: { display_name: "Avery Equine Vet" } };
+test("withdrawn, and a version sent since: says both, never asks to send again beside the waiting one", async () => {
+  api.get.mockResolvedValue(own({ state: "withdrawn", withdrawn: false, ...PUBLISHED }, [
+    version({ id: "plv_3", number: 3, status: "submitted", submitted_at: "2026-12-07T09:00:00+00:00" }),
+    version({ id: "plv_2", number: 2, status: "withdrawn" }),
+    version({ status: "published" }),
+  ]));
+  show();
+  const words = await screen.findByTestId("provider-directory-state-words");
+  expect(words).toHaveTextContent(
+    "Withdrawn, so it is not shown in search. You opted in again by sending a version for review: it is shown again once a reviewer publishes it.");
+  expect(screen.getByTestId("provider-directory-listing")).not.toHaveTextContent("Send a version for review to opt in again");
+  expect(screen.getByTestId("provider-directory-submitted")).toHaveTextContent("Sent for review (version 3)");
+  expect(screen.getByTestId("provider-directory-published")).toHaveTextContent("Not shown in search now: the listing is withdrawn.");
+});
+
+test("withdrawn, and the version sent since was not published: says it opted in again and needs a published version", async () => {
+  api.get.mockResolvedValue(own({ state: "withdrawn", withdrawn: false, ...PUBLISHED }, [
+    version({ id: "plv_3", number: 3, status: "rejected", decision: { at: "2026-12-08T09:00:00+00:00", decision: "reject", reason: "Phone missing." } }),
+    version({ status: "published" }),
+  ]));
+  show();
+  expect(await screen.findByTestId("provider-directory-state-words")).toHaveTextContent(
+    "Withdrawn, so it is not shown in search. You opted in again by sending a version for review; it is shown again once a reviewer publishes a version you send.");
+});
+
+test("just withdrawn from search: the published version is hidden, and Send for review says why it can't be pressed", async () => {
+  api.get.mockResolvedValue(own({ state: "withdrawn", withdrawn: true, ...PUBLISHED }, [
+    version({ id: "plv_2", number: 2, status: "withdrawn" }),
+    version({ status: "published" }),
+  ]));
+  show();
+  expect(await screen.findByTestId("provider-directory-published")).toHaveTextContent("Not shown in search now: the listing is withdrawn.");
+  expect(screen.getByTestId("provider-directory-submit")).toBeDisabled();
+  expect(screen.getByTestId("provider-directory-no-draft")).toHaveTextContent(
+    "There is no draft to send: withdrawing marks any draft withdrawn. Save a draft, then send it for review to opt in again.");
+  expect(screen.queryByTestId("provider-directory-withdraw")).toBeNull();   // already withdrawn
+});
+
+test("when the card is sealed by a person, barn or role change, it goes", async () => {
+  api.get.mockResolvedValue(own({ state: "listed", ...PUBLISHED }, [version({ status: "published" })]));
+  show();
+  await screen.findByTestId("provider-directory-listing");
+  act(() => mockOnLock());
+  expect(screen.queryByTestId("provider-directory-listing")).toBeNull();
 });
 
 // --- R011: a restriction shows its notice to the provider, in words; nothing offers an appeal.
@@ -307,6 +358,27 @@ test("withdrawing asks first, says what it does, then posts once and reloads", a
   finish({ data: { listing: listing({ state: "withdrawn", withdrawn: true }), versions: [] } });
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   expect(toast.success).toHaveBeenCalledWith("Your listing is withdrawn from search.");
+});
+
+test("Keep it closes the question, sends nothing, and offers Withdraw from search again", async () => {
+  api.get.mockResolvedValue(own({ state: "listed", ...PUBLISHED }, [version({ status: "published" })]));
+  show();
+  fireEvent.click(await screen.findByTestId("provider-directory-withdraw"));
+  const box = screen.getByTestId("provider-directory-withdraw-confirm-box");
+  fireEvent.click(within(box).getByRole("button", { name: "Keep it" }));
+  expect(screen.queryByTestId("provider-directory-withdraw-confirm-box")).toBeNull();
+  expect(screen.getByTestId("provider-directory-withdraw")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("withdrawing a listing that is not in search never claims to take it out of search", async () => {
+  api.get.mockResolvedValue(own({ state: "unlisted" }, [version()]));
+  show();
+  fireEvent.click(await screen.findByTestId("provider-directory-withdraw"));
+  const words = screen.getByTestId("provider-directory-withdraw-words");
+  expect(words).toHaveTextContent(
+    "Your listing is not shown in search now, so nothing changes there. This withdraws any draft or version waiting for review (they are kept, marked withdrawn), and the listing is shown in search only after you send a version for review and a reviewer publishes it.");
+  expect(words).not.toHaveTextContent("out of search now");
 });
 
 test.each(["The listing is already withdrawn.", "There is no listing to withdraw.", "The listing changed. Reload it and try again."])(

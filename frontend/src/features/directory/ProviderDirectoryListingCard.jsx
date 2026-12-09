@@ -56,8 +56,18 @@ const STATE_WORDS = {
   withdrawn: "Withdrawn, so it is not shown in search. Send a version for review to opt in again; it is shown again once a reviewer publishes it.",
   restricted: "A platform reviewer restricted this listing, so it is not shown in search. A reviewer can't publish a new version while the restriction is in force.",
 };
+// Sending a version opts in again (core/provider_directory.py submit clears `withdrawn`), but the state stays
+// "withdrawn", out of search, until a reviewer publishes a version.
+const stateWords = (listing, waiting, stateLabel) => {
+  if (listing.state === "withdrawn" && !listing.withdrawn) {
+    return waiting
+      ? "Withdrawn, so it is not shown in search. You opted in again by sending a version for review: it is shown again once a reviewer publishes it."
+      : "Withdrawn, so it is not shown in search. You opted in again by sending a version for review; it is shown again once a reviewer publishes a version you send.";
+  }
+  return STATE_WORDS[listing.state] || `This listing is ${stateLabel.toLowerCase()}.`;
+};
+// A published listing is never "unlisted" (core lift() and publish), so that state takes the general line.
 const PUBLISHED_HIDDEN = {
-  unlisted: "Not shown in search now.",
   withdrawn: "Not shown in search now: the listing is withdrawn.",
   restricted: "Not shown in search while the listing is restricted.",
 };
@@ -209,7 +219,7 @@ export default function ProviderDirectoryListingCard() {
       <section className="mb-4" data-testid="provider-directory-state">
         {listing ? (
           <>
-            <p className={SMALL} data-testid="provider-directory-state-words">{STATE_WORDS[listing.state] || `This listing is ${stateLabel.toLowerCase()}.`}</p>
+            <p className={SMALL} data-testid="provider-directory-state-words">{stateWords(listing, waiting, stateLabel)}</p>
             {listing.withdrawn && listing.state !== "withdrawn" && (
               <p className={`${SMALL} mt-1`} data-testid="provider-directory-withdrawn-flag">This listing is withdrawn. Send a version for review to opt in again.</p>
             )}
@@ -317,6 +327,13 @@ export default function ProviderDirectoryListingCard() {
           </button>
         </div>
         {draft && dirty && !waiting && <p className={SMALL} data-testid="provider-directory-unsaved">Save your changes before sending the draft for review.</p>}
+        {!draft && !waiting && (
+          <p className={SMALL} data-testid="provider-directory-no-draft">
+            {listing?.withdrawn
+              ? "There is no draft to send: withdrawing marks any draft withdrawn. Save a draft, then send it for review to opt in again."
+              : "There is no draft to send. Save a draft first."}
+          </p>
+        )}
         {waiting && <p className={SMALL} data-testid="provider-directory-one-waiting">One version is already waiting for review. You can keep working on your draft and send it once that one is decided.</p>}
       </form>
 
@@ -329,9 +346,10 @@ export default function ProviderDirectoryListingCard() {
             </button>
           ) : (
             <div className="grid gap-2" data-testid="provider-directory-withdraw-confirm-box">
-              <p className={SMALL}>
-                This takes your listing out of search now and withdraws any draft or version waiting for review (they are kept,
-                marked withdrawn). It stays out of search until you send a version for review and a reviewer publishes it.
+              <p className={SMALL} data-testid="provider-directory-withdraw-words">
+                {listing.state === "listed"
+                  ? "This takes your listing out of search now and withdraws any draft or version waiting for review (they are kept, marked withdrawn). It stays out of search until you send a version for review and a reviewer publishes it."
+                  : "Your listing is not shown in search now, so nothing changes there. This withdraws any draft or version waiting for review (they are kept, marked withdrawn), and the listing is shown in search only after you send a version for review and a reviewer publishes it."}
               </p>
               <div className="flex gap-3 items-center">
                 <button type="button" className="btn-secondary" disabled={Boolean(working)} onClick={withdraw} data-testid="provider-directory-withdraw-confirm">

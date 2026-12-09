@@ -503,3 +503,114 @@ test("a co-owner's shared view says details are withheld and offers no steps", a
   expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the provider, to continue the review.");
   expect(within(view).queryAllByRole("button")).toHaveLength(0);
 });
+
+// ---- review follow-ups ----
+
+test("a draft invoice offers no Raise a dispute", async () => {
+  serve({ invoices: [{ ...INV, status: "draft" }] });
+  render(<OwnerProviderInvoicesCard />);
+  expect(await screen.findByTestId("owner-provider-invoice-pinv-1")).toBeInTheDocument();
+  await flush();
+  expect(screen.queryByTestId("owner-provider-invoice-raise-pinv-1")).toBeNull();
+});
+
+test("links stop at the server's cap of 20", async () => {
+  await openIntake();
+  for (let n = 0; n < 20; n += 1) fireEvent.click(screen.getByTestId("dispute-intake-links-pinv-1-add"));
+  expect(screen.getByTestId("dispute-intake-links-pinv-1-id-19")).toBeInTheDocument();
+  expect(screen.queryByTestId("dispute-intake-links-pinv-1-add")).toBeNull();
+});
+
+test("a lost draft followed by Send is the same attempt, and the list is read again before another send", async () => {
+  const reread = deferred();
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce({ data: caseRow({ id: "dsp-draft", status: "draft" }) });
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  disputesAnswer = () => reread.promise;
+  fireEvent.click(id("draft"));
+  expect(await screen.findByTestId("dispute-intake-notice-pinv-1")).toHaveTextContent("Reading your disputes again");
+  expect(id("send")).toBeDisabled();
+  expect(id("draft")).toBeDisabled();
+  await act(async () => { reread.resolve({ data: { items: [], kinds: KINDS } }); });
+  expect(id("notice")).toHaveTextContent("Your disputes were read again: if it was saved, it is listed under Disputes below.");
+  fireEvent.click(id("send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map((call) => call[1]);
+  expect(first.draft).toBe(true);
+  expect(second.draft).toBe(false);
+  expect(second.operation_id).toBe(first.operation_id);
+  // the server answers a replay with the case that key made, as it was made: here, the draft
+  expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Saved as a draft.");
+});
+
+test("an invoice case whose invoice is not on the reader's card is read only, even for its opener", async () => {
+  const view = await openCase(caseRow({ invoice_id: "pinv-elsewhere" }));
+  expect(screen.getByTestId("dispute-reader-dsp-1")).toBeInTheDocument();
+  expect(screen.queryByTestId("dispute-steps-dsp-1")).toBeNull();
+  expect(within(view).queryAllByRole("button")).toHaveLength(0);
+});
+
+test("a visit complaint the reader raised is theirs to act on", async () => {
+  await openCase(caseRow({ kind: "service_complaint", source: "provider_visit", invoice_id: null, visit_id: "pvisit_1", lines: [], protective_hold: false }));
+  expect(screen.getByTestId("dispute-steps-dsp-1")).toBeInTheDocument();
+  expect(screen.getByTestId("payer-dispute-dsp-1")).toHaveTextContent("Visit with Dr. Vet");
+  expect(screen.getByTestId("payer-disputes")).toHaveTextContent("linked to the invoice or the visit it is about");
+});
+
+test("Not now takes back a step that asks twice, and sends nothing", async () => {
+  await openCase(caseRow());
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1"));
+  fireEvent.click(within(screen.getByTestId("dispute-withdraw-dsp-1-ask")).getByText("Not now"));
+  expect(screen.queryByTestId("dispute-withdraw-dsp-1-ask")).toBeNull();
+  expect(screen.getByTestId("dispute-withdraw-dsp-1")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("earlier outcomes and earlier correction rounds are shown", async () => {
+  const view = await openCase(caseRow({ status: "under_review",
+    outcome: { state: "accepted", resolution: "full", obligation_treatment: "rework", amount: null },
+    outcome_history: [
+      { state: "appealed", resolution: "partial", obligation_treatment: "credit", amount: 10, appeal: "Ten dollars is not enough" },
+      { state: "reopened", resolution: "full", obligation_treatment: "credit", amount: 30, reason: "The credit was never applied" },
+    ],
+    treatment: { state: "awaiting_correction", kind: "rework", history: [{ note: "Re-vaccinated on the 5th", reason: "No one came" }] } }));
+  expect(view).toHaveTextContent("Appealed: Resolved in part · Credit · $10.00");
+  expect(view).toHaveTextContent("Appeal: Ten dollars is not enough");
+  expect(view).toHaveTextContent("Reopened: Resolved in full · Credit · $30.00");
+  expect(view).toHaveTextContent("Reason for reopening: The credit was never applied");
+  expect(view).toHaveTextContent("Earlier correction (Re-vaccinated on the 5th) was said not done: No one came");
+});
+
+test.each(["refund", "void"])("an accepted %s the provider cannot record here: the payer is told what they can still do", async (kind) => {
+  await openCase(caseRow({ status: "under_review", outcome: { state: "accepted", obligation_treatment: kind, amount: kind === "refund" ? 15 : null },
+    treatment: { state: "awaiting_correction", kind } }));
+  expect(screen.getByTestId("dispute-correction-unrecorded-dsp-1")).toHaveTextContent(
+    `The provider can't record this ${kind} on these screens yet: it needs a billing-action id that no screen shows. You can reopen the accepted outcome, or withdraw the case.`);
+  expect(screen.getByTestId("dispute-reopen-open-dsp-1")).toBeInTheDocument();
+  expect(screen.getByTestId("dispute-withdraw-dsp-1")).toBeInTheDocument();
+});
+
+test("closing and reopening a case mid-step keeps the step in flight", async () => {
+  const pending = deferred();
+  api.post.mockReturnValueOnce(pending.promise);
+  await openCase(caseRow({ status: "draft" }));
+  fireEvent.click(screen.getByTestId("dispute-submit-dsp-1"));
+  fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-1"));
+  fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-1"));
+  expect(screen.getByTestId("dispute-submit-dsp-1")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("dispute-submit-dsp-1"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async () => { pending.resolve(answered({ status: "submitted" })); });
+  expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent("Sent. The provider sees it when they open their disputes.");
+});
+
+test("two presses before the screen updates send the step once", async () => {
+  const pending = deferred();
+  api.post.mockReturnValueOnce(pending.promise);
+  await openCase(caseRow({ status: "draft" }));
+  const button = screen.getByTestId("dispute-submit-dsp-1");
+  act(() => { button.click(); button.click(); });   // both land before React re-renders the button disabled
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async () => { pending.resolve(answered({ status: "submitted" })); });
+});

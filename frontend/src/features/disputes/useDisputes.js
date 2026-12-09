@@ -13,7 +13,13 @@ const HIDDEN = { available: false, items: [], kinds: null, failed: false };
 export default function useDisputes() {
   const [state, setState] = useState(HIDDEN);
   const loaded = useRef(false);
-  const scope = useOperationalContext(() => { loaded.current = false; setState(HIDDEN); });
+  // The step in flight on each case, and the answer it got, kept here rather than in the case
+  // view: a view closed and reopened mid-step sees it is still out and cannot send it again.
+  const inflight = useRef(new Set());
+  const [steps, setSteps] = useState({});
+  const scope = useOperationalContext(() => {
+    loaded.current = false; inflight.current.clear(); setSteps({}); setState(HIDDEN);
+  });
   const { capture, requestConfig, locked, user } = scope;
 
   const load = useCallback(async () => {
@@ -63,8 +69,19 @@ export default function useDisputes() {
     }
   }, [capture, requestConfig, replace, drop]);
 
+  const claim = useCallback((id) => {
+    if (inflight.current.has(id)) return false;
+    inflight.current.add(id);
+    setSteps((before) => ({ ...before, [id]: { busy: true, notice: null } }));
+    return true;
+  }, []);
+  const settle = useCallback((id, notice) => {
+    inflight.current.delete(id);
+    setSteps((before) => ({ ...before, [id]: { busy: false, notice } }));
+  }, []);
+
   return {
     ...state, uid: user?.id || null, locked: Boolean(locked),
-    load, refresh, replace, drop, capture, requestConfig,
+    load, refresh, replace, drop, capture, requestConfig, steps, claim, settle,
   };
 }

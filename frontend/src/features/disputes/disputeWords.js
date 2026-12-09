@@ -106,7 +106,9 @@ export function nextStep(row) {
 export function nextWords(row, viewpoint) {
   const step = nextStep(row);
   if (!step.actor) return step.task;
-  const who = step.actor === viewpoint ? "you" : step.actor === "payer" ? "the payer" : "the provider";
+  // A visit complaint is raised by an owner of a horse on the visit (core _visit_subject), not by a payer.
+  const opener = row?.source === "provider_visit" ? "the horse's owner" : "the payer";
+  const who = step.actor === viewpoint ? "you" : step.actor === "payer" ? opener : "the provider";
   return `Next: ${who}, to ${step.task}.`;
 }
 
@@ -149,12 +151,16 @@ export const when = (iso) => {
 };
 
 // Whether this reader acts for the payer side of a case listed on the payer's card.
-// The server decides who pays now (core _party_now); the card's invoice rows carry the
-// same decision as payer_access while the payer designation is on. With it off, the
-// card lists only the reader's own invoices, and the owner is the payer.
+// The server decides who pays now (core _party_now, _party_given); the card's invoice rows
+// carry the same decision as payer_access while the payer designation is on. With it off,
+// the card lists only the reader's own invoices, and the owner is the payer. An invoice case
+// whose invoice is not on the reader's card is not theirs to act on: whoever pays it now is
+// someone else, and the server reads this reader as an owner who reads only, or not at all.
+// A visit complaint has no invoice; its opener acts on it (core _party_given, other sources).
 export function payerActs(row, uid, invoiceById = {}) {
   if (!row || row.details_withheld) return false;
   const invoice = row.invoice_id ? invoiceById[row.invoice_id] : null;
+  if (row.invoice_id && !invoice) return false;
   if (invoice?.payer_access) return invoice.payer_access.access === "payer";
   if (invoice) return true;
   return Boolean(uid) && row.opened_by === uid;
@@ -168,7 +174,9 @@ export function treatmentBlocked(kind, invoiceStatus) {
   if (kind === "void") return PAID.includes(invoiceStatus) || invoiceStatus === "void";
   return false;
 }
-export const refundable = (invoiceStatus) => PAID.includes(invoiceStatus);
+// Treatments whose correction must link a billing action (core VERIFIED_TREATMENTS). No screen
+// shows that id yet, so these are never proposed here and their correction is never recorded here.
+export const UNRECORDED = ["refund", "void"];
 
 // One idempotency key per attempt (POST /disputes `operation_id`, at most 120 characters).
 export function newOperationId() {

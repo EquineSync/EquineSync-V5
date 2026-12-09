@@ -6,15 +6,16 @@
  * read the queue and a listing's held reviews; only super_admin and platform_admin publish, reject, restrict and
  * lift, never on their own listing, and each of those needs a fresh step-up (AdminLayout opens the code box and the
  * reviewer sends again, so this keeps what was typed). Every route answers 404 while PROVIDER_FEATURES omits
- * `directory`, and the section stays away until the queue has answered. No route notifies anyone.
+ * `directory`, and the section stays away until the queue has answered; held reviews show only once a reviews route
+ * has answered (they also need `directory_reviews`). No route notifies anyone.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../../lib/api";
+import { activeBarn, api, fmtDate } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
-import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, REVIEW_STATUS, VERSION_STATUS, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
+import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, MY_REVIEWS, REVIEW_STATUS, VERSION_STATUS, identityKey, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
 
 // core/provider_directory.py DECIDER_ROLES (founder Q24-1, 15 Nov 2026: "platform only").
 const DECIDER_ROLES = ["super_admin", "platform_admin"];
@@ -25,6 +26,7 @@ const BUTTON = "px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equ
 const STEP_UP = (verb) => `Enter your authenticator code in the box that opened, then press ${verb} again. Nothing was saved yet.`;
 const EMPTY_DECISION = { decision: null, reason: "" };
 const EMPTY_TOOL = { action: null, reason: "", notice: "" };
+const DIRECTORY_OFF = "The provider directory is switched off in this environment.";
 
 function Fields({ fields }) {
   const shown = FIELDS.filter((field) => fields && fields[field.name] && typeof fields[field.name] === "object");
@@ -41,11 +43,19 @@ function Fields({ fields }) {
   );
 }
 
+// A person, barn or role change remounts the section, so it reads afresh (useOperationalContext seals it otherwise).
 export default function AdminDirectoryReview() {
+  const { user } = useAuth() || {};
+  return <DirectoryReview key={identityKey(user, activeBarn?.get?.())} />;
+}
+
+function DirectoryReview() {
   const { user } = useAuth() || {};
   const decides = DECIDER_ROLES.includes(user?.platform_role);
   const [items, setItems] = useState(null);
   const [available, setAvailable] = useState(false);
+  const [off, setOff] = useState(null);           // the switch went off after the section had shown: say so
+  const [reviewsOn, setReviewsOn] = useState(false);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(null);
   const [decision, setDecision] = useState(EMPTY_DECISION);
@@ -59,28 +69,50 @@ export default function AdminDirectoryReview() {
   const loaded = useRef(false);   // the section shows only after the queue has answered once
   const busy = useRef(false);     // one write at a time, even between two taps in the same frame
   const { capture, requestConfig } = useOperationalContext(() => {
-    setItems(null); setAvailable(false); loaded.current = false; busy.current = false; setWorking(null);
+    setItems(null); setAvailable(false); setOff(null); setReviewsOn(false); loaded.current = false; busy.current = false; setWorking(null);
   });
 
+  // Once the section has shown, a switch turned off is said in words, not left as a section that vanished.
+  const switchOff = (words) => { setOff(words); setReviewsOn(false); };
+
+  // Answers "off" when the queue route says the switch is off, so a caller can tell the two switches apart.
   const load = useCallback(async () => {
     const current = capture();
     try {
       const { data } = await api.get(`${ADMIN}/queue`, requestConfig);
-      if (!current()) return;
-      if (!Array.isArray(data?.items)) { if (loaded.current) setFailed(true); return; }   // not this route's answer
+      if (!current()) return null;
+      if (!Array.isArray(data?.items)) { if (loaded.current) setFailed(true); return null; }   // not this route's answer
       loaded.current = true;
       setItems(data.items); setAvailable(true); setFailed(false);
+      return "ok";
     } catch (error) {
-      if (!current()) return;
-      if (switchedOff(error)) { loaded.current = false; setAvailable(false); return; }
+      if (!current()) return null;
+      if (switchedOff(error)) {
+        if (loaded.current) { setOff(DIRECTORY_OFF); setReviewsOn(false); } else setAvailable(false);
+        return "off";
+      }
       if (loaded.current) setFailed(true);   // a failed first read says nothing about the switch: the section stays away
+      return null;
     }
   }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
 
-  const hideIfOff = (error) => {
+  // Held reviews need `directory_reviews` too (routes/provider_directory.py reviews_gated). The only reviews route that
+  // needs no listing id is the signed-in person's own list, so it says whether the switch is on.
+  const probeReviews = useCallback(async () => {
+    const current = capture();
+    try {
+      const { data } = await api.get(MY_REVIEWS, requestConfig);
+      if (current()) setReviewsOn(Array.isArray(data?.items));
+    } catch {
+      if (current()) setReviewsOn(false);
+    }
+  }, [capture, requestConfig]);
+  useEffect(() => { if (available) probeReviews(); }, [available, probeReviews]);
+
+  const offIfSwitched = (error, words) => {
     if (!switchedOff(error)) return false;
-    loaded.current = false; setAvailable(false);
+    switchOff(words);
     return true;
   };
 
@@ -107,7 +139,7 @@ export default function AdminDirectoryReview() {
       const status = error?.response?.status;
       if (privilegedSessionCode(error) === "step_up_required") {
         setDecisionNotice(STEP_UP("Save"));
-      } else if (hideIfOff(error)) {
+      } else if (offIfSwitched(error, `${DIRECTORY_OFF} Nothing was saved.`)) {
         return;
       } else if (status === 409 || status === 404) {
         // It changed since it was shown: what was typed answered the old version, so it goes and the queue is read again.
@@ -147,7 +179,7 @@ export default function AdminDirectoryReview() {
       const verb = action === "restrict" ? "Restrict" : "Lift";
       if (privilegedSessionCode(error) === "step_up_required") {
         setToolNotice(STEP_UP(verb));
-      } else if (hideIfOff(error)) {
+      } else if (offIfSwitched(error, `${DIRECTORY_OFF} Nothing was saved.`)) {
         return;
       } else if (status === 409) {
         // The listing changed: what was typed answered the old listing, so it goes and the queue is read again.
@@ -173,14 +205,28 @@ export default function AdminDirectoryReview() {
       setReviews({ listingId: target, items: data.items });
     } catch (error) {
       if (!current()) return;
-      // The reviews routes need `directory_reviews` as well; the queue answering says only that `directory` is on.
-      if (switchedOff(error)) setToolNotice("Held reviews aren't switched on in this environment.");
-      else setToolNotice(refusal(error, "The held reviews could not be read."));
+      if (switchedOff(error)) {
+        // Either switch answers this way: the queue says which. With the directory on, only held reviews are off.
+        if (await load() !== "off" && current()) {
+          setReviewsOn(false);
+          setToolNotice("Held reviews aren't switched on in this environment.");
+        }
+      } else {
+        setToolNotice(refusal(error, "The held reviews could not be read."));
+      }
     } finally {
       if (current()) { busy.current = false; setWorking(null); }
     }
   };
 
+  if (off) {
+    return (
+      <section className="mt-10" data-testid="admin-directory">
+        <h2 className="font-display text-xl text-equinesync-graphite">Provider directory listings</h2>
+        <p className="mt-2 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-directory-off">{off}</p>
+      </section>
+    );
+  }
   if (!available || !items) return null;
   const toolReady = tool.action === "restrict" ? tool.reason.trim() && tool.notice.trim() : tool.reason.trim();
   const resultWords = result ? labelOf(LISTING_STATE, result.state)[1] : null;
@@ -196,7 +242,7 @@ export default function AdminDirectoryReview() {
         </p>
         {!decides && (
           <p className={`${NOTE} mt-2`} data-testid="admin-directory-read-only">
-            You can read the queue and held reviews. Only a platform admin or a super admin publishes, rejects, restricts or lifts, and never on their own listing.
+            You can read the queue{reviewsOn ? " and held reviews" : ""}. Only a platform admin or a super admin publishes, rejects, restricts or lifts, and never on their own listing.
           </p>
         )}
       </div>
@@ -257,17 +303,22 @@ export default function AdminDirectoryReview() {
                       </button>
                     </form>
                   )}
-                  {decisionNotice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{decisionNotice}</p>}
                 </div>
               )}
             </div>
           );
         })}
       </div>
+      {/* Outside the row: a refused decision re-reads the queue, and the version it answered may have left it. */}
+      {decisionNotice && <p className="mb-6 text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{decisionNotice}</p>}
 
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 space-y-3" data-testid="admin-directory-listing-tools">
         <h3 className="text-[14px] text-equinesync-graphite font-medium">A listing</h3>
-        <p className={NOTE}>There is no list of every listing here: use a listing id from the queue above.</p>
+        <p className={NOTE} data-testid="admin-directory-where-ids">
+          There is no list of every listing here. Each row in the queue above shows its listing id, but the queue holds only
+          versions waiting for review, and a restricted listing is not in search, so no screen finds it again. To lift a
+          restriction later you need its listing id: keep the one shown when you restrict it.
+        </p>
         <label className={`${LABEL} max-w-md`}>Listing id
           <input className={FIELD} maxLength={64} value={listingId} disabled={Boolean(working)}
             onChange={(event) => { setListingId(event.target.value); setResult(null); setReviews(null); setToolNotice(null); }} />
@@ -279,10 +330,12 @@ export default function AdminDirectoryReview() {
               {label}
             </button>
           ))}
-          <button type="button" data-testid="admin-directory-tool-reviews" disabled={!target || Boolean(working)} onClick={readReviews}
-            className="px-3 py-1.5 rounded-lg text-[12.5px] border bg-white text-equinesync-graphite border-equinesync-graphite/20 disabled:opacity-50">
-            {working === "reviews" ? "Reading..." : "Read held reviews"}
-          </button>
+          {reviewsOn && (
+            <button type="button" data-testid="admin-directory-tool-reviews" disabled={!target || Boolean(working)} onClick={readReviews}
+              className="px-3 py-1.5 rounded-lg text-[12.5px] border bg-white text-equinesync-graphite border-equinesync-graphite/20 disabled:opacity-50">
+              {working === "reviews" ? "Reading..." : "Read held reviews"}
+            </button>
+          )}
         </div>
         {decides && tool.action && (
           <form onSubmit={sendTool} className="space-y-3 max-w-xl" data-testid={`admin-directory-${tool.action}-form`}>
@@ -312,6 +365,11 @@ export default function AdminDirectoryReview() {
             <p className="text-[13px] text-equinesync-graphite">
               Listing {result.id}{CATEGORY_LABEL[result.category] ? ` (${CATEGORY_LABEL[result.category]})` : ""}: {resultWords}{result.withdrawn ? "; withdrawn by the provider or the platform" : ""}
             </p>
+            {result.state === "restricted" && (
+              <p className={NOTE} data-testid="admin-directory-keep-id">
+                Keep this listing id, {result.id}: no screen lists restricted listings, and you need it to lift the restriction.
+              </p>
+            )}
             {(result.restrictions || []).filter((row) => row && typeof row === "object").map((row, index) => (
               <div key={`${row.at}-${index}`} className={NOTE} data-testid={`admin-directory-restriction-${index}`}>
                 {row.state === "active" ? "In force" : "Lifted"}{row.at ? ` since ${fmtDate(row.at)}` : ""} · reason: {valueWords(row.reason)} · notice: {valueWords(row.notice)}

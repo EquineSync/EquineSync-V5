@@ -1,5 +1,6 @@
-// FF-27-R004 wiring: the owner portal (owners, trainers, barn admins and managers) offers "Find a provider" only once
-// GET /directory/providers?limit=1 answers with a list.
+// FF-27-R004 wiring: the owner portal (owners; barn admins and managers may open it too) offers "Find a provider" only
+// once GET /directory/providers?limit=1 answers with a list. A trainer's home is the trainer dashboard
+// (features/dashboards/Dashboards.directory.test.jsx).
 import React from "react";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -44,7 +45,7 @@ test("no link while the directory is switched off", async () => {
   expect(screen.queryByTestId("find-provider")).toBeNull();
 });
 
-test.each(["horse_owner", "trainer", "barn_manager"])("a %s sees the link once the directory answers", async (role) => {
+test.each(["horse_owner", "barn_manager"])("a %s sees the link once the directory answers", async (role) => {
   mockAuth.user = { id: "u1", barn_id: "barn", role, full_name: "Someone" };
   directory = () => Promise.resolve({ data: { items: [], next: null } });
   render(<MemoryRouter><OwnerPortal /></MemoryRouter>);

@@ -89,6 +89,9 @@ test("who acts for the payer side follows the invoice's payer_access, else the r
   expect(payerActs(c, "owner", { "pinv-1": { payer_access: { access: "owner_view" } } })).toBe(false);
   expect(payerActs(c, "owner", { "pinv-1": { id: "pinv-1" } })).toBe(true);           // switch off: the owner pays again
   expect(payerActs(c, "owner", {})).toBe(false);                                         // not on the reader's card: reads only
+  // The opener of an invoice case whose invoice is not on their card no longer pays it (core _party_given).
+  expect(payerActs(c, "designee", {})).toBe(false);
+  expect(payerActs(c, "designee", { "pinv-other": { id: "pinv-other" } })).toBe(false);
   expect(payerActs(row({ opened_by: "owner", invoice_id: null, source: "provider_visit" }), "owner", {})).toBe(true);
   expect(payerActs(row({ details_withheld: true }), "owner", { "pinv-1": { payer_access: { access: "payer" } } })).toBe(false);
 });
@@ -102,4 +105,10 @@ test("an invoice that can no longer take the accepted treatment (core _feasible)
   expect(treatmentBlocked("void", "open")).toBe(false);
   expect(treatmentBlocked("credit", "void")).toBe(false);
   expect(treatmentBlocked("refund", undefined)).toBe(false);
+});
+
+test("a visit complaint names the horse's owner, not a payer", () => {
+  const visit = row({ kind: "service_complaint", source: "provider_visit", invoice_id: null, status: "awaiting_information" });
+  expect(nextWords(visit, "provider")).toBe("Next: the horse's owner, to answer the provider's question.");
+  expect(nextWords(visit, "payer")).toBe("Next: you, to answer the provider's question.");
 });

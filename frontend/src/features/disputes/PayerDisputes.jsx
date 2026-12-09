@@ -63,7 +63,7 @@ export function PayerDisputesSection({ disputes, invoices }) {
     <section className="mt-5 pt-4 border-t border-equine-hairline" data-testid="payer-disputes">
       <h3 className="font-display text-xl text-equine-ink">Disputes</h3>
       <p className="text-[12.5px] text-equine-inkMuted mb-2">
-        Each kind of dispute is kept as its own case, linked to its invoice. EquineSync records every step and does not decide them: the provider answers and may propose an outcome, the payer accepts it or appeals, and an appeal goes back to the same provider. No one is notified of a step: the other side sees it when they open their disputes.
+        Each dispute is its own case, linked to the invoice or the visit it is about. EquineSync records every step and does not decide them: the provider answers, and on an invoice dispute may propose an outcome, which the payer accepts or appeals; an appeal goes back to the same provider. No one is notified of a step: the other side sees it when they open their disputes.
       </p>
       {disputes.failed && (
         <p className="text-[12.5px] text-equine-clay mb-2" data-testid="payer-disputes-failed">

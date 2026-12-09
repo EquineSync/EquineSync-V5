@@ -82,7 +82,7 @@ test.each([
 test("switched on: an empty list says so, and a case where the provider is the payer is not listed here", async () => {
   serve({ items: [caseRow({ id: "dsp-mine-as-payer", opened_by: "prov-1", respondent_user_id: "prov-2" })] });
   renderPage();
-  expect(await screen.findByTestId("provider-disputes-empty")).toHaveTextContent("No disputes about your invoices.");
+  expect(await screen.findByTestId("provider-disputes-empty")).toHaveTextContent("No disputes about your invoices or visits.");
   expect(screen.getByTestId("provider-disputes")).toHaveTextContent("EquineSync records every step and does not decide.");
   expect(screen.getByTestId("provider-disputes")).toHaveTextContent("You are not notified of new cases or steps");
   expect(screen.queryByTestId("provider-dispute-dsp-mine-as-payer")).toBeNull();
@@ -130,7 +130,7 @@ test("acknowledge, then start the review: no body", async () => {
   expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Review started.");
 });
 
-test("ask for information: {text}, and the payer sees it when they open their disputes", async () => {
+test("ask for information: {text}, and they see it when they open their disputes", async () => {
   disputePost.mockReturnValueOnce(answered({ status: "awaiting_information", information_requests: [{ question: "Which day?", answer: null }] }));
   await openCase(caseRow({ status: "received" }));
   fireEvent.click(screen.getByTestId("dispute-request-open-dsp-1"));
@@ -138,7 +138,7 @@ test("ask for information: {text}, and the payer sees it when they open their di
   type("dispute-request-dsp-1-text", "Which day?");
   fireEvent.click(screen.getByTestId("dispute-request-dsp-1-send"));
   await waitFor(() => expect(disputePost).toHaveBeenCalledWith("/disputes/dsp-1/request-information", { text: "Which day?" }, CONFIG));
-  expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("The payer sees it when they open their disputes.");
+  expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("They see it when they open their disputes.");
   expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the payer, to answer the provider's question.");
 });
 
@@ -189,20 +189,16 @@ test.each([
   expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Outcome proposed. The payer sees it when they open their disputes.");
 });
 
-test("a void is never offered; a refund only on a paid invoice", async () => {
-  await openCase(caseRow(RESPONDED));
+test.each([
+  ["an open invoice", INV],
+  ["a paid invoice", { ...INV, status: "paid", stripe_payment_intent_id: "pi_1" }],
+])("on %s neither a refund nor a void is offered as an outcome", async (_, invoice) => {
+  await openCase(caseRow(RESPONDED), [invoice]);
   fireEvent.click(screen.getByTestId("dispute-outcome-open-dsp-1"));
   const options = within(screen.getByTestId("dispute-outcome-dsp-1-treatment")).getAllByRole("option").map((o) => o.value);
   expect(options).toEqual(["credit", "rework", "other"]);
-  expect(screen.getByTestId("dispute-outcome-dsp-1")).toHaveTextContent("A void is not offered here");
+  expect(screen.getByTestId("dispute-outcome-dsp-1")).toHaveTextContent("A refund or a void is not offered here: recording either needs its billing-action id, which no screen shows yet.");
   expect(screen.getByTestId("dispute-outcome-dsp-1")).toHaveTextContent("an appeal comes back to you");
-});
-
-test("on a paid invoice a refund may be proposed, never a void", async () => {
-  await openCase(caseRow(RESPONDED), [{ ...INV, status: "paid", stripe_payment_intent_id: "pi_1" }]);
-  fireEvent.click(screen.getByTestId("dispute-outcome-open-dsp-1"));
-  const options = within(screen.getByTestId("dispute-outcome-dsp-1-treatment")).getAllByRole("option").map((o) => o.value);
-  expect(options).toEqual(["credit", "refund", "rework", "other"]);
 });
 
 test("a service complaint has no proposed outcome here, in the server's words", async () => {
@@ -235,42 +231,22 @@ test("a credit, rework or other correction: say what was done, with links", asyn
   expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Correction recorded. The payer confirms it next.");
 });
 
-test("a refund correction links the refund made on this page by its billing-action id", async () => {
-  const paid = { ...INV, status: "paid", stripe_payment_intent_id: "pi_1" };
-  const action = { id: "provider_billing_action_0123456789ab", action: "refund", tier: "provider", invoice_id: "pinv-1", amount_cents: 1500, created_at: "2026-12-04T10:00:00Z" };
-  api.post.mockImplementation((url, body, config) => {
-    if (url === "/editor-commands/provider_finance/refund") {
-      return Promise.resolve({ data: { request_id: body.request_id, adapter: "provider_finance", action: "refund", state: "completed",
-        result: { ok: true, stripe_refund_id: "re_1", amount_cents: 1500, status: "paid", action } } });
-    }
-    return url.startsWith("/disputes") ? disputePost(url, body, config) : Promise.reject(new Error(`unexpected ${url}`));
-  });
-  disputePost.mockReturnValueOnce(answered({ ...DUE("refund", 15), status: "partially_resolved", closed_at: "2026-12-04T10:05:00Z",
-    treatment: { state: "verified", kind: "refund" } }));
-  serve({ rows: [paid], items: [DUE("refund", 15)] });
-  renderPage();
-  fireEvent.click(await screen.findByTestId("provider-invoice-refund-pinv-1"));
-  type("provider-invoice-refund-cents", "1500");
-  type("provider-invoice-action-reason", "Dispute outcome");
-  fireEvent.click(screen.getByTestId("provider-invoice-action-confirm"));
-  expect(await screen.findByTestId("provider-invoice-refund-action-pinv-1")).toHaveTextContent("Refund recorded as billing action provider_billing_action_0123456789ab.");
-  fireEvent.click(screen.getByTestId("provider-dispute-toggle-dsp-1"));
-  fireEvent.click(screen.getByTestId("dispute-correction-open-dsp-1"));
-  expect(screen.getByTestId("dispute-correction-dsp-1-action")).toHaveValue("provider_billing_action_0123456789ab");
-  expect(screen.getByTestId("dispute-correction-dsp-1")).toHaveTextContent("for at least $15.00");
-  fireEvent.click(screen.getByTestId("dispute-correction-dsp-1-send"));
-  await waitFor(() => expect(disputePost).toHaveBeenCalledWith("/disputes/dsp-1/correction",
-    { note: null, links: [{ type: "billing_action", id: "provider_billing_action_0123456789ab" }] }, CONFIG));
-  expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Correction recorded and checked. The case is closed.");
+test("a refund due on a paid invoice cannot be recorded here, and the provider cannot reopen it", async () => {
+  await openCase(DUE("refund", 15), [{ ...INV, status: "paid", stripe_payment_intent_id: "pi_1" }]);
+  expect(screen.getByTestId("dispute-correction-unrecorded-dsp-1")).toHaveTextContent(
+    "Recording a refund needs the refund's billing-action id, which no screen shows yet, so it can't be recorded here. The payer can reopen the accepted outcome or withdraw the case; you can reopen it only once the invoice can no longer take a refund.");
+  expect(screen.queryByTestId("dispute-correction-open-dsp-1")).toBeNull();
+  expect(screen.queryByTestId("dispute-reopen-open-dsp-1")).toBeNull();   // a paid invoice still takes a refund (core _feasible)
 });
 
-test("a refund correction refused shows the server's words", async () => {
-  disputePost.mockImplementationOnce(() => Promise.reject(refused(422, "Link the refund made on this invoice after the outcome was accepted for at least the accepted amount, not one already used to close another case.")));
-  await openCase(DUE("refund", 15), [{ ...INV, status: "paid" }]);
+test("a correction refused shows the server's words", async () => {
+  disputePost.mockImplementationOnce(() => Promise.reject(refused(409, "No correction is due on this case.")));
+  caseAnswer = () => answered(DUE("credit", 15));
+  await openCase(DUE("credit", 15));
   fireEvent.click(screen.getByTestId("dispute-correction-open-dsp-1"));
-  type("dispute-correction-dsp-1-action", "provider_billing_action_old");
+  type("dispute-correction-dsp-1-note", "Credit on the next invoice");
   fireEvent.click(screen.getByTestId("dispute-correction-dsp-1-send"));
-  expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Link the refund made on this invoice after the outcome was accepted for at least the accepted amount");
+  expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("No correction is due on this case.");
 });
 
 test("a refund due on an invoice that is not paid: the provider may reopen it, with {text}", async () => {
@@ -285,8 +261,8 @@ test("a refund due on an invoice that is not paid: the provider may reopen it, w
 
 test("a void due cannot be recorded here: the screen says why and what can be done instead", async () => {
   await openCase(DUE("void"));
-  expect(screen.getByTestId("dispute-correction-dsp-1-void")).toHaveTextContent(
-    "Recording a void needs the void's billing-action id, which no screen shows yet, so it can't be recorded here. The payer can reopen the accepted outcome; you can reopen it once the invoice can no longer be voided.");
+  expect(screen.getByTestId("dispute-correction-unrecorded-dsp-1")).toHaveTextContent(
+    "Recording a void needs the void's billing-action id, which no screen shows yet, so it can't be recorded here. The payer can reopen the accepted outcome or withdraw the case; you can reopen it once the invoice can no longer be voided.");
   expect(screen.queryByTestId("dispute-correction-dsp-1-send")).toBeNull();
   expect(screen.queryByTestId("dispute-reopen-open-dsp-1")).toBeNull();   // an open invoice can still be voided
 });
@@ -328,4 +304,44 @@ test("a 409 from the version fence reads the case again and shows where it stand
 test("a closed case offers no steps", async () => {
   await openCase(caseRow({ status: "resolved", closed_at: "2026-12-05T10:00:00Z" }));
   expect(within(screen.getByTestId("dispute-steps-dsp-1")).queryAllByRole("button")).toHaveLength(0);
+});
+
+// ---- review follow-ups ----
+
+test("a reload that fails after a good load says so and keeps the list; trying again clears it", async () => {
+  serve({ items: [caseRow()] });
+  renderPage();
+  expect(await screen.findByTestId("provider-dispute-dsp-1")).toBeInTheDocument();
+  disputesAnswer = () => Promise.reject(refused(500, "Internal Server Error"));
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+  expect(await screen.findByTestId("provider-disputes-failed")).toHaveTextContent("Your disputes could not be loaded again.");
+  expect(screen.getByTestId("provider-dispute-dsp-1")).toBeInTheDocument();
+  disputesAnswer = () => Promise.resolve({ data: { items: [caseRow({ status: "received" })], kinds: [] } });
+  fireEvent.click(within(screen.getByTestId("provider-disputes-failed")).getByText("Try again"));
+  await waitFor(() => expect(screen.queryByTestId("provider-disputes-failed")).toBeNull());
+  expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: you, to start the review");
+});
+
+test("a visit complaint from a horse's owner is listed, and the words name the owner, not a payer", async () => {
+  const visit = caseRow({ kind: "service_complaint", source: "provider_visit", invoice_id: null, visit_id: "pvisit_1",
+    lines: [], protective_hold: false, status: "awaiting_information", links: [{ type: "provider_visit", id: "pvisit_1", verified: true }] });
+  await openCase(visit);
+  expect(screen.getByTestId("provider-dispute-dsp-1")).toHaveTextContent("Visit");
+  expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the horse's owner, to answer the provider's question.");
+  expect(screen.getByTestId("provider-disputes")).toHaveTextContent("or by a horse's owner about a visit");
+});
+
+test("closing and reopening a case mid-step keeps the step in flight: no second send, and its answer shows", async () => {
+  let finish;
+  disputePost.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  await openCase(caseRow());
+  fireEvent.click(screen.getByTestId("dispute-acknowledge-dsp-1"));
+  fireEvent.click(screen.getByTestId("provider-dispute-toggle-dsp-1"));   // close
+  fireEvent.click(screen.getByTestId("provider-dispute-toggle-dsp-1"));   // reopen
+  expect(screen.getByTestId("dispute-acknowledge-dsp-1")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("dispute-acknowledge-dsp-1"));
+  expect(disputePost).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ data: caseRow({ status: "received" }) }); });
+  expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent("Acknowledged.");
+  expect(screen.getByTestId("dispute-review-dsp-1")).toBeEnabled();
 });

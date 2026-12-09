@@ -42,8 +42,7 @@ export default function ProviderInvoices() {
   const [actionFor, setActionFor] = useState(null);
   const [actionReason, setActionReason] = useState("");
   const [refundCents, setRefundCents] = useState("");
-  // FF-27-R008: a refund's billing action, kept for a dispute's refund correction to link.
-  const [refundActions, setRefundActions] = useState({});
+  // FF-27-R008: disputes about this provider's invoices, shown only once GET /disputes answers.
   const disputes = useDisputes();
   // FD-2026-09-28-38 item 5: recurring invoices, a Provider plan capability.
   const [recurringState, setRecurringState] = useState("locked");
@@ -63,7 +62,7 @@ export default function ProviderInvoices() {
     emptyForm: { invoice: { horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
     setForm: value => { setForm(value.invoice); setLines(value.lines); setPayee(value.payee); setBrandingForm(value.branding); setRecForm(value.recurring); setActionFor(value.actionFor); setActionReason(value.actionReason); setRefundCents(value.refundCents); setLogoAttachment(value.logoAttachment); },
     label: "Provider invoicing", retainOnSuccess: () => true, onRestore: () => { restored.current = true; setChoiceRequired(false); },
-    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setRefundActions({}); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
+    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
   const { capture, requestConfig, setError: setRecoveryError } = editor;
   const privateFiles = usePrivateAttachments({ adapter: "provider_finance", subjectId: "provider-invoices", sourceVersion: "everyday-editor:v1" });
 
@@ -181,10 +180,7 @@ export default function ProviderInvoices() {
       } else {
         const body = { reason: actionReason.trim() };
         if (refundCents) body.amount_cents = Number(refundCents);
-        const done = await editor.execute("refund", { target_id: inv.id, payload: body });
-        if (!done) return;
-        const action = done.data?.action;
-        if (action?.id && action.invoice_id === inv.id) setRefundActions((before) => ({ ...before, [inv.id]: { id: action.id, amount_cents: action.amount_cents } }));
+        if (!await editor.execute("refund", { target_id: inv.id, payload: body })) return;
         toast.success("Refund recorded. Review its current processor status before another action.");
       }
       setActionFor(null);
@@ -504,11 +500,6 @@ export default function ProviderInvoices() {
                         )}
                       </div>
                     </div>
-                    {disputes.available && refundActions[inv.id] && (
-                      <div className="text-[12.5px] text-equine-inkMuted mt-2 break-words" data-testid={`provider-invoice-refund-action-${inv.id}`}>
-                        Refund recorded as billing action {refundActions[inv.id].id}. A dispute&apos;s refund correction on this invoice can link it if the refund came after the outcome was accepted.
-                      </div>
-                    )}
                     {actionFor?.id === inv.id && (
                       <div className="mt-3 flex flex-col sm:flex-row gap-2">
                         {actionFor.kind === "refund" && (
@@ -527,7 +518,7 @@ export default function ProviderInvoices() {
         </div>
       )}
       </fieldset>
-      <ProviderDisputesSection disputes={disputes} invoices={invoices} refunds={refundActions} />
+      <ProviderDisputesSection disputes={disputes} invoices={invoices} />
     </div>
   );
 }

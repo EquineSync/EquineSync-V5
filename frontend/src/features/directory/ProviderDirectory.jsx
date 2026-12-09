@@ -4,7 +4,7 @@ import { activeBarn, api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, StatusPill } from "../../components/Primitives";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
-import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
+import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, identityKey, labelOf, refusal, sharedWords, switchedOff, valueWords } from "./directoryShared";
 
 // FF-27-R004, R005: search the provider directory and leave a held review. GET /directory/providers answers 404
 // while PROVIDER_FEATURES omits `directory`, so the page shows nothing until it answers; the review parts show only
@@ -19,13 +19,14 @@ const NO_FILTERS = { category: "", state: "" };
 const EMPTY_REVIEW = { rating: "", text: "" };
 const SHOWN = FIELDS.filter((field) => field.name !== "display_name");
 
+// A person, barn or role change remounts the page, so it reads afresh (useOperationalContext seals it otherwise).
 export default function ProviderDirectory() {
   const { user } = useAuth() || {};
-  return <DirectorySearch key={JSON.stringify([user?.id, activeBarn?.get?.(), user?.barn_id, user?.role])} />;
+  return <DirectorySearch key={identityKey(user, activeBarn?.get?.())} />;
 }
 
 function Website({ value }) {
-  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return valueWords(value);
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return sharedWords(value);
   return <a href={value} target="_blank" rel="noopener noreferrer" className="underline break-all">{value}</a>;
 }
 
@@ -48,6 +49,7 @@ function DirectorySearch() {
   const loaded = useRef(false);          // the page shows only after the search has answered once
   const reviewsLoaded = useRef(false);   // the review parts show only after the author's list has answered once
   const latest = useRef(0);              // only the newest search may fill the list
+  const tried = useRef({ wanted: NO_FILTERS, after: null });   // what "Try again" asks for: the search that failed
   const reviewBusy = useRef(false);
   const { capture, requestConfig } = useOperationalContext(() => {
     setAnswer(null); setAvailable(false); loaded.current = false; reviewsLoaded.current = false; setReviewsOn(false);
@@ -57,6 +59,7 @@ function DirectorySearch() {
   const search = useCallback(async (wanted, after = null) => {
     const ticket = latest.current + 1;
     latest.current = ticket;
+    tried.current = { wanted, after };
     const current = capture();
     const params = { limit: PAGE_SIZE };
     if (wanted.category) params.category = wanted.category;
@@ -168,7 +171,7 @@ function DirectorySearch() {
       <p className={`${SMALL} mb-4`} data-testid="directory-ordering">{ordering}</p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="directory-failed">
-          The directory could not be searched. <button type="button" className="underline" onClick={() => search(applied)}>Try again</button>
+          The directory could not be searched. <button type="button" className="underline" onClick={() => search(tried.current.wanted, tried.current.after)}>Try again</button>
         </p>
       )}
 
@@ -195,14 +198,10 @@ function DirectorySearch() {
                     <div key={field.name} className="text-[12.5px] break-words">
                       <dt className="inline text-equine-inkMuted">{field.label}: </dt>
                       <dd className="inline text-equine-ink" data-testid={`directory-result-${item.listing_id}-${field.name}`}>
-                        {field.name === "website" ? <Website value={item.website} /> : valueWords(item[field.name])}
+                        {field.name === "website" ? <Website value={item.website} /> : sharedWords(item[field.name])}
                       </dd>
                     </div>
                   ))}
-                  <div className="text-[12.5px]">
-                    <dt className="inline text-equine-inkMuted">Availability: </dt>
-                    <dd className="inline text-equine-ink" data-testid={`directory-result-${item.listing_id}-availability`}>Unknown</dd>
-                  </div>
                 </dl>
                 {reviewsOn && reviewing !== item.listing_id && (
                   <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-3" disabled={reviewWorking}

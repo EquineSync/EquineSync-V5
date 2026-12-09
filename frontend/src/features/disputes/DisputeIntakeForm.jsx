@@ -5,12 +5,14 @@ import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, newOperationId, refusal } f
 
 // FF-27-R008: the payer raises a dispute about one invoice (POST /disputes), or
 // saves it as a draft. The operation_id is the attempt's idempotency key: a retry
-// of the same form sends the same key (the server answers with the case it made),
-// and any change to the form makes a new attempt with a new key.
+// of the same form sends the same key, whether it is sent or saved as a draft (the
+// server answers with the case that key already made, as it was made: core open_case,
+// _replay), and any change to the form makes a new attempt with a new key.
 const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 // The server's own words for a bad line amount (core/dispute_cases.py _lines).
 const AMOUNT_WORDS = "A disputed amount is a number above zero and at most the line's amount.";
-const LOST = "The answer did not arrive, so it is not known whether the case was saved. Send it again as it is: the same attempt is never saved twice.";
+const CHECKING = "The answer did not arrive. Reading your disputes again...";
+const LOST = "The answer did not arrive, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.";
 
 export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel }) {
   const kinds = OPENABLE_KINDS.filter(([kind]) => !Array.isArray(disputes.kinds) || disputes.kinds.includes(kind));
@@ -47,24 +49,30 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
     const body = {
       kind, invoice_id: invoice.id, summary: summary.trim(),
       lines: picked.map((index) => (String(chosen[index] || "").trim() ? { index, amount: Number(String(chosen[index]).trim()) } : { index })),
-      links: cleanLinks(links), draft,
+      links: cleanLinks(links),
     };
-    const key = JSON.stringify(body);
+    const key = JSON.stringify(body);   // not `draft`: a lost draft followed by a send is the same attempt
     if (attempt.current.key !== key) attempt.current = { key, id: newOperationId() };
     gate.current = true;
     const current = disputes.capture();
     setBusy(true); setNotice(null);
     try {
-      const { data } = await api.post(ROUTE, { ...body, operation_id: attempt.current.id }, disputes.requestConfig);
+      const { data } = await api.post(ROUTE, { ...body, draft, operation_id: attempt.current.id }, disputes.requestConfig);
       if (!current()) return;
       attempt.current = { key: null, id: null };
       disputes.replace(data);
       onDone(data);
     } catch (error) {
       if (!current()) return;
-      setNotice(error?.response ? refusal(error, "The case could not be saved. Nothing was sent.") : LOST);
-      // A 409 may mean a case on these lines is already open; a lost answer may mean this one was saved. Show it.
-      if (!error?.response || error.response.status === 409) disputes.load();
+      if (!error?.response) {
+        // The case may have been saved: read the list again before another send is offered, and say so.
+        setNotice(CHECKING);
+        await disputes.load();
+        if (current()) setNotice(LOST);
+        return;
+      }
+      setNotice(refusal(error, "The case could not be saved. Nothing was sent."));
+      if (error.response.status === 409) disputes.load();   // a case on these lines may already be open: show it
     } finally {
       if (current()) { gate.current = false; setBusy(false); }
     }

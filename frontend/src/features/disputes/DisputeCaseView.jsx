@@ -1,10 +1,10 @@
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { api } from "../../lib/api";
 import { StatusPill } from "../../components/Primitives";
 import { ConfirmStep, FIELD, LinksEditor, TextStep, cleanLinks } from "./DisputeFields";
 import {
   KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, linkLabel, nextWords,
-  refundable, refusal, stageOf, statusOf, stepWords, treatmentBlocked, when,
+  UNRECORDED, refusal, stageOf, statusOf, stepWords, treatmentBlocked, when,
 } from "./disputeWords";
 
 // FF-27-R008: one dispute case, with the steps this reader may take at its status.
@@ -167,17 +167,18 @@ function EvidenceForm({ busy, onSubmit, onCancel, testid }) {
   );
 }
 
-const PROPOSABLE = ["credit", "refund", "rework", "other"];   // void is left out: its correction can't be recorded here
+// A refund or a void is left out: its correction links a billing action (core VERIFIED_TREATMENTS)
+// whose id no screen shows, so it could be accepted here but never recorded.
+const PROPOSABLE = ["credit", "rework", "other"];
 
-function OutcomeForm({ busy, invoiceStatus, onSubmit, onCancel, testid }) {
+function OutcomeForm({ busy, onSubmit, onCancel, testid }) {
   const [resolution, setResolution] = useState("partial");
   const [treatment, setTreatment] = useState("credit");
   const [amount, setAmount] = useState("");
   const [summary, setSummary] = useState("");
-  const options = resolution === "no_change" ? ["no_change"]
-    : PROPOSABLE.filter((kind) => kind !== "refund" || !invoiceStatus || refundable(invoiceStatus));
+  const options = resolution === "no_change" ? ["no_change"] : PROPOSABLE;
   const chosen = options.includes(treatment) ? treatment : options[0];
-  const needsAmount = chosen === "refund" || chosen === "credit";
+  const needsAmount = chosen === "credit";
   const amountOk = !needsAmount || (AMOUNT.test(amount.trim()) && Number(amount) > 0);
   const ready = summary.trim() && amountOk && !busy;
   const send = (event) => {
@@ -208,7 +209,7 @@ function OutcomeForm({ busy, invoiceStatus, onSubmit, onCancel, testid }) {
         <textarea className={FIELD} rows={3} maxLength={2000} value={summary} disabled={busy} onChange={(event) => setSummary(event.target.value)} data-testid={`${testid}-summary`} />
       </label>
       <p className="text-[12.5px] text-equine-inkMuted sm:col-span-2">
-        The payer accepts this outcome or appeals it, and an appeal comes back to you. A void is not offered here: recording a void needs its billing-action id, which no screen shows yet.
+        The payer accepts this outcome or appeals it, and an appeal comes back to you. A refund or a void is not offered here: recording either needs its billing-action id, which no screen shows yet.
       </p>
       <div className="flex gap-3 items-center sm:col-span-2">
         <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Propose this outcome"}</button>
@@ -218,39 +219,16 @@ function OutcomeForm({ busy, invoiceStatus, onSubmit, onCancel, testid }) {
   );
 }
 
-function CorrectionForm({ row, busy, refundAction, onSubmit, onCancel, testid }) {
-  const kind = row.treatment?.kind;
-  const [actionId, setActionId] = useState(refundAction?.id || "");
+// A refund or a void closes the case only by linking its billing action (core record_correction), and no
+// screen shows that id yet: the provider page's refund and void receipts drop it (finance_editor_commands).
+const CANNOT_RECORD = {
+  refund: "Recording a refund needs the refund's billing-action id, which no screen shows yet, so it can't be recorded here. The payer can reopen the accepted outcome or withdraw the case; you can reopen it only once the invoice can no longer take a refund.",
+  void: "Recording a void needs the void's billing-action id, which no screen shows yet, so it can't be recorded here. The payer can reopen the accepted outcome or withdraw the case; you can reopen it once the invoice can no longer be voided.",
+};
+
+function CorrectionForm({ busy, onSubmit, onCancel, testid }) {
   const [note, setNote] = useState("");
   const [links, setLinks] = useState([]);
-  if (kind === "void") {
-    return (
-      <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-void`}>
-        Recording a void needs the void&apos;s billing-action id, which no screen shows yet, so it can&apos;t be recorded here. The payer can reopen the accepted outcome; you can reopen it once the invoice can no longer be voided.
-      </p>
-    );
-  }
-  if (kind === "refund") {
-    const ready = actionId.trim() && !busy;
-    return (
-      <form className="grid gap-2 mt-2" data-testid={testid}
-        onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note.trim() || null, links: [{ type: "billing_action", id: actionId.trim() }] }); }}>
-        <p className="text-[12.5px] text-equine-inkMuted">
-          Link the refund made on this invoice after the outcome was accepted, for at least {dollars(row.outcome?.amount)}. A refund recorded on this page shows its billing-action id under the invoice. A checked refund closes the case.
-        </p>
-        <label className="text-[12.5px] text-equine-inkMuted">Refund&apos;s billing-action id
-          <input className={FIELD} maxLength={120} value={actionId} disabled={busy} onChange={(event) => setActionId(event.target.value)} data-testid={`${testid}-action`} />
-        </label>
-        <label className="text-[12.5px] text-equine-inkMuted">A note (optional)
-          <textarea className={FIELD} rows={2} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
-        </label>
-        <div className="flex gap-3 items-center">
-          <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Record the refund"}</button>
-          <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
-        </div>
-      </form>
-    );
-  }
   const ready = note.trim() && !busy;
   return (
     <form className="grid gap-2 mt-2" data-testid={testid}
@@ -317,6 +295,11 @@ function PayerSteps({ row, busy, form, setForm, run }) {
             onSubmit={(text) => run("correction/reject", { text })} onCancel={() => setForm(null)} />}
         </div>
       )}
+      {treatment === "awaiting_correction" && UNRECORDED.includes(row.treatment?.kind) && (
+        <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("correction-unrecorded")}>
+          The provider can&apos;t record this {row.treatment.kind} on these screens yet: it needs a billing-action id that no screen shows. You can reopen the accepted outcome, or withdraw the case.
+        </p>
+      )}
       {treatment === "awaiting_correction" && (form === "reopen"
         ? <TextStep label="Why the accepted outcome cannot be carried out" maxLength={2000} button="Reopen it" busy={busy} testid={t("reopen")}
             hint="Reopening puts the accepted outcome back under review; any hold stays on." onSubmit={(text) => run("outcome/reopen", { text })} onCancel={() => setForm(null)} />
@@ -334,7 +317,7 @@ function PayerSteps({ row, busy, form, setForm, run }) {
   );
 }
 
-function ProviderSteps({ row, busy, form, setForm, run, invoiceStatus, refundAction }) {
+function ProviderSteps({ row, busy, form, setForm, run, invoiceStatus }) {
   const id = row.id;
   const status = row.status;
   const outcome = row.outcome?.state;
@@ -364,7 +347,7 @@ function ProviderSteps({ row, busy, form, setForm, run, invoiceStatus, refundAct
       {discussing && form === "response" && <TextStep label="Your response" maxLength={4000} button="Send the response" busy={busy} testid={t("response")}
         onSubmit={(text) => run("response", { text })} onCancel={() => setForm(null)} />}
       {discussing && form === "request" && <TextStep label="What information is needed" maxLength={1000} button="Ask" busy={busy} testid={t("request")}
-        hint="The case waits for the payer's answer." onSubmit={(text) => run("request-information", { text })} onCancel={() => setForm(null)} />}
+        hint="The case waits for their answer." onSubmit={(text) => run("request-information", { text })} onCancel={() => setForm(null)} />}
       {discussing && status === "under_review" && !complaint && !responded && (
         <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("needs-response")}>Record a response before proposing an outcome.</p>
       )}
@@ -372,17 +355,18 @@ function ProviderSteps({ row, busy, form, setForm, run, invoiceStatus, refundAct
         <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("complaint")}>A service complaint is settled by remedies, each accepted separately. Remedies are not on this screen yet.</p>
       )}
       {discussing && form === "outcome" && !complaint && (
-        <OutcomeForm busy={busy} invoiceStatus={invoiceStatus} testid={t("outcome")} onSubmit={(body) => run("outcome", body)} onCancel={() => setForm(null)} />
+        <OutcomeForm busy={busy} testid={t("outcome")} onSubmit={(body) => run("outcome", body)} onCancel={() => setForm(null)} />
       )}
       {status === "under_review" && outcome === "proposed" && (
         <p className="text-[12.5px] text-equine-inkMuted">The payer is deciding on your proposed outcome.</p>
       )}
       {treatment?.state === "awaiting_correction" && (
         <div className="grid gap-2" data-testid={t("correction-due")}>
-          {treatment.kind === "void" || form === "correction"
-            ? <CorrectionForm key={refundAction?.id || "none"} row={row} busy={busy} refundAction={refundAction} testid={t("correction")}
-                onSubmit={(body) => run("correction", body)} onCancel={() => setForm(null)} />
-            : <div><Opener label="Record the correction" busy={busy} onClick={() => setForm("correction")} testid={t("correction-open")} /></div>}
+          {UNRECORDED.includes(treatment.kind)
+            ? <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("correction-unrecorded")}>{CANNOT_RECORD[treatment.kind]}</p>
+            : form === "correction"
+              ? <CorrectionForm busy={busy} testid={t("correction")} onSubmit={(body) => run("correction", body)} onCancel={() => setForm(null)} />
+              : <div><Opener label="Record the correction" busy={busy} onClick={() => setForm("correction")} testid={t("correction-open")} /></div>}
           {treatmentBlocked(treatment.kind, invoiceStatus) && (form === "reopen"
             ? <TextStep label="Why the accepted outcome cannot be carried out" maxLength={2000} button="Reopen it" busy={busy} testid={t("reopen")}
                 hint="The invoice can no longer take this outcome, so it goes back under review." onSubmit={(text) => run("outcome/reopen", { text })} onCancel={() => setForm(null)} />
@@ -411,29 +395,30 @@ const DONE = {
   "outcome/reopen": () => "Reopened. The case is back under review.",
   acknowledge: () => "Acknowledged.",
   review: () => "Review started.",
-  "request-information": () => "Your question is recorded. The payer sees it when they open their disputes.",
+  "request-information": () => "Your question is recorded. They see it when they open their disputes.",
   response: () => "Response recorded.",
   outcome: () => "Outcome proposed. The payer sees it when they open their disputes.",
   correction: (row) => (row.closed_at ? "Correction recorded and checked. The case is closed." : "Correction recorded. The payer confirms it next."),
 };
 
-export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatus, refundAction }) {
+export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatus }) {
   const [form, setForm] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState(null);
-  const gate = useRef(false);   // one step at a time; a second press is ignored until the first answers
+  // One step at a time per case. The step in flight and its answer are kept in useDisputes, not
+  // here, so closing and reopening this view while a step is out neither forgets nor repeats it.
+  const step = disputes.steps?.[row.id] || {};
+  const busy = Boolean(step.busy);
+  const notice = step.notice || null;
 
   const run = async (path, body) => {
-    if (gate.current) return false;
-    gate.current = true;
+    if (!disputes.claim(row.id)) return false;
     const current = disputes.capture();
-    setBusy(true); setNotice(null);
+    let said = null;
     try {
       const { data } = await api.post(`${ROUTE}/${row.id}/${path}`, body, disputes.requestConfig);
       if (!current()) return false;
       disputes.replace(data);
       setForm(null);
-      setNotice({ ok: true, text: (DONE[path] || (() => "Recorded."))(data || {}) });
+      said = { ok: true, text: (DONE[path] || (() => "Recorded."))(data || {}) };
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -442,13 +427,13 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         // The case moved, or the answer was lost: the server's own read is what is true now.
         const words = status === 409 ? `${refusal(error, "The case changed.")} The case was read again; this is where it stands now.` : UNKNOWN;
         await disputes.refresh(row.id);
-        if (current()) { setForm(null); setNotice({ ok: false, text: words }); }
+        if (current()) { setForm(null); said = { ok: false, text: words }; }
       } else {
-        setNotice({ ok: false, text: refusal(error, "This step was refused. Nothing was changed.") });
+        said = { ok: false, text: refusal(error, "This step was refused. Nothing was changed.") };
       }
       return false;
     } finally {
-      if (current()) { gate.current = false; setBusy(false); }
+      if (current()) disputes.settle(row.id, said);
     }
   };
 
@@ -462,7 +447,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         <div className="mt-3" data-testid={`dispute-steps-${row.id}`}>
           {viewpoint === "payer"
             ? <PayerSteps row={row} busy={busy} form={form} setForm={setForm} run={run} />
-            : <ProviderSteps row={row} busy={busy} form={form} setForm={setForm} run={run} invoiceStatus={invoiceStatus} refundAction={refundAction} />}
+            : <ProviderSteps row={row} busy={busy} form={form} setForm={setForm} run={run} invoiceStatus={invoiceStatus} />}
         </div>
       )}
       {notice && (

@@ -60,6 +60,20 @@ export const refusal = (error, fallback) => {
 export const switchedOff = (error) => error?.response?.status === 404
   && ["Not found", "Not Found"].includes(error?.response?.data?.detail);
 
+// One identity for keying a screen: useOperationalContext (hooks/useOperationalRecovery.js) seals a screen for good once
+// the person, barn or role differs from the first one it saw, so each screen remounts, and reads afresh, on a change.
+export const identityKey = (user, barn) => JSON.stringify([
+  user?.id, barn || user?.barn_id || user?.primary_barn_id || null, user?.role, user?.platform_role,
+]);
+
+// A search result holds only the fields its provider made public (core/provider_directory.py public_view), so a
+// missing one was not shared in search: it is never shown as blank.
+export const sharedWords = (value) => {
+  if (Array.isArray(value)) return value.length ? value.join(", ") : "Not shared";
+  if (typeof value === "string" && value.trim()) return value;
+  return "Not shared";
+};
+
 // A listed value as words: a list is joined, a missing value is "Unknown", never blank.
 export const valueWords = (value) => {
   if (Array.isArray(value)) return value.length ? value.join(", ") : "Unknown";
