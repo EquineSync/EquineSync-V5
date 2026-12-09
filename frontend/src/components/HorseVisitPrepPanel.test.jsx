@@ -216,7 +216,7 @@ describe("where the page does not say who may answer, the panel reads the horse 
   test.each([
     ["the horse's owner is offered answers", { id: "o1", role: "horse_owner" }, () => Promise.resolve({ data: horse }), true],
     ["the horse's trainer is offered answers", { id: "t1", role: "trainer", barn_id: "b9" }, () => Promise.resolve({ data: horse }), true],
-    ["an active leasee (it reads, but the server takes no answer) is not", { id: "l1", role: "rider" }, () => Promise.resolve({ data: horse }), false],
+    ["a reader the horse does not name as owner or trainer (an active leasee reads, but the server takes no answer) is not", { id: "l1", role: "rider" }, () => Promise.resolve({ data: horse }), false],
     ["an owner who is a minor is not", { id: "o1", role: "horse_owner", minor_status: "minor" }, () => Promise.resolve({ data: horse }), false],
     ["nobody is, when the horse cannot be read", { id: "o1", role: "horse_owner" }, () => Promise.reject(refused(404, "Horse not found")), false],
   ])("%s", async (_, user, horseAnswer, offered) => {
@@ -262,4 +262,32 @@ test("of two saves on their way, the older one's answer does not replace the new
   await settle();
   expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded");
   expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Done, recorded");
+});
+
+test("where no list has a question, the horse is not read to decide who may answer", async () => {
+  api.get.mockResolvedValue({ data: { items: [list({ readiness: [] })] } });
+  render(<HorseVisitPrepPanel horseId="h1" />);
+  await screen.findByTestId("horse-visit-prep-task-vp1-t1");
+  await settle();
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain(HORSE);
+});
+
+test("a read already on its way when a save answers does not put back what the save replaced", async () => {
+  const both = (t3) => list({ tasks: [{ ...list().tasks[0] }, { ...list().tasks[0], key: "t3", label: "Groom him", ...t3 }] });
+  let lateRead;
+  api.get.mockResolvedValueOnce({ data: { items: [both({})] } })
+    .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }));
+  api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."))
+    .mockResolvedValueOnce({ data: both({ outcome: "done", recorded_by: "u1", recorded_at: "2026-12-14T07:01:00+00:00" }) });
+  render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
+  for (const key of ["t1", "t3"]) {   // t1 is refused as changed, which reads the list again; t3 is saved meanwhile
+    fireEvent.click(await screen.findByTestId(`horse-visit-prep-record-vp1-${key}-open`));
+    const form = screen.getByTestId(`horse-visit-prep-record-vp1-${key}`);
+    fireEvent.click(within(form).getByLabelText("Done"));
+    fireEvent.click(within(form).getByTestId(`horse-visit-prep-record-vp1-${key}-save`));
+    if (key === "t1") await waitFor(() => expect(lateRead).toBeDefined());
+  }
+  await waitFor(() => expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded"));
+  await act(async () => { lateRead({ data: { items: [both({})] } }); });   // started before the save, so older than its answer
+  expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded");
 });

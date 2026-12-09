@@ -75,4 +75,6 @@ test.each([
   mount();
   await screen.findByTestId("horse-visit-prep-question-pvpl1-i1");
   expect(Boolean(screen.queryByTestId("horse-visit-prep-answer-pvpl1-i1-open"))).toBe(offered);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(api.get.mock.calls.filter(([url]) => url === "/horses/h-1")).toHaveLength(1);   // the page says who may answer: the panel does not read the horse again
 });

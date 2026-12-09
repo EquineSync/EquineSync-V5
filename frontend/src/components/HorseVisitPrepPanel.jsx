@@ -72,7 +72,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
     }
   }, [horseId, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
-  const needsHorse = answerable === undefined && Boolean(lists?.length);
+  const needsHorse = answerable === undefined && Boolean(lists?.some((list) => list.readiness?.length));   // only questions are answered
   useEffect(() => {
     if (!needsHorse) return;
     const current = capture();
@@ -81,9 +81,11 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
       .catch(() => {});
   }, [needsHorse, horseId, capture, requestConfig]);
   const mayAnswer = answerable === undefined ? mayAnswerVisitPrep(user, horse) : answerable;
-  // An answer to a save is the list as it now stands; it shows unless a read, or another save, started after it.
+  // An answer to a save is the list as it now stands; it shows unless a read, or another save, started after it. A
+  // read already on its way when it shows is older than it, so that read's answer is set aside.
   const saved = useCallback((row, startedAt, save) => {
     if (startedAt !== latest.current || save !== saves.current) { load(); return; }
+    latest.current += 1;
     setLists((now) => (now || []).map((list) => (list.id === row.id ? row : list)));
   }, [load]);
 

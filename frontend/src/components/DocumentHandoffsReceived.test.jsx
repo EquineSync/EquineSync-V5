@@ -92,6 +92,7 @@ test("a document that cannot be opened, and a list that cannot be read again, le
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   await settle();
   expect(screen.getByTestId("document-handoffs-received-pdh1")).toBeInTheDocument();
+  expect(screen.getByTestId("document-handoffs-received-stale")).toHaveTextContent("This may be out of date: it could not be read again.");
 });
 
 test.each([[401], [403], [404]])("a read again refused with %s takes the handoffs away", async (status) => {

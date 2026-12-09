@@ -27,16 +27,19 @@ export default function DocumentHandoffsReceived(props) {
 
 function Received({ horseId, testid = "document-handoffs-received", className = "" }) {
   const [items, setItems] = useState(null);
-  const scope = useOperationalContext(() => setItems(null));
+  const [stale, setStale] = useState(false);   // shown, but the last read of the list failed
+  const scope = useOperationalContext(() => { setItems(null); setStale(false); });
   const { capture, requestConfig } = scope;
   const load = useCallback(async () => {
     const current = capture();
     try {
       const { data } = await api.get("/me/document-handoffs", requestConfig);
-      if (current() && Array.isArray(data?.items)) setItems(data.items);
+      if (current() && Array.isArray(data?.items)) { setItems(data.items); setStale(false); }
     } catch (err) {
-      // Switched off, or no longer this person's to read: nothing shows. Any other failure keeps what is shown.
-      if (current() && GONE.has(err?.response?.status)) setItems(null);
+      // Switched off, or no longer this person's to read: nothing shows. Any other failure keeps what is shown, marked.
+      if (!current()) return;
+      if (GONE.has(err?.response?.status)) setItems(null);
+      else setStale(true);
     }
   }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
@@ -62,6 +65,11 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
         Documents a provider chose to hand to you, with what they are for. They stay here while the provider keeps the
         handoff and you are connected to the horse.
       </p>
+      {stale ? (
+        <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-stale`}>
+          This may be out of date: it could not be read again.
+        </p>
+      ) : null}
       <ul className="mt-3 grid gap-3">
         {shown.map((handoff) => (
           <li key={handoff.id} data-testid={`${testid}-${handoff.id}`}>
