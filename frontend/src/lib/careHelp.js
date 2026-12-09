@@ -12,9 +12,11 @@ export const LEAD_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 export const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
 // The settings read is for barn leads. Other barn staff are refused with this exact reason while the routes are
 // mounted; any other answer (404 when the switch is off, a facility or session refusal) is not "here".
-const LEAD_REFUSAL = "Barn management or a trainer reviews Need help";
+// routes/care_help.py refuses other barn staff with these exact words; CareNeedHelp.test.jsx reads that file to keep them in step.
+export const LEAD_REFUSAL = "Barn management or a trainer reviews Need help";
 
 let probe = null;
+let absent = false;   // the server answered "not here" (404): the routes are not mounted
 
 // Asked once per page load for the menu; a "not here" answer is kept, any other failure is asked again next time.
 export function careHelpAvailable() {
@@ -25,15 +27,23 @@ export function careHelpAvailable() {
       .catch((e) => {
         const status = e?.response?.status;
         if (status === 403 && e?.response?.data?.detail === LEAD_REFUSAL) return true;
-        if (status !== 404) probe = null;
+        if (status === 404) absent = true;
+        else probe = null;
         return false;
       });
   }
   return probe;
 }
 
+// False after a probe that could not tell (a refusal of another kind, a server error, no connection): the page then
+// says it could not reach Need help, never that Need help does not exist.
+export function careHelpKnownAbsent() {
+  return absent;
+}
+
 export function resetCareHelpAvailable() {
   probe = null;
+  absent = false;
 }
 
 export function useCareHelpAvailable(enabled = true) {

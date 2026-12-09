@@ -33,7 +33,7 @@ function itemWords(i) {
   return `${KINDS[i.kind] || i.kind}: ${i.item}, ${i.quantity} ${i.unit}`;
 }
 
-function PreparationForm({ horseId, onSaved }) {
+function PreparationForm({ horseId, onSaved, onCancel }) {
   const [form, setFormState] = useState(blankForm);
   const [operation, setOperation] = useState(newOperation);
   const [busy, setBusy] = useState(false);
@@ -55,7 +55,7 @@ function PreparationForm({ horseId, onSaved }) {
     try {
       await api.post("/care-preparations", {
         operation_id: operation, horse_id: horseId, outcome: form.outcome,
-        reason: form.reason.trim() || null,
+        reason: needsReason ? form.reason.trim() || null : null,   // a reason typed, then hidden, is not sent
         items: items.map((i) => ({ kind: i.kind, item: i.item.trim(), quantity: Number(i.quantity), unit: i.unit.trim() })),
         checklist: form.checklist.map((c) => ({ item: c.item.trim(), result: c.result })),
         prepared_at: new Date(form.prepared_at).toISOString(),
@@ -112,6 +112,8 @@ function PreparationForm({ horseId, onSaved }) {
             <select className={input} value={row.result} onChange={(e) => setCheck(i, "result", e.target.value)} aria-label="Result">
               {Object.entries(CHECKS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
+            <button type="button" className={`${button} col-span-3 sm:col-span-1`} aria-label={`Remove check ${i + 1}`}
+              onClick={() => setForm({ ...form, checklist: form.checklist.filter((_, j) => j !== i) })}>Remove</button>
           </div>
         ))}
         {form.checklist.length < 30 ? (
@@ -130,35 +132,38 @@ function PreparationForm({ horseId, onSaved }) {
           onChange={(e) => setForm({ ...form, prepared_at: e.target.value })} required data-testid="care-prep-when" />
       </label>
       {error ? <p role="alert">{error}</p> : null}
-      <div><button type="submit" className={button} disabled={busy || !ready} data-testid="care-prep-save">Save the preparation</button></div>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className={button} disabled={busy || !ready} data-testid="care-prep-save">Save the preparation</button>
+        <button type="button" className={button} onClick={onCancel} data-testid="care-prep-cancel">Cancel</button>
+      </div>
     </form>
   );
 }
 
 export default function CarePreparationsPanel({ horseId, role }) {
   const staff = PREPARATION_ROLES.includes(role);
-  const [state, setState] = useState({ loading: true, rows: null, off: false, error: null });
+  // Shown only once the list has been read: a failure before that (a 404 where the switch is off, a refusal, or a
+  // server that did not answer) shows nothing, so nothing new appears where preparations are off.
+  const [state, setState] = useState({ seen: false, rows: [], error: null });
   const [adding, setAdding] = useState(false);
   const load = useCallback(() => {
     if (!staff) return;
     api.get(`/horses/${horseId}/care-preparations`)
-      .then((r) => setState({ loading: false, rows: Array.isArray(r.data) ? r.data : [], off: false, error: null }))
-      .catch((e) => setState({ loading: false, rows: null, off: e?.response?.status === 404 || e?.response?.status === 403,
-        error: errorText(e, "Preparations could not be loaded.") }));
+      .then((r) => setState((s) => (Array.isArray(r?.data) ? { seen: true, rows: r.data, error: null } : s)))
+      .catch((e) => setState((s) => (s.seen ? { ...s, error: errorText(e, "Preparations could not be read again. Reload the page.") } : s)));
   }, [horseId, staff]);
   useEffect(() => { load(); }, [load]);
-  if (!staff || state.loading || state.off) return null;
+  if (!staff || !state.seen) return null;
   return (
     <section className="mt-6 space-y-3" data-testid="care-prep-panel">
       <h3 className="font-display text-2xl">Preparations</h3>
       <p className="text-[13px] text-equine-inkMuted">
         What was made ready for this horse. A preparation is not feeding: it does not complete a feed task or record that anything was given.
       </p>
-      {state.rows === null ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : (
-        <>
-          {adding ? <PreparationForm horseId={horseId} onSaved={() => { setAdding(false); load(); }} />
-            : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}
-          {!state.rows.length ? <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p> : (
+      {state.error ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
+      {adding ? <PreparationForm horseId={horseId} onSaved={() => { setAdding(false); load(); }} onCancel={() => setAdding(false)} />
+        : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}
+      {!state.rows.length ? <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p> : (
             <ul className="grid gap-2">
               {state.rows.map((p) => (
                 <li key={p.id} className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`} data-testid={`care-prep-${p.id}`}>
@@ -169,8 +174,6 @@ export default function CarePreparationsPanel({ horseId, role }) {
                 </li>
               ))}
             </ul>
-          )}
-        </>
       )}
     </section>
   );

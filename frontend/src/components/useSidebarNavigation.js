@@ -112,7 +112,7 @@ export function withMaintenance(sections, available) {
 }
 
 // FF-09-R006: Need help, shown to barn staff only where the server has it (lib/careHelp.js).
-export const CARE_HELP_ITEM = { to: HELP_HOME, label: "Need help", icon: "support" };
+export const CARE_HELP_ITEM = { to: HELP_HOME, label: "Need help", icon: "alert" };   // "support" is the Support page's
 
 export function withCareHelp(sections, available, role) {
   if (!available || !sections.length || !CARE_HELP_STAFF_ROLES.includes(role)) return sections;

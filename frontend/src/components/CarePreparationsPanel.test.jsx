@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import CarePreparationsPanel from "./CarePreparationsPanel";
 import { api } from "../lib/api";
 
@@ -13,6 +13,8 @@ const ROW = { id: "prep_1", horse_id: "h1", outcome: "partial", reason: "Out of 
   checklist: [{ item: "Water bucket clean", result: "fail" }], administration_recorded: false };
 
 const show = (role = "groom") => render(<CarePreparationsPanel horseId="h1" role={role} />);
+// The panel is empty while it reads too, so let every pending answer land before checking that it stays empty.
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 const fill = (i, { kind, item, quantity, unit }) => {
   const row = screen.getByTestId(`care-prep-item-${i}`);
   if (kind) fireEvent.change(within(row).getByLabelText("Kind"), { target: { value: kind } });
@@ -27,14 +29,18 @@ beforeEach(() => {
 
 describe("where the switch is off nothing new shows", () => {
   test.each([
-    ["the route is not mounted", 404, "Not Found"],
-    ["the reader is not barn staff here", 403, "Barn staff record preparations"],
-  ])("shows nothing when %s", async (_name, status, detail) => {
-    api.get.mockRejectedValue({ response: { status, data: { detail } } });
+    ["the route is not mounted", { response: { status: 404, data: { detail: "Not Found" } } }],
+    ["the reader is not barn staff here", { response: { status: 403, data: { detail: "Barn staff record preparations" } } }],
+    ["the server did not answer", { response: { status: 502, data: {} } }],
+    ["there is no connection", new Error("network")],
+    ["the answer is not a list", null],
+  ])("shows nothing when %s", async (_name, failure) => {
+    if (failure) api.get.mockRejectedValue(failure);
+    else api.get.mockResolvedValue({ data: { detail: "unexpected" } });
     const { container } = show();
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(LIST));
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
-    expect(screen.queryByTestId("care-prep-panel")).toBeNull();
+    await settle();
+    expect(container).toBeEmptyDOMElement();
   });
 
   test.each(["horse_owner", "veterinarian", "rider", undefined])("asks nothing for a %s", (role) => {
@@ -98,6 +104,36 @@ describe("staff read and record preparations", () => {
     fireEvent.click(screen.getByTestId("care-prep-save"));
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
     expect(api.post.mock.calls[0][1]).toMatchObject({ outcome: "not_prepared", reason: "Horse away at a show", items: [] });
+  });
+
+  test("a reason typed and then hidden is not sent", async () => {
+    api.get.mockResolvedValue({ data: [] });
+    api.post.mockResolvedValue({ data: { preparation: ROW, replayed: false } });
+    show();
+    fireEvent.click(await screen.findByTestId("care-prep-add"));
+    fireEvent.change(screen.getByTestId("care-prep-outcome"), { target: { value: "partial" } });
+    fireEvent.change(screen.getByTestId("care-prep-reason"), { target: { value: "Out of alfalfa" } });
+    fireEvent.change(screen.getByTestId("care-prep-outcome"), { target: { value: "prepared" } });
+    fill(0, { item: "Hay", quantity: "3", unit: "flakes" });
+    fireEvent.click(screen.getByTestId("care-prep-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post.mock.calls[0][1]).toMatchObject({ outcome: "prepared", reason: null });
+  });
+
+  test("a check added by mistake can be removed, and the form can be left", async () => {
+    api.get.mockResolvedValue({ data: [] });
+    show();
+    fireEvent.click(await screen.findByTestId("care-prep-add"));
+    fill(0, { item: "Hay", quantity: "3", unit: "flakes" });
+    fireEvent.click(screen.getByRole("button", { name: "Add a check" }));
+    expect(screen.getByTestId("care-prep-save")).toBeDisabled();   // an empty check is not saved
+    fireEvent.click(screen.getByRole("button", { name: "Remove check 1" }));
+    expect(screen.queryByTestId("care-prep-check-0")).toBeNull();
+    expect(screen.getByTestId("care-prep-save")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("care-prep-cancel"));
+    expect(screen.queryByTestId("care-prep-form")).toBeNull();
+    expect(screen.getByTestId("care-prep-add")).toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   test("an amount the server would refuse keeps the save off", async () => {

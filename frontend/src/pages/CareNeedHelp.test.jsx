@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import CareNeedHelp from "./CareNeedHelp";
 import { api } from "../lib/api";
-import { careHelpAvailable, resetCareHelpAvailable } from "../lib/careHelp";
+import { careHelpAvailable, careHelpKnownAbsent, LEAD_REFUSAL as LEAD_WORDS, resetCareHelpAvailable } from "../lib/careHelp";
 import { CARE_HELP_ITEM, withCareHelp } from "../components/useSidebarNavigation";
 
 // FF-09-R006 / FF-41-R003: Need help (core/care_help.py). Off unless CARE_NEED_HELP_ENABLED mounts its routes; then
@@ -14,7 +14,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: je
 
 const LEAD_REFUSAL = { response: { status: 403, data: { detail: "Barn management or a trainer reviews Need help" } } };
 const NOT_HERE = { response: { status: 404, data: { detail: "Not Found" } } };
-const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Bramble" }];
+const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Bramble" }, { id: "h3", name: "Comet (old profile)", merged: true }];
 const settings = (extra = {}) => ({ barn_id: "b1", need_help_enabled: true, recipient_user_ids: ["m1"],
   recipients: [{ user_id: "m1", name: "Morgan Lee", role: "barn_manager" }], missing_configuration: [], ...extra });
 const request = (extra = {}) => ({ id: "help_1", barn_id: "b1", horse_id: "h1", task_id: null, urgency: "routine",
@@ -28,6 +28,7 @@ function serve({ probe = "lead", list = [], staff = [], conf = settings() } = {}
   api.get.mockImplementation((url) => {
     if (url === "/care-help/settings") {
       if (probe === "off") return Promise.reject(NOT_HERE);
+      if (probe === "down") return Promise.reject({ response: { status: 502, data: {} } });
       if (probe === "staff") return Promise.reject(LEAD_REFUSAL);
       return Promise.resolve({ data: conf });
     }
@@ -83,10 +84,32 @@ describe("the probe", () => {
   test("keeps a 'not here' answer and asks again after any other failure or refusal", async () => {
     api.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Your barn's setup is not finished" } } });
     await expect(careHelpAvailable()).resolves.toBe(false);
+    expect(careHelpKnownAbsent()).toBe(false);
     api.get.mockRejectedValueOnce(NOT_HERE);
     await expect(careHelpAvailable()).resolves.toBe(false);
+    expect(careHelpKnownAbsent()).toBe(true);
     await expect(careHelpAvailable()).resolves.toBe(false);
     expect(api.get).toHaveBeenCalledTimes(2);
+  });
+
+  test("a probe that could not tell says so, never that Need help does not exist, and can ask again", async () => {
+    mockUser = person("groom", "g1");
+    serve({ probe: "down" });
+    render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    const box = await screen.findByTestId("care-help-unreachable");
+    expect(box).toHaveTextContent("Need help could not be reached. Try again, or contact your manager directly.");
+    expect(screen.queryByTestId("care-help-unavailable")).toBeNull();
+    expect(screen.queryByTestId("care-help-ask")).toBeNull();
+    serve({ probe: "staff" });
+    fireEvent.click(within(box).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("care-help-ask")).toBeInTheDocument();
+  });
+
+  test("other staff are recognised by the server's own refusal words", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const route = fs.readFileSync(path.join(__dirname, "../../../backend/routes/care_help.py"), "utf8");
+    expect(route).toContain(`require_barn_lead(user, "${LEAD_WORDS}")`);
   });
 });
 
@@ -133,6 +156,32 @@ describe("staff ask for help", () => {
     expect(within(call).getByTestId("care-help-call-number")).toHaveTextContent("Call 555 0100");
   });
 
+  test("merged profiles are never offered, in either form", async () => {
+    mockUser = person("groom", "g1");
+    serve({ probe: "staff" });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    for (const id of ["#care-help-horse", "#care-contact-horse"]) {
+      const names = within(screen.getByLabelText("Horse", { selector: id })).getAllByRole("option").map((o) => o.textContent);
+      expect(names).toEqual(expect.arrayContaining(["Comet", "Bramble"]));
+      expect(names).not.toContain("Comet (old profile)");
+    }
+  });
+
+  test("a request not confirmed for everyone names whom to contact, without saying nobody has it", async () => {
+    mockUser = person("groom", "g1");
+    serve({ probe: "staff" });
+    api.post.mockResolvedValue({ data: { record: request({ state: "delivery_failed" }), replayed: false,
+      direct_contact: [{ user_id: "m1", name: "Morgan Lee", role: "barn_manager" }] } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    await ask();
+    expect(await screen.findByTestId("care-help-answer-state"))
+      .toHaveTextContent("Not confirmed for everyone: at least one inbox notice could not be written.");
+    expect(screen.getByTestId("care-help-direct-contact"))
+      .toHaveTextContent("Not every recipient is confirmed to have it. Contact them directly: Morgan Lee.");
+  });
+
   test("a request that reached nobody says so and who to contact directly", async () => {
     mockUser = person("groom", "g1");
     serve({ probe: "staff" });
@@ -156,8 +205,10 @@ describe("staff ask for help", () => {
       : Promise.resolve({ data: { record: { id: "contact_1" }, replayed: false } })));
     await show();
     await screen.findAllByRole("option", { name: "Comet" });
+    expect(screen.getByTestId("care-help-ask-note")).toHaveTextContent("If it is off, your request is refused");
     await ask();
-    expect(await screen.findByTestId("care-help-ask-error")).toHaveTextContent("Need help is off for this barn.");
+    expect(await screen.findByTestId("care-help-off")).toHaveTextContent("Need help is off for this barn. Record the exception");
+    expect(screen.queryByTestId("care-help-ask-send")).toBeNull();
     fireEvent.change(screen.getByLabelText("Horse", { selector: "#care-contact-horse" }), { target: { value: "h2" } });
     fireEvent.change(screen.getByTestId("care-contact-method"), { target: { value: "in_person" } });
     fireEvent.change(screen.getByTestId("care-contact-who"), { target: { value: "Morgan" } });
@@ -209,7 +260,7 @@ describe("staff ask for help", () => {
 });
 
 describe("barn leads follow each request", () => {
-  test("each request shows its delivery attempts, and a recipient may say they have seen it or take it", async () => {
+  test("each request shows its recipients and delivery attempts; taking one already taken says who has it", async () => {
     mockUser = person("barn_manager", "m1");
     serve({ list: [request()] });
     api.post.mockResolvedValue({ data: { record: request({ responsibility: { by: { user_id: "t1", name: "Tara Trainer" } } }),
@@ -217,6 +268,8 @@ describe("barn leads follow each request", () => {
     await show();
     const row = await screen.findByTestId("care-help-request-help_1");
     expect(row).toHaveTextContent("Routine · Comet");
+    expect(row).toHaveTextContent("Recipients: Morgan Lee");
+    expect(row).not.toHaveTextContent("Sent to");
     expect(within(row).getByTestId("care-help-attempts")).toHaveTextContent("Morgan Lee: in the app, written to their inbox, at 2026-12-09T08:00:01+00:00");
     expect(within(row).getByTestId("care-help-request-state")).toHaveTextContent("Nobody has said they have it yet.");
     fireEvent.click(within(row).getByTestId("care-help-take"));
@@ -246,6 +299,29 @@ describe("barn leads follow each request", () => {
     expect(within(row).queryByTestId("care-help-acknowledge")).toBeNull();
     expect(within(row).queryByTestId("care-help-take")).toBeNull();
     expect(within(row).getByTestId("care-help-request-close")).toBeInTheDocument();   // management may close it
+  });
+
+  test("'I've seen it' after another recipient saw it first says who did", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve({ list: [request({ recipients: [{ user_id: "m1", name: "Morgan Lee" }, { user_id: "t1", name: "Tara Trainer" }] })] });
+    api.post.mockResolvedValueOnce({ data: { record: request({ state: "acknowledged", acknowledged_at: "2026-12-09T08:01:00+00:00",
+      acknowledged_by: { user_id: "t1", name: "Tara Trainer" } }), replayed: true } });
+    await show();
+    const row = await screen.findByTestId("care-help-request-help_1");
+    fireEvent.click(within(row).getByTestId("care-help-acknowledge"));
+    expect(await screen.findByText("Already seen by Tara Trainer.")).toBeInTheDocument();
+    expect(screen.queryByText("Marked as seen.")).toBeNull();
+    expect(api.post).toHaveBeenCalledWith("/care-help/requests/help_1/acknowledge");
+  });
+
+  test("'I've seen it' on a request nobody has seen marks it as seen", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve({ list: [request()] });
+    api.post.mockResolvedValueOnce({ data: { record: request({ state: "acknowledged", acknowledged_at: "2026-12-09T08:01:00+00:00",
+      acknowledged_by: { user_id: "m1", name: "Morgan Lee" } }), replayed: false } });
+    await show();
+    fireEvent.click(within(await screen.findByTestId("care-help-request-help_1")).getByTestId("care-help-acknowledge"));
+    expect(await screen.findByText("Marked as seen.")).toBeInTheDocument();
   });
 
   test("a recipient is offered both on a request nobody has seen or taken", async () => {
@@ -282,10 +358,42 @@ describe("Need help settings", () => {
     expect(await screen.findByTestId("care-help-recipient-t1")).toBeInTheDocument();
     expect(screen.queryByTestId("care-help-recipient-g1")).toBeNull();   // grooms are not recipients
     expect(screen.queryByTestId("care-help-settings-phone")).toBeNull();   // the emergency number's switch is off
+    // Off for the barn: management is told where to turn it on, and no request can be sent.
+    expect(screen.getByTestId("care-help-off")).toHaveTextContent("Need help is off for this barn. Turn it on in Need help settings below.");
+    expect(screen.queryByTestId("care-help-ask-send")).toBeNull();
+    expect(screen.getByTestId("care-help-contact")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("care-help-settings-on"));
     fireEvent.click(screen.getByTestId("care-help-recipient-t1"));
+    serve({ conf: settings({ recipient_user_ids: ["t1"], recipients: [{ user_id: "t1", name: "Tara Trainer", role: "trainer" }] }),
+      staff: [{ id: "t1", full_name: "Tara Trainer", role: "trainer" }] });
     fireEvent.click(screen.getByTestId("care-help-settings-save"));
     await waitFor(() => expect(api.put).toHaveBeenCalledWith("/care-help/settings", { need_help_enabled: true, recipient_user_ids: ["t1"] }));
+    expect(await screen.findByTestId("care-help-ask-send")).toBeInTheDocument();   // the reread setting opens the form
+    expect(screen.queryByTestId("care-help-off")).toBeNull();
+  });
+
+  test("a trainer, who reads the setting but cannot change it, is told to contact management while it is off", async () => {
+    mockUser = person("trainer", "t1");
+    serve({ conf: settings({ need_help_enabled: false }) });
+    await show();
+    expect(await screen.findByTestId("care-help-off"))
+      .toHaveTextContent("Need help is off for this barn; barn management turns it on. Contact your manager directly, then record that contact below.");
+    expect(screen.queryByTestId("care-help-ask-send")).toBeNull();
+    expect(screen.queryByTestId("care-help-ask-note")).toBeNull();   // leads know the setting, so no "if it is off" note
+  });
+
+  test("no more recipients than the server accepts can be ticked, and a refused save says so in words", async () => {
+    mockUser = person("barn_manager", "m1");
+    const trainers = Array.from({ length: 11 }, (_, i) => ({ id: `t${i}`, full_name: `Trainer ${i}`, role: "trainer" }));
+    serve({ conf: settings({ recipient_user_ids: [], recipients: [] }), staff: trainers });
+    api.put.mockRejectedValue({ response: { status: 422, data: { detail: [{ loc: ["body", "recipient_user_ids"], msg: "too long" }] } } });
+    await show();
+    await screen.findByTestId("care-help-recipient-t10");
+    for (let i = 0; i < 10; i += 1) fireEvent.click(screen.getByTestId(`care-help-recipient-t${i}`));
+    expect(screen.getByTestId("care-help-recipient-t10")).toBeDisabled();
+    expect(screen.getByTestId("care-help-recipient-t0")).toBeEnabled();   // a ticked one can still be unticked
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    expect(await screen.findByText("Some of these details were refused. Check them and try again.")).toBeInTheDocument();
   });
 
   test("the barn emergency number is offered only where the server includes it, and saved as written", async () => {
