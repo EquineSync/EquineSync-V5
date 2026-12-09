@@ -2210,6 +2210,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _check_medication_log_horse_name(module_key, body.data)
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
+            # #1780: the delegator's reach too, for every horse the new record may be about
+            await health_fence.require_reach(db, user, mod["collection"], barn_id, {"data": data})
             await _meet_the_dose_hold(db, user, barn_id, module_key, data)   # writes no record when it refuses
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
@@ -2294,6 +2296,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _require_finite_numbers(mod, body.data)
         if fence:
             fence.check_change(existing.get("data") or {}, data)
+        # #1780: the delegator's reach too, for every horse the record may be about, before the change and after it
+        await health_fence.require_reach(db, user, mod["collection"], existing["barn_id"], existing, {**existing, "data": data})
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         now = _now_iso()
         dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
@@ -2452,6 +2456,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        # #1780: the delegator's reach too, for every horse the record may be about
+        await health_fence.require_reach(db, user, mod["collection"], existing["barn_id"], existing)
         from core import clinical_corrections
         if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
             # FF-06-R008-A: archiving takes a case or a document out of use, so the same people as a correction.

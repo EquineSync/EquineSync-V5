@@ -9,11 +9,15 @@ open one. Someone with no fence gets ``None`` here and an untouched query.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
+from core import delegation
 from core.horse_scope import HORSE_NOT_FOUND, fenced_horse_ids
+
+logger = logging.getLogger(__name__)
 
 COLLECTIONS = frozenset({
     "health_reminders",
@@ -150,3 +154,22 @@ async def check_new(db, user: Optional[Dict[str, Any]], collection: str, barn_id
     fence = await for_store(db, user, collection, barn_id)
     if fence and (_named_ids({"data": data}) & fence.fenced or not fence.name_open(data.get("horse_name"))):
         raise HTTPException(404, HORSE_NOT_FOUND)
+
+
+async def require_reach(db, user: Dict[str, Any], collection: str, barn_id: str, *rows: Dict[str, Any]) -> None:
+    """#1780, with ``IDENTITY_FEATURES=delegated_reach``: writing one of these records needs ``health:write`` for every
+    horse each version of it (``rows``: the record as it stands, and as it will be) may be about. The horses are read as
+    the urgent hold reads them (``horses_named_by``), wider than the fence's reading, so it fails toward refusing; each is
+    judged on its own (``core.delegation.require_for_horse_ids``), and a record naming no known horse still needs it from
+    a source that holds it now. A store that cannot say which horses those are refuses with 503. With the switch off it
+    reads nothing and changes nothing."""
+    if collection not in COLLECTIONS or not delegation.reach_enforced():
+        return
+    horse_ids: Set[str] = set()
+    try:
+        for row in rows:
+            horse_ids |= await horses_named_by(db, barn_id, row)
+    except Exception:
+        logger.exception("the horses a health record names could not be read")
+        raise HTTPException(503, delegation.AUTHORITY_UNCHECKED) from None
+    await delegation.require_for_horse_ids(db, user, "health:write", horse_ids)
