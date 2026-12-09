@@ -201,8 +201,10 @@ function ProviderWorkspace() {
               className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
               data-testid="provider-notes-locked"
             >
-              Visit notes and client notes are part of the Provider plan. Upgrade on Membership to author notes on the horses you hold grants for; existing notes stay visible to the facility.
-              {showsPlanLink(capabilities.client_notes || "locked") && <div><ProviderPlanLink testid="provider-notes-plan-link" /></div>}
+              Visit notes and client notes are part of the Provider plan. Existing notes stay visible to the facility.
+              {showsPlanLink(capabilities.client_notes || "locked") && (
+                <ProviderPlanLink testid="provider-notes-plan-link" lead="Upgrade on Membership to author notes on the horses you hold grants for." />
+              )}
             </div>
           )}
           <ProviderReportsCard state={reportingState} />
@@ -274,7 +276,8 @@ const filenameFromDisposition = (headers, fallback) => {
 
 const REPORTING_COPY = {
   granted: null,
-  locked: "Provider reports are a Service Provider Premium capability. Upgrade on Membership to download your invoices, visit notes, care records, and grants as Excel or PDF files.",
+  locked: "Provider reports are a Service Provider Premium capability.",
+  upgrade: "Upgrade on Membership to download your invoices, visit notes, care records, and grants as Excel or PDF files.",
   disabled_pending_verification: "Provider reports are not yet available.",
 };
 
@@ -345,7 +348,7 @@ export const ProviderReportsCard = ({ state }) => {
           data-testid="provider-reports-locked"
         >
           {REPORTING_COPY[state] || REPORTING_COPY.locked}
-          {showsPlanLink(state) && <div><ProviderPlanLink testid="provider-reports-plan-link" /></div>}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-reports-plan-link" lead={REPORTING_COPY.upgrade} />}
         </div>
       )}
       {granted && (
@@ -382,7 +385,8 @@ export const ProviderReportsCard = ({ state }) => {
 // receipt-backed attachment creates the official provider document.
 const DOCUMENTS_COPY = {
   granted: null,
-  locked: "Provider document uploads are a Service Provider Premium capability. Upgrade on Membership to attach reports and results to the horses you hold grants for.",
+  locked: "Provider document uploads are a Service Provider Premium capability.",
+  upgrade: "Upgrade on Membership to attach reports and results to the horses you hold grants for.",
   disabled_pending_verification: "Provider document uploads are not yet available.",
 };
 
@@ -396,7 +400,8 @@ const DOCUMENT_KIND_LABEL = {
 // the barn's admin and managers; delivery is in-app until the founder enables
 // email or SMS, and the card says so.
 const MESSAGING_COPY = {
-  locked: "Messaging with a horse's owner and barn staff is a Service Provider Premium capability. Upgrade on Membership to write about the horses you hold grants for.",
+  locked: "Messaging with a horse's owner and barn staff is a Service Provider Premium capability.",
+  upgrade: "Upgrade on Membership to write about the horses you hold grants for.",
   disabled_pending_verification: "Provider messaging is not yet available.",
 };
 
@@ -406,7 +411,8 @@ const MESSAGING_COPY = {
 // P2 (lead, 12 Nov 2026): until the owner approves, a row shows only the address the provider typed. The server
 // sends no name, account or delivery result, so the row and the toast read the same for every address.
 const CLIENTS_COPY = {
-  locked: "Adding clients by email is part of the Provider plan. Upgrade on Membership to request access to a client's horses.",
+  locked: "Adding clients by email is part of the Provider plan.",
+  upgrade: "Upgrade on Membership to request access to a client's horses.",
   disabled_pending_verification: "Client invites are not yet available.",
 };
 const REQUEST_TONE = { pending: "warning", approved: "success", declined: "neutral", cancelled: "neutral", expired: "neutral" };
@@ -458,7 +464,7 @@ const ProviderClientsCard = ({ state }) => {
       {!granted && (
         <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-clients-locked">
           {CLIENTS_COPY[state] || CLIENTS_COPY.locked}
-          {showsPlanLink(state) && <div><ProviderPlanLink testid="provider-clients-plan-link" /></div>}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-clients-plan-link" lead={CLIENTS_COPY.upgrade} />}
         </div>
       )}
       {granted && (
@@ -503,7 +509,8 @@ const ProviderClientsCard = ({ state }) => {
 // reminded under the provider's name seven days before and on the due date;
 // the provider sees their upcoming visits here.
 const REMINDER_COPY = {
-  locked: "Care reminders to your clients are part of the Provider plan. Upgrade on Membership to keep a schedule per horse and have owners reminded under your name.",
+  locked: "Care reminders to your clients are part of the Provider plan.",
+  upgrade: "Upgrade on Membership to keep a schedule per horse and have owners reminded under your name.",
   disabled_pending_verification: "Care reminders are not yet available.",
 };
 const KIND_OPTIONS = [["farrier", "Farrier visit"], ["vaccine", "Vaccination"], ["dental", "Dental check"], ["deworming", "Deworming"], ["bodywork", "Bodywork"], ["other", "Other"]];
@@ -546,7 +553,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
       {!granted && (
         <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-care-reminders-locked">
           {REMINDER_COPY[state] || REMINDER_COPY.locked}
-          {showsPlanLink(state) && <div><ProviderPlanLink testid="provider-care-reminders-plan-link" /></div>}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-care-reminders-plan-link" lead={REMINDER_COPY.upgrade} />}
         </div>
       )}
       {granted && (
@@ -632,7 +639,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
       {!granted && (
         <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-messages-locked">
           {MESSAGING_COPY[state] || MESSAGING_COPY.locked}
-          {showsPlanLink(state) && <div><ProviderPlanLink testid="provider-messages-plan-link" /></div>}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-messages-plan-link" lead={MESSAGING_COPY.upgrade} />}
         </div>
       )}
       {granted && (
@@ -753,7 +760,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
           data-testid="provider-documents-locked"
         >
           {DOCUMENTS_COPY[state] || DOCUMENTS_COPY.locked}
-          {showsPlanLink(state) && <div><ProviderPlanLink testid="provider-documents-plan-link" /></div>}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-documents-plan-link" lead={DOCUMENTS_COPY.upgrade} />}
         </div>
       )}
       {granted && (

@@ -27,37 +27,50 @@ export const checkoutOpen = (me) => me?.checkout_open === true;
 
 const CheckoutScope = createContext(null);
 
+// Whether Membership has something for a provider's locked card to lead to: the Provider plan's offer (the same rule
+// that page uses) or the payment of a plan chosen at sign-up, which that page shows on its own card.
+export const membershipOffersPlan = (user, me) =>
+  Boolean(me?.account?.plan_awaiting_payment) || providerPlanOffered({ user, me, ownOnly: true });
+
 // A page's plan links share one read of GET /subscriptions/me, made only once a link is to be shown, so a provider
 // whose cards are all unlocked never asks. A link outside this scope shows nothing.
 export function ProviderCheckoutScope({ children }) {
   const native = isNativeShell();
   const [wanted, setWanted] = useState(false);
-  const [open, setOpen] = useState(false);
-  const { capture, requestConfig } = useOperationalContext(() => setOpen(false));
+  const [me, setMe] = useState(null);
+  const { user, capture, requestConfig } = useOperationalContext(() => setMe(null));
   useEffect(() => {
     if (!wanted || native) return;
     const current = capture();
+    if (!current()) return;   // the page's person or barn has changed: nothing is read for it
     api.get("/subscriptions/me", requestConfig)
-      .then(({ data }) => { if (current()) setOpen(checkoutOpen(data)); })
+      .then(({ data }) => { if (current()) setMe(data || null); })
       .catch(() => {});   // unread: it stays closed
   }, [wanted, native, capture, requestConfig]);
   const want = useCallback(() => setWanted(true), []);
-  const value = useMemo(() => ({ open: native || open, want }), [native, open, want]);
+  const open = native || (checkoutOpen(me) && membershipOffersPlan(user, me));
+  const value = useMemo(() => ({ open, want }), [open, want]);
   return <CheckoutScope.Provider value={value}>{children}</CheckoutScope.Provider>;
 }
 
 // The way from a card the Provider plan unlocks to the page where it is chosen. Shown only beside the locked wording
 // (a capability that is not yet available is not opened by any plan, so it gets no link), and only while the plan can
-// be bought there.
-export function ProviderPlanLink({ testid }) {
+// be bought there. `lead` is the card's own sentence about upgrading; it shows only with the link, so no card tells a
+// provider to upgrade where nothing can be chosen.
+export function ProviderPlanLink({ testid, lead }) {
   const scope = useContext(CheckoutScope);
   const want = scope?.want;
   useEffect(() => { if (want) want(); }, [want]);
   if (!scope?.open) return null;
   return (
-    <Link to={PROVIDER_PLAN_PATH} data-testid={testid} className="mt-2 inline-block underline underline-offset-4 text-equine-ink">
-      Choose the Provider plan on Membership
-    </Link>
+    <>
+      {lead ? <span data-testid={`${testid}-lead`}> {lead}</span> : null}
+      <div>
+        <Link to={PROVIDER_PLAN_PATH} data-testid={testid} className="mt-2 inline-block underline underline-offset-4 text-equine-ink">
+          Choose the Provider plan on Membership
+        </Link>
+      </div>
+    </>
   );
 }
 

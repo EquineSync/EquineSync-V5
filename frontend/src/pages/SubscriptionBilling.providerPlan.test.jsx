@@ -154,10 +154,10 @@ test("a provider on free invited access sees the Provider plan below the plan ca
 test("a refusal from Checkout is shown in the server's words and nothing opens", async () => {
   mockUser = person("farrier");
   serve(noPlan());
-  api.post.mockRejectedValue({ response: { status: 503, data: { detail: "Live checkout is not enabled yet." } } });
+  api.post.mockRejectedValue({ response: { status: 503, data: { detail: "We couldn't prepare your checkout. Nothing was charged; please try again in a moment." } } });
   await show();
   await act(async () => { fireEvent.click(screen.getByTestId("subscription-provider-plan-btn-monthly")); });
-  expect(toast.error).toHaveBeenCalledWith("Live checkout is not enabled yet.");
+  expect(toast.error).toHaveBeenCalledWith("We couldn't prepare your checkout. Nothing was charged; please try again in a moment.");
   expect(window.location.assign).not.toHaveBeenCalled();
   expect(screen.getByTestId("subscription-provider-plan-btn-monthly")).not.toBeDisabled();
 });

@@ -53,7 +53,7 @@ describe.each(CARDS)("the $card card", ({ card, capability }) => {
     const link = await within(locked).findByTestId(`provider-${card}-plan-link`);
     expect(link).toHaveAttribute("href", "/billing/subscription");
     expect(link.textContent).toBe("Choose the Provider plan on Membership");
-    expect(locked).toHaveTextContent("Membership");
+    expect(within(locked).getByTestId(`provider-${card}-plan-link-lead`).textContent).toMatch(/^ Upgrade on Membership to \S/);
     expect(locked).not.toHaveTextContent("Billing");
   });
 
@@ -61,7 +61,9 @@ describe.each(CARDS)("the $card card", ({ card, capability }) => {
     serveCenter({ ...ALL("locked"), [capability]: "disabled_pending_verification" });
     show();
     await screen.findByTestId(`provider-${card}-locked`);
+    await screen.findByTestId(`provider-${CARDS.find((c) => c.card !== card).card}-plan-link`);   // the read has answered
     expect(screen.queryByTestId(`provider-${card}-plan-link`)).toBeNull();
+    expect(screen.getByTestId(`provider-${card}-locked`)).not.toHaveTextContent("Upgrade");   // no plan opens it
   });
 
   test("on the plan there is no locked card and no link", async () => {
@@ -85,7 +87,11 @@ describe("while the web Checkout would refuse, the locked cards keep their words
     const locked = await screen.findByTestId("provider-notes-locked");
     await settle();
     expect(locked).toHaveTextContent("Visit notes and client notes are part of the Provider plan.");
-    CARDS.forEach(({ card }) => expect(screen.queryByTestId(`provider-${card}-plan-link`)).toBeNull());
+    expect(document.body).not.toHaveTextContent("Upgrade on Membership");   // nothing to choose there: no instruction
+    CARDS.forEach(({ card }) => {   // each locked card still says the feature needs the plan, without the link
+      expect(screen.getByTestId(`provider-${card}-locked`)).toHaveTextContent(/part of the Provider plan|Service Provider Premium capability/);
+      expect(screen.queryByTestId(`provider-${card}-plan-link`)).toBeNull();
+    });
     expect(document.body).not.toHaveTextContent(/coming soon|available soon/i);
   });
 });

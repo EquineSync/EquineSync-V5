@@ -11,7 +11,7 @@ jest.mock("../lib/api", () => {
 });
 import { api } from "../lib/api";
 import ProviderInvoices from "./ProviderInvoices";
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "author", barn_id: "barn", role: "trainer" } }) }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "author", barn_id: "barn", role: "veterinarian" } }) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:action=>action()}) }));
 jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>({files:[],ready:true,busy:false,clearDisplay:jest.fn()})}));
 
@@ -43,9 +43,9 @@ test("off the plan the locked section links to Membership", async () => {
   mockApi("locked");
   render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
   const locked = await screen.findByTestId("provider-recurring-locked");
-  expect(locked).toHaveTextContent("Upgrade on Membership");
-  expect(locked).not.toHaveTextContent("Billing");
   const link = await screen.findByTestId("provider-recurring-plan-link");
+  expect(locked).toHaveTextContent("Upgrade on Membership to bill a client on a schedule");
+  expect(locked).not.toHaveTextContent("Billing");
   expect(link).toHaveAttribute("href", "/billing/subscription");
   expect(link.textContent).toBe("Choose the Provider plan on Membership");
 });
@@ -129,6 +129,21 @@ test.each([
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.anything()));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   expect(locked).toHaveTextContent("Recurring invoices and automatic payment reminders are part of the Provider plan.");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
+  expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
+  expect(locked).not.toHaveTextContent("Upgrade");
+});
+
+test("a page whose center could not be read keeps the locked words and sends no one to choose the plan", async () => {
+  mockApi("locked");
+  const answer = api.get.getMockImplementation();
+  api.get.mockImplementation((url, cfg) => (url === "/service-provider/operating-center"
+    ? Promise.reject({ response: { status: 500, data: { detail: "boom" } } }) : answer(url, cfg)));
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const locked = await screen.findByTestId("provider-recurring-locked");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(locked).toHaveTextContent("Recurring invoices and automatic payment reminders are part of the Provider plan.");
+  expect(locked).not.toHaveTextContent("Upgrade");
   expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
   expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
 });

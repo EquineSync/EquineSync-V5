@@ -45,6 +45,9 @@ export default function ProviderInvoices() {
   const [recurringState, setRecurringState] = useState("locked");
   // FD-2026-09-28-38 item 6: branded invoices, a Provider plan capability.
   const [brandingState, setBrandingState] = useState("locked");
+  // #1618: the plan links show only once the center has said which capabilities are locked (a failed read keeps the
+  // locked wording, but sends no one who may hold the plan to choose it).
+  const [centerRead, setCenterRead] = useState(false);
   const [brandingForm, setBrandingForm] = useState({ business_name: "", tagline: "", footer: "" });
   const [logoUrl, setLogoUrl] = useState(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -59,7 +62,7 @@ export default function ProviderInvoices() {
     emptyForm: { invoice: { horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
     setForm: value => { setForm(value.invoice); setLines(value.lines); setPayee(value.payee); setBrandingForm(value.branding); setRecForm(value.recurring); setActionFor(value.actionFor); setActionReason(value.actionReason); setRefundCents(value.refundCents); setLogoAttachment(value.logoAttachment); },
     label: "Provider invoicing", retainOnSuccess: () => true, onRestore: () => { restored.current = true; setChoiceRequired(false); },
-    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
+    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setCenterRead(false); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
   const { capture, requestConfig, setError: setRecoveryError } = editor;
   const privateFiles = usePrivateAttachments({ adapter: "provider_finance", subjectId: "provider-invoices", sourceVersion: "everyday-editor:v1" });
 
@@ -88,6 +91,7 @@ export default function ProviderInvoices() {
         }).catch(() => {});
       }
       setRecurringState(recState);
+      setCenterRead(true);
       if (recState === "granted") {
         api.get("/service-provider/recurring-invoices", requestConfig).then((r) => { if (current()) setRecurring(Array.isArray(r.data) ? r.data : []); }).catch(() => { if(current()) setRecurring([]); });
       }
@@ -387,7 +391,7 @@ export default function ProviderInvoices() {
             {brandingState !== "granted" ? (
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-branding-locked">
                 Your business name, tagline, footer and logo on every invoice and receipt are part of the Provider plan.
-                {showsPlanLink(brandingState) && <div><ProviderPlanLink testid="provider-branding-plan-link" /></div>}
+                {centerRead && showsPlanLink(brandingState) && <ProviderPlanLink testid="provider-branding-plan-link" />}
               </div>
             ) : (
               <form onSubmit={saveBranding} className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="provider-branding-form">
@@ -416,8 +420,10 @@ export default function ProviderInvoices() {
             </div>
             {recurringState !== "granted" ? (
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-recurring-locked">
-                Recurring invoices and automatic payment reminders are part of the Provider plan. Upgrade on Membership to bill a client on a schedule and have unpaid invoices reminded under your name.
-                {showsPlanLink(recurringState) && <div><ProviderPlanLink testid="provider-recurring-plan-link" /></div>}
+                Recurring invoices and automatic payment reminders are part of the Provider plan.
+                {centerRead && showsPlanLink(recurringState) && (
+                  <ProviderPlanLink testid="provider-recurring-plan-link" lead="Upgrade on Membership to bill a client on a schedule and have unpaid invoices reminded under your name." />
+                )}
               </div>
             ) : (
               <>
