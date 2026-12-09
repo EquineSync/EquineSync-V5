@@ -122,8 +122,19 @@ def test_a_retry_spanning_a_stricter_dose_rule_still_returns_its_order(client, o
 
 
 def test_a_retry_spanning_a_new_order_field_still_returns_its_order(client, ops, monkeypatch):
+    """A deploy that adds an order field, filled in on every new save, doesn't make a retry another order: which save it
+    is reads a fixed list of fields, the same on the order made before as on the save sent again."""
     first = _post(client, "manager", "barn_manager")
+    body = orders._order_body
+
+    class _Later:   # the order a later deploy makes: one more field, with a value
+        def __init__(self, inner):
+            self.inner = inner
+
+        def model_dump(self):
+            return {**self.inner.model_dump(), "given_by": "barn staff"}
     monkeypatch.setattr(orders, "ORDER_FIELDS", orders.ORDER_FIELDS + ("given_by",))
+    monkeypatch.setattr(orders, "_order_body", lambda horse_id, fields: _Later(body(horse_id, fields)))
     again = _post(client, "manager", "barn_manager")
     assert again.status_code == 200, again.text
     assert again.json() == first.json() and ops.medications.count_documents({}) == 1
