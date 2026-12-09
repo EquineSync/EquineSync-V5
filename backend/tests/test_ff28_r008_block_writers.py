@@ -987,6 +987,23 @@ def test_a_store_failure_answers_without_claiming_a_change(client, isolated_app_
     assert db.contact_blocks.count_documents({}) == 0
 
 
+def test_a_store_failure_after_the_block_commits_answers_unconfirmed(client, isolated_app_database, switched_on,
+                                                                      monkeypatch):
+    """CodeRabbit on #1905: the block committed, then reading it back for the answer failed. The answer is the same
+    503, which says the change isn't confirmed (never that it was undone), and the block stays."""
+    from core import contact_block_routes
+    db, headers = _inbox(isolated_app_database)
+
+    async def unreadable(*args, **kwargs):
+        raise PyMongoError("synthetic store failure after the commit")
+    monkeypatch.setattr(contact_block_routes, "_view", unreadable)
+    made = client.post("/api/contact-blocks", headers=headers("owner", "horse_owner"),
+                       json={"conversation_id": "incoming-owner", "message_id": "incoming-owner"})
+    assert made.status_code == 503, made.text
+    assert made.json()["detail"]["code"] == "CONTACT_BLOCK_UNCONFIRMED"
+    assert db.contact_blocks.count_documents({}) == 1
+
+
 # ---------------- The composer's picker ----------------
 
 def _picker(client, isolated_app_database):

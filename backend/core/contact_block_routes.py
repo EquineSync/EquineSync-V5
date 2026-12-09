@@ -142,7 +142,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return await contact_blocks.block(db, barn_id=barn, blocker_user_id=user["id"], blocked_user_id=author,
                                               session=session)
         row = await _transact(db, work)
-        return JSONResponse({"block": await _view(db, barn, user["id"], row)}, headers=PRIVATE)
+        try:
+            view = await _view(db, barn, user["id"], row)
+        except PyMongoError:
+            # The block committed, but reading it back failed: the same 503, which says the change isn't confirmed,
+            # never that it was undone (CodeRabbit on #1905).
+            raise HTTPException(503, UNCONFIRMED, headers=PRIVATE) from None
+        return JSONResponse({"block": view}, headers=PRIVATE)
 
     @router.delete("/contact-blocks/{block_id}")
     async def unblock(block_id: str, user=Depends(get_current_user)):
