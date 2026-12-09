@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { amountMatcher } from "../lib/doseOutcomes";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { Card } from "./Primitives";
 
 // Founder C54 (3 Nov 2026): a medication order is quick to enter (medicine, dose, how often, route, times) and nothing
@@ -8,10 +10,17 @@ import { Card } from "./Primitives";
 // may enter an order for this horse (GET /care/order-entry, decided as the write decides it; 404 while
 // CARE_ORDER_QUICK_ENTRY_ENABLED is off, and then nothing shows). Who may give the medicine comes with C56.
 export const ORDER_ENTRY = "/care/order-entry";
+// FF-10-R010 PR 1 (CARE_ORDER_OPERATIONS_ENABLED; the probe answers operations: true): every save carries a request id,
+// kept in this form's private draft before it is sent, so a retry or a reload sends the same order again and the server
+// makes it once, after deciding again that this person may order for this horse. Off, the form works as before.
+export const ORDER_DRAFT = "medication_order";
+const UNCONFIRMED = "This order's save wasn't confirmed. Save it again to send the same order; it won't be made twice.";
+const newRequestId = () => globalThis.crypto?.randomUUID?.() || `order-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 const FIELD = "mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink";
 
 function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
+  const operations = answer.operations === true;
   const [name, setName] = useState("");
   const [dosage, setDosage] = useState("");
   const [frequency, setFrequency] = useState("");
@@ -20,70 +29,118 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState(null);
   const [touched, setTouched] = useState(false);   // what is missing is said once the person has started, not on open
+  const [submission, setSubmission] = useState(null);   // the save sent whose outcome isn't known yet (operations on)
+  const gate = useRef(false);   // one save at a time, from the first press: keeping the draft is awaited before sending
+  const form = { name, dosage, frequency, route, times };
+  const recovery = useProtectedDraft({ adapter: ORDER_DRAFT, subjectId: horseId, enabled: operations,
+    value: { form, submission }, label: "Medication order",
+    onRestore: (value) => {
+      const kept = value?.form || {};
+      setName(kept.name || ""); setDosage(kept.dosage || ""); setFrequency(kept.frequency || ""); setRoute(kept.route || "");
+      setTimes(Array.isArray(kept.times) ? kept.times : []);
+      setSubmission(value?.submission || null);
+      setTouched(true);
+    },
+    onSubmit: () => send(),
+    onDiscard: () => { setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); setSubmission(null); } });
   const matcher = amountMatcher(answer.dosage_pattern);
   const problem = !name.trim() ? "Enter the medicine."
     : !matcher.test(dosage) ? "Enter the dose as a number with a unit (for example 1 g)."
     : !frequency.trim() ? "Say how often it is given."
     : times.some((t) => !t) ? "Enter each time, or remove it."
     : null;
-  const save = async (event) => {
-    event.preventDefault();
-    if (busy || problem) return;
+  const order = () => ({ name: name.trim(), dosage: dosage.trim(), frequency: frequency.trim(), route: route.trim() || null, times });
+  const waiting = operations && submission;   // an unconfirmed save is sent again exactly as it was
+  const send = async () => {
+    if (gate.current || (!waiting && problem) || (operations && !recovery.ready)) return false;
+    gate.current = true;
     setBusy(true);
     setRefused(null);
+    let pending = waiting ? submission : null, sent = false;
     try {
-      const made = await api.post("/medications", {
-        horse_id: horseId, name: name.trim(), dosage: dosage.trim(), frequency: frequency.trim(),
-        route: route.trim() || null, times,
-      }, requestConfig);
+      if (operations && !pending) {
+        pending = { state: "unknown", request_id: newRequestId(), body: order() };
+        try {
+          await recovery.preserve({ form, submission: pending });
+        } catch {
+          pending = null;
+          setRefused("This order couldn't be kept in your private draft first. Nothing was sent; keep this page open and try again.");
+          return false;
+        }
+        setSubmission(pending);
+      }
+      sent = true;
+      const made = await api.post("/medications", pending ? { horse_id: horseId, ...pending.body, request_id: pending.request_id }
+        : { horse_id: horseId, ...order() }, requestConfig);
+      if (operations) {
+        await recovery.complete();
+        setSubmission(null);
+      }
       onCreated(made.data);
+      return true;
     } catch (e) {
+      const status = e?.response?.status;
       const detail = e?.response?.data?.detail;
-      setRefused(typeof detail === "string" ? detail : "This order was not saved. Check your connection and try again.");
+      const refusedOutright = status >= 400 && status < 500 && ![408, 409, 429].includes(status);
+      // A first save the server refused outright was never made; a refused retry may have been made before, so it stays.
+      if (pending && !waiting && sent && refusedOutright) setSubmission(null);
+      setRefused(typeof detail === "string" ? detail
+        : pending && !(refusedOutright && !waiting) ? UNCONFIRMED
+        : "This order was not saved. Check your connection and try again.");
+      return false;
     } finally {
+      gate.current = false;
       setBusy(false);
     }
   };
+  const save = (event) => { event.preventDefault(); send(); };
+  const close = () => (operations ? recovery.guardLeave(onClose) : onClose());
   const setTime = (i, value) => setTimes((all) => all.map((t, j) => (j === i ? value : t)));
   return (
     <form onSubmit={save} onChange={() => { setTouched(true); setRefused(null); }} className="space-y-2" data-testid="med-order-form">
+      {operations && <RecoveryStatus recovery={recovery} />}
+      {waiting && !refused && <p role="alert" className="text-[12px] text-equine-clay">{UNCONFIRMED}</p>}
       <label className="block text-[12px] text-equine-ink">Medicine
-        <input value={name} maxLength={120} disabled={busy} onChange={(e) => setName(e.target.value)} className={FIELD} />
+        <input value={name} maxLength={120} disabled={busy || Boolean(waiting)} onChange={(e) => setName(e.target.value)} className={FIELD} />
       </label>
       <label className="block text-[12px] text-equine-ink">Dose
-        <input value={dosage} maxLength={40} disabled={busy} onChange={(e) => setDosage(e.target.value)} className={FIELD} />
+        <input value={dosage} maxLength={40} disabled={busy || Boolean(waiting)} onChange={(e) => setDosage(e.target.value)} className={FIELD} />
       </label>
       <label className="block text-[12px] text-equine-ink">How often
-        <input value={frequency} maxLength={120} disabled={busy} onChange={(e) => setFrequency(e.target.value)} className={FIELD} />
+        <input value={frequency} maxLength={120} disabled={busy || Boolean(waiting)} onChange={(e) => setFrequency(e.target.value)} className={FIELD} />
       </label>
       <label className="block text-[12px] text-equine-ink">Route (optional)
-        <input value={route} maxLength={60} disabled={busy} onChange={(e) => setRoute(e.target.value)} className={FIELD} />
+        <input value={route} maxLength={60} disabled={busy || Boolean(waiting)} onChange={(e) => setRoute(e.target.value)} className={FIELD} />
       </label>
       <fieldset className="space-y-1.5">
         <legend className="text-[12px] text-equine-ink">Times (optional)</legend>
         {times.map((t, i) => (   // a time's place in the list is its identity: nothing else names it
           <div key={i} className="flex gap-2 items-center">
-            <input type="time" aria-label={`Time ${i + 1}`} value={t} disabled={busy} onChange={(e) => setTime(i, e.target.value)}
+            <input type="time" aria-label={`Time ${i + 1}`} value={t} disabled={busy || Boolean(waiting)} onChange={(e) => setTime(i, e.target.value)}
               className="bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
-            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
               onClick={() => { setTouched(true); setTimes((all) => all.filter((_, j) => j !== i)); }}>Remove</button>
           </div>
         ))}
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
           onClick={() => { setTouched(true); setTimes((all) => [...all, ""]); }}>Add a time</button>
       </fieldset>
       {/* Always in the page, so a screen reader announces each change of what is missing. */}
-      <p role="status" className="text-[12px] text-equine-clay">{touched && problem ? problem : ""}</p>
+      <p role="status" className="text-[12px] text-equine-clay">{touched && problem && !waiting ? problem : ""}</p>
       {refused && <p role="alert" className="text-[12px] text-equine-clay">{refused}</p>}
       <div className="flex gap-2">
-        <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>
+        <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50"
+          disabled={busy || (!waiting && Boolean(problem)) || (operations && !recovery.ready)}>
           Save order
         </button>
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={onClose}>Cancel</button>
+        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={close}>Cancel</button>
       </div>
     </form>
   );
 }
+
+// A link from Private drafts (pages/PrivateDrafts privateDraftHome) asks for the form to open with its draft.
+const resumingDraft = () => new URLSearchParams(window.location.search).get("careDraft") === ORDER_DRAFT;
 
 export default function MedicationOrderEntry({ horseId, requestConfig, onCreated }) {
   const [answer, setAnswer] = useState(null);
@@ -93,7 +150,11 @@ export default function MedicationOrderEntry({ horseId, requestConfig, onCreated
     let live = true;
     setAnswer(null);
     api.get(ORDER_ENTRY, { ...requestConfig, params: { horse_id: horseId } })
-      .then((r) => { if (live) setAnswer(r?.data || null); })
+      .then((r) => {
+        if (!live) return;
+        setAnswer(r?.data || null);
+        if (r?.data?.can_order && r.data.operations === true && resumingDraft()) setOpen(true);
+      })
       .catch(() => { if (live) setAnswer(null); });   // off (404), refused or unreachable: the form is not offered
     return () => { live = false; };
   }, [horseId, requestConfig]);
