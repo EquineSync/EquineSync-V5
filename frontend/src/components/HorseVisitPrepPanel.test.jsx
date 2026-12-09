@@ -321,3 +321,44 @@ test("a save on one list answered while another list's read again is on its way 
   expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Done, recorded");
   expect(screen.getByTestId("horse-visit-prep-task-vp2-t1")).toHaveTextContent("Done, recorded");
 });
+
+describe("a save answered beside reads of the lists", () => {
+  const both = (t3) => list({ tasks: [{ ...list().tasks[0] }, { ...list().tasks[0], key: "t3", label: "Groom him", ...t3 }] });
+  const t3Done = { outcome: "done", recorded_by: "u1", recorded_at: "2026-12-14T07:01:00+00:00" };
+  const record = async (key) => {
+    fireEvent.click(await screen.findByTestId(`horse-visit-prep-record-vp1-${key}-open`));
+    const form = screen.getByTestId(`horse-visit-prep-record-vp1-${key}`);
+    fireEvent.click(within(form).getByLabelText("Done"));
+    fireEvent.click(within(form).getByTestId(`horse-visit-prep-record-vp1-${key}-save`));
+  };
+
+  test("shows its answer while the read that replaces one on its way fails, marked as possibly out of date", async () => {
+    let lateRead;
+    api.get.mockResolvedValueOnce({ data: { items: [both({})] } })
+      .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }))
+      .mockRejectedValueOnce(refused(502, "Bad gateway"));
+    api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."))
+      .mockResolvedValueOnce({ data: both(t3Done) });
+    render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
+    await record("t1");
+    await waitFor(() => expect(lateRead).toBeDefined());
+    await record("t3");
+    await waitFor(() => expect(reads()).toBe(3));
+    expect(await screen.findByTestId("horse-visit-prep-stale")).toBeInTheDocument();
+    await act(async () => { lateRead({ data: { items: [both({})] } }); });
+    expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded");
+  });
+
+  test("reads nothing more once the reads before it have ended, a failed one included", async () => {
+    api.get.mockResolvedValueOnce({ data: { items: [both({})] } }).mockRejectedValueOnce(refused(502, "Bad gateway"));
+    api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."))
+      .mockResolvedValueOnce({ data: both(t3Done) });
+    render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
+    await record("t1");   // refused as changed: read again, and that read fails
+    expect(await screen.findByTestId("horse-visit-prep-stale")).toBeInTheDocument();
+    await record("t3");
+    await waitFor(() => expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded"));
+    await settle();
+    expect(reads()).toBe(2);
+  });
+});
