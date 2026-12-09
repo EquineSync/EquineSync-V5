@@ -228,6 +228,25 @@ def test_a_stall_rows_stored_horse_is_its_horse(client, db, reach):
         assert refused(response), response.text
 
 
+def test_a_change_counts_the_horses_its_names_answer_to_now_whatever_ids_the_row_stored(client, db, reach, monkeypatch):
+    # A change may store the row's horses again from its names (turnout plans re-resolve a pasture block on every
+    # change; a stall row is stamped again when renamed), so the names count as they read now, not only the stored ids.
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"barn_name": "Moonbeam"}})
+    # a horse that goes by Dasher in fullwidth letters, read as Dasher (the stall row is stamped again on that rename)
+    db.horses.update_one({"id": "h_star_b"}, {"$set": {"barn_name": "\uff24\uff41\uff53\uff48\uff45\uff52",
+                                                      "removed_custodian_user_ids": ["mgr_removed"]}})
+    add_record(db, "pasture_schedules", "block-stale", {"pasture": "East", "horse_names": "Moonbeam", "status": "planned"},
+               horse_ids=["h_open"])
+    delegate(db, "mgr_removed", "ws_d", (OPS,))
+    for response in (edit(client, "pasture-schedule", "block-stale", "ws_d", horse_names="moonbeam"),
+                     edit(client, "stall-map", "stall-map-dasher", "ws_d", horse_name="\uff24\uff41\uff53\uff48\uff45\uff52")):
+        assert refused(response), response.text
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    response = edit(client, "pasture-schedule", "block-stale", "ws_d", status="active")
+    assert refused(response), response.text
+    assert row(db, "pasture-schedule", "block-stale")["horse_ids"] == ["h_open"]
+
+
 def test_a_training_plan_is_its_horses_by_id_after_the_horse_is_renamed(client, db, reach):
     db.horses.update_one({"id": "h_fenced"}, {"$set": {"name": "Comet II"}})
     delegate(db, "tr_removed", "groom_d", (TRAINING,))
@@ -243,6 +262,10 @@ def test_a_name_two_horses_answer_to_needs_the_reach_for_both(client, db, reach)
         response = create(client, "competitions", "groom_d", name)
         assert refused(response), response.text
     assert db.show_entries.count_documents({"data.horse_name": {"$in": ["Star", "  STAR "]}}) == 0
+    db.horses.update_one({"id": "h_star_a"}, {"$set": {"removed_custodian_user_ids": []}})
+    db.horses.update_one({"id": "h_star_b"}, {"$set": {"removed_custodian_user_ids": ["tr_removed"]}})
+    response = create(client, "competitions", "groom_d", "Star")   # the other horse of that name, alone
+    assert refused(response), response.text
 
 
 def test_a_different_delegator_may_reach_each_horse_a_name_answers_to(client, db, reach):
@@ -360,6 +383,39 @@ def test_a_record_naming_no_horse_here_is_fenced_by_no_removal(client, db, reach
     assert archive(client, "waitlist", "waitlist-nobody", "ws_d").status_code == 200
 
 
+@pytest.mark.parametrize("key", ["stall-map", "pasture-schedule", "competitions", "ride-gps"])
+def test_outside_the_waitlist_a_name_that_answers_to_no_horse_could_be_any_horse(client, db, reach, key):
+    # These records are about horses in the barn, so a name that is no horse's here ("Comet." for Comet) could be any
+    # of them: every horse here someone was removed from, as the health modules read it.
+    removed, other, _, actor = CAST[cap(key)]
+    delegate(db, removed, actor, (cap(key),))
+    for response in (create(client, key, actor, "Comet."),
+                     edit(client, key, f"{key}-nobody", actor, status="cancelled"),
+                     archive(client, key, f"{key}-nobody", actor)):
+        assert refused(response), response.text
+    assert row(db, key, f"{key}-nobody").get("archived_at") is None
+    delegate(db, other, actor, (cap(key),))   # a delegator removed from no horse reaches it
+    assert create(client, key, actor, "Comet.").status_code == 200
+
+
+def test_a_training_plan_naming_no_horse_here_could_be_any_horse(client, db, reach):
+    delegate(db, "tr_removed", "groom_d", (TRAINING,))
+    for response in (edit(client, "training-plans", "training-plans-nobody", "groom_d", status="cancelled"),
+                     archive(client, "training-plans", "training-plans-nobody", "groom_d")):
+        assert refused(response), response.text
+
+
+def test_a_record_naming_no_horse_at_all_is_about_none(client, db, reach):
+    delegate(db, "tr_removed", "groom_d", (TRAINING,))
+    response = client.post("/api/feature-modules/competitions/records", headers=h("groom_d"),
+                           json={"data": {"show_name": "Spring Classic", "rider_name": "Pat"}})
+    assert response.status_code == 200, response.text
+    delegate(db, "mgr_removed", "ws_d", (OPS,))
+    response = client.post("/api/feature-modules/pasture-schedule/records", headers=h("ws_d"),
+                           json={"data": {"pasture": "North", "horse_names": " , "}})
+    assert response.status_code == 200, response.text
+
+
 def test_a_record_naming_no_horse_here_still_needs_a_source_that_holds_it_now(client, db, reach):
     delegate(db, "mgr_demoted", "ws_d", (OPS,))
     db.users.update_one({"id": "mgr_demoted"}, {"$set": {"role": "horse_owner"}})   # passes on nothing
@@ -441,6 +497,27 @@ def test_a_setup_command_the_store_cannot_check_after_its_claim_releases_it(clie
     delegate(db, "mgr_other", "ws_d", (OPS,))
     response = setup(client, "stall-map", "ws_d", "reach-setup-race", stall_id="S9", horse_name="Comet")
     assert response.status_code == 503, response.text
+    assert len(calls) == 2
+    assert db.onboarding_command_receipts.count_documents({}) == 0
+    assert records_named(db, "stall-map", "Comet") == 1
+
+
+def test_a_setup_command_refused_after_its_claim_releases_it(client, db, reach, monkeypatch):
+    # The delegation ends between the check before the claim and the create's own check: the create refuses before any
+    # write, so the receipt is released rather than held as an outcome nobody can confirm.
+    from core import module_reach
+    original, calls = module_reach._barn_horses, []
+
+    async def revoked_between(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            db.delegations.update_one({"id": "dlg_mgr_other_ws_d"}, {"$set": {"status": "revoked"}})
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(module_reach, "_barn_horses", revoked_between)
+    delegate(db, "mgr_other", "ws_d", (OPS,))
+    response = setup(client, "stall-map", "ws_d", "reach-setup-revoked", stall_id="S9", horse_name="Comet")
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == {"code": "onboarding_command_rejected", "message": REFUSED}
     assert len(calls) == 2
     assert db.onboarding_command_receipts.count_documents({}) == 0
     assert records_named(db, "stall-map", "Comet") == 1
