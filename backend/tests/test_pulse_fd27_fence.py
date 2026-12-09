@@ -22,8 +22,8 @@ from routes import dashboard, pulse
 
 BARN = "barn_pulse_fd27"
 USERS = {"mgr_removed": "barn_manager", "mgr_other": "barn_manager", "groom_removed": "groom",
-         "rider_removed": "rider", "rider_other": "rider"}
-REMOVED = ["mgr_removed", "groom_removed", "rider_removed"]
+         "trainer_removed": "trainer", "rider_removed": "rider", "rider_other": "rider"}
+REMOVED = ["mgr_removed", "groom_removed", "trainer_removed", "rider_removed"]
 NOW = datetime(2031, 1, 15, 12, 0, tzinfo=timezone.utc)   # noon on a UTC barn's clock: the day's ends are far away
 
 
@@ -94,7 +94,7 @@ def requests(card):
     return card["pending"], card["count"], card["tone"]
 
 
-@pytest.mark.parametrize("user", ["mgr_removed", "groom_removed"])
+@pytest.mark.parametrize("user", ["mgr_removed", "groom_removed", "trainer_removed"])
 def test_todays_work_counts_no_task_of_a_fenced_horse(client, db, user):
     """A task on the fenced horse and another is left out, as GET /tasks/today leaves it out; one with no horse still
     counts. For a manager and for barn staff alike: the fence follows the person, not the role."""
@@ -146,16 +146,20 @@ def test_the_plan_card_keeps_the_barns_real_horse_count(client, db, user):
 @pytest.mark.parametrize("user", ["mgr_removed", "mgr_other"])
 def test_the_pulse_and_the_summary_and_the_days_task_list_now_agree(client, db, user):
     """The reason for #1772: after #1762 the summary fenced its counts and the pulse did not, so for a fenced reader
-    they disagreed. The horse count matches the summary's, and the day's work matches what GET /tasks/today lists for
-    the day."""
+    they disagreed. The horse count matches the summary's, and the day's work matches the tasks of the day that
+    GET /tasks/today lists. That list also carries earlier days' open work, which the pulse's card never counted (the
+    review at 71602979): one such task is seeded, and only the day's own tasks are compared."""
+    _task(db, "t_open_yesterday", ["h_open"], when=NOW - timedelta(days=1))
     pulse_cards = cards(client, user)
     summary = client.get("/api/dashboard/summary", headers=h(user))
     assert summary.status_code == 200, summary.text[:300]
     assert pulse_cards["horse_care"]["horses"] == summary.json()["total_horses"]
     today = client.get("/api/tasks/today", headers=h(user))
     assert today.status_code == 200, today.text[:300]
-    listed = {task["id"] for group in today.json()["groups"].values() for task in group}
-    assert pulse_cards["todays_work"]["count"] == len(listed), sorted(listed)
+    listed = {task["id"]: task["scheduled_at"] for group in today.json()["groups"].values() for task in group}
+    assert "t_open_yesterday" in listed
+    of_the_day = sorted(tid for tid, when in listed.items() if when.startswith(NOW.date().isoformat()))
+    assert pulse_cards["todays_work"]["count"] == len(of_the_day), of_the_day
 
 
 def test_every_count_is_as_before_with_no_fence_in_the_barn(client, db):
@@ -173,3 +177,33 @@ def test_a_horse_the_reader_owns_is_never_fenced_from_them(client, db):
     db.horses.update_one({"id": "h_fenced"}, {"$set": {"owner_id": "mgr_removed"}})
     assert care(cards(client, "mgr_removed")["horse_care"]) == (2, 3, 1, "urgent")
     assert work(cards(client, "mgr_removed")["todays_work"]) == (4, 2, 6, "attention")
+
+
+def test_a_fenced_horse_that_moved_away_still_leaves_out_the_rows_it_left_here(client, db):
+    """The fence follows the person, not the barn (core.horse_scope.fenced_horse_ids reads every barn): a horse that
+    moved to another barn leaves its task, alert and owner request behind in this one, and they stay out."""
+    db.horses.insert_one({"id": "h_moved", "barn_id": "barn_elsewhere", "name": "Moved", "removed_custodian_user_ids": REMOVED})
+    _task(db, "t_moved", ["h_moved"])
+    db.horse_ledger_alerts.insert_one({"id": "a_moved", "barn_id": BARN, "horse_id": "h_moved", "status": "open",
+                                       "severity": "urgent"})
+    db.service_requests.insert_one({"id": "sr_moved", "barn_id": BARN, "horse_id": "h_moved",
+                                    "source": "owner_care_ledger", "status": "new"})
+    removed, other = cards(client, "mgr_removed"), cards(client, "mgr_other")
+    assert work(removed["todays_work"]) == (2, 1, 3, "attention")
+    assert care(removed["horse_care"]) == (1, 1, 0, "attention")
+    assert requests(removed["owner_requests"]) == (1, 1, "attention")
+    assert work(other["todays_work"]) == (5, 2, 7, "attention")
+    assert care(other["horse_care"]) == (2, 4, 2, "urgent")   # the moved horse itself is another barn's
+    assert requests(other["owner_requests"]) == (3, 3, "attention")
+
+
+@pytest.mark.parametrize("linked", ["null", "missing"])
+def test_a_task_naming_no_horse_is_counted_for_everyone(client, db, linked):
+    """A task whose horse list is null or absent names no horse, so no fence reaches it, as GET /tasks/today lists it."""
+    _task(db, "t_unlinked", [])
+    if linked == "null":
+        db.tasks.update_one({"id": "t_unlinked"}, {"$set": {"linked_horse_ids": None}})
+    else:
+        db.tasks.update_one({"id": "t_unlinked"}, {"$unset": {"linked_horse_ids": ""}})
+    assert work(cards(client, "mgr_removed")["todays_work"]) == (3, 1, 4, "attention")
+    assert work(cards(client, "mgr_other")["todays_work"]) == (5, 2, 7, "attention")
