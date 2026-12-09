@@ -275,10 +275,12 @@ test("where no list has a question, the horse is not read to decide who may answ
 test("a read already on its way when a save answers does not put back what the save replaced", async () => {
   const both = (t3) => list({ tasks: [{ ...list().tasks[0] }, { ...list().tasks[0], key: "t3", label: "Groom him", ...t3 }] });
   let lateRead;
+  const t3Done = { outcome: "done", recorded_by: "u1", recorded_at: "2026-12-14T07:01:00+00:00" };
   api.get.mockResolvedValueOnce({ data: { items: [both({})] } })
-    .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }));
+    .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }))
+    .mockResolvedValueOnce({ data: { items: [both(t3Done)] } });
   api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."))
-    .mockResolvedValueOnce({ data: both({ outcome: "done", recorded_by: "u1", recorded_at: "2026-12-14T07:01:00+00:00" }) });
+    .mockResolvedValueOnce({ data: both(t3Done) });
   render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
   for (const key of ["t1", "t3"]) {   // t1 is refused as changed, which reads the list again; t3 is saved meanwhile
     fireEvent.click(await screen.findByTestId(`horse-visit-prep-record-vp1-${key}-open`));
@@ -288,6 +290,34 @@ test("a read already on its way when a save answers does not put back what the s
     if (key === "t1") await waitFor(() => expect(lateRead).toBeDefined());
   }
   await waitFor(() => expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded"));
+  await waitFor(() => expect(reads()).toBe(3));   // the read on its way is replaced by one started after the save's answer
   await act(async () => { lateRead({ data: { items: [both({})] } }); });   // started before the save, so older than its answer
   expect(screen.getByTestId("horse-visit-prep-task-vp1-t3")).toHaveTextContent("Done, recorded");
+  expect(screen.queryByTestId("horse-visit-prep-stale")).toBeNull();
+});
+
+test("a save on one list answered while another list's read again is on its way reads again, so that list is not left as it was", async () => {
+  const other = list({ id: "vp2", template_name: "Vet visit", readiness: [], tasks: [{ ...list().tasks[0] }] });
+  const done = (by) => ({ outcome: "done", recorded_by: by, recorded_at: "2026-12-14T07:01:00+00:00" });
+  const vp1Now = list({ tasks: [{ ...list().tasks[0], ...done("u9") }, list().tasks[1]] });   // what changed vp1 meanwhile
+  const vp2Saved = { ...other, tasks: [{ ...other.tasks[0], ...done("u1") }] };
+  let lateRead;
+  api.get.mockResolvedValueOnce({ data: { items: [list(), other] } })
+    .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }))
+    .mockResolvedValueOnce({ data: { items: [vp1Now, vp2Saved] } });
+  api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."))
+    .mockResolvedValueOnce({ data: vp2Saved });
+  render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
+  for (const id of ["vp1", "vp2"]) {   // vp1 is refused as changed, which reads the lists again; vp2 is saved meanwhile
+    fireEvent.click(await screen.findByTestId(`horse-visit-prep-record-${id}-t1-open`));
+    const form = screen.getByTestId(`horse-visit-prep-record-${id}-t1`);
+    fireEvent.click(within(form).getByLabelText("Done"));
+    fireEvent.click(within(form).getByTestId(`horse-visit-prep-record-${id}-t1-save`));
+    if (id === "vp1") await waitFor(() => expect(lateRead).toBeDefined());
+  }
+  await waitFor(() => expect(reads()).toBe(3));
+  await waitFor(() => expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Done, recorded"));
+  await act(async () => { lateRead({ data: { items: [list(), other] } }); });   // older than vp2's answer: set aside
+  expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Done, recorded");
+  expect(screen.getByTestId("horse-visit-prep-task-vp2-t1")).toHaveTextContent("Done, recorded");
 });

@@ -54,6 +54,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   const scope = useOperationalContext(() => { setLists(null); setStale(false); });
   const { capture, requestConfig } = scope;
   const latest = useRef(0);
+  const reading = useRef(0);   // reads of the lists on their way
   const saves = useRef(0);   // the newest save started; an older one's answer may lack a newer one's
   const [closed, setClosed] = useState(() => new Set());
   const [horse, setHorse] = useState(null);
@@ -61,6 +62,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
     if (!horseId) return;
     const mine = ++latest.current;
     const current = capture();
+    reading.current += 1;
     try {
       const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/visit-prep`, requestConfig);
       if (!current() || mine !== latest.current) return;
@@ -69,6 +71,8 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
       if (!current() || mine !== latest.current) return;
       if (GONE.has(err?.response?.status)) setLists(null);   // switched off, or no longer this person's to read
       else setStale(true);
+    } finally {
+      reading.current -= 1;
     }
   }, [horseId, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
@@ -82,11 +86,12 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   }, [needsHorse, horseId, capture, requestConfig]);
   const mayAnswer = answerable === undefined ? mayAnswerVisitPrep(user, horse) : answerable;
   // An answer to a save is the list as it now stands; it shows unless a read, or another save, started after it. A
-  // read already on its way when it shows is older than it, so that read's answer is set aside.
+  // read already on its way when it shows started before it, so its answer may lack this save; it may also have been
+  // asked for by another list (a refusal there reads again), so a new read takes its place rather than none.
   const saved = useCallback((row, startedAt, save) => {
     if (startedAt !== latest.current || save !== saves.current) { load(); return; }
-    latest.current += 1;
     setLists((now) => (now || []).map((list) => (list.id === row.id ? row : list)));
+    if (reading.current > 0) load();
   }, [load]);
 
   const close = (id) => setClosed((now) => new Set(now).add(id));

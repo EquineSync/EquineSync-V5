@@ -84,7 +84,7 @@ test("a document that cannot be opened says so and the list is read again", asyn
   await waitFor(() => expect(screen.queryByTestId("document-handoffs-received")).toBeNull());   // withdrawn meanwhile
 });
 
-test("a document that cannot be opened, and a list that cannot be read again, leaves the handoffs shown", async () => {
+test("a document that cannot be opened, and a list that cannot be read again, leaves the handoffs shown, marked as possibly out of date", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockRejectedValueOnce(refused(502));
   openProtectedFile.mockRejectedValueOnce(refused(500));
   render(<DocumentHandoffsReceived horseId="h1" />);
@@ -101,4 +101,17 @@ test.each([[401], [403], [404]])("a read again refused with %s takes the handoff
   render(<DocumentHandoffsReceived horseId="h1" />);
   fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
   await waitFor(() => expect(screen.queryByTestId("document-handoffs-received")).toBeNull());
+});
+
+test("a later read that answers takes the out-of-date mark away", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockRejectedValueOnce(refused(502))
+    .mockResolvedValueOnce({ data: { items: [handoff()] } });
+  openProtectedFile.mockRejectedValueOnce(refused(500)).mockRejectedValueOnce(refused(500));
+  render(<DocumentHandoffsReceived horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
+  expect(await screen.findByTestId("document-handoffs-received-stale")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("document-handoffs-received-open-pdh1-d1"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(screen.queryByTestId("document-handoffs-received-stale")).toBeNull());
+  expect(screen.getByTestId("document-handoffs-received-pdh1")).toBeInTheDocument();
 });
