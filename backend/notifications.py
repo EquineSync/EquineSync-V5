@@ -1866,6 +1866,21 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             raise HTTPException(502, "Expo push proof ticket returned an error")
         return answer
 
+    @router.get("/notifications/deliveries")
+    async def barn_deliveries(response: Response, user=Depends(get_current_user), limit: int = 25):
+        # FF-29-R004 / FF-29-R011 (B30): barn management's read of its own barn's delivery ledger, counts only
+        # (core/delivery_ledger_view). Not there while the ledger is off; barn:manage, as the barn's email clock.
+        if not _ledger_on():
+            raise HTTPException(404, "Not found")
+        from core import permissions
+        permissions.require(user, "barn:manage")
+        from routes.student_guardians import STUDENT_MANAGER_ROLES   # who may add or verify a minor's guardian
+        from core import delivery_ledger_view as ledger_view
+        response.headers["Cache-Control"] = "no-store, private"
+        return await ledger_view.barn_ledger(
+            db, user, limit=limit, max_attempts=MAX_DISPATCH_ATTEMPTS, delivery_collection=DELIVERY_COLLECTION,
+            guardian_manager=(user.get("role") or "") in STUDENT_MANAGER_ROLES)
+
     @router.post("/notifications/drain")
     async def manual_drain(user=Depends(get_current_user)):
         # Audit batch 3: one pass dispatches every barn's queued events.
