@@ -229,6 +229,24 @@ def test_a_horse_the_lesson_names_after_the_check_is_asked_before_the_write(clie
         "completed": fields.get("completed", False), "allowance_state": fields.get("allowance_state")}
 
 
+def test_a_horse_named_after_the_check_that_the_store_cannot_check_is_a_503_and_writes_nothing(client, db, reach,
+                                                                                               monkeypatch):
+    from core import delegation
+    delegate(db, "tr_other", "groom_d")
+    add_lesson(db, "l_race", DASHER, _past(9))
+    changed_after_the_check(monkeypatch, db, "l_race", {"actual_horse_id": COMET})
+    original = delegation.holds_for_horse
+
+    async def unanswering_for_comet(db_, person, capability, horse):
+        if horse.get("id") == COMET:
+            raise RuntimeError("the store cannot answer")
+        return await original(db_, person, capability, horse)
+    monkeypatch.setattr(delegation, "holds_for_horse", unanswering_for_comet)
+    response = act(client, "groom_d", "l_race", "complete")
+    assert response.status_code == 503, response.text
+    assert lesson(db, "l_race")["completed"] is False
+
+
 def test_a_horse_changed_after_the_check_to_one_the_delegator_reaches_still_completes(client, db, reach, monkeypatch):
     delegate(db, "tr_removed", "groom_d")
     add_lesson(db, "l_race", DASHER, _past(9))
@@ -363,6 +381,14 @@ def test_writers_by_their_own_role_are_not_asked(client, db, reach, monkeypatch)
     assert log_session(client, "tr_other", COMET).status_code == 200
     assert act(client, "mgr", "l_dasher", "substitute", substitute_horse_id=COMET).status_code == 200
     assert source(client, "tr_other", "training_action", "t_comet", "cancel").status_code == 200
+    # A trainer removed from Comet, on their own session: the route's own 404 for the hidden horse, as before.
+    db.training.insert_one({"id": "t_own", "barn_id": BARN, "horse_id": DASHER, "trainer_id": "tr_removed",
+                            "date": _future(9)[:10], "status": "scheduled", "created_at": _iso()})
+    seen = source(client, "tr_removed", "training_action", "t_own", "substitute")
+    assert seen.status_code == 200, seen.text
+    response = command(client, "tr_removed", "training_action", "substitute", "t_own", "reach-role-tsub",
+                       {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
+    assert (response.status_code, response.json()["detail"]) == (404, "Horse not found"), response.text
 
 
 def test_the_trainer_and_cover_rules_still_apply(client, db, reach):
@@ -587,6 +613,79 @@ def test_the_lessons_screen_training_substitution_the_store_cannot_check_holds_n
                        {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
     assert response.status_code == 503, response.text
     assert db[COLLECTION].find_one({"request_id": "reach-tcmd-503"}) is None
+
+
+def _changed_before_the_routes_first_read(monkeypatch, db, lesson_id, fields):
+    """Another writer names ``fields``' horses on the lesson after the command was accepted, before the route reads it."""
+    from core import lesson_op_identity
+    original, done = lesson_op_identity.request_of, []
+
+    def then_changed(*args, **kwargs):
+        if not done:
+            done.append(True)
+            db.lessons.update_one({"id": lesson_id}, {"$set": {**fields, "updated_at": _iso()}})
+        return original(*args, **kwargs)
+    monkeypatch.setattr(lesson_op_identity, "request_of", then_changed)
+
+
+def _changed_in_the_write(monkeypatch, db, lesson_id, fields):
+    """The same, right after the route's own first check: the only ask handed the whole lesson (the command's own
+    asks read its horses alone)."""
+    from core import lesson_reach
+    original, done = lesson_reach.require, []
+
+    async def then_changed(db_, user, *rows, **kwargs):
+        await original(db_, user, *rows, **kwargs)
+        if not done and any("start_time" in (row or {}) for row in rows):
+            done.append(True)
+            db.lessons.update_one({"id": lesson_id}, {"$set": {**fields, "updated_at": _iso()}})
+    monkeypatch.setattr(lesson_reach, "require", then_changed)
+
+
+@pytest.mark.parametrize("action", ["complete", "reopen"])
+@pytest.mark.parametrize("when", ["before-the-first-read", "in-the-write"])
+def test_the_lessons_screens_completion_changed_since_its_review_is_not_applied(client, db, reach, monkeypatch, action,
+                                                                                when):
+    from core.editor_commands import COLLECTION
+    delegate(db, "tr_removed", "groom_d")
+    done = {"completed": True, "completed_at": "2026-01-01T00:00:00+00:00", "status": "completed"}
+    add_lesson(db, "l_race", DASHER, _past(9), **(done if action == "reopen" else {}))
+    seen = source(client, "groom_d", "lesson_completion", "l_race", action)
+    assert seen.status_code == 200, seen.text
+    change = _changed_before_the_routes_first_read if when == "before-the-first-read" else _changed_in_the_write
+    change(monkeypatch, db, "l_race", {"actual_horse_id": COMET})
+    response = command(client, "groom_d", "lesson_completion", action, "l_race", f"reach-race-{action}-{when}",
+                       {}, seen.json()["source_version"])
+    assert response.status_code == 200, response.text
+    assert (response.json()["state"], response.json().get("rejection_code")) == (
+        "rejected", "lesson_completion_not_applied"), response.text
+    assert db[COLLECTION].find_one({"request_id": f"reach-race-{action}-{when}"})["state"] == "rejected"
+    assert lesson(db, "l_race")["completed"] is (action == "reopen")
+
+
+def test_the_lessons_screen_substitution_of_a_cancelled_session_onto_that_horse_is_refused_before_its_claim(client, db,
+                                                                                                           reach):
+    # The reach is asked before the session's own checks, as in the routes: a cancelled session's 409 comes after it.
+    from core.editor_commands import COLLECTION
+    delegate(db, "tr_removed", "groom_d")
+    db.training.update_one({"id": "t_dasher"}, {"$set": {"status": "cancelled", "cancelled": True}})
+    seen = source(client, "groom_d", "training_action", "t_dasher", "substitute")
+    assert seen.status_code == 200, seen.text
+    response = command(client, "groom_d", "training_action", "substitute", "t_dasher", "reach-tcmd-cancelled",
+                       {"reason": "Swap", "substitute_horse_id": COMET}, seen.json()["source_version"])
+    assert (response.status_code, response.json()["detail"]) == (
+        403, {"code": "editor_command_rejected", "message": REFUSED}), response.text
+    assert db[COLLECTION].find_one({"request_id": "reach-tcmd-cancelled"}) is None
+
+
+def test_the_training_substitution_check_fails_closed_when_it_is_not_attached():
+    import asyncio
+    from fastapi import HTTPException
+    from core import lesson_substitution_guard
+
+    with pytest.raises(HTTPException) as refused_here:
+        asyncio.run(lesson_substitution_guard.check_training_reach(object(), {"id": "u"}, {"id": "t"}, None))
+    assert refused_here.value.status_code == 503
 
 
 # ---------------- Quick Add ----------------
