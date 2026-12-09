@@ -136,6 +136,41 @@ test("a failed list names what it holds only once the services read says whose i
   expect(await failed()).not.toHaveTextContent(/visibility|Your/);
 });
 
+test("a minor lessee, refused by the services read, gets words that name no kind of request", async () => {
+  // care_owner_requests._owner_side finds a lessee's standing first, then refuses a minor; list_for still answers them.
+  mockActor = { id: "lessee-1", role: "horse_owner", barn_id: "barn" };
+  const refused = () => Promise.reject(failure(403, "A minor's request is made by their guardian"));
+  serve({ [LIST]: () => Promise.reject(failure(500)), [SERVICES]: refused });
+  const view = render(page()); await settled();
+  await waitFor(() => expect(servicesRead().length).toBeGreaterThan(0));
+  await act(async () => {});
+  const failed = within(await screen.findByTestId("owner-change-requests-failed")).getByRole("alert");
+  expect(failed).toHaveTextContent("Change requests could not be loaded for this horse. Try again in a moment.");
+  expect(failed).not.toHaveTextContent(/visibility|Your/);
+  view.unmount();
+  serve({ [LIST]: () => ({ data: { items: [request()] } }), [SERVICES]: refused });
+  render(page()); await settled();
+  await waitFor(() => expect(servicesRead().length).toBeGreaterThan(0));
+  await act(async () => {});
+  expect(await screen.findByTestId("owner-change-request-list-note")).toHaveTextContent("Requests asked for with Request a change.");
+  expect(screen.getByTestId("owner-change-request-list-note")).not.toHaveTextContent(/visibility/);
+});
+
+test("a refusal is kept when a later services read fails: it still says nothing about checking", async () => {
+  mockActor = { id: "manager", role: "barn_manager", barn_id: "barn" };
+  let services = () => Promise.reject(failure(403, "Only the horse's owner or guardian can make this request"));
+  serve({ [LIST]: () => ({ data: { items: [request()] } }), [SERVICES]: () => services() });
+  const view = render(<OwnerChangeRequests horseId="horse" refreshVersion={0} />);
+  expect(await screen.findByText("Half ration while on box rest")).toBeInTheDocument();
+  await waitFor(() => expect(servicesRead()).toHaveLength(1));
+  services = () => Promise.reject(failure(500));
+  view.rerender(<OwnerChangeRequests horseId="horse" refreshVersion={1} />);
+  await waitFor(() => expect(servicesRead()).toHaveLength(2));
+  await act(async () => {});
+  expect(screen.queryByTestId("owner-change-requests-asking-failed")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
+});
+
 test("with the services read failing, the list note names no kind of request", async () => {
   serve({ [LIST]: () => ({ data: { items: [request()] } }), [SERVICES]: () => Promise.reject(failure(500)) });
   render(page()); await settled();

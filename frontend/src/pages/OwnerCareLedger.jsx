@@ -914,8 +914,8 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
 const stale = (now) => (now.state === "on" ? { ...now, refreshFailed: true } : { state: "failed", items: [] });
 // Who the services read says this reader asks as; anything else in a 200 is a failed read.
 const askerFrom = (data) => (Array.isArray(data?.items) && ASKERS.has(data?.asking_as) ? data.asking_as : null);
-// A failed re-read keeps a known answer, as the list does.
-const keptAsker = (now) => (ASKERS.has(now) ? now : "failed");
+// A failed re-read keeps a known answer (who asks, or that this reader can't ask here), as the list does.
+const keptAsker = (now) => (ASKERS.has(now) || now === "off" ? now : "failed");
 
 // headingLevel: 2 on the horse's own pages; deeper where it sits under a horse's heading (the rider dashboard).
 // lessee: where every reader is a lessee (the rider dashboard lists only leased horses).
@@ -973,9 +973,10 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
   };
 
   // Whose list this is, for its words: a lessee's holds only their own requests and never a visibility change
-  // (care_owner_requests.list_for and submit); an owner's, or the read-only list staff see, can hold visibility changes;
-  // until the services read says which (not answered yet, or failed), the words name neither.
-  const listOf = lessee || asking === "lessee" ? "lessee" : ["owner", "off"].includes(asking) ? "owner" : null;
+  // (care_owner_requests.list_for and submit); an owner's can hold visibility changes. A refusal (staff's read-only
+  // list, or a minor's, owner or lessee: _owner_side refuses a minor after finding their standing) and an answer not
+  // known yet name neither.
+  const listOf = lessee || asking === "lessee" ? "lessee" : asking === "owner" ? "owner" : null;
   if (list.state === "failed") return <section data-testid="owner-change-requests-failed" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-2">
     <p role="alert">{{ lessee: "Your care change and service requests", owner: "Care change, service and visibility requests" }[listOf] || "Change requests"} could not be loaded for this horse. Try again in a moment.</p>
     <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
