@@ -414,11 +414,89 @@ describe("a barn lead's form follows the barn's setting", () => {
       : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
     ask();
     expect(await screen.findByTestId("care-help-settings-stale")).toBeInTheDocument();
-    failing = false;   // the read after the save (a read started after it failed) answers
-    await act(async () => { saved({ data: settings() }); });
+    const lands = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { lands.push(resolve); })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    await act(async () => { saved({ data: settings({ recipient_user_ids: ["m1"], recipients: [{ user_id: "m1", name: "Saved Recipient", role: "barn_manager" }] }) }); });
+    // The save's own answer shows, before the read it starts answers.
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     expect(screen.queryByTestId("care-help-settings-stale")).toBeNull();
+    expect(screen.getByTestId("care-help-settings")).toHaveTextContent("Saved Recipient");
+    expect(lands).toHaveLength(1);
+    await act(async () => { lands[0]({ data: settings() }); });
     expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+  });
+
+  test("a read already on its way when a save answers is not shown; if the next read fails the save's answer stays, marked", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } });
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(saved).toBeDefined());
+    const lands = [];
+    const fails = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings"
+      ? new Promise((resolve, reject) => { lands.push(resolve); fails.push(reject); })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    ask();
+    await waitFor(() => expect(lands.length).toBe(1));   // the refusal's read, answered by the server before the save
+    await act(async () => { saved({ data: settings() }); });
+    await waitFor(() => expect(lands.length).toBe(2));
+    await act(async () => { lands[0]({ data: settings({ need_help_enabled: false }) }); });
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    await act(async () => { fails[1]({ response: { status: 502, data: {} } }); });
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(screen.getByTestId("care-help-settings-stale")).toBeInTheDocument();
+  });
+
+  test("a refusal that arrives after a save started is not retired by that save's answer", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    await show();
+    await screen.findAllByRole("option", { name: "Comet" });
+    let refuse;
+    api.post.mockImplementation(() => new Promise((_, reject) => { refuse = () => reject({ response: { status: 409, data: { detail: { code: "need_help_off",
+      message: "Need help is off for this barn. Record the exception on the task and contact your manager directly, then record that contact." } } } }); }));
+    ask();   // Send is pressed: nothing has been refused yet
+    await waitFor(() => expect(refuse).toBeDefined());
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));   // a save starts before the refusal arrives
+    await waitFor(() => expect(saved).toBeDefined());
+    const lands = [];
+    api.get.mockImplementation((url) => (url === "/care-help/settings" ? new Promise((resolve) => { lands.push(resolve); })
+      : Promise.resolve({ data: url === "/horses" ? HORSES : [] })));
+    await act(async () => { refuse(); });
+    await act(async () => { saved({ data: settings() }); });
+    expect(screen.getByTestId("care-help-ask-error")).toHaveTextContent("Need help is off for this barn. Record the exception");
+  });
+
+  test("a settings card that has gone does not change what the page says", async () => {
+    mockUser = person("barn_manager", "m1");
+    serve();
+    const view = render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    await screen.findAllByRole("option", { name: "Comet" });
+    await screen.findByTestId("care-help-settings-state");
+    let saved;
+    api.put.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    fireEvent.click(screen.getByTestId("care-help-settings-save"));
+    await waitFor(() => expect(saved).toBeDefined());
+    mockUser = person("groom", "m1");   // the role changes: the settings card goes
+    view.rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    expect(screen.queryByTestId("care-help-settings-state")).toBeNull();
+    mockUser = person("barn_manager", "m1");   // and comes back, reading the setting again
+    view.rerender(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    expect(await screen.findByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    const reads = api.get.mock.calls.filter(([url]) => url === "/care-help/settings").length;
+    await act(async () => { saved({ data: settings({ need_help_enabled: false }) }); });   // the old card's save answers
+    expect(screen.getByTestId("care-help-settings-state")).toHaveTextContent("Need help is on.");
+    expect(screen.queryByTestId("care-help-off")).toBeNull();
+    expect(api.get.mock.calls.filter(([url]) => url === "/care-help/settings")).toHaveLength(reads);
   });
 
   test("a save answered after a newer read reads again, so what shows is from after the save", async () => {

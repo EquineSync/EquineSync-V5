@@ -372,6 +372,9 @@ function HelpSettings({ management, seq, onLoaded, onFailed, reloadKey }) {
   // newest leaves a good answer alone.
   const latest = seq;
   const shown = useRef(0);
+  // Once this card is gone its answers are not this page's any more (a lead role can come back with a new card).
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
@@ -382,7 +385,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, reloadKey }) {
       phone: data.emergency_phone?.display || "" });
   }, [onLoaded]);
   const show = useCallback((mine, data) => {
-    if (mine <= shown.current) return false;
+    if (!live.current || mine <= shown.current) return false;
     shown.current = mine;
     apply(data, mine);
     return true;
@@ -395,12 +398,12 @@ function HelpSettings({ management, seq, onLoaded, onFailed, reloadKey }) {
         show(mine, r.data);
       })
       .catch((e) => {
-        if (mine <= shown.current) return;
+        if (!live.current || mine <= shown.current) return;
         onFailed();
         setState((s) => (s.data ? { ...s, stale: true }
           : { loading: false, data: null, error: errorText(e, "Need help settings could not be loaded."), stale: false }));
       });
-  }, [show, onFailed]);
+  }, [show, onFailed, latest]);
   useEffect(() => { load(); }, [load, reloadKey]);
   useEffect(() => {
     if (!management) return;
@@ -423,14 +426,20 @@ function HelpSettings({ management, seq, onLoaded, onFailed, reloadKey }) {
       const mine = ++latest.current;
       const r = await api.put(SETTINGS, { need_help_enabled: form.on, recipient_user_ids: form.ids,
         ...(numberOffered ? { emergency_phone: form.phone.trim() || null } : {}) });
-      // A read that started after this save may have been answered before it, and may answer after it: either way,
-      // read again so what shows is from after the save.
-      if (typeof r?.data?.need_help_enabled !== "boolean" || !show(mine, r.data) || latest.current > mine) load();
+      if (!live.current) return;
+      const answered = typeof r?.data?.need_help_enabled === "boolean" && show(mine, r.data);
+      if (!answered || latest.current > mine) {
+        // A read that started after this save may have been answered by the server before the save was written, so
+        // none still on its way is shown: a read started now decides, and if it fails the save's answer stays, marked
+        // as possibly out of date.
+        shown.current = Math.max(shown.current, latest.current);
+        load();
+      }
       setNote("Saved.");
     } catch (err) {
-      setNote(errorText(err, "The settings could not be saved. Try again."));
+      if (live.current) setNote(errorText(err, "The settings could not be saved. Try again."));
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
   return (
@@ -488,7 +497,7 @@ export default function CareNeedHelp() {
   const available = probe ? probe.available : null;
   const [horses, setHorses] = useState([]);
   // The barn's setting as a lead last read it, numbered with the read or save it came from. A lead's "off" refusal is
-  // stamped with the newest number started when it arrives, so only an answer to a later read retires it.
+  // stamped with the newest number started when it arrives, so only an answer to a later read or save retires it.
   const [barn, setBarn] = useState({ on: null, seq: 0, failed: false });
   const settingsSeq = useRef(0);
   const [reloadKey, setReloadKey] = useState(0);
@@ -499,6 +508,7 @@ export default function CareNeedHelp() {
     return () => { live = false; };
   }, [asked]);
   const askAgain = () => { setProbe(null); setAsked((n) => n + 1); };
+  // Only the settings card on the page now calls this, and only with an answer newer than the one it shows.
   const onSettings = useCallback((data, mine) => setBarn({ on: Boolean(data?.need_help_enabled), seq: mine, failed: false }), []);
   const onSettingsFailed = useCallback(() => setBarn((b) => ({ ...b, failed: true })), []);
   const readSettingsAgain = useCallback(() => setReloadKey((n) => n + 1), []);
