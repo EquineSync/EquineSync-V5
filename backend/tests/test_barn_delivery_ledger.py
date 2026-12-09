@@ -47,8 +47,53 @@ def _delivery(event_id, user_id, state, **over):
             "state": state, "attempts": 1, "created_at": "2026-12-09T08:00:00+00:00", **over}
 
 
+def _project(row, projection):
+    """What MongoDB returns of a row for a find projection: inclusion keeps the named top-level fields (and _id unless
+    it is 0); exclusion drops the fields set to 0."""
+    if not projection:
+        return row
+    included = {key.split(".")[0] for key, value in projection.items() if value and key != "_id"}
+    if not included:
+        return {key: value for key, value in row.items() if projection.get(key, 1)}
+    kept = {key: value for key, value in row.items() if key in included}
+    if projection.get("_id", 1) and "_id" in row:
+        kept["_id"] = row["_id"]
+    return kept
+
+
+class _ProjectedCursor:
+    """Sorts and limits on whole rows, then returns only the projected fields, as MongoDB does."""
+
+    def __init__(self, cursor, projection):
+        self._cursor, self._projection = cursor, projection
+
+    def sort(self, *args, **kwargs):
+        self._cursor.sort(*args, **kwargs)
+        return self
+
+    def limit(self, n):
+        self._cursor.limit(n)
+        return self
+
+    async def to_list(self, length=None):
+        return [_project(row, self._projection) for row in await self._cursor.to_list(length)]
+
+
+class _ProjectingDB(_DB):
+    """The shared in-memory store ignores projections; this one applies them to every find, so a field the read's
+    projection leaves out is missing here as it would be in MongoDB."""
+
+    def __getitem__(self, name):
+        coll = super().__getitem__(name)
+        if not getattr(coll, "projects", False):
+            whole = coll.find
+            coll.find = lambda query=None, projection=None: _ProjectedCursor(whole(query), projection)
+            coll.projects = True
+        return coll
+
+
 def _db():
-    db = _DB()
+    db = _ProjectingDB()
     db.seed("horses", [
         {"id": "horse-1", "barn_id": BARN, "name": "Comet", "owner_id": "owner-1"},
         {"id": "horse-2", "barn_id": BARN, "name": "Bella", "owner_id": "owner-1"},
@@ -228,12 +273,7 @@ def test_an_email_reads_as_being_sent_only_while_a_pass_holds_its_event(on, clai
     retrying = _events(_client(db, MANAGER).get(URL))["ev-retrying"]
     assert retrying["email"]["states"] == {state: 1}
     assert retrying["dispatch"]["state"] == "retrying"
-    # The in-memory store ignores projections, so the read's own projections are pinned whole (MongoDB would drop a
-    # field left out: without dispatched_at every done event would read as unfinished).
-    assert ledger.EVENT_FIELDS == {"_id": 0, "id": 1, "event_type": 1, "category": 1, "subject_horse_ids": 1, "occurred_at": 1,
-                                   "recipient_count": 1, "dispatched_at": 1, "dispatched_channels": 1,
-                                   "dispatch_attempts": 1, "hold_until": 1, "dispatch_claim": 1}
-    assert ledger.DELIVERY_FIELDS == {"_id": 0, "event_id": 1, "channel": 1, "state": 1, "reason": 1, "closed_reason": 1}
+    # _db() applies the read's projections as MongoDB would, so a claim the event projection left out reads as none.
 
 
 @pytest.mark.parametrize("user,manager", [(MANAGER, True), (ADMIN, True), (BARN_OWNER, False)],
