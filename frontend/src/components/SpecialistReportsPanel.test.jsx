@@ -757,8 +757,9 @@ describe("recording", () => {
   });
 
   // A recorded time shows at the offset in force at that instant, not today's: one sent in summer reads as summer time
-  // in a form opened in winter. Jest cannot change the time zone, so the offset is set by date (New York's in 2026);
-  // the real clock is always past the change, so anything using today's offset reads winter time.
+  // in a form opened in winter. Jest cannot change the time zone, so the offset is set by date (240 before New York's
+  // clocks went back on 1 Nov 2026, 300 after); the real clock is always past that, so anything using today's offset
+  // reads winter time. It relies on localInput reading the offset through getTimezoneOffset.
   test("a recorded time shows at the offset of its own date, not today's", async () => {
     as("admin");
     const sentInSummer = { authority_name: "State vet office", state: "sent", channel: "email", sent_at: "2026-07-01T14:00:00+00:00", evidence_ref: "Sent mail 14" };
