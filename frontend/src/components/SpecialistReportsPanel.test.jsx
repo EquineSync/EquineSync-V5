@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import SpecialistReportsPanel from "./SpecialistReportsPanel";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -30,6 +30,8 @@ function serve(list) {
 }
 const as = (role) => useAuth.mockReturnValue({ user: { id: `${role}-1`, role } });
 const show = () => render(<SpecialistReportsPanel incidentId="i1" horseId="h1" />);
+// The panel is empty while it reads too, so let every pending answer land before checking that it stays empty.
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -46,7 +48,8 @@ describe("where the switch is off nothing new shows", () => {
     serve(Promise.reject(refusal));
     const { container } = show();
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(LIST));
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    await settle();
+    expect(container).toBeEmptyDOMElement();
     expect(api.get).toHaveBeenCalledTimes(1);   // not even the horse list
   });
 
@@ -55,7 +58,9 @@ describe("where the switch is off nothing new shows", () => {
     serve(Promise.resolve({ data: { id: "i1" } }));
     const { container } = show();
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(LIST));
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+    expect(api.get).toHaveBeenCalledTimes(1);
   });
 
   test("asks nothing for a barn owner, who reads incidents but does not hold incident evidence", () => {
@@ -202,6 +207,7 @@ describe("recording", () => {
     await within(form).findByText("That did not go through. Try again.");
     fireEvent.click(save);
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+    expect(api.post.mock.calls[2][1]).toMatchObject({ operation_id: first.operation_id, expected_version: 4 });
     expect(await within(form).findByRole("alert"))
       .toHaveTextContent("This report changed meanwhile. It now shows the latest entries; check them, then save again.");
     await waitFor(() => expect(reads).toBe(2));
@@ -210,6 +216,23 @@ describe("recording", () => {
     const fourth = api.post.mock.calls[3][1];
     expect(fourth.operation_id).not.toBe(first.operation_id);
     expect(fourth.expected_version).toBe(6);
+  });
+
+  test("an edit after a lost answer is a new entry", async () => {
+    as("groom");
+    serve(Promise.resolve({ data: [report()] }));
+    api.post.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({ data: { report: report({ version: 5 }), replayed: false } });
+    show();
+    fireEvent.click(await screen.findByTestId("specialist-open-observation"));
+    const form = screen.getByTestId("specialist-observation-form");
+    const text = within(form).getByLabelText("What you saw, in your own words");
+    fireEvent.change(text, { target: { value: "Coughing" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await within(form).findByRole("alert");
+    fireEvent.change(text, { target: { value: "Coughing, twice" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
   });
 
   test("ending a restriction offers only horses under one, and a restriction names its horses", async () => {
