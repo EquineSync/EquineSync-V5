@@ -639,8 +639,8 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             ),
             text=body_text,
             # With the ledger on, a possibly-accepted failure is kept apart from a refusal (_email_outcome); with it
-            # off the outcome is not kept, so the mailer is called (and logs) as it was before.
-            preserve_ambiguity=_ledger_on(),
+            # off the outcome is not kept, so the mailer is called exactly as it was before (no new argument).
+            **({"preserve_ambiguity": True} if _ledger_on() else {}),
         )
         if inspect.isawaitable(result):
             result = await result

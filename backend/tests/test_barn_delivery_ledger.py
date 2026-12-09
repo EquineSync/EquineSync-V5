@@ -228,6 +228,8 @@ def test_an_email_reads_as_being_sent_only_while_a_pass_holds_its_event(on, clai
     retrying = _events(_client(db, MANAGER).get(URL))["ev-retrying"]
     assert retrying["email"]["states"] == {state: 1}
     assert retrying["dispatch"]["state"] == "retrying"
+    # The in-memory store ignores projections, so the read's own projection must name the claim (MongoDB would drop it).
+    assert ledger.EVENT_FIELDS.get("dispatch_claim") == 1
 
 
 @pytest.mark.parametrize("user,manager", [(MANAGER, True), (ADMIN, True), (BARN_OWNER, False)],
@@ -336,7 +338,7 @@ def test_with_the_switch_off_the_mailer_is_called_as_before(monkeypatch):
         calls.append(kwargs)
         return {"status": "sent"}
     asyncio.run(notifications._deliver_email(db, "u1", event, {"send": send}, to_email="u1@example.test"))
-    assert calls[0]["preserve_ambiguity"] is False
+    assert "preserve_ambiguity" not in calls[0]
 
 
 def test_the_email_step_still_never_raises(monkeypatch):
@@ -371,22 +373,25 @@ def test_an_unknown_outcome_is_recorded_as_unknown_and_never_sent_again(monkeypa
         assert tries == ["u1"]
 
 
-def test_a_disabled_email_adapter_is_reported_unavailable_and_the_next_pass_still_sends_it(on, monkeypatch):
-    """FF-40-R007, the email adapter: with sending not set up the step answers
-    not_configured, never accepted, and the record stays open. A later pass of the
-    same event sends it once sending is set up, and only once."""
+def test_a_disabled_email_adapter_is_reported_unavailable_and_sent_once_by_a_later_pass_while_the_event_is_still_tried(
+        on, monkeypatch):
+    """FF-40-R007, the email adapter: with sending not available the email step answers not_configured, never
+    accepted. A pass ends its event unless someone's email still waits for quiet hours (notifications._dispatch_event),
+    so only then is there a later pass. Here u1's quiet hours ended and the pass that took u1's email found no mailer,
+    while u2's email still waits: the read says the event is waiting, and the next email step sends u1's once."""
     monkeypatch.setattr("core.task_event_scope.applies", lambda _event_type: False)
     db = _db()
     db.seed("users", [{"id": "u1", "email": "u1@example.test", "full_name": "U One"}])
     event = next(row for row in db["task_events"].rows if row["id"] == "ev-quiet")
-    deferred = next(row for row in db[notifications.DELIVERY_COLLECTION].rows if row["event_id"] == "ev-quiet")
-    deferred["_id"] = notifications._delivery_key("ev-quiet", "u1", "email")   # the seed's ids are only labels
+    rows = db[notifications.DELIVERY_COLLECTION].rows
+    next(row for row in rows if row["event_id"] == "ev-quiet")["_id"] = notifications._delivery_key("ev-quiet", "u1", "email")
+    # u2's quiet hours end later; the event's hold_until is u2's (the earliest still waiting).
+    rows.append(_delivery("ev-quiet", "u2", "deferred", _id=notifications._delivery_key("ev-quiet", "u2", "email")))
     delivery = {"user_id": "u1", "address": "u1@example.test"}
-    # u1's email waited for quiet hours; the pass that takes it finds no mailer.
     assert asyncio.run(notifications._ledgered_email(db, event, delivery, None)) == "not_configured"
     quiet = _events(_client(db, MANAGER).get(URL))["ev-quiet"]
-    assert quiet["email"]["states"] == {"not_configured": 1}
-    # The event is still open, so the card's step for it is the next pass, not "not sent again".
+    assert quiet["email"]["states"] == {"not_configured": 1, "deferred": 1}
+    # The event is still being tried, so the card's step is the next pass, not "not tried again".
     assert quiet["dispatch"]["state"] == "waiting_quiet_hours"
     sent = []
 
@@ -396,7 +401,25 @@ def test_a_disabled_email_adapter_is_reported_unavailable_and_the_next_pass_stil
     assert asyncio.run(notifications._ledgered_email(db, event, delivery, {"send": send})) == "accepted"
     assert asyncio.run(notifications._ledgered_email(db, event, delivery, {"send": send})) == "accepted"
     assert sent == ["u1@example.test"]
-    assert _events(_client(db, MANAGER).get(URL))["ev-quiet"]["email"]["states"] == {"accepted": 1}
+    assert _events(_client(db, MANAGER).get(URL))["ev-quiet"]["email"]["states"] == {"accepted": 1, "deferred": 1}
+
+
+def test_a_disabled_email_adapter_on_a_pass_that_ends_the_event_reads_as_done(on, monkeypatch):
+    """The usual case (FF-40-R007): a pass with no mailer, such as the platform's manual drain, or no email key,
+    records not_configured and still ends the event, so the read says done and the card says it isn't tried again."""
+    monkeypatch.setattr("core.task_event_scope.applies", lambda _event_type: False)
+    db = _db()
+    db.seed("users", [{"id": "u4", "email": "u4@example.test", "full_name": "U Four"}])
+    event = next(row for row in db["task_events"].rows if row["id"] == "ev-tenant")
+    # u4's email waited for quiet hours; once they ended, a pass with no mailer took it, and nobody else was waiting.
+    # (The in-memory store gives no id for a first insert, which the step would read as an unknown outcome.)
+    db[notifications.DELIVERY_COLLECTION].rows.append(
+        _delivery("ev-tenant", "u4", "deferred", _id=notifications._delivery_key("ev-tenant", "u4", "email")))
+    assert asyncio.run(notifications._ledgered_email(db, event, {"user_id": "u4", "address": "u4@example.test"},
+                                                     None)) == "not_configured"
+    tenant = _events(_client(db, MANAGER).get(URL))["ev-tenant"]
+    assert tenant["email"]["states"] == {"not_configured": 1}
+    assert tenant["dispatch"]["state"] == "done"
 
 
 class _Writes:

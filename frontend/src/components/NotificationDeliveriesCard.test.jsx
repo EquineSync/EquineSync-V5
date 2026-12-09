@@ -72,9 +72,10 @@ test("never says delivered, and offers no resend or drain: only Refresh", async 
   const card = screen.getByTestId("notification-deliveries-card");
   expect(card.textContent).not.toMatch(/deliver/i);
   expect(card).toHaveTextContent("Accepted means the email service took the email; nothing records that it reached an inbox.");
-  // FF-40-R007: consent is the person's own settings, read on each pass; nobody they leave out is counted as sent.
+  // FF-40-R007: consent is the person's own settings, read on each pass; a minor's guardians get it by the minor
+  // rules (core/minor_communication.resolve_delivery_recipients), whatever their own settings say.
   expect(card).toHaveTextContent(
-    "Email goes only to people whose notification settings include it, read again on every pass; the others aren't counted under email.");
+    "Email goes to people whose notification settings include it, read again on every pass, and to a minor's guardians where the rules for minors send it to them. Others aren't counted under email, unless their email was already waiting for quiet hours.");
   expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["Refresh"]);
 });
 
@@ -109,7 +110,7 @@ test.each([
 
 test.each([
   ["dispatch_failed", "Not sent: it was waiting for quiet hours when the tries stopped", NOT_AGAIN],
-  ["no_longer_a_recipient", "Not sent: by the time quiet hours ended, they no longer got this email", null],
+  ["no_longer_a_recipient", "Not sent: by the event's next pass, they no longer got this email", null],
   ["something_new", "Not sent", null],
 ])("each reason an email was not sent, in words: %s", async (reason, words, step) => {
   api.get.mockResolvedValue(answer([event("ev", { email: { states: { not_sent: 1 }, held: {}, not_sent: { [reason]: 1 } } })]));

@@ -74,7 +74,7 @@ const OTHER_HELD = () => ["neutral", "Not sent: held"];
 const NOT_SENT = {
   dispatch_failed: ["warning", "Not sent: it was waiting for quiet hours when the tries stopped", NOT_AGAIN],
   // notifications._close_stale_deferrals: email turned off, account ended, or guardian changed meanwhile.
-  no_longer_a_recipient: ["neutral", "Not sent: by the time quiet hours ended, they no longer got this email"],
+  no_longer_a_recipient: ["neutral", "Not sent: by the event's next pass, they no longer got this email"],
 };
 const OTHER_NOT_SENT = ["neutral", "Not sent"];
 
@@ -190,8 +190,9 @@ function DeliveriesWorkspace({ className = "" }) {
       <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">
         Your barn&apos;s recent task notices, with the app and email counted separately, so one never hides the other.
         People aren&apos;t named here. Accepted means the email service took the email; nothing records that it reached an inbox.
-        Email goes only to people whose notification settings include it, read again on every pass; the others aren&apos;t
-        counted under email.
+        Email goes to people whose notification settings include it, read again on every pass, and to a minor&apos;s
+        guardians where the rules for minors send it to them. Others aren&apos;t counted under email, unless their email was
+        already waiting for quiet hours.
       </p>
       {stale && (
         <p className="text-[13px] text-equine-clay mt-3" role="status" data-testid="notification-deliveries-stale">
