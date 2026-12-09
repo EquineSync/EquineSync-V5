@@ -1228,7 +1228,8 @@ function OwnerChangeRequestRow({ item, horseId, scope, askRefused = false, onRep
   // The server holds every message draft and send about a lessee's request (409), so it never has messages.
   const asLessee = item.requested_as === "lessee";
   // A withdrawal runs the same check as sending (core _close calls _owner_side), so where the services read refused
-  // (a minor's own request) none is offered.
+  // (a minor, or someone no longer on the owner side, such as staff whose own request predates a change of owner)
+  // none is offered, and a confirmation opened before that answer closes.
   const mayWithdraw = item.status === "submitted" && mine && !askRefused;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1257,7 +1258,7 @@ function OwnerChangeRequestRow({ item, horseId, scope, askRefused = false, onRep
       {mine && !asLessee && <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>}
     </div>
     {mine && asLessee && <p className="text-sm text-equine-inkMuted" data-testid="owner-change-request-messages-held">Messages about a lessee's request are not available yet. The owner is told of the request and of each change.</p>}
-    {confirming && <div role="group" aria-label="Withdraw this request" className="space-y-2">
+    {mayWithdraw && confirming && <div role="group" aria-label="Withdraw this request" className="space-y-2">
       <p className="text-sm">Withdrawing closes this request for good. The barn sees it as withdrawn.</p>
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-primary min-h-11" disabled={busy || scope.locked} onClick={withdraw}>{busy ? "Withdrawing…" : "Yes, withdraw it"}</button>

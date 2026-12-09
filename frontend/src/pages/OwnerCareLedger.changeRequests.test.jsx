@@ -180,6 +180,22 @@ test("with the services read failing, the list note names no kind of request", a
   serve({ [LIST]: () => ({ data: { items: [request()] } }), [SERVICES]: () => Promise.reject(failure(500)) });
   render(page()); await settled();
   expect(await screen.findByTestId("owner-change-request-list-note")).toHaveTextContent("Requests asked for with Request a change.");
+  // A failed services read says nothing about withdrawing: the reader's own request still offers it.
+  expect(within(screen.getByTestId("owner-change-request-cor_1")).getByRole("button", { name: "Withdraw request" })).toBeInTheDocument();
+});
+
+test("a withdrawal confirmation opened before the services read refuses closes when it does", async () => {
+  // A minor owner's own request from before they were known as a minor: the list shows it, the services read refuses.
+  let answer;
+  serve({ [LIST]: () => ({ data: { items: [request()] } }), [SERVICES]: () => new Promise((resolve, reject) => { answer = reject; }) });
+  render(page()); await settled();
+  const mine = await screen.findByTestId("owner-change-request-cor_1");
+  fireEvent.click(within(mine).getByRole("button", { name: "Withdraw request" }));
+  expect(within(mine).getByRole("button", { name: "Yes, withdraw it" })).toBeInTheDocument();
+  await act(async () => answer(failure(403, "A minor's request is made by their guardian")));
+  expect(within(mine).queryByRole("button", { name: "Yes, withdraw it" })).not.toBeInTheDocument();
+  expect(within(mine).queryByRole("button", { name: "Withdraw request" })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("a 200 that isn't a list of this horse's requests is a failed read, never on", async () => {
