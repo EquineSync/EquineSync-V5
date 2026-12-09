@@ -882,6 +882,9 @@ def test_refused_photo_report_releases_only_its_own_unbound_upload(client, db, m
     # Same request id, another item's consent: refused, and the other item's upload stays.
     assert report(client, item, terms["report_request_id"], "guardian_pa", evidence=elsewhere).status_code == 404
     assert _upload_kept(db, elsewhere["consent_id"])
+    # Another person sending this consent for its own request and item: refused, and the upload stays.
+    assert report(client, item, "later-photo", "stranger_pa", evidence=later).status_code == 404
+    assert _upload_kept(db, later["consent_id"])
     # Another request's consent: refused, and that request can still use its upload.
     assert report(client, item, "first-try", "guardian_pa", evidence=later).status_code == 404
     assert _upload_kept(db, later["consent_id"])

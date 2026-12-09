@@ -336,9 +336,8 @@ async def release_unbound(db, user, item_id, request_id, evidence):
     consent = evidence["consent_id"]
     if not isinstance(consent, str) or not re.fullmatch("[0-9a-f]{64}", consent):
         return
-    from core import training_events
     try:
-        training_events.request_id_of(request_id)  # ids reach the filter only as checked strings
+        te.request_id_of(request_id)  # ids reach the filter only as checked strings
     except HTTPException:
         return
     await _withdraw(db, {**_grantor(user), "_id": consent, "bound_body_hash": None,
