@@ -535,6 +535,8 @@ def test_with_the_switch_off_nothing_changes(client, db, monkeypatch):
     assert log_session(client, "groom_d", COMET).status_code == 200
     assert act_session(client, "groom_d", "t_comet", "cancel").status_code == 200
     assert source(client, "groom_d", "lesson_action", "l_sub_comet", "cancel").status_code == 200
+    shown = preview(client, "groom_d")   # the import asks holds_for_horse itself, so it reads the switch itself
+    assert [r["status"] for r in shown.json()["row_reviews"]] == ["ready", "ready"], shown.text
 
 
 def test_with_the_switch_off_the_check_reads_nothing(client, db, monkeypatch):
@@ -545,6 +547,8 @@ def test_with_the_switch_off_the_check_reads_nothing(client, db, monkeypatch):
     assert book(client, "groom_d", COMET).status_code == 200
     assert act(client, "groom_d", "l_comet", "reschedule").status_code == 200
     assert act_session(client, "groom_d", "t_comet", "share").status_code == 200
+    shown = preview(client, "groom_d")
+    assert [r["status"] for r in shown.json()["row_reviews"]] == ["ready", "ready"], shown.text
 
 
 def test_a_store_that_cannot_answer_refuses_with_503_and_writes_nothing(client, db, reach, monkeypatch):
