@@ -2,8 +2,9 @@
 // GET /notifications/deliveries (core/delivery_ledger_view.barn_ledger): 404 while COMMS_FEATURES omits
 // dispatch_ledger and 403 without barn:manage, so the card shows nothing until it has answered once. Counts only: no
 // one is named, and an event reads in the generic words (its category and horses), never the task's own title.
-// "Accepted" is the email service taking the email; nothing records that it reached an inbox, so nothing says
-// delivered. The next steps are the ones barn management can take today; there is no resend.
+// "Accepted" is the email service taking the email (notifications._email_outcome reads the mailer's answer); nothing
+// records that it reached an inbox, so nothing says delivered. The next steps are the ones barn management can take
+// today; there is no resend.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Send } from "lucide-react";
 import { api, activeBarn, fmtDateTime } from "../lib/api";
@@ -24,21 +25,30 @@ export const EVENT_WORDS = {
   "task.reassignment_carried": "Reassignment carried over", "task.duplicate_recorded": "Duplicate completion recorded",
 };
 
-// notifications.dispatch_claimed / _dispatch_event: where the dispatch stands.
+const ANOTHER_WAY = "If it matters, tell them another way.";
+const NOT_AGAIN = `Not sent again automatically. ${ANOTHER_WAY}`;
+
+// notifications.dispatch_claimed / _dispatch_event: where the dispatch stands. Done or stopped is final.
+const FINISHED = new Set(["done", "stopped"]);
 const DISPATCH = {
   done: () => null,
-  stopped: (d) => ["critical", "Stopped", `${plural(d.attempts || 0, "try", "tries")} ended in an error. Nothing more is tried automatically.`],
+  stopped: (d) => ["critical", "Stopped",
+    `${plural(d.attempts || 0, "try", "tries")} ended in an error. Nothing more is tried automatically. ${ANOTHER_WAY}`],
   retrying: (d) => ["warning", "Trying again", `${d.attempts || 0} of ${d.max_attempts} tries ended in an error. The next pass tries again.`],
   waiting_quiet_hours: (d) => ["info", "Waiting for quiet hours", `Email waits for quiet hours to end, at ${fmtDateTime(d.until)}.`],
   waiting: () => ["info", "Not sent yet", "Waiting for the next pass."],
 };
 
-// notifications.EMAIL_* states, in the order they are listed.
+// notifications.EMAIL_* states, in the order they are listed, each with its next step, which can depend on whether the
+// event is finished. A failed or not-set-up email is claimed again by the event's next pass
+// (notifications._ledgered_email); once the event is finished there is none.
+const untilFinished = (finished) => (finished ? NOT_AGAIN : "Tried again on the event's next pass, if they're still a recipient.");
 const EMAIL_STATES = [
   ["accepted", "success", "Accepted by the email service"],
-  ["outcome_unknown", "warning", "Outcome not known", "Not sent again automatically. Check with the person before sending it again."],
-  ["failed", "critical", "Not sent: an error stopped it"],
-  ["not_configured", "neutral", "Not sent: email sending isn't set up"],
+  ["outcome_unknown", "warning", "Outcome not known", () => "Not sent again automatically. Check with the person before sending it again."],
+  ["failed", "critical", "Not sent: the email service refused it or an error stopped it", untilFinished],
+  // No key set up (the mailer only logs it), or a pass run without email (the platform's manual drain).
+  ["not_configured", "neutral", "Not sent: email sending wasn't set up when this was handled", untilFinished],
   ["sending", "info", "Being sent"],
   ["deferred", "info", "Waiting for quiet hours"],
 ];
@@ -46,11 +56,13 @@ const EMAIL_STATES = [
 const BY_WHY = new Set(["held", "not_sent"]);
 
 // core/minor_communication HELD_* reasons. The guardian step names who can take it (routes/student_guardians).
+const guardianStep = (manager) => (manager ? "Add or verify the minor's guardian." : "A barn manager can add or verify the minor's guardian.");
 const HELD = {
-  held_guardian_undeliverable: (manager) => ["critical", "Held: no verified guardian can receive this",
-    manager ? "Add or verify the minor's guardian." : "A barn manager can add or verify the minor's guardian."],
-  // Only set when guardians were copied (minor_communication: HELD_MINOR_RULE if copied, else undeliverable).
-  held_minor_rule: () => ["neutral", "Not sent to the minor (under 13 or age not known)", "A copy goes to their guardians instead."],
+  held_guardian_undeliverable: (manager) => ["critical", "Held: no verified guardian can receive this", guardianStep(manager)],
+  // Only set when guardians were copied (minor_communication: HELD_MINOR_RULE if copied, else undeliverable); what
+  // happened to each copy is the guardian's own outcome, counted with the others.
+  held_minor_rule: () => ["neutral", "Not sent to the minor (under 13 or age not known)",
+    "Copies for their guardians are counted with the other outcomes here."],
   held_no_address: () => ["warning", "Not sent: no email address on the account"],
   held_duplicate_address: () => ["neutral", "Not sent twice: someone else gets email at the same address"],
   held_switched_off: () => ["neutral", "Not sent: they turned this email off"],
@@ -60,7 +72,7 @@ const OTHER_HELD = () => ["neutral", "Not sent: held"];
 
 // notifications: a not-sent row's closed_reason.
 const NOT_SENT = {
-  dispatch_failed: ["warning", "Not sent: it was waiting for quiet hours when the tries stopped"],
+  dispatch_failed: ["warning", "Not sent: it was waiting for quiet hours when the tries stopped", NOT_AGAIN],
   no_longer_a_recipient: ["neutral", "Not sent: they stopped being a recipient while it waited for quiet hours"],
 };
 const OTHER_NOT_SENT = ["neutral", "Not sent"];
@@ -84,6 +96,7 @@ function EventRow({ event, guardianManager }) {
   const other = Object.entries(states).filter(([state, count]) => !known.has(state) && count > 0);
   const emailCount = Object.values(states).reduce((sum, n) => sum + (n || 0), 0);
   const app = event.in_app || { created: 0, read: 0 };
+  const finished = FINISHED.has(event.dispatch?.state);
   return (
     <li className="py-3 border-t border-equine-silver/10 first:border-t-0" data-testid={`delivery-event-${event.id}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -97,23 +110,31 @@ function EventRow({ event, guardianManager }) {
         </div>
       )}
       <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`delivery-app-${event.id}`}>
-        In the app: {app.created ? `${plural(app.created, "notice", "notices")} created, ${app.read} read` : "no notice created"}
+        In the app: {app.created
+          ? `${plural(app.created, "notice", "notices")} created${app.guardian_copies ? ` (${app.guardian_copies} of them guardians' copies)` : ""}, ${app.read} read`
+          : "no notice created"}
       </p>
+      {app.held > 0 && (
+        <ul className="mt-1">
+          <Outcome testid={`delivery-${event.id}-app-held`} tone="critical" label="Held in the app: no verified guardian can receive this"
+            count={app.held} step={guardianStep(guardianManager)} />
+        </ul>
+      )}
       <div className="mt-2 text-[13px] text-equine-ivory">Email:</div>
       {emailCount === 0 ? (
         <p className="text-[13px] text-equine-inkMuted" data-testid={`delivery-email-none-${event.id}`}>No email recorded for this notice.</p>
       ) : (
         <ul className="mt-1 space-y-1.5" data-testid={`delivery-email-${event.id}`}>
           {EMAIL_STATES.filter(([state]) => states[state] > 0).map(([state, tone, label, step]) => (
-            <Outcome key={state} testid={`delivery-${event.id}-${state}`} tone={tone} label={label} count={states[state]} step={step} />
+            <Outcome key={state} testid={`delivery-${event.id}-${state}`} tone={tone} label={label} count={states[state]} step={step && step(finished)} />
           ))}
           {Object.entries(held).filter(([, count]) => count > 0).map(([reason, count]) => {
             const [tone, label, step] = (HELD[reason] || OTHER_HELD)(guardianManager);
             return <Outcome key={reason} testid={`delivery-${event.id}-held-${reason}`} tone={tone} label={label} count={count} step={step} />;
           })}
           {Object.entries(notSent).filter(([, count]) => count > 0).map(([reason, count]) => {
-            const [tone, label] = NOT_SENT[reason] || OTHER_NOT_SENT;
-            return <Outcome key={reason} testid={`delivery-${event.id}-not-sent-${reason}`} tone={tone} label={label} count={count} />;
+            const [tone, label, step] = NOT_SENT[reason] || OTHER_NOT_SENT;
+            return <Outcome key={reason} testid={`delivery-${event.id}-not-sent-${reason}`} tone={tone} label={label} count={count} step={step} />;
           })}
           {other.map(([state, count]) => (
             <Outcome key={state} testid={`delivery-${event.id}-other-${state}`} tone="neutral" label="Another outcome" count={count} />

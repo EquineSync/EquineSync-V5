@@ -1,10 +1,11 @@
 """FF-29-R004 / FF-29-R011 (B30): barn management reads its own barn's notification delivery ledger.
 
 While COMMS_FEATURES names ``dispatch_ledger``, the dispatcher (``notifications._dispatch_event``) keeps each channel's
-outcome on its own: an in-app row per event and recipient (``notifications``; ``read_at`` once it is read) and an email
-delivery record per event and recipient (``notifications.DELIVERY_COLLECTION``). Nothing read them, so an email whose
-outcome is not known, a minor no guardian could receive a notice for, or an event whose automatic attempts stopped was
-seen by no one. This read gives the barn's management those outcomes for its own barn's recent task events (lead,
+outcome on its own: an in-app row per event and recipient (``notifications``; ``read_at`` once it is read; a
+guardian's copy says ``guardian_copy_for``), an email delivery record per event and recipient
+(``notifications.DELIVERY_COLLECTION``), and there too a record for a minor's in-app notice that no guardian could
+receive (channel ``inbox``, held). Nothing read them, so an email whose outcome is not known, a minor no guardian could
+receive a notice for, or an event whose automatic attempts stopped was seen by no one. This read gives the barn's management those outcomes for its own barn's recent task events (lead,
 9 Dec 2026, B30 ruling B):
 
 - Barn management only: ``barn:manage``, the capability on the barn's own email and SMS clock (``PUT /barn``).
@@ -15,13 +16,15 @@ seen by no one. This read gives the barn's management those outcomes for its own
 - FD-27: no event about a horse whose owner removed the reader (``horse_scope.fence_clause``).
 - Counts only: no recipient is named, and no address or message text is returned. An event's words are the generic
   ones (``task_event_scope.generic_title``: its category and its horses), never the task's own title or payload.
-- "accepted" is the email service taking the email. Nothing records that an email reached an inbox, so nothing here
-  says delivered.
+- "accepted" is the email service taking the email (notifications._email_outcome reads the mailer's answer). Nothing
+  records that an email reached an inbox, so nothing here says delivered.
 
-Read-only: it writes nothing, and it needs no index of its own (task events by barn, the rows by event id).
+Read-only: it writes nothing. Its indexes are made with the dispatcher's (notifications.ensure_indexes): task events by
+barn, newest first, and the rows by event id.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 LIMIT_DEFAULT = 25
@@ -29,8 +32,12 @@ LIMIT_MAX = 100
 TASK_EVENTS = r"^task\."
 NO_BARN = "default"   # task_event_scope.event_barn: the engine's "default" tenant is no barn
 EMAIL = "email"
+INBOX = "inbox"
 HELD = "held"
 NOT_SENT = "not_sent"
+SENDING = "sending"
+UNKNOWN = "outcome_unknown"
+FINISHED = ("done", "stopped")
 EVENT_FIELDS = {"_id": 0, "id": 1, "event_type": 1, "category": 1, "subject_horse_ids": 1, "occurred_at": 1,
                 "recipient_count": 1, "dispatched_at": 1, "dispatched_channels": 1, "dispatch_attempts": 1,
                 "hold_until": 1}
@@ -53,24 +60,27 @@ def barn_clause(barn_id: str) -> Dict[str, Any]:
     return {"$or": clauses}
 
 
-def dispatch_state(event: Dict[str, Any], max_attempts: int) -> Dict[str, Any]:
+def dispatch_state(event: Dict[str, Any], max_attempts: int, now_iso: Optional[str] = None) -> Dict[str, Any]:
     """Where the event's dispatch stands (notifications.dispatch_claimed and _dispatch_event):
 
     - ``stopped``: an error stopped every attempt up to the cap; nothing is tried again automatically;
     - ``done``: dispatched;
+    - ``waiting_quiet_hours``: held until quiet hours end (notifications._due_filter skips it until then, whatever
+      attempts went before: the barn's quiet-hours hold does not reset them);
     - ``retrying``: an error stopped an attempt, and the next pass tries again;
-    - ``waiting_quiet_hours``: its email waits for quiet hours to end (the inbox has gone);
-    - ``waiting``: not dispatched yet.
+    - ``waiting``: not dispatched yet, due on the next pass.
     """
     attempts = int(event.get("dispatch_attempts") or 0)
     if event.get("dispatched_at"):
         if "error" in (event.get("dispatched_channels") or []):
             return {"state": "stopped", "attempts": attempts, "max_attempts": max_attempts, "at": event["dispatched_at"]}
         return {"state": "done", "at": event["dispatched_at"]}
+    hold = event.get("hold_until")
+    # Compared as the dispatcher compares it (_due_filter: ISO text against now in UTC).
+    if hold and str(hold) > (now_iso or datetime.now(timezone.utc).isoformat()):
+        return {"state": "waiting_quiet_hours", "until": hold}
     if attempts:
         return {"state": "retrying", "attempts": attempts, "max_attempts": max_attempts}
-    if event.get("hold_until"):
-        return {"state": "waiting_quiet_hours", "until": event["hold_until"]}
     return {"state": "waiting"}
 
 
@@ -102,7 +112,11 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
     events = [row for row in rows[:size] if row.get("id")]
     ids = [row["id"] for row in events]
 
-    in_app: Dict[str, Dict[str, int]] = {event_id: {"created": 0, "read": 0} for event_id in ids}
+    dispatch = {row["id"]: dispatch_state(row, max_attempts) for row in events}
+    # created: every in-app row the event made; guardian_copies: those that are a guardian's copy for a minor;
+    # held: a minor's notice no guardian could receive, so it reached no one.
+    in_app: Dict[str, Dict[str, int]] = {event_id: {"created": 0, "read": 0, "guardian_copies": 0, "held": 0}
+                                         for event_id in ids}
     # Per email state, and why: a held row's reason (core/minor_communication HELD_*), a not-sent row's closed_reason
     # (notifications: "dispatch_failed" when the tries stopped while it waited, "no_longer_a_recipient").
     email: Dict[str, Dict[str, Dict[str, int]]] = {event_id: {"states": {}, "held": {}, "not_sent": {}}
@@ -110,20 +124,29 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
     if ids:
         # Every row these events made: bounded by the page's events and the people each was for.
         for row in await db.notifications.find({"event_id": {"$in": ids}},
-                                               {"_id": 0, "event_id": 1, "read_at": 1}).to_list(None):
+                                               {"_id": 0, "event_id": 1, "read_at": 1, "guardian_copy_for": 1}).to_list(None):
             counts = in_app.get(row.get("event_id"))
             if counts is None:
                 continue
             counts["created"] += 1
             if row.get("read_at"):
                 counts["read"] += 1
-        for row in await db[delivery_collection].find({"event_id": {"$in": ids}, "channel": EMAIL},
-                                                      {"_id": 0, "event_id": 1, "state": 1, "reason": 1,
+            if row.get("guardian_copy_for"):
+                counts["guardian_copies"] += 1
+        for row in await db[delivery_collection].find({"event_id": {"$in": ids}, "channel": {"$in": [EMAIL, INBOX]}},
+                                                      {"_id": 0, "event_id": 1, "channel": 1, "state": 1, "reason": 1,
                                                        "closed_reason": 1}).to_list(None):
+            if row.get("channel") == INBOX:
+                if row.get("state") == HELD and row.get("event_id") in in_app:
+                    in_app[row["event_id"]]["held"] += 1
+                continue
             outcome = email.get(row.get("event_id"))
             if outcome is None:
                 continue
             state = row.get("state") or "unrecorded"
+            if state == SENDING and dispatch[row["event_id"]]["state"] in FINISHED:
+                # A pass that took it and then lost its write; no later pass marks it, so its outcome is not known.
+                state = UNKNOWN
             outcome["states"][state] = outcome["states"].get(state, 0) + 1
             why = {HELD: ("held", "reason"), NOT_SENT: ("not_sent", "closed_reason")}.get(state)
             if why:
@@ -144,7 +167,7 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
             "title": await task_event_scope.generic_title(db, row.get("category"), _horse_ids(row.get("subject_horse_ids")), memo),
             "occurred_at": row.get("occurred_at"),
             "recipient_count": row.get("recipient_count"),
-            "dispatch": dispatch_state(row, max_attempts),
+            "dispatch": dispatch[row["id"]],
             "in_app": in_app[row["id"]],
             "email": email[row["id"]],
         })

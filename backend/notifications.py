@@ -28,7 +28,7 @@ import re
 from datetime import datetime, timezone, timedelta
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
@@ -475,7 +475,19 @@ EMAIL_HELD = "held"
 EMAIL_NOT_CONFIGURED = "not_configured"
 EMAIL_DEFERRED = "deferred"
 EMAIL_NOT_SENT = "not_sent"
-EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED)
+EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED, EMAIL_UNKNOWN)
+# The mailer's answer (mailer.send with preserve_ambiguity) in the ledger's words (B30 review, 9 Dec): accepted only
+# when the email service took it; a refusal (a 4xx, or a sandbox that may not send to this address) is failed; an
+# answer that may have followed acceptance (a timeout, a 5xx, no answer) is outcome_unknown, never sent again; no key
+# set up is not_configured. mailer.send reports a provider's errors as its answer, not by raising.
+_MAILER_OUTCOMES = {"sent": EMAIL_ACCEPTED, "error": EMAIL_FAILED, "sandbox": EMAIL_FAILED,
+                    "unknown": EMAIL_UNKNOWN, "dev_logged": EMAIL_NOT_CONFIGURED}
+
+
+def _email_outcome(answer: Any) -> str:
+    """A mailer that gives no status gives no evidence the email service took the email."""
+    status = answer.get("status") if isinstance(answer, dict) else None
+    return _MAILER_OUTCOMES.get(status, EMAIL_UNKNOWN)
 
 
 def _ledger_on() -> bool:
@@ -527,6 +539,13 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         result = await in_app_notices.update_one(db, {"_id": key}, {"$setOnInsert": doc}, upsert=True,
                                                  already_routed=_message_event(event))
+        if in_app_notices.outcome(result) == in_app_notices.HELD:
+            # FF-29-R011 (B30 review): a minor's notice that no guardian may receive reached nobody. The ledger keeps
+            # that per event, as it keeps an email's, so a notice that reached everyone else never hides it.
+            from core.minor_communication import HELD_GUARDIAN_UNDELIVERABLE
+            await db[DELIVERY_COLLECTION].update_one({"_id": key}, {"$setOnInsert": {
+                "event_id": event["id"], "user_id": recipient_user_id, "channel": "inbox", "state": EMAIL_HELD,
+                "reason": HELD_GUARDIAN_UNDELIVERABLE, "created_at": _iso(_now())}}, upsert=True)
         return getattr(result, "upserted_id", None) is not None
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.insert_one(db, doc, already_routed=_message_event(event))
@@ -579,8 +598,9 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
     the address the delivery-resolution chokepoint returned
     (FD-2026-09-20-03); the account address is used only when no chokepoint
     ran, which the source-scan test forbids for user-addressed sends.
-    Returns ``accepted`` (the mailer took it), ``failed``, or
-    ``not_configured``; it never raises."""
+    Returns ``accepted`` (the email service took it), ``failed``,
+    ``outcome_unknown`` or ``not_configured`` (_email_outcome); it never
+    raises."""
     if mailer is None:
         return EMAIL_NOT_CONFIGURED
     user = await db.users.find_one({"id": recipient_user_id}, {"_id": 0, "email": 1, "full_name": 1})
@@ -612,13 +632,14 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
                 f'<span style="color:#6E5A99">Sync</span></p>'
             ),
             text=body_text,
+            preserve_ambiguity=True,
         )
         if inspect.isawaitable(result):
-            await result
+            result = await result
     except Exception:
         logger.exception("notification email failed for user=%s", recipient_user_id)
         return EMAIL_FAILED
-    return EMAIL_ACCEPTED
+    return _email_outcome(result)
 
 
 def _scoped_deliveries(resolution: dict) -> List[dict]:
@@ -1148,6 +1169,14 @@ async def ensure_indexes(db):
     await db.sms_consent_records.create_index([("phone_hash", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("message_sid", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("phone_hash", 1), ("created_at", -1)])
+    # B30: barn management's delivery ledger (core/delivery_ledger_view) reads a page of task events by barn, newest
+    # first, then those events' rows. Guarded: a failure here must never stop the indexes after it.
+    try:
+        await db.notifications.create_index([("event_id", 1)])
+        await db[DELIVERY_COLLECTION].create_index([("event_id", 1), ("channel", 1)])
+        await db.task_events.create_index([("barn_id", 1), ("occurred_at", -1)])
+    except Exception:
+        logger.exception("Could not create delivery ledger indexes")
     # Last and guarded: a failure here must never stop the indexes above.
     try:
         await ensure_push_proof_claim_indexes(db)
@@ -1867,7 +1896,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         return answer
 
     @router.get("/notifications/deliveries")
-    async def barn_deliveries(response: Response, user=Depends(get_current_user), limit: int = 25):
+    async def barn_deliveries(response: Response, user=Depends(get_current_user), limit: Optional[str] = None):
         # FF-29-R004 / FF-29-R011 (B30): barn management's read of its own barn's delivery ledger, counts only
         # (core/delivery_ledger_view). Not there while the ledger is off; barn:manage, as the barn's email clock.
         if not _ledger_on():
