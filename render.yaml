@@ -79,6 +79,8 @@ services:
         sync: false
       # Set true with the dashboard header secret to enable store callbacks, or false to disable.
       # Omitting the switch preserves existing secret-only configurations.
+      # Only true or false is accepted (any letter case). A blank value is not "omitted": like
+      # any other value it stops the app at start-up, so remove the key instead of blanking it.
       - key: REVENUECAT_WEBHOOK_ENABLED
         sync: false
       - key: REVENUECAT_WEBHOOK_SECRET
