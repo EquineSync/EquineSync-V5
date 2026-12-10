@@ -2492,6 +2492,10 @@ def test_two_emits_of_one_publication_at_once_queue_one_delivery_event():
             await session.commit_transaction()
             await second
         assert len(await _events(db, draft["id"])) == 1
+        # r4866141576: keyed by its own id, as the emitter inserts it. An upsert keyed by ``id`` alone that ran after the
+        # commit would match the first event and also leave one row, but not under this key.
+        stored = await db.task_events.find_one({"payload_snapshot.owner_update_id": draft["id"]})
+        assert stored["_id"] == stored["id"] == oue.event_id(draft["id"]), stored
         await as_.drain()
         assert sorted(as_.sent) == [(uid, draft["id"]) for uid in READERS]
     _scenario(check, email=True)
@@ -2771,8 +2775,15 @@ def test_a_care_plan_retry_queues_nothing_for_an_update_no_one_may_be_emailed(mo
             for uid in READERS:
                 await _choose(as_, uid)
         _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        failing, calls = oue.emit_care_update, []
+
+        async def counted(*args, **kwargs):   # r4866141590: every call to the emitter, the first save's included
+            calls.append(True)
+            return await failing(*args, **kwargs)
+        monkeypatch.setattr(oue, "emit_care_update", counted)
         body, first = await _care_told_once(as_)
         assert first.status_code == 200, first.text
+        assert len(calls) == (0 if now == "email_off" else 1), calls
         update_id = first.json()["owner_update_id"]
         if now == "archived":
             archived = await as_("mgr").post(f"/api/owner-updates/{update_id}/archive")
@@ -2784,6 +2795,8 @@ def test_a_care_plan_retry_queues_nothing_for_an_update_no_one_may_be_emailed(mo
         again = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
         assert again.status_code == 200, again.text
         assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == update_id
+        if now == "email_off":
+            assert calls == [], calls   # the replay never asks the emitter either
         await as_.drain()
         assert await _events(db, update_id) == [] and as_.sent == []
         assert await db.care_plan_changes.count_documents({}) == 1 and await db.owner_updates.count_documents({}) == 1

@@ -28,6 +28,8 @@ CHANGE = {"sections": {"feeding": {"grain_feed_type": "Senior"}}, "reason": "Swi
           "effective_date": "2026-12-10"}
 COPY = "Care plan updated (feeding) from 2026-12-10: Switched to senior feed"
 # A field owners never see: its reason reaches an owner only because they were told.
+# The owner's account (_owner_chooses_email), named as who can read an update published to them.
+OWNER_READS = [{"id": "owner", "name": "Synthetic owner"}]
 UNSEEN = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
           "effective_date": "2026-12-10"}
 
@@ -529,7 +531,9 @@ def test_the_owner_preview_shows_the_exact_copy_its_version_and_who_reads_it(_re
         async with _client(db) as client:
             shown = await _preview(client)
         assert shown["body"] == COPY
-        assert shown["audience_user_ids"] == ["owner"] and shown["audience"] == [{"id": "owner", "name": "Owner"}]
+        # The update is published to the horse's owner, and the preview binds that (audience_user_ids). The owner has no
+        # account here, so no one can read it now, and the preview names no one (the B12 recheck of 93696836, item 3).
+        assert shown["audience_user_ids"] == ["owner"] and shown["audience"] == []
         assert shown["reviewed_version"] == ""   # no care profile yet
         await _nothing_written(db)   # a preview writes nothing
     run_db(check)
@@ -1142,7 +1146,8 @@ def test_a_claimed_save_that_told_the_owner_and_lost_its_link_completes_from_the
         changes, updates, events = await _effects(db)
         assert len(changes) == 1 and len(updates) == 1 and events == 1, (changes, updates, events)
         assert again.status_code == 200 and again.json()["state"] == "completed", again.text
-        assert again.json()["result"] == {"id": changes[0]["id"], "owner_told": True, "owner_update_id": updates[0]["id"]}
+        assert again.json()["result"] == {"id": changes[0]["id"], "owner_told": True, "owner_update_id": updates[0]["id"],
+                                          "owner_readers": OWNER_READS}
         assert changes[0]["owner_update_id"] == updates[0]["id"]
         assert [(c["id"], c.get("owner_update_id")) for c in history.json()["changes"]] == [(changes[0]["id"], updates[0]["id"])]
     run_db(check)
@@ -1369,7 +1374,8 @@ def test_an_eligible_manager_recovers_the_pending_tell_the_owner_command_the_for
             again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
         changes, updates, events = await _effects(db)
         assert len(changes) == 1 and len(updates) == 1 and events == 1, (changes, updates, events)
-        expected = {"id": changes[0]["id"], "owner_told": True, "owner_update_id": updates[0]["id"]}
+        expected = {"id": changes[0]["id"], "owner_told": True, "owner_update_id": updates[0]["id"],
+                    "owner_readers": OWNER_READS}
         assert receipt.status_code == 200 and receipt.json()["state"] == "completed", receipt.text
         assert receipt.json()["result"] == expected and again.json() == receipt.json(), (receipt.text, again.text)
         assert changes[0]["owner_update_id"] == updates[0]["id"]
@@ -1425,7 +1431,9 @@ def test_a_saved_editor_command_that_passes_midnight_saves_the_day_its_checked_c
         [update] = await db.owner_updates.find({}, {"_id": 0}).to_list(None)
         assert change["effective_date"] == day, change
         assert update["body"] == data["owner_copy"], update["body"]
-        assert saved.json()["result"] == {"id": change["id"], "owner_told": True, "owner_update_id": update["id"]}
+        # The owner has no account here: told (published to them), with no one able to read it now.
+        assert saved.json()["result"] == {"id": change["id"], "owner_told": True, "owner_update_id": update["id"],
+                                          "owner_readers": []}
     run_db(check)
 
 
@@ -1517,8 +1525,10 @@ async def _delivered(db, monkeypatch):
 
 async def _told_with_its_email_failing(db, monkeypatch, client, request_id, *, link_lost=False):
     """The manager tells the owner through the saved editor; queuing the update's email event fails once (a transient
-    queue failure, logged, which never fails the save), and with ``link_lost`` recording the update on the change fails
-    too, so the command is left pending. Returns the command body, the first answer and the change and update."""
+    queue failure, logged; the save stands), so the command is left pending, its first answer saying the publication is
+    committed and its delivery pending (the B12 recheck of 93696836, item 1); with ``link_lost`` recording the update on
+    the change fails too, and the answer is lost. Returns the command body, the first answer and the change and
+    update."""
     from core import care_editor_commands, owner_update_email as oue
     failed = _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
     lost = _fails_once(monkeypatch, care_editor_commands, "update_one",
@@ -1526,17 +1536,20 @@ async def _told_with_its_email_failing(db, monkeypatch, client, request_id, *, l
     body = await _editor_body(client, request_id, await _tell(client))
     first = await (_post_lost(client, body) if link_lost else client.post(f"/editor-commands/{ADAPTER}/save", json=body))
     assert failed and bool(lost) == link_lost
+    if not link_lost:
+        assert first.status_code == 503 and first.json()["detail"]["code"] == "owner_update_email_not_queued", first.text
     changes, updates, events = await _effects(db)
     assert len(changes) == 1 and len(updates) == 1 and events == 0, (changes, updates, events)
     return body, first, changes[0], updates[0]
 
 
 @pytest.mark.requires_mongo
-@pytest.mark.parametrize("state", ["completed", "pending_after_a_lost_link"])
+@pytest.mark.parametrize("state", ["completed", "pending", "pending_after_a_lost_link"])
 def test_a_tell_the_owner_command_whose_email_failed_to_queue_is_repaired_by_its_identical_retry_alone(_require_mongo,
                                                                                                       monkeypatch, state):
-    """The manager's command told the owner, and the update's email event failed to queue: the command completed anyway
-    (the save never fails on its email), or was left pending when recording the update on the change failed too. The
+    """The manager's command told the owner, and the update's email event failed to queue: the command was left pending
+    (the B12 recheck of 93696836, item 1), with or without the update recorded on the change; or (``completed``) its
+    receipt was completed as one stored before that recheck, when such a save completed anyway. The
     receipt read answers truthfully with what was committed (the change and the update it published) and writes nothing:
     no event, no restored link, no change to the stored receipt. The same command sent again, by the manager still
     allowed to tell the owner, repairs what is missing: the change's link (only where none is recorded) and the update's
@@ -1549,12 +1562,16 @@ def test_a_tell_the_owner_command_whose_email_failed_to_queue_is_repaired_by_its
         async with _client(db) as client:
             body, first, change, update = await _told_with_its_email_failing(
                 db, monkeypatch, client, "care-tell-queue", link_lost=state != "completed")
-            expected = {"id": change["id"], "owner_told": True, "owner_update_id": update["id"]}
-            if state == "completed":
-                assert first.status_code == 200 and first.json()["state"] == "completed", first.text
-                assert first.json()["result"] == expected and change["owner_update_id"] == update["id"]
-            else:
+            expected = {"id": change["id"], "owner_told": True, "owner_update_id": update["id"],
+                        "owner_readers": OWNER_READS}
+            if state == "pending_after_a_lost_link":
                 assert not change.get("owner_update_id"), change
+            else:
+                assert change["owner_update_id"] == update["id"], change
+            if state == "completed":   # as an earlier save stored it: completed, its answer without the readers
+                expected = {k: v for k, v in expected.items() if k != "owner_readers"}
+                await db.registered_editor_command_receipts.update_one(
+                    {"request_id": "care-tell-queue"}, {"$set": {"state": "completed", "result": expected}})
             stored = await _stored_receipt(db, "care-tell-queue")
             receipt = await client.get(url)
             assert receipt.status_code == 200 and receipt.json()["state"] == "completed", receipt.text
@@ -1585,14 +1602,15 @@ def test_a_repair_that_cannot_queue_the_email_again_says_so_and_a_later_retry_qu
         await _owner_chooses_email(db, monkeypatch)
         async with _client(db) as client:
             body, first, change, update = await _told_with_its_email_failing(db, monkeypatch, client, "care-tell-twice")
-            assert first.status_code == 200, first.text
             again_failed = _fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("Still unavailable."))
             again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
             assert again_failed and again.status_code == 503, again.text
             assert change["id"] not in again.text and update["id"] not in again.text, again.text
             assert await _effects(db) == ([change], [update], 0)
             later = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
-        assert later.status_code == 200 and later.json() == first.json(), later.text
+        assert later.status_code == 200 and later.json()["state"] == "completed", later.text
+        assert later.json()["result"] == {"id": change["id"], "owner_told": True, "owner_update_id": update["id"],
+                                          "owner_readers": OWNER_READS}, later.text
         assert await _effects(db) == ([change], [update], 1)
         assert await _delivered(db, monkeypatch) == [("owner", update["id"])]
     run_db(check)
@@ -1624,7 +1642,6 @@ def test_the_repair_queues_nothing_for_an_archived_update_or_a_manager_who_may_n
         await _owner_chooses_email(db, monkeypatch)
         async with _client(db) as client:
             body, first, change, update = await _told_with_its_email_failing(db, monkeypatch, client, "care-tell-control")
-            assert first.status_code == 200, first.text
             if control == "archived_since":
                 await db.owner_updates.update_one({"id": update["id"]}, {"$set": {
                     "status": "archived", "archived_at": "2026-12-08T12:00:00+00:00", "archived_by": "manager"}})
@@ -1636,7 +1653,9 @@ def test_the_repair_queues_nothing_for_an_archived_update_or_a_manager_who_may_n
         assert len(changes) == 1 and len(updates) == 1 and events == 0, (changes, updates, events)
         if control == "archived_since":
             assert receipt.status_code == 200 and again.status_code == 200, (receipt.text, again.text)
-            assert again.json() == receipt.json() == first.json(), again.text
+            assert again.json() == receipt.json() and receipt.json()["state"] == "completed", again.text
+            assert receipt.json()["result"] == {"id": change["id"], "owner_told": True, "owner_update_id": update["id"],
+                                                "owner_readers": OWNER_READS}, receipt.text
         else:
             for refused in (receipt, again):
                 assert refused.status_code == 403, refused.text
