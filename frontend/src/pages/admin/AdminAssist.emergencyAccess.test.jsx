@@ -36,10 +36,10 @@ const horseView = { decision: "FD-2026-09-09-31", horse: { id: "h-1", name: "Jun
 const facilityView = { decision: "FD-2026-09-09-31", facility: { id: "barn-1", name: "Willow" }, barn_admins: [], members: [], member_count: 0,
   horses: [{ id: "h-1", name: "Juniper", status: "active", primary_owner_id: "own-1" }], horse_count: 1, subscription: null,
   subscription_source: null, support_tickets_open: [], includes_minor_data: false, barn_admin_label: "Barn Admin" };
-const accountView = { decision: "FD-2026-09-09-31", user: { id: "own-1", email: "owner@example.test", role: "owner" }, barn: null, memberships: [],
+const accountView = { decision: "FD-2026-09-09-31", user: { id: "own-1", email: "owner@example.test", role: "horse_owner" }, barn: null, memberships: [],
   horses: { owned: [{ id: "h-1", name: "Juniper", barn_id: "barn-1", status: "active", medical_notes: "a note" }], followed: [] },
   grants: { held: [], issued: [] }, custodian_removals: [], invoices: [{ id: "pinv-1", barn_id: "barn-1", status: "sent", lines: [] }],
-  support_tickets: [], notifications_count: 0, recent_audit: [], includes_minor_data: false };
+  support_tickets: [], notifications_count: 0, recent_audit: [], includes_minor_data: false, label: null };
 // core/break_glass.limit_account_view: the same view with horses and invoices cut to their summary fields, and the mark.
 const limitedAccountView = { ...accountView,
   horses: { owned: [{ id: "h-1", name: "Juniper", barn_id: "barn-1", status: "active" }], followed: [] },
@@ -64,6 +64,7 @@ beforeEach(() => {
   api.get.mockImplementation((url) => {
     const path = url.startsWith(`${ASSIST}/`) ? url.slice(ASSIST.length + 1) : null;
     if (path && reads[path]) return reads[path]();
+    if (url === "/admin/break-glass/grants") return Promise.resolve({ data: { items: [], count: 0 } });   // read by the admin menu
     return Promise.resolve({ data: { items: [] } });
   });
 });
@@ -75,6 +76,7 @@ describe("with emergency access switched off (no answer mentions it)", () => {
     expect(page).toHaveTextContent("Look up an account, a horse or a facility to help a user.");
     expect(page).not.toHaveTextContent(/reach any/i);
     expect(page).not.toHaveTextContent(/emergency/i);
+    expect(api.get).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -88,6 +90,7 @@ describe("with emergency access switched off (no answer mentions it)", () => {
     expect(await screen.findByTestId(section)).toBeInTheDocument();
     expect(asked(`${kind}/${id}`)).toHaveLength(1);
     expect(asked(`${kind}/${id}`)[0][1].headers).toEqual({ "X-Assist-Reason": "Owner%20asked%20for%20help" });
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([`${ASSIST}/${kind}/${id}`]);   // the read asked for, and no other
     expect(screen.getByTestId("admin-assist-page")).not.toHaveTextContent(/emergency/i);
     expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
     expect(screen.queryByTestId("assist-account-limited")).toBeNull();
@@ -154,6 +157,8 @@ describe("which barn a grant is opened for", () => {
     expect(screen.queryByTestId("assist-emergency-barn")).toBeNull();
   });
 
+  // Not new on this screen: the Horses section printed each horse's row before. The line above sends the reader to it,
+  // so it is pinned here.
   test.each([["limited, with the switch on", () => limitedAccountView], ["whole, with it off", () => accountView]])(
     "the account lookup it points to shows each horse's barn id (%s)", async (_, view) => {
       reads["accounts/own-1"] = () => Promise.resolve({ data: view() });
@@ -231,15 +236,16 @@ test("a refusal that arrives after the sign-in changed says nothing", async () =
 
 describe("a refusal that is not about emergency access stays a toast in the server's words", () => {
   test.each([
-    ["a role refusal", refused(403, "Platform role required: platform_admin, super_admin, support_admin"),
-      "Platform role required: platform_admin, super_admin, support_admin"],
+    ["a role refusal (sent to someone whose platform role is gone)", refused(403, "Platform role required: platform_admin, super_admin, support_admin"),
+      "Platform role required: platform_admin, super_admin, support_admin", { id: "was-pa", platform_role: null }],
     ["a privileged session that sat idle (core/privileged_session.REFUSALS)",
       refused(403, "Privileged session expired (30 minutes idle): sign in again", { "x-privileged-session": "expired_idle" }),
       "Privileged session expired (30 minutes idle): sign in again"],
     ["an audit store that did not confirm the read", refused(503, { code: "audit_unavailable", action: "admin.assist.read.horse", action_id: null,
       message: "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy." }),
       "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy."],
-  ])("%s", async (_, failure, words) => {
+  ])("%s", async (_, failure, words, user = SUPER) => {
+    mockUser = user;
     reads["horses/h-1"] = () => Promise.reject(failure);
     show();
     ask("horses", "h-1");
@@ -281,5 +287,35 @@ describe("an account view the server marks as limited", () => {
     ask("horses", "h-1");
     expect(await screen.findByTestId("assist-horse")).toBeInTheDocument();
     expect(screen.queryByTestId("assist-account-limited")).toBeNull();
+  });
+});
+
+describe("a refusal while a limited account view is on the page", () => {
+  const BRIEF = "Emergency access is switched on, so this lookup lists the account's horses and invoices in brief, without their records.";
+  const both = async () => {
+    reads["accounts/own-1"] = () => Promise.resolve({ data: limitedAccountView });
+    reads["horses/h-1"] = () => Promise.reject(needsGrant());
+    show();
+    ask("accounts", "own-1");
+    await screen.findByTestId("assist-account-limited");
+    ask("horses", "h-1");
+    return screen.findByTestId("assist-emergency-needed");
+  };
+
+  test("a super admin is told what a grant covers once, in the refusal, with one link; the account stays for its barn ids", async () => {
+    const alert = await both();
+    expect(screen.getAllByTestId("assist-emergency-yours")).toHaveLength(1);
+    expect(screen.getAllByTestId("assist-emergency-link")).toHaveLength(1);
+    expect(alert).toContainElement(screen.getByTestId("assist-emergency-link"));
+    expect(screen.getByTestId("assist-account-limited").textContent.trim()).toBe(BRIEF);
+    expect(screen.getByTestId("assist-view")).toHaveTextContent('"barn_id": "barn-1"');
+  });
+
+  test.each([["a platform admin", PLATFORM], ["a support admin", SUPPORT]])("%s is told once that only a super admin can", async (_, user) => {
+    mockUser = user;
+    const alert = await both();
+    expect(screen.getAllByTestId("assist-emergency-others")).toHaveLength(1);
+    expect(alert).toContainElement(screen.getByTestId("assist-emergency-others"));
+    expect(screen.getByTestId("assist-account-limited").textContent.trim()).toBe(BRIEF);
   });
 });

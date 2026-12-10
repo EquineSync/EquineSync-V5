@@ -15,7 +15,7 @@ import { canSeeAdminSection } from "../../lib/permissions";
 //
 // FF-42-R006 — with IDENTITY_FEATURES=break_glass on, the server (routes/admin_portal/assist.py, core/break_glass.py)
 // opens a horse's or a facility's records only on the reader's own open grant for that barn, and an account lookup
-// lists horses and invoices without their records. This page cannot ask whether that switch is on. It learns it from
+// lists horses and invoices without their records. This page does not ask whether that switch is on. It learns it from
 // two answers only (a 403 whose detail has the code below, and an account view marked break_glass_limited), and says
 // nothing about emergency access until one of them arrives.
 
@@ -188,7 +188,7 @@ export default function AdminAssist() {
               {view.data.break_glass_limited && (
                 <p className="text-[13px] text-slate-800" data-testid="assist-account-limited">
                   Emergency access is switched on, so this lookup lists the account&apos;s horses and invoices in brief, without their records.{" "}
-                  <EmergencyRule mayOpen={mayOpenEmergency} />
+                  {!needed && <EmergencyRule mayOpen={mayOpenEmergency} />}
                 </p>
               )}
               <Section title="Account" testId="assist-account"><Pretty value={view.data.user} /></Section>
