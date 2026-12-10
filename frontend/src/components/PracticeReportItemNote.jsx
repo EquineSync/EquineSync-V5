@@ -1,6 +1,6 @@
-// What a practice item said when a report was made against it. The server sends the words only where the list no
-// longer shows them beside the report: the item was reworded since, or is archived. A report's private photo stays
-// open after such a change, so the words it belongs to are shown with it.
+// What a practice item said when a report was made against it. The server sends the words only where the item was
+// reworded since or is archived (the trainer's page still lists an archived item's text, so there the line repeats
+// it). A report's private photo stays open after such a change, so the words it belongs to are shown with it.
 export function PracticeReportItemNote({ report }) {
   const words = typeof report.item_text_at_report === "string" ? report.item_text_at_report.trim() : "";
   const lines = [];

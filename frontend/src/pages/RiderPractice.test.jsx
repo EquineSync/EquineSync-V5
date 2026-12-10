@@ -193,7 +193,7 @@ test("an open edit or reply holds back the actions that could move the item away
 test("archive and restore say what the family sees", async () => {
   await opened();
   fireEvent.click(first().getByRole("button", { name: "Archive" }));
-  expect(await screen.findByText("Archived. The family no longer sees this item.")).toBeInTheDocument();
+  expect(await screen.findByText("Archived. The family's list no longer shows this item.")).toBeInTheDocument();
   expect(api.patch).toHaveBeenCalledWith("/practice-items/i1", expect.objectContaining({ status: "archived" }), expect.anything());
   fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/practice-items/i3", expect.objectContaining({ status: "active" }), expect.anything()));
@@ -307,6 +307,8 @@ test("a report shows the words it was made against where the server sends them, 
   ["not-text", "rep1"].forEach((id) => expect(note(id)).toBeNull());
   expect(note("reworded")).toHaveClass("text-equine-inkMuted");
   expect(within(screen.getByTestId("practice-item-i3")).getByTestId("practice-report-archived")).toContainElement(note("archived"));
+  // The trainer is told what the family still sees of an archived item.
+  expect(screen.getByText("The family's list doesn't show these items. Their earlier reports still show the words they were made against.")).toBeInTheDocument();
   // The words come before the photo control they give context to.
   const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
   expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -343,7 +343,7 @@ test("a report shows the words it was made against where the server sends them, 
   ["same", "not-text", "blank"].forEach((id) => expect(note(id)).toBeNull());
   expect(note("reworded")).toHaveClass("text-equine-inkMuted");
   // An archived item's report sits under the earlier heading, where no item text is shown at all.
-  expect(within(screen.getByTestId("practice-item-i1")).queryByTestId("practice-report-archived")).toBeNull();
+  expect(screen.getByText("Reports on items no longer on the list").nextElementSibling).toContainElement(note("archived"));
   // The words come before the photo control they give context to.
   const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
   expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

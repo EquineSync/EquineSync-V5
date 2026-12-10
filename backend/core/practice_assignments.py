@@ -209,12 +209,13 @@ def _report_view(row: Dict[str, Any], items: Dict[str, Dict[str, Any]], *, staff
             "practiced_on": row["practiced_on"], "note": row.get("note"), "kind": "self_report",
             "label": "Self-reported practice. Not a lesson or an assessment.", "reported_at": row["reported_at"],
             "response": {k: shown.get(k) for k in ("text", "shared", "responded_at")} if shown else None}
-    # The words the report was made against, where the list no longer shows them beside it: the
-    # item was reworded since, or is off the active list. A report's photo stays open after such
-    # a change, so its reader needs the words it belongs to. Sent only on a report this reader
-    # is already given.
+    # The words the report was made against, where the item was reworded since or is not active.
+    # A reworded item is listed with its new words, and the family's list shows no text for an
+    # archived one. (The trainer's page still lists an archived item's text, so there the row
+    # repeats it.) A report's photo stays open after such a change, so its reader needs the words
+    # it belongs to. Sent only on a report this reader is already given.
     reported = row.get("item_text_at_report")
-    if (changed or item.get("status") != "active") and isinstance(reported, str) and reported.strip():
+    if reported and (changed or item.get("status") != "active"):
         view["item_text_at_report"] = reported
     if staff:
         view["reported_by_user_id"] = row.get("reported_by_user_id")

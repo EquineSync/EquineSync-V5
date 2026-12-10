@@ -130,13 +130,13 @@ function List({ view, riderId, reload, requestConfig }) {
             <div className="flex flex-wrap gap-2 mt-2">
               <button type="button" className="btn-secondary" disabled={busy || i === 0} onClick={() => move(i, i - 1)}>Move up</button>
               <button type="button" className="btn-secondary" disabled={busy || i === active.length - 1} onClick={() => move(i, i + 1)}>Move down</button>
-              <button type="button" className="btn-secondary" disabled={busy} onClick={() => change(item, { status: "archived" }, "Archived. The family no longer sees this item.")}>Archive</button>
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => change(item, { status: "archived" }, "Archived. The family's list no longer shows this item.")}>Archive</button>
             </div>
           </Item>
         </li>),
         ...(archived.length > 0 ? [<li key="archived-heading">
           <h2 className="font-display text-2xl text-equine-ivory">Archived</h2>
-          <p className="mt-1 text-[12px] text-equine-inkMuted">The family doesn't see these items.</p>
+          <p className="mt-1 text-[12px] text-equine-inkMuted">The family's list doesn't show these items. Their earlier reports still show the words they were made against.</p>
         </li>] : []),
         ...archived.map((item) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
           <Item media={view.private_media_enabled} item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>

@@ -201,7 +201,7 @@ def _consent_key(consent):
 
 
 # What a saved report is compared with its consent on.
-_REPORT_TERMS = {"_id": 0, "id": 1, "barn_id": 1, "private_consent_id": 1, "body_hash": 1, "request_id": 1,
+_REPORT_TERMS = {"_id": 0, "barn_id": 1, "private_consent_id": 1, "body_hash": 1, "request_id": 1,
                  "rider_id": 1, "item_id": 1, "item_version": 1, "reported_by_user_id": 1}
 
 
