@@ -53,6 +53,11 @@ import CareEditorStatus from "./CareEditorStatus";
 // changed since), and only while the card is mounted. An accept reads the list once all of that is done, still
 // ME_WAIT_MS at most after its own read began; a read that answers later than that can still have the list read
 // refused (the card offers Check again).
+// The lead's follow-up to #1870 (its known limits 2 and 3): while an accept waits for those reads, Offer is held, as a
+// grant sent then would have its response refused when a read lands; a click that lands before the render that turns
+// it off sends nothing. When the client refuses an answer's own response as belonging to an earlier session or barn
+// (lib/api.js), as when a read of the signed-in user landed while the answer was on its way, the answer may have been
+// saved: no toast says it failed, and the card reads as it does for a lost response.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
@@ -72,6 +77,9 @@ const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
 // A read refused: a 4xx, except a timeout (408) or a throttle (429), which fail like a lost response or a 5xx.
 const refused = (status) => status >= 400 && status < 500 && status !== 408 && status !== 429;
+// The client refused what came back for a request it had sent, as belonging to a session, identity version or barn
+// that has since moved (lib/api.js, its response interceptor): whether the server applied it is not known here.
+const refusedOnReturn = (err) => /^The (?:response|request) belongs to an earlier session or barn\.$/.test(err?.message || "");
 
 export default function DelegationCard({ className = "", offersOnly = false }) {
   const auth = useAuth();  // null outside AuthProvider: nothing is read again
@@ -121,6 +129,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   // The card's reads of the signed-in user (the lead's B04 on #1870): how many are out, whether one was started while
   // another was out, which was started last and the session it was started in, and the accepts waiting.
   const me = useRef({ out: 0, overlapped: false, newest: 0, context: "", waiting: new Set() });
+  const [held, setHeld] = useState(false);  // Offer is held while an accept waits for those reads
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // Has AuthContext read the signed-in user again. Once the newest read is applied, the accepts waiting go on. When the
@@ -146,7 +155,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   if (offersOnly && !(offers && data.delegations.length > 0)) return null;
 
   const submit = async (e) => {
-    e.preventDefault(); if (editor.disabled) return; setBusy(true);
+    e.preventDefault(); if (editor.disabled || me.current.waiting.size > 0) return; setBusy(true);  // the ref, as it is when the click lands
     try {
       if (!await editor.execute("grant", { to_user_id: form.to_user_id, capabilities: form.capabilities, ends_at: new Date(form.ends_at).toISOString(), reason: form.reason.trim() })) return;
       toast.success(offers ? "Offered; it applies once they accept it" : "Delegated; it applies on their next request"); setForm({ to_user_id: "", capabilities: [], ends_at: "", reason: "" }); load();
@@ -168,9 +177,9 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     // changes nothing here. A decline reads nothing and waits for nothing.
     const readMe = () => new Promise((resolve) => {
       const m = me.current; let waited = null;
-      const done = () => { clearTimeout(waited); m.waiting.delete(done); resolve(); };
+      const done = () => { clearTimeout(waited); m.waiting.delete(done); setHeld(m.waiting.size > 0); resolve(); };
       waited = setTimeout(done, ME_WAIT_MS);
-      m.waiting.add(done);
+      m.waiting.add(done); setHeld(true);
       askMe();
     });
     const accept = decision === "accept";
@@ -181,7 +190,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
       back();
       editor.reviewSource({ acceptIf: nothingToLose });  // nothing is fetched while the editor is off
     } catch (err) {
-      toast.error(err?.response?.data?.detail || (accept ? "Could not accept" : "Could not decline"));
+      if (!refusedOnReturn(err)) toast.error(err?.response?.data?.detail || (accept ? "Could not accept" : "Could not decline"));
       const unsure = !err?.response || err.response.status >= 500;  // the answer may have been saved though its response was lost
       if (accept && (unsure || err.response.status === 409)) await readMe();  // any 409: perhaps already accepted elsewhere
       back();  // show what was saved, never send it again
@@ -212,7 +221,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
             {data.delegable_capabilities.map((c) => <label key={c} className="flex items-center gap-1.5 text-[12.5px] text-equine-inkMuted"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={form.capabilities.includes(c)} onChange={() => toggle(c)} data-testid={`delegation-cap-${c}`} /> {humanize(c)}</label>)}
           </div>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="delegation-reason" className={input} /></label>
-          <div className="md:col-span-2 flex justify-end"><button type="submit" disabled={!form.to_user_id || !form.capabilities.length || !form.ends_at || !form.reason.trim() || busy || editor.disabled} data-testid="delegation-submit" className="btn-primary disabled:opacity-40">{offers ? "Offer" : "Delegate"}</button></div>
+          <div className="md:col-span-2 flex justify-end"><button type="submit" disabled={!form.to_user_id || !form.capabilities.length || !form.ends_at || !form.reason.trim() || busy || editor.disabled || held} data-testid="delegation-submit" className="btn-primary disabled:opacity-40">{offers ? "Offer" : "Delegate"}</button></div>
         </form>
       )}
       {data.delegations.length > 0 && (
