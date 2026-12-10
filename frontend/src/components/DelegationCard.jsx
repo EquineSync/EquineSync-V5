@@ -32,12 +32,41 @@ import CareEditorStatus from "./CareEditorStatus";
 // a lock clears the card, as before, but not the answers still to be confirmed. While an answer is on its way no
 // other is sent. Clicks read whether an answer is on its way, and whether the list is unconfirmed, from a ref, as
 // they are when the click lands; an answered offer is turned off by the render of the click that sent its answer.
+// Limit 13 of #1778: the server applies an accepted capability at once, but screens gated on the signed-in user's
+// delegated_capabilities read it from /auth/me. So once an accept is saved, or may have been (no response came back,
+// or a 5xx), or is answered 409 (the route's answer when the offer is no longer awaiting an answer, as when it was
+// accepted on another tab or device, and when it has lapsed or can no longer be accepted, which the card does not
+// tell apart: one read more than needed), the card has AuthContext read the signed-in user again (refreshMe, which
+// keeps nothing read for a session that has since changed). A decline, an accept refused with any other 4xx, an
+// offer and a withdrawal change nothing that user holds. That read comes first, and the card's own reads (the list,
+// and the record when the answer may have been saved) only once it is done: the client refuses the response to any
+// request sent before the session's identity version moves, and a read of the signed-in user moves it. Until it is
+// done no other answer can be sent. The client has no timeout, so the card waits for that read ME_WAIT_MS at most,
+// then reads the list anyway, and answers come back on. A second accept then starts its own read while the first is
+// still out, and refreshMe drops the one of the two that lands second, as read under an identity version since moved
+// (the lead's B04 on #1870). refreshMe returns the user when it applies a read, and null when it drops one or the read
+// fails. Once the newest read the card started is applied, the accepts go on at once: an older read landing after it
+// is dropped and can refuse nothing. Otherwise, once every read the card started is done, if one was started while
+// another was out, the card reads the signed-in user once more, alone, so that no read the card had out can drop it (a
+// later accept's read can, and is then the newest; another refreshMe caller, or a new card, still can): only for the
+// account and barn the newest was started in (refreshMe drops a stale read, and none is asked for a session that has
+// changed since), and only while the card is mounted. An accept reads the list once all of that is done, still
+// ME_WAIT_MS at most after its own read began; a read that answers later than that can still have the list read
+// refused (the card offers Check again).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { activeBarn, api, fmtDate, sessionIdentity } from "../lib/api";
 import { normalizeStaffDirectory, staffLabel } from "../lib/staffDirectory";
 import { Card, StatusPill } from "./Primitives";
+
+const ME_WAIT_MS = 5000;  // the longest an accept waits for the reads of the signed-in user before the card reads the list
+// The account and barn the client's session is in now, or "" while it has none confirmed (lib/api.js).
+const sessionContext = () => {
+  const userId = sessionIdentity?.get?.()?.userId;
+  return userId ? JSON.stringify([userId, activeBarn?.get?.() || null]) : "";
+};
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
@@ -45,6 +74,7 @@ const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
 const refused = (status) => status >= 400 && status < 500 && status !== 408 && status !== 429;
 
 export default function DelegationCard({ className = "", offersOnly = false }) {
+  const auth = useAuth();  // null outside AuthProvider: nothing is read again
   const [data, setData] = useState(null);
   const [staff, setStaff] = useState([]);
   const [form, setForm] = useState({ to_user_id: "", capabilities: [], ends_at: "", reason: "" });
@@ -88,6 +118,29 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     });
   }, [read]);
   useEffect(() => { load(); if (!offersOnly) read("/staff-portal/staff-directory").then((r) => setStaff(normalizeStaffDirectory(r.data))).catch(() => setStaff([])); }, [load, read, offersOnly]);
+  // The card's reads of the signed-in user (the lead's B04 on #1870): how many are out, whether one was started while
+  // another was out, which was started last and the session it was started in, and the accepts waiting.
+  const me = useRef({ out: 0, overlapped: false, newest: 0, context: "", waiting: new Set() });
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // Has AuthContext read the signed-in user again. Once the newest read is applied, the accepts waiting go on. When the
+  // last read out is done and the newest was not applied, one that overlapped another is followed by one more, started
+  // alone, for the same account and barn and while the card is mounted; then the accepts waiting go on.
+  const askMe = () => {
+    const m = me.current;
+    if (m.out > 0) m.overlapped = true;
+    m.out += 1; m.context = sessionContext();
+    const nth = ++m.newest;
+    Promise.resolve(auth?.refreshMe?.()).catch(() => null).then((applied) => {
+      m.out -= 1;
+      if (applied && nth === m.newest) { m.overlapped = false; for (const done of [...m.waiting]) done(); return; }
+      if (m.out > 0) return;
+      const again = m.overlapped && mounted.current && m.context !== "" && m.context === sessionContext();
+      m.overlapped = false;
+      if (again) { askMe(); return; }
+      for (const done of [...m.waiting]) done();
+    });
+  };
   if (!data) return null;
   const offers = data.acceptance_required === true;
   if (offersOnly && !(offers && data.delegations.length > 0)) return null;
@@ -110,14 +163,29 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     if (a.sending || a.failed) return;  // as it is now: a click can land before the render that shows it
     a.sending = true; a.sent.set(d.id, Infinity); setSent([...a.sent.keys()]); setAnswering(d.id);
     const back = () => { a.sent.set(d.id, listRead.current); load(); };  // a read asked for from here on shows the answer
+    // An accept saved, perhaps saved, or already answered: read the signed-in user again (limit 13), before the card's
+    // own reads, waiting until every read of it is done, for ME_WAIT_MS at most; it never fails, and a failure there
+    // changes nothing here. A decline reads nothing and waits for nothing.
+    const readMe = () => new Promise((resolve) => {
+      const m = me.current; let waited = null;
+      const done = () => { clearTimeout(waited); m.waiting.delete(done); resolve(); };
+      waited = setTimeout(done, ME_WAIT_MS);
+      m.waiting.add(done);
+      askMe();
+    });
+    const accept = decision === "accept";
     try {
       await api.post(`/delegations/${encodeURIComponent(d.id)}/respond`, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }, editor.requestConfig);
-      toast.success(decision === "accept" ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason(""); back();
+      toast.success(accept ? "Accepted" : "Declined"); setDeclineId(""); setDeclineReason("");
+      if (accept) await readMe();
+      back();
       editor.reviewSource({ acceptIf: nothingToLose });  // nothing is fetched while the editor is off
     } catch (err) {
-      toast.error(err?.response?.data?.detail || (decision === "accept" ? "Could not accept" : "Could not decline"));
-      back();  // the answer may have been saved though its response was lost: show what was saved, never send it again
-      if (!err?.response || err.response.status >= 500) editor.reviewSource({ acceptIf: nothingToLose });  // and read the record
+      toast.error(err?.response?.data?.detail || (accept ? "Could not accept" : "Could not decline"));
+      const unsure = !err?.response || err.response.status >= 500;  // the answer may have been saved though its response was lost
+      if (accept && (unsure || err.response.status === 409)) await readMe();  // any 409: perhaps already accepted elsewhere
+      back();  // show what was saved, never send it again
+      if (unsure) editor.reviewSource({ acceptIf: nothingToLose });  // and read the record
     } finally { a.sending = false; setAnswering(""); }
   };
   const unanswered = (d) => d.status === "revoked" && Boolean(d.offered_at) && !d.accepted_at;  // ended before an answer

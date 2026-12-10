@@ -278,6 +278,11 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     candidate = {**row, "body": body}
     actor = {**user, "barn_id": barn_id}
     await _recheck_recipients(db, user, actor, row, candidate, request)
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): new wording is new contact, so a correction that would reach
+    # someone who has blocked its author gets the neutral refusal. A correction made before the block replays above.
+    from core import contact_blocks
+    from core.message_notices import addressees
+    await contact_blocks.refuse_if_blocked(db, barn_id=barn_id, sender_id=user.get("id"), recipient_ids=addressees(row))
 
     now = _now_iso()
     if not versions:
