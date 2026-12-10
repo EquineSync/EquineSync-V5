@@ -1189,10 +1189,17 @@ def test_saved_photo_stays_open_after_the_item_changes(client, db, media_case, m
     # The exact retry of the saved report (its reply was lost) answers with that report, not a refusal.
     again = ok(report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant))
     assert again["id"] == saved["id"] and db.practice_reports.count_documents({}) == 1
+    # That answer is the report's row, so it carries the words under the same rule as the views.
+    assert again.get("item_text_at_report") == (item["text"] if reworded or off_list else None)
     # The same request with other words is still a reused request id, and the file is untouched.
     reused = report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant, note="Other words")
     assert reused.status_code == 409 and code(reused) == "request_id_reused"
     assert client.get(url, headers=h("trainer_pa")).content == content
+    # The answer to the trainer's reply is the same row, under the same rule.
+    replied = ok(client.put(f"/api/practice-reports/{saved['id']}/response", headers=h(),
+                            json={"request_id": f"o1-reply-{kind}", "text": "Seen, thank you", "shared": False}))
+    assert replied["id"] == saved["id"] and replied["response"]["text"] == "Seen, thank you"
+    assert replied.get("item_text_at_report") == (item["text"] if reworded or off_list else None)
     # The item's own version still gates everything new: no second upload, no new grant on the old version.
     assert _upload(client, grant["consent_id"], content).status_code == 404
     assert _grant(client, item, {**terms, "report_request_id": "after-the-change"}).status_code == 404
@@ -1213,6 +1220,24 @@ def test_saved_photo_stays_open_after_the_item_changes(client, db, media_case, m
     assert client.delete(url, headers=h("guardian_pa")).status_code == 204
     for actor in ("trainer_pa", "guardian_pa"):
         assert client.get(url, headers=h(actor)).status_code == 404
+
+
+def test_a_saved_photo_reports_retry_is_for_its_own_item_only(client, db, media_case):
+    """A saved report holds its consent for its own item. The same request sent to another item's address is refused
+    as before, whether or not the item has changed since."""
+    item, content, terms = media_case
+    grant, saved = _saved_photo(client, item, content, terms)
+    other = ok(add(client, rider="r_minor", rid="pa-add-other", text="Halt transitions at each marker"))
+
+    def sent_elsewhere():
+        refused = report(client, other, terms["report_request_id"], "guardian_pa", evidence=grant)
+        assert refused.status_code == 404 and refused.json() == {"detail": "Not found"}
+    sent_elsewhere()
+    _change_item(client, item, "text_edit")
+    sent_elsewhere()
+    # The refusals saved nothing and left the photo as it was.
+    assert db.practice_reports.count_documents({}) == 1
+    assert client.get(f"/api/practice-reports/{saved['id']}/file", headers=h("guardian_pa")).content == content
 
 
 def test_moving_an_item_on_the_trainers_page_leaves_its_saved_photo_open(client, db, media_case):
