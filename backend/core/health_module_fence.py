@@ -166,12 +166,12 @@ async def _barn_horses(db, barn_id: str):
 async def _removed_from_by_grantors(db, barn_id: str, capability: str) -> Set[str]:
     """The horses, in this barn or any other, whose owner removed someone who delegates ``capability`` here.
 
-    A delegate here holds a capability only through such people (``core.delegation.holds_for_horse`` reads this barn's
-    delegations alone), and each one's own fence keeps from them every name that answers to no horse here once they
-    were removed from a horse anywhere (``fenced_horse_ids``): a horse that moved away leaves its name behind. So these
-    are the horses such a name could be, for the delegate. Every active delegation of it counts, inside its window or
-    not, so this is never narrower than the search it stands for; a horse that fences none of the delegate's own
-    delegators passes the per-horse check anyway."""
+    A delegate holds a capability only through such people (``core.delegation.holds_for_horse`` reads only the
+    delegations at the actor's barn, and the routes write only in the actor's barn), and each one's own fence keeps from
+    them every name that answers to no horse here once they were removed from a horse anywhere (``fenced_horse_ids``): a
+    horse that moved away leaves its name behind. So these are the horses such a name could be, for the delegate. Every
+    active delegation of it counts, inside its window or not, so this is never narrower than the search it stands for;
+    a horse that fences none of the delegate's own delegators passes the per-horse check anyway."""
     found = await db[delegation.COLLECTION].distinct(
         "from_user_id", {"barn_id": barn_id, "status": "active", "capabilities": capability})
     grantors = sorted({grantor for grantor in found if isinstance(grantor, str) and grantor})
