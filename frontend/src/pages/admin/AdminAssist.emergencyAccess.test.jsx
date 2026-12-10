@@ -77,6 +77,7 @@ describe("with emergency access switched off (no answer mentions it)", () => {
     expect(page).not.toHaveTextContent(/reach any/i);
     expect(page).not.toHaveTextContent(/emergency/i);
     expect(api.get).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -91,6 +92,7 @@ describe("with emergency access switched off (no answer mentions it)", () => {
     expect(asked(`${kind}/${id}`)).toHaveLength(1);
     expect(asked(`${kind}/${id}`)[0][1].headers).toEqual({ "X-Assist-Reason": "Owner%20asked%20for%20help" });
     expect(api.get.mock.calls.map(([url]) => url)).toEqual([`${ASSIST}/${kind}/${id}`]);   // the read asked for, and no other
+    expect(api.post).not.toHaveBeenCalled();
     expect(screen.getByTestId("admin-assist-page")).not.toHaveTextContent(/emergency/i);
     expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
     expect(screen.queryByTestId("assist-account-limited")).toBeNull();
@@ -236,8 +238,10 @@ test("a refusal that arrives after the sign-in changed says nothing", async () =
 
 describe("a refusal that is not about emergency access stays a toast in the server's words", () => {
   test.each([
-    ["a role refusal (sent to someone whose platform role is gone)", refused(403, "Platform role required: platform_admin, super_admin, support_admin"),
-      "Platform role required: platform_admin, super_admin, support_admin", { id: "was-pa", platform_role: null }],
+    // core/permissions.require_platform_role sends this to anyone signed in without one of the three roles. A billing
+    // admin is one the admin shell lets in (any platform role) and who can open this page by its address.
+    ["a role refusal (sent to an admin whose platform role is not one of the three)", refused(403, "Platform role required: platform_admin, super_admin, support_admin"),
+      "Platform role required: platform_admin, super_admin, support_admin", { id: "bill-1", platform_role: "billing_admin" }],
     ["a privileged session that sat idle (core/privileged_session.REFUSALS)",
       refused(403, "Privileged session expired (30 minutes idle): sign in again", { "x-privileged-session": "expired_idle" }),
       "Privileged session expired (30 minutes idle): sign in again"],
@@ -309,6 +313,17 @@ describe("a refusal while a limited account view is on the page", () => {
     expect(alert).toContainElement(screen.getByTestId("assist-emergency-link"));
     expect(screen.getByTestId("assist-account-limited").textContent.trim()).toBe(BRIEF);
     expect(screen.getByTestId("assist-view")).toHaveTextContent('"barn_id": "barn-1"');
+  });
+
+  test("once the next read clears the refusal, the account's line says who can open a grant again, once", async () => {
+    await both();
+    ask("accounts", "own-1");
+    await waitFor(() => expect(asked("accounts/own-1")).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByTestId("assist-emergency-needed")).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("assist-account-limited")).toContainElement(screen.getByTestId("assist-emergency-yours")));
+    expect(screen.getAllByTestId("assist-emergency-yours")).toHaveLength(1);
+    expect(screen.getAllByTestId("assist-emergency-link")).toHaveLength(1);
+    expect(screen.getByTestId("assist-account-limited")).toHaveTextContent(`${BRIEF} ${YOURS}`);
   });
 
   test.each([["a platform admin", PLATFORM], ["a support admin", SUPPORT]])("%s is told once that only a super admin can", async (_, user) => {
