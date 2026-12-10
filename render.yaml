@@ -25,8 +25,16 @@ services:
         value: https://www.equine-sync.com
       - key: CORS_ORIGINS
         value: https://www.equine-sync.com
+      # The app refuses to start on a hosted service while this is off (core/config.py,
+      # validate_config). .github/workflows/deploy.yml starts a deploy of a commit and applies
+      # nothing from this file, so a value changed here does not reach a running service by a
+      # merge. Set it on the service first, then read it back from
+      # dependencies.rate_limiting_enabled in GET /api/health/ready.
       - key: RATE_LIMIT_ENABLED
         value: "true"
+      # Counted per client address and per route path, in the process's memory
+      # (core/rate_limit.py): past the limit, a request to that route from that address answers
+      # 429 whichever account it names. Read once, when the process starts.
       - key: AUTH_RATE_LIMIT
         value: "5/minute"
       - key: AUTH_RECOVERY_CLIENT_LIMIT
