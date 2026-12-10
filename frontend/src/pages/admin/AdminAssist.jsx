@@ -1,20 +1,47 @@
 import React, { useState, useRef } from "react";
+import { Link } from "react-router-dom";
 import useRegisteredEditor from "../../hooks/useRegisteredEditor";
 import { RecoveryStatus } from "../../context/InputRecoveryContext";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
+import { useAuth } from "../../context/AuthContext";
+import { canSeeAdminSection } from "../../lib/permissions";
 
 // FD-2026-09-09-31 — Assist: an EquineSync employee (a platform "Admin",
 // distinct from a client's "Barn Admin") reaches any account, any horse, or
 // any facility to help a user. Every read needs a stated reason and is
 // audited (admin.assist.read.*) with the operator, the reason, the target,
 // and whether the record holds a minor's data. Read-only.
+//
+// FF-42-R006 — with IDENTITY_FEATURES=break_glass on, the server (routes/admin_portal/assist.py, core/break_glass.py)
+// opens a horse's or a facility's records only on the reader's own open grant for that barn, and an account lookup
+// lists horses and invoices without their records. This page cannot ask whether that switch is on. It learns it from
+// two answers only (a 403 whose detail has the code below, and an account view marked break_glass_limited), and says
+// nothing about emergency access until one of them arrives.
 
 const KINDS = [
   { key: "accounts", label: "Account", placeholder: "User id" },
   { key: "horses", label: "Horse", placeholder: "Horse id" },
   { key: "facilities", label: "Facility", placeholder: "Facility (barn) id" },
 ];
+
+const EMERGENCY_NEEDED = "break_glass_required";
+const EMERGENCY_ROUTE = "/admin/portal/emergency-access";
+// A grant matches its operator and the privileged session that opened it (core/break_glass.active_grant_for), and only
+// a super admin can hold one (OPERATOR_ROLE): a grant never opens anything for another person, or after signing in again.
+const GRANT_YOURS = "A grant opens one barn's horse and facility records for you alone, on the sign-in that opened it, until it expires or you close it.";
+// A grant is opened for a barn, and a refused horse read does not say which barn the horse is in. The account view does.
+const HORSE_BARN = "A grant is opened for the horse's barn. An account lookup lists each of that account's horses with its barn id.";
+const GRANT_NOT_YOURS = "Only a super admin can open emergency access, and a grant opens a barn's horse and facility records for that super admin alone.";
+
+function EmergencyRule({ mayOpen }) {
+  if (!mayOpen) return <span data-testid="assist-emergency-others">{GRANT_NOT_YOURS}</span>;
+  return (
+    <span data-testid="assist-emergency-yours">
+      {GRANT_YOURS} Open one in <Link to={EMERGENCY_ROUTE} className="underline" data-testid="assist-emergency-link">Emergency access</Link>.
+    </span>
+  );
+}
 
 const Pretty = ({ value }) => (
   <pre className="text-[11.5px] leading-relaxed text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-x-auto max-h-96" data-testid="assist-json">
@@ -38,6 +65,8 @@ function assistHeaders(reason, caseRef) {
 }
 
 export default function AdminAssist() {
+  const { user } = useAuth();
+  const mayOpenEmergency = canSeeAdminSection(user, "emergency_access");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState(null);
   const [kind, setKind] = useState("accounts");
@@ -45,9 +74,10 @@ export default function AdminAssist() {
   const [reason, setReason] = useState("");
   const [caseRef, setCaseRef] = useState("");
   const [view, setView] = useState(null);
+  const [needed, setNeeded] = useState(null);   // the read the server refused for want of a grant, in its words
   const [busy, setBusy] = useState(false);
   const generation=useRef(0);
-  const editor=useRegisteredEditor({adapter:"admin_assist_editor",subjectId:"assist",form:{kind,targetId,reason,caseRef},setForm:v=>{setKind(v.kind||"accounts");setTargetId(v.targetId||"");setReason(v.reason||"");setCaseRef(v.caseRef||"");},label:"Assistance request context",onLock:()=>{generation.current+=1;setView(null);setResults(null);setReason("");setCaseRef("");setTargetId("");}});
+  const editor=useRegisteredEditor({adapter:"admin_assist_editor",subjectId:"assist",form:{kind,targetId,reason,caseRef},setForm:v=>{setKind(v.kind||"accounts");setTargetId(v.targetId||"");setReason(v.reason||"");setCaseRef(v.caseRef||"");},label:"Assistance request context",onLock:()=>{generation.current+=1;setView(null);setNeeded(null);setResults(null);setReason("");setCaseRef("");setTargetId("");}});
 
   const search = async (e) => {
     e.preventDefault();
@@ -73,12 +103,18 @@ export default function AdminAssist() {
     if(editor.locked)return;
     const current=editor.capture(),attempt=++generation.current;
     setBusy(true);
+    setNeeded(null);
     try {
       const r = await api.get(`/admin/portal/assist/${kind}/${encodeURIComponent(targetId.trim())}`, { ...editor.requestConfig, headers: assistHeaders(reason, caseRef) });
       if(current() && attempt===generation.current)setView({ kind, id: targetId.trim(), data: r.data });
     } catch (err) {
       if(!current() || attempt!==generation.current)return;
       const detail = err?.response?.data?.detail;
+      if (detail?.code === EMERGENCY_NEEDED) {
+        // It stays on the page beside the form, with who can open a grant: a toast would be gone before that is read.
+        setNeeded({ kind, id: targetId.trim(), message: detail.message });
+        return;
+      }
       toast.error((detail && detail.message) || detail || "Could not open that record.");
     } finally {
       if(current() && attempt===generation.current)setBusy(false);
@@ -93,7 +129,7 @@ export default function AdminAssist() {
       <div>
         <h1 className="text-xl font-semibold text-slate-900">Assist</h1>
         <p className="text-[13px] text-slate-600 mt-1 max-w-3xl">
-          Reach any account, horse, or facility to help a user. You are acting as an EquineSync Admin; a client&apos;s
+          Look up an account, a horse or a facility to help a user. You are acting as an EquineSync Admin; a client&apos;s
           facility administrator is a Barn Admin. Every read here is audited with your reason, the record you opened,
           and whether it holds a minor&apos;s data. Nothing on this page changes a record.
         </p>
@@ -131,6 +167,13 @@ export default function AdminAssist() {
           <input value={caseRef} onChange={(e) => setCaseRef(e.target.value)} maxLength={120} placeholder="Ticket or incident ID (not a person's name)" aria-label="Ticket or incident ID, optional, not a person's name" className="border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="assist-case-ref" />
           <button type="submit" disabled={busy || editor.locked} className="rounded-lg bg-slate-900 text-white px-4 py-2 text-[13px] disabled:opacity-50" data-testid="assist-open-submit">Open</button>
         </form>
+        {needed && (
+          <div role="alert" className="mt-3 border-l-2 border-slate-400 pl-3 text-[13px] text-slate-800 space-y-1" data-testid="assist-emergency-needed">
+            <p><span className="font-medium">Not opened: {KINDS.find((k) => k.key === needed.kind)?.label} · {needed.id}.</span> {needed.message}</p>
+            <p><EmergencyRule mayOpen={mayOpenEmergency} /></p>
+            {needed.kind === "horses" && mayOpenEmergency && <p data-testid="assist-emergency-barn">{HORSE_BARN}</p>}
+          </div>
+        )}
       </Section>
 
       {view && (
@@ -142,6 +185,12 @@ export default function AdminAssist() {
           </div>
           {view.kind === "accounts" && (
             <>
+              {view.data.break_glass_limited && (
+                <p className="text-[13px] text-slate-800" data-testid="assist-account-limited">
+                  Emergency access is switched on, so this lookup lists the account&apos;s horses and invoices in brief, without their records.{" "}
+                  <EmergencyRule mayOpen={mayOpenEmergency} />
+                </p>
+              )}
               <Section title="Account" testId="assist-account"><Pretty value={view.data.user} /></Section>
               <Section title="Facility and memberships"><Pretty value={{ barn: view.data.barn, memberships: view.data.memberships }} /></Section>
               <Section title="Horses (owned and followed)"><Pretty value={view.data.horses} /></Section>
