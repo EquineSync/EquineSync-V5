@@ -176,8 +176,12 @@ async def authorize(db, user, context):
         require_capability(user, "care:acknowledge_miss")
         from core.horse_scope import fenced_horse_ids  # FD-27: a removed custodian acknowledges nothing for that horse
         fenced = await fenced_horse_ids(db, user)
-        if not await db.care_misses.find_one(barn_filter(user, {"id": subject, **({"horse_ids": {"$nin": fenced}} if fenced else {})}),
-                                             {"id": 1}): deny(status=404)
+        miss = await db.care_misses.find_one(barn_filter(user, {"id": subject, **({"horse_ids": {"$nin": fenced}} if fenced else {})}),
+                                             {"_id": 0, "id": 1, "horse_ids": 1})
+        if not miss: deny(status=404)
+        # #1780: the delegator's reach too, for every horse the miss names, for its source, command, receipt and private draft
+        from core.delegation import require_for_horse_ids
+        await require_for_horse_ids(db, user, "care:acknowledge_miss", miss.get("horse_ids"))
         if record is not None: deny(status=422)
         return
     if name == "emergency":
@@ -192,7 +196,11 @@ async def authorize(db, user, context):
             from core.leasee_grants import may_write_as_owner  # founder C104: a minor's guardian, as POST /horse-transfers
             if not await may_write_as_owner(db, user, horse): deny()
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
-        elif name in {"stall_start", "stall_end"}: require_capability(user, "stall_rest:manage")
+        elif name in {"stall_start", "stall_end"}:
+            require_capability(user, "stall_rest:manage")
+            # #1780: the delegator's reach too, for its source, command, receipt and private draft
+            from core.delegation import require_for_horse
+            await require_for_horse(db, user, "stall_rest:manage", horse)
         elif name == "alert_close":
             from core.barn_scope import DAILY_CHECK_ROLES  # read when used: harnesses stub barn_scope
             if role not in DAILY_CHECK_ROLES: deny()

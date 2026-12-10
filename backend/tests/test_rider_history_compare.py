@@ -199,6 +199,10 @@ def test_pieces_of_different_kinds_never_share_a_group(client, db):
         ("Not recorded", "event_result"), ("Not recorded", "lesson_completed_by_trainer"), ("Not recorded", "self_report")]
     lesson = next(g for g in view["groups"] if g["kind"] == "lesson_completed_by_trainer")
     assert lesson["fields"] == ["trainer_rating"] and lesson["pieces"][0]["unknown"] == []
+    for group in view["groups"]:
+        if group["kind"] != lesson["kind"]:
+            assert "trainer_rating" not in group["fields"]
+            assert all("withheld" not in piece for piece in group["pieces"])
 
 
 def test_a_value_the_outcome_rules_out_is_not_applicable_not_unknown(client, db):
@@ -253,3 +257,55 @@ def test_a_covering_trainer_sees_ratings_on_lessons_they_cover(client, db, monke
     monkeypatch.setattr(barn_grants, "cover_grantor_ids", covers)
     mine = {p["key"]: p for p in ok(hist(client))["pieces"]}
     assert mine["lesson:l_t2"]["values"] == {"trainer_rating": 5}
+
+
+def test_mixed_lesson_ratings_use_the_actual_teacher_and_current_cover(client, db):
+    keys = ["lesson:l_done", "lesson:l_sub"]
+    db.lessons.update_one({"id": "l_done"}, {"$set": {"rating": 0}})
+    db.lessons.insert_one({"id": "l_sub", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_rh",
+                           "substitute_trainer_id": "trainer_2", "completed": True, "rating": 3.5,
+                           "start_time": "2026-10-06T15:00:00+00:00"})
+
+    def pieces(user="trainer_rh"):
+        [group] = ok(compare(client, keys, user=user))["groups"]
+        assert group["fields"] == ["trainer_rating"]
+        return group["pieces"]
+
+    own, sub = pieces()
+    assert own["values"] == {"trainer_rating": 0} and own["unknown"] == []
+    assert sub["values"] == {} and sub["withheld"] == ["trainer_rating"] and sub["unknown"] == []
+    assert pieces("trainer_2")[1]["values"] == {"trainer_rating": 3.5}
+    assert pieces("manager_rh")[1]["values"] == {"trainer_rating": 3.5}
+    grant = ok(client.post("/api/barn-grants/lesson-cover", headers=h("trainer_2"),
+                           json={"trainer_user_id": "trainer_rh"}), 201)
+    assert pieces()[1] == sub
+    ok(client.post(f"/api/barn-grants/{grant['id']}/accept", headers=h()))
+    assert pieces()[1]["values"] == {"trainer_rating": 3.5}
+    ok(client.post(f"/api/barn-grants/{grant['id']}/revoke", headers=h("trainer_2")))
+    assert pieces()[1] == sub
+
+
+@pytest.mark.parametrize("user,rider", [("trainer_rh", "r_adult"), ("rider_rh", "r_adult"), ("guardian_rh", "r_minor")])
+def test_hidden_lesson_rating_presence_changes_neither_payload(client, db, user, rider):
+    lessons = ["l_hidden1", "l_hidden2"]
+    keys = [f"lesson:{key}" for key in lessons]
+    for key in lessons:
+        db.lessons.insert_one({"id": key, "barn_id": BARN, "rider_id": rider, "trainer_id": "trainer_2",
+                               "completed": True, "start_time": "2026-10-06T15:00:00+00:00"})
+    db.lessons.update_one({"id": lessons[0]}, {"$set": {"rating": 4}})
+
+    def read():
+        return ok(hist(client, rider, user)), ok(compare(client, keys, rider, user))
+
+    history, comparison = read()
+    [group] = comparison["groups"]
+    assert group["fields"] == ["trainer_rating"]
+    for piece in group["pieces"] + [p for p in history["pieces"] if p["key"] in keys]:
+        assert piece["values"] == {} and piece["withheld"] == ["trainer_rating"]
+        assert "trainer_rating" not in piece.get("unknown", [])
+    db.lessons.update_one({"id": lessons[0]}, {"$unset": {"rating": ""}})
+    assert read() == (history, comparison)
+    [managed] = ok(compare(client, keys, rider, "manager_rh"))["groups"]
+    assert managed["fields"] == ["trainer_rating"]
+    assert all(p["unknown"] == ["trainer_rating"] and not p.get("withheld") for p in managed["pieces"])
+    assert compare(client, keys, rider, "other_bm").status_code == 404

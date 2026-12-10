@@ -220,8 +220,9 @@ def test_a_request_id_is_per_horse(on):
 
 def test_an_owner_sees_the_offered_services_with_listed_prices(on):
     db = _db()
-    items = _client(db, OWNER).get("/api/horses/horse-2/care-requests/services").json()["items"]
-    assert items == [{"catalog_item_id": "svc-clip", "description": "Body clip", "listed_amount": 85.0}]
+    body = _client(db, OWNER).get("/api/horses/horse-2/care-requests/services").json()
+    assert body["items"] == [{"catalog_item_id": "svc-clip", "description": "Body clip", "listed_amount": 85.0}]
+    assert body["asking_as"] == "owner"   # the screen's gate: the same check as making a request
     assert _client(db, GROOM).get("/api/horses/horse-2/care-requests/services").status_code == 403
     assert _client(db, RIDER).get("/api/horses/horse-2/care-requests/services").status_code == 403
 

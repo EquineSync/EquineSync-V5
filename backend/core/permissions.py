@@ -221,6 +221,18 @@ def require(user: Dict[str, Any], capability: str) -> None:
         raise HTTPException(status_code=403, detail=message)
 
 
+def refuse(user: Dict[str, Any], capability: str) -> None:
+    """``require``'s refusal, word for word and with the same denial audit, for a check that also asks about the
+    record (``core.delegation.require_for_horse``). ``require`` keeps its own: RF1's source proof reads it there."""
+    message = _DENY_MESSAGES.get(capability, "Insufficient permissions")
+    try:
+        from core.audit import record_denial
+        record_denial(user, capability, message)
+    except Exception:  # pragma: no cover - audit must never break a refusal
+        pass
+    raise HTTPException(status_code=403, detail=message)
+
+
 def require_capability(
     capability: str,
     get_current_user: Callable[..., Any],

@@ -151,6 +151,12 @@ async def preview_contact(db, user, person, relation, horse, *, minors_allowed=T
         active_rows[str(row["id"])] = row
     if set(recipients) - set(active_rows):
         return None
+    # FF-28-R008 PR 2 (dormant, COMMS_FEATURES=contact_blocks): someone who has blocked the sender, as addressee or as a
+    # required guardian copy, isn't offered, since the send would refuse them. Nothing is read while the switch is off.
+    from core import contact_blocks
+    if await contact_blocks.blocked_among(db, barn_id=resolve_barn_id(user), sender_id=user["id"],
+                                          recipient_ids=recipients):
+        return None
     doc = {"to_user_id": target_id, "participant_user_ids": ids(recipients),
            "guardian_user_ids": guardian_ids,
            "student_profile_ids": ids(item.get("student_profile_id") for item in resolved),

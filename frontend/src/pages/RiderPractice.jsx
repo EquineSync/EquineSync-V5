@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { PrivatePracticeFile } from "../components/PrivatePracticeFile";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { Card, PageHeader } from "../components/Primitives";
@@ -124,7 +125,7 @@ function List({ view, riderId, reload, requestConfig }) {
       {/* One flat list for both groups: an item archived or restored by someone else keeps an open edit or reply. */}
       <ul className="mt-2 space-y-4">{[
         ...active.map((item, i) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
-          <Item item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
+          <Item media={view.private_media_enabled} item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
             <div className="flex flex-wrap gap-2 mt-2">
               <button type="button" className="btn-secondary" disabled={busy || i === 0} onClick={() => move(i, i - 1)}>Move up</button>
               <button type="button" className="btn-secondary" disabled={busy || i === active.length - 1} onClick={() => move(i, i + 1)}>Move down</button>
@@ -137,7 +138,7 @@ function List({ view, riderId, reload, requestConfig }) {
           <p className="mt-1 text-[12px] text-equine-inkMuted">The family doesn't see these items.</p>
         </li>] : []),
         ...archived.map((item) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
-          <Item item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
+          <Item media={view.private_media_enabled} item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
             <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => change(item, { status: "active" }, "Back on the list.")}>Restore</button>
           </Item>
         </li>),
@@ -154,7 +155,7 @@ function List({ view, riderId, reload, requestConfig }) {
 }
 
 // Its actions (children) wait while an edit or a reply is open, so nothing moves the item out from under the words.
-function Item({ item, reports, busy, change, reload, setNotice, requestConfig, children }) {
+function Item({ media, item, reports, busy, change, reload, setNotice, requestConfig, children }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(item.text);
   const [read, setRead] = useState(item.version); // the version this edit started from, whatever has loaded since
@@ -186,13 +187,13 @@ function Item({ item, reports, busy, change, reload, setNotice, requestConfig, c
       <summary>Earlier wording</summary>
       <ul className="list-disc pl-5">{item.earlier_versions.map((old) => <li key={old.text_version}>{old.text}</li>)}</ul>
     </details>}
-    {reports.length > 0 && <ul className="mt-2">{reports.map((report) => <Report key={report.id} report={report} reload={reload} setNotice={setNotice} requestConfig={requestConfig}
+    {reports.length > 0 && <ul className="mt-2">{reports.map((report) => <Report media={media} key={report.id} report={report} reload={reload} setNotice={setNotice} requestConfig={requestConfig}
       onForm={(opened) => setReplies((now) => now + (opened ? 1 : -1))} />)}</ul>}
     {!editing && replies === 0 && children}
   </>;
 }
 
-function Report({ report, reload, setNotice, requestConfig, onForm }) {
+function Report({ media, report, reload, setNotice, requestConfig, onForm }) {
   const [replying, setReplying] = useState(false);
   const [text, setText] = useState("");
   const [shared, setShared] = useState(false);
@@ -229,6 +230,7 @@ function Report({ report, reload, setNotice, requestConfig, onForm }) {
   return <li className="mt-2 border-l-2 border-equine-graphite/60 pl-3 text-[13px]" data-testid={`practice-report-${report.id}`}>
     <p>Practised {dayLabel(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
     <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
+    {media && <PrivatePracticeFile reportId={report.id} />}
     {report.item_changed_since && <p className="text-[12px] text-equine-inkMuted">The item has changed since this report.</p>}
     {answered && <p className="mt-1">Reply: {answered.text} <span className="text-[12px] text-equine-inkMuted">({answered.shared ? "the family can see this" : "the family can't see this"})</span></p>}
     {replying ? <div className="mt-2">

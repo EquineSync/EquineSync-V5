@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { activeBarn, api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { MedicationsGiven } from "./OwnerCareRecords";
+import { OwnerChangeRequests } from "../pages/OwnerCareLedger";
+import useHashLanding from "../hooks/useHashLanding";
 
 // Founder answer 11, 9 Nov 2026 07:56Z: "an active leasee may see medication list and the medication given list".
 // The lead's ruling: those two lists only, for any active lessee whatever their account's role, on a screen they reach.
@@ -9,6 +11,9 @@ import { MedicationsGiven } from "./OwnerCareRecords";
 // decides who reads each (GET /horse-ledger/{id}/lessee-medications and /medications-given): a lease that is not
 // active, or a list that is switched off, reads nothing and its part is left out. Only a lease at the barn signed into,
 // on a horse still at that barn, is listed: any other lease reads nothing here (its lists are read at its own barn).
+// The lead's B12 ruling: a rider-role lessee asks for care changes here too, with the same Request a change as the
+// owner's horse pages, shown only where the server's services read answers (a lease that grants care requests). The
+// owner's horse pages answer a rider-role lessee 404, so the requester's notices open the horse's entry here.
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 
 function leasedHorses(items, barnId) {
@@ -88,6 +93,9 @@ export default function LeasedHorseMedications() {
       .catch(() => { if (live) setHorses([]); });  // no lease read: nothing to show
     return () => { live = false; };
   }, [barnId]);
+  // A notice about a care request opens #leased-horse-<id>: it lands on that horse's entry once the entry shows, holds
+  // while the panels above finish loading, and lands again each time the link is followed (the bell navigates in place).
+  useHashLanding(Boolean(horses?.length), (horses || []).map((horse) => `leased-horse-${horse.id}`));
   const heldNotice = held.length > 0 && (
     <section className="space-y-2 mb-6" aria-label="Leases on hold" data-testid="held-leases">
       {held.map((g) => (
@@ -104,11 +112,12 @@ export default function LeasedHorseMedications() {
     <section className="space-y-4 mb-8" aria-label="Medication for horses you lease" data-testid="leased-horse-medications">
       <h2 className="font-display text-2xl">Medication for horses you lease</h2>
       {horses.map((horse) => (
-        <section key={horse.id} className="space-y-3" aria-label={horse.name || "Leased horse"}
+        <section key={horse.id} id={`leased-horse-${horse.id}`} className="space-y-3" aria-label={horse.name || "Leased horse"}
                  data-testid={`leased-horse-${horse.id}`}>
           <h3 className="font-display text-xl">{horse.name || "Leased horse"}</h3>
           <MedicationList horseId={horse.id} horseName={horse.name || "this horse"} />
           <MedicationsGiven horseId={horse.id} />
+          <OwnerChangeRequests horseId={horse.id} headingLevel={4} lessee />
         </section>
       ))}
     </section>
