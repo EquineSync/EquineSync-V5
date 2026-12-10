@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { prepareTaskCompletions } from "../lib/writeQueue";
 import { api } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
 import {
@@ -181,6 +182,7 @@ export default function Today() {
       // Both are read before either is kept, so tasks are never shown against another read's horses.
       const map = {};
       horseRows.forEach((h) => { map[h.id] = h; });
+      prepareTaskCompletions(Object.values(day.groups || {}).flat());
       setData(day);
       setHorses(map);
       // A newer read that failed still stands: these tasks are shown, marked as possibly out of date.
@@ -364,7 +366,7 @@ export default function Today() {
       ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
       toast.success(`${ids.length} completions ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
       setSelected(new Set()); setBulkMode(false);
-    } catch { if (current()) toast.error("The selected completions could not be saved. Your selection is still here."); }
+    } catch (failure) { if (current()) toast.error(failure?.partialQueueSave ? failure.message : "The selected completions could not be saved. Your selection is still here."); }
     finally { ids.forEach(id => submissions.current.delete(id)); }
   };
 
