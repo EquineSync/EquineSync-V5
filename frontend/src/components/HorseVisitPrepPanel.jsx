@@ -10,7 +10,8 @@ import { isMinorAccount } from "../lib/billingAccess";
 // so it shows nothing either. A horse with no visit prep shows nothing.
 // A task is recorded only by the person it is assigned to; a question about the horse is answered by the owner, the
 // horse's trainer or the barn's admin and managers (the server refuses anyone else, in its own words; the panel then
-// stops offering answers, and a form open at that moment stays, with what was typed and the server's sentence).
+// offers that person nothing more to record, and a form open at that moment stays, with what was typed and the
+// server's sentence).
 // Recording again sends the time last seen, so a change made meanwhile is refused, in the server's words, and a new
 // read of the list is started. A list stays readable after the provider's access to the horse ends, but nothing more can
 // be recorded on it: the first refusal saying so replaces that list's buttons with the server's sentence.
@@ -23,6 +24,10 @@ const detailText = (err, fallback) => {
   return detail?.message || fallback;
 };
 const GONE = new Set([401, 403, 404]);
+// A save whose outcome is not known: no answer at all, or a server error with no words of the app's (the server's own
+// 500 or a gateway's page does not say whether the write landed: record() reads the list back after it has saved).
+const LOST = "No answer came back, so this may have been saved. Check whether it was before saving again.";
+const ERRORED = "An error came back, so this may have been saved. Check whether it was before saving again.";
 // The server's words when the provider no longer holds a grant for the horse (core/provider_visit_prep.py record();
 // backend/tests/test_visit_prep_closed_pin.py keeps the two the same). Nothing more can be recorded on that list.
 export const VISIT_PREP_CLOSED = "The provider no longer holds a grant for this horse; this visit prep is closed.";
@@ -43,9 +48,14 @@ function homeBarnAndRole(user) {
 // Who the server lets answer a question about the horse (core/provider_visit_prep._still_connected): its owner, its
 // trainer, or someone whose home barn is the horse's and who is an admin or manager there. Used to decide whether to
 // offer an answer; the server still decides.
+// It takes no answer from a minor, and it reads the age from more than the account
+// (core/minor_communication.resolve_minor_recipients): a rider account with no age of its own and none in a barn's
+// records is of unknown age, which it treats as a minor's. /auth/me marks an account that is asked for its date of
+// birth (needs_birthdate, routes/auth.py), so no answer is offered to one. An age that only a barn's record holds is
+// not sent to this screen.
 export function mayAnswerVisitPrep(user, horse) {
   const uid = user?.id;
-  if (!uid || !horse || isMinorAccount(user)) return false;   // the server takes no answer from a minor
+  if (!uid || !horse || isMinorAccount(user) || user?.needs_birthdate) return false;
   if (OWNER_FIELDS.some((f) => horse[f] === uid) || OWNER_LIST_FIELDS.some((f) => (horse[f] || []).includes(uid))) return true;
   if (TRAINER_FIELDS.some((f) => horse[f] === uid)) return true;
   const [barn, role] = homeBarnAndRole(user);
@@ -63,8 +73,10 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   const { user } = useAuth() || {};
   const [lists, setLists] = useState(null);
   const [stale, setStale] = useState(false);
-  const [refusal, setRefusal] = useState(null);   // the server refused this person's answers: stop offering them
-  const [held, setHeld] = useState(0);   // answer forms open now: under a refusal each shows the server's sentence itself
+  // The server refused this person an answer. It puts a task through the same checks before it looks at whose the task
+  // is (the route's horse check, then record()'s _still_connected), so nothing more is offered to them, a task included.
+  const [refusal, setRefusal] = useState(null);
+  const [held, setHeld] = useState(0);   // forms open now: under a refusal each shows the server's sentence itself
   const hold = useCallback((change) => setHeld((now) => now + change), []);
   const scope = useOperationalContext(() => { setLists(null); setStale(false); });
   const { capture, requestConfig } = scope;
@@ -149,7 +161,8 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
                     </div>
                     {mine && !closed.has(list.id) ? (
                       <Record horseId={horseId} list={list} item={item} choices={OUTCOMES} scope={scope} latest={latest} saves={saves}
-                        onSaved={saved} onChanged={load} onClosed={close} testid={`${testid}-record-${list.id}-${item.key}`} />
+                        onSaved={saved} onChanged={load} onClosed={close} refusal={refusal} onHeld={hold}
+                        testid={`${testid}-record-${list.id}-${item.key}`} />
                     ) : null}
                   </li>
                 );
@@ -192,7 +205,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   );
 }
 
-// `refusal` is the server's sentence once it has refused this person's answers: no further answer is offered, and a
+// `refusal` is the server's sentence once it has refused this person an answer: nothing further is offered, and a
 // form already open stays, with what was typed, the sentence, and nothing to send.
 function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, onChanged, onClosed, onRefused, refusal = null, onHeld, testid }) {
   const recorded = Boolean(item.recorded_at);
@@ -201,7 +214,7 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  useEffect(() => {   // an open answer form is counted, so the panel does not say a refusal a second time above it
+  useEffect(() => {   // an open form is counted, so the panel does not say a refusal a second time above it
     if (!open || !onHeld) return undefined;
     onHeld(1);
     return () => onHeld(-1);
@@ -224,8 +237,8 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
       if (!current()) return;
       const status = err?.response?.status;
       if (status === 403 && onRefused) { onRefused(detailText(err, "You cannot answer this.")); return; }   // this form stays open
-      if (!err?.response) {   // no answer: it may have been saved, so a new read of the list is started
-        setError("No answer came back, so this may have been saved. Check whether it was before saving again.");
+      if (!err?.response || (status >= 500 && !detailText(err, ""))) {   // it may have been saved: a new read of the list is started
+        setError(err?.response ? ERRORED : LOST);
         onChanged();
         return;
       }

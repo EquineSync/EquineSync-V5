@@ -125,6 +125,39 @@ test("with no answer to a save the reader is told it may have been saved, and a 
   expect(reads()).toBe(2);
 });
 
+describe("a server error in answer to a save", () => {
+  const save = async (error) => {
+    serveLists([list()]);
+    api.post.mockRejectedValueOnce(error);
+    render(<HorseVisitPrepPanel horseId="h1" />);
+    fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
+    const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
+    fireEvent.click(within(form).getByLabelText("Done"));
+    fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
+    return form;
+  };
+
+  test.each([
+    ["the server's own 500", failed(500, "Internal Server Error")],
+    ["a gateway's page", failed(502, GATEWAY)],
+  ])("%s does not say whether it was saved, so the reader is told it may have been and a new read of the list is started", async (_, error) => {
+    const form = await save(error);
+    expect((await within(form).findByRole("alert")).textContent)
+      .toBe("An error came back, so this may have been saved. Check whether it was before saving again.");
+    expect(reads()).toBe(2);
+    expect(within(form).getByLabelText("Done")).toBeChecked();   // what was chosen stays
+  });
+
+  // Not sent by this route today: the body is the one core/limited_trial sends with its 503 on other routes. A server
+  // error that has the app's words says what happened itself, so those are what the reader is shown.
+  test("one that carries the app's own words (not sent by this route today) shows those words alone", async () => {
+    const words = "We couldn't check your plan just now. Nothing was changed; please try again in a moment.";
+    const form = await save(refused(503, { code: "plan_check_unavailable", message: words }));
+    expect((await within(form).findByRole("alert")).textContent).toBe(words);
+    expect(reads()).toBe(1);
+  });
+});
+
 test("someone who may answer a question answers it, and the answer shows as theirs", async () => {
   serveLists([list()]);
   const answered = { ...list().readiness[0], answer: "no", note: "Sound all week", recorded_by: "u1", recorded_at: "2026-12-12T08:00:00+00:00" };
@@ -168,7 +201,8 @@ describe("an answer the server refuses", () => {
     expect(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save")).toBeDisabled();
     expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q2-open")).toBeNull();   // the other question is no longer offered
     expect(screen.getAllByText(REFUSAL)).toHaveLength(1);   // said once, in the form
-    expect(screen.getByTestId("horse-visit-prep-record-vp1-t1-open")).toBeInTheDocument();   // their own task is still theirs to record
+    // Nor is their own task: the server puts a task through the same checks before it looks at whose the task is.
+    expect(screen.queryByTestId("horse-visit-prep-record-vp1-t1-open")).toBeNull();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
@@ -197,7 +231,37 @@ describe("an answer the server refuses", () => {
     expect((await within(form).findByRole("alert")).textContent).toBe(REFUSAL);
     expect(within(other).getByLabelText("A note (optional)")).toHaveValue("Fronts only");
     expect(within(other).getByTestId("horse-visit-prep-answer-vp1-q2-save")).toBeDisabled();
-    expect(screen.queryByTestId("horse-visit-prep-refusal")).toBeNull();   // each open form says it; the panel does not say it again
+    expect(within(other).getByRole("alert").textContent).toBe(REFUSAL);
+    expect(screen.getAllByText(REFUSAL)).toHaveLength(2);   // once in each open form
+    expect(screen.queryByTestId("horse-visit-prep-refusal")).toBeNull();   // the panel does not say it again above them
+  });
+
+  test("a task form open at that moment keeps what was typed, says why, and has nothing to send", async () => {
+    serveLists([list()]);
+    api.post.mockRejectedValueOnce(refused(403, REFUSAL));
+    render(<HorseVisitPrepPanel horseId="h1" answerable />);
+    fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
+    const task = screen.getByTestId("horse-visit-prep-record-vp1-t1");
+    fireEvent.click(within(task).getByLabelText("Done"));
+    fireEvent.change(within(task).getByLabelText("A note (optional)"), { target: { value: "In at 7" } });
+    fireEvent.click(screen.getByTestId("horse-visit-prep-answer-vp1-q1-open"));
+    const form = screen.getByTestId("horse-visit-prep-answer-vp1-q1");
+    fireEvent.click(within(form).getByLabelText("Yes"));
+    fireEvent.click(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save"));
+    expect((await within(form).findByRole("alert")).textContent).toBe(REFUSAL);
+    expect(within(task).getByRole("alert").textContent).toBe(REFUSAL);
+    expect(within(task).getByLabelText("Done")).toBeChecked();
+    expect(within(task).getByLabelText("A note (optional)")).toHaveValue("In at 7");
+    expect(within(task).getByTestId("horse-visit-prep-record-vp1-t1-save")).toBeDisabled();
+    fireEvent.submit(task);
+    expect(api.post).toHaveBeenCalledTimes(1);   // the refused answer alone
+    // With the answer's form closed the task's still says it, so the panel does not; with both closed the panel does.
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.getAllByText(REFUSAL)).toHaveLength(1);
+    expect(screen.queryByTestId("horse-visit-prep-refusal")).toBeNull();
+    fireEvent.click(within(task).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("horse-visit-prep-refusal")).toHaveTextContent(REFUSAL);
+    expect(screen.queryByTestId("horse-visit-prep-record-vp1-t1-open")).toBeNull();
   });
 });
 
@@ -250,6 +314,10 @@ describe("who the panel offers answers to, as the server decides it", () => {
         { barn_id: "b3", role: "groom", home: false, name: "River Farm", active: false }] }, true],
     ["another trainer at its barn", { id: "t2", role: "trainer", barn_id: "b1" }, false],
     ["an owner who is a minor", { id: "o1", role: "horse_owner", minor_status: "minor_13_to_17" }, false],
+    // A rider account with no age of its own: /auth/me marks it as asked for its date of birth (needs_birthdate), and
+    // with no age in a barn's records either the server treats it as a minor's (core/minor_communication).
+    ["an owner on a rider account that is asked for its date of birth", { id: "o1", role: "rider", barn_id: "b9", needs_birthdate: true }, false],
+    ["an owner on a rider account that holds an adult's date of birth", { id: "o1", role: "rider", barn_id: "b9", birthdate: "1990-05-01", minor_status: "adult" }, true],
     ["nobody signed in", null, false],
   ])("%s", (_, user, expected) => {
     expect(mayAnswerVisitPrep(user, horse)).toBe(expected);
@@ -285,6 +353,7 @@ describe("where the page does not say who may answer, the panel reads the horse 
     ["the horse's trainer is offered answers", { id: "t1", role: "trainer", barn_id: "b1" }, () => Promise.resolve({ data: horse }), true],
     ["a reader the horse does not name as owner or trainer (an active leasee reads, but the server takes no answer) is not", { id: "l1", role: "rider", barn_id: "b1" }, () => Promise.resolve({ data: horse }), false],
     ["an owner who is a minor is not", { id: "o1", role: "horse_owner", barn_id: "b1", minor_status: "minor_13_to_17" }, () => Promise.resolve({ data: horse }), false],
+    ["an owner on a rider account that is asked for its date of birth is not", { id: "o1", role: "rider", barn_id: "b1", needs_birthdate: true }, () => Promise.resolve({ data: horse }), false],
     ["nobody is, when the horse cannot be read", { id: "o1", role: "horse_owner", barn_id: "b1" }, () => Promise.reject(refused(404, "Horse not found")), false],
   ])("%s", async (_, user, horseAnswer, offered) => {
     mockUser = user;

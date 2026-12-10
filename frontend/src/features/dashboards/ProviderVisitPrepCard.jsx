@@ -26,6 +26,10 @@ const detailText = (err, fallback) => {
   if (typeof detail === "string") return detail;
   return detail?.message || fallback;
 };
+// A server error with no words of the app's (the server's own 500, a gateway's page) does not say whether the write
+// landed, so, like no answer at all, it is not known whether it was saved. The card is read again then too.
+const ERRORED = "An error came back, so this may have been saved. Check whether it was before saving again.";
+const unsure = (err) => !err?.response || (err.response.status >= 500 && !detailText(err, ""));
 
 export default function ProviderVisitPrepCard({ granted, messagingGranted, horses }) {
   return granted ? <VisitPrep messagingGranted={Boolean(messagingGranted)} horses={horses || []} /> : null;
@@ -134,7 +138,7 @@ function TemplateForm({ scope, onSaved, onLost }) {
       toast.success("Template saved.");
     } catch (err) {
       if (!current()) return;
-      if (!err?.response) { setError(LOST); onLost(); }
+      if (unsure(err)) { setError(err?.response ? ERRORED : LOST); onLost(); }
       else setError(detailText(err, "The template could not be saved. Check it and try again."));
     } finally {
       if (current()) setBusy(false);
@@ -209,7 +213,7 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
       toast.success(`Visit prep added for ${data?.horse_name || "the horse"}.`);
     } catch (err) {
       if (!current()) return;
-      if (!err?.response) { setError(LOST); onLost(); }
+      if (unsure(err)) { setError(err?.response ? ERRORED : LOST); onLost(); }
       else setError(detailText(err, "The visit prep could not be added. Check it and try again."));
     } finally {
       if (current()) setBusy(false);

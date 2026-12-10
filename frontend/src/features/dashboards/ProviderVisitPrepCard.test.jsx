@@ -145,7 +145,7 @@ test("a template with tasks is applied with a person for each task, chosen from 
   expect(peopleReads()).toHaveLength(1);
 });
 
-// With the barn's minor-sender rule off (the default) the people answer lists a minor owner like anyone else, with
+// With the minor-sender rule off (the default; one switch for the whole deployment) the people answer lists a minor owner like anyone else, with
 // nothing to say they are a minor (core/provider_messaging.recipients_for_horse), and the server refuses a task
 // assigned to one (core/provider_visit_prep.py).
 test("with the minor-sender rule off a minor owner is listed; assigning them a task is refused in the server's words and nothing is lost or saved", async () => {
@@ -226,6 +226,57 @@ test("a horse nobody can be assigned on says so", async () => {
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
   expect(await within(form).findByTestId("provider-visit-prep-nobody"))
     .toHaveTextContent("Nobody connected to this horse can be assigned a task, so this template cannot be applied to it.");
+});
+
+describe("a server error with no words of the app's does not say whether the save landed", () => {
+  const SAID = "An error came back, so this may have been saved. Check whether it was before saving again.";
+  const templateReads = () => api.get.mock.calls.filter(([url]) => url === TEMPLATES).length;
+
+  test("a template save that gets the server's own 500 says it may have been saved, keeps what was typed, and reads the card again", async () => {
+    serve({ templates: [], lists: [] });
+    api.post.mockRejectedValueOnce(refused(500));
+    show();
+    const form = await screen.findByTestId("provider-visit-prep-template-form");
+    fireEvent.change(within(form).getByLabelText("Template name"), { target: { value: "Dentist" } });
+    fireEvent.change(within(form).getByLabelText("Item 1"), { target: { value: "Halter on" } });
+    const before = templateReads();
+    fireEvent.click(within(form).getByTestId("provider-visit-prep-template-save"));
+    await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-template-error").textContent).toBe(SAID));
+    await waitFor(() => expect(templateReads()).toBe(before + 1));
+    expect(within(form).getByLabelText("Template name")).toHaveValue("Dentist");
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  test("an apply that gets a gateway's page says it may have been added, and reads the card again", async () => {
+    serve({ templates: [template({ items: [{ key: "i1", label: "Any lameness?", kind: "readiness" }] })], lists: [] });
+    api.post.mockRejectedValueOnce(refused(502));
+    show();
+    const form = await screen.findByTestId("provider-visit-prep-apply-form");
+    fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+    fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+    fireEvent.change(within(form).getByLabelText("Day of the visit"), { target: { value: "2026-12-01" } });
+    const before = templateReads();
+    fireEvent.click(within(form).getByTestId("provider-visit-prep-apply"));
+    await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-apply-error").textContent).toBe(SAID));
+    await waitFor(() => expect(templateReads()).toBe(before + 1));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  // Not sent by these routes today: the body is the one core/limited_trial sends with its 503 on other routes.
+  test("a server error that carries the app's own words (not sent by these routes today) shows those words, and the card is not read again", async () => {
+    const words = "We couldn't check your plan just now. Nothing was changed; please try again in a moment.";
+    serve({ templates: [], lists: [] });
+    api.post.mockRejectedValueOnce(refused(503, { code: "plan_check_unavailable", message: words }));
+    show();
+    const form = await screen.findByTestId("provider-visit-prep-template-form");
+    fireEvent.change(within(form).getByLabelText("Template name"), { target: { value: "Dentist" } });
+    fireEvent.change(within(form).getByLabelText("Item 1"), { target: { value: "Halter on" } });
+    const before = templateReads();
+    fireEvent.click(within(form).getByTestId("provider-visit-prep-template-save"));
+    await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-template-error").textContent).toBe(words));
+    await settle();
+    expect(templateReads()).toBe(before);
+  });
 });
 
 test("a refused apply shows the server's words; one with no answer reads the card again", async () => {
