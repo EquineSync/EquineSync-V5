@@ -49,7 +49,7 @@ beforeEach(() => {
 });
 
 test("while visit prep is switched off (the route answers 404) the Overview shows nothing new", async () => {
-  serve(() => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not Found" } } })));
+  serve(() => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not found" } } })));
   mount();
   await screen.findByText("Bella");
   await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === PREP)).toBe(true));

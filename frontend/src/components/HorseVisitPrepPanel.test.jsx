@@ -13,13 +13,13 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser })
 
 const READ = "/horses/h1/visit-prep";
 const list = (over = {}) => ({
-  id: "vp1", template_name: "Farrier visit", horse_id: "h1", day: "2026-12-14", status: "active",
+  id: "vp1", template_name: "Farrier visit", horse_id: "h1", day: "2026-12-14", status: "open",
   professional: { user_id: "p1", name: "Pat Farrier" },
   tasks: [
-    { key: "t1", label: "Bring him in from the field", assignee_user_id: "u1", outcome: null, note: null, recorded_by: null, recorded_at: null },
-    { key: "t2", label: "Pick out the feet", assignee_user_id: "u2", outcome: "done", note: null, recorded_by: "u2", recorded_at: "2026-12-10T09:00:00+00:00" },
+    { key: "t1", label: "Bring him in from the field", assignee_user_id: "u1", outcome: null, note: null, recorded_by: null, recorded_at: null, history: [] },
+    { key: "t2", label: "Pick out the feet", assignee_user_id: "u2", outcome: "done", note: null, recorded_by: "u2", recorded_at: "2026-12-10T09:00:00+00:00", history: [] },
   ],
-  readiness: [{ key: "q1", label: "Any lameness this week?", answer: null, note: null, recorded_by: null, recorded_at: null }],
+  readiness: [{ key: "q1", label: "Any lameness this week?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] }],
   reminders: [{ key: "r1", label: "No bute the day before" }],
   ...over,
 });
@@ -35,7 +35,7 @@ beforeEach(() => {
 
 describe("where the switch is off, or the list cannot be read, nothing new shows", () => {
   test.each([
-    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404, "Not found"))],
+    ["a 404 (the switch is off)", () => Promise.reject(refused(404, "Not found"))],
     ["a refusal", () => Promise.reject(refused(403, "Not allowed"))],
     ["a server error", () => Promise.reject(refused(500, "x"))],
     ["a lost connection", () => Promise.reject(new Error("Network Error"))],
@@ -66,7 +66,7 @@ test("tasks say whose they are, only the assignee records one, and reminders are
   expect(within(theirs).queryByRole("button")).toBeNull();
   const question = within(panel).getByTestId("horse-visit-prep-question-vp1-q1");
   expect(question).toHaveTextContent("Question · Not answered yet");
-  expect(within(question).queryByRole("button")).toBeNull();   // not someone the server lets answer
+  expect(within(question).queryByRole("button")).toBeNull();   // the page said this reader may not answer (answerable={false})
   expect(within(panel).getByTestId("horse-visit-prep-reminder-vp1-r1")).toHaveTextContent("No bute the day before · Reminder, for information only");
 });
 
@@ -175,15 +175,15 @@ test("once shown, a failed read keeps the list and says it may be out of date; a
 describe("who the panel offers answers to, as the server decides it", () => {
   const horse = { id: "h1", barn_id: "b1", owner_id: "o1", secondary_owner_ids: ["o2"], trainer_id: "t1" };
   test.each([
-    ["the owner", { id: "o1", role: "owner", barn_id: "b9" }, true],
-    ["a second owner", { id: "o2", role: "owner" }, true],
+    ["the owner", { id: "o1", role: "horse_owner", barn_id: "b9" }, true],
+    ["a second owner", { id: "o2", role: "horse_owner" }, true],
     ["the horse's trainer", { id: "t1", role: "trainer", barn_id: "b9" }, true],
     ["an admin of its barn", { id: "a1", role: "admin", barn_id: "b1" }, true],
     ["a manager of its barn", { id: "m1", role: "barn_manager", barn_id: "b1" }, true],
     ["an admin of another barn", { id: "a2", role: "admin", barn_id: "b2" }, false],
     ["a groom of its barn", { id: "g1", role: "groom", barn_id: "b1" }, false],
     ["another trainer at its barn", { id: "t2", role: "trainer", barn_id: "b1" }, false],
-    ["an owner who is a minor", { id: "o1", role: "owner", minor_status: "minor" }, false],
+    ["an owner who is a minor", { id: "o1", role: "horse_owner", minor_status: "minor" }, false],
     ["nobody signed in", null, false],
   ])("%s", (_, user, expected) => {
     expect(mayAnswerVisitPrep(user, horse)).toBe(expected);

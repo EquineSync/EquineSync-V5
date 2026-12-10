@@ -19,7 +19,7 @@ const asked = () => api.get.mock.calls.some(([url]) => url === HANDOFFS);
 beforeEach(() => { api.get.mockReset(); });
 
 test("while handoffs are switched off (the route answers 404) the ledger shows nothing new", async () => {
-  serve(() => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not Found" } } })));
+  serve(() => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not found" } } })));
   render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
   await waitFor(() => expect(asked()).toBe(true));
   await new Promise((resolve) => setTimeout(resolve, 0));

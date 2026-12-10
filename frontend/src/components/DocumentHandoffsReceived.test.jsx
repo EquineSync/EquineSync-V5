@@ -9,7 +9,7 @@ import { openProtectedFile } from "../lib/openProtectedFile";
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
 jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "o1", role: "owner" } }) }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "o1", role: "horse_owner" } }) }));
 jest.mock("../lib/openProtectedFile", () => ({ openProtectedFile: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 
@@ -27,7 +27,7 @@ beforeEach(() => { jest.clearAllMocks(); });
 
 describe("where the switch is off, or nothing was handed over, nothing new shows", () => {
   test.each([
-    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404))],
+    ["a 404 (the switch is off)", () => Promise.reject(refused(404))],
     ["a server error", () => Promise.reject(refused(500))],
     ["a lost connection", () => Promise.reject(new Error("Network Error"))],
     ["an answer that is not a list", () => Promise.resolve({ data: {} })],

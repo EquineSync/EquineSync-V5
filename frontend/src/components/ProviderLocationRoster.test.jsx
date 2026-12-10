@@ -28,7 +28,7 @@ beforeEach(() => { jest.clearAllMocks(); });
 
 describe("where the switch is off nothing new shows", () => {
   test.each([
-    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404, "Not found"))],
+    ["a 404 (the switch is off)", () => Promise.reject(refused(404, "Not found"))],
     ["a refusal", () => Promise.reject(refused(403, "Service provider account required"))],
     ["a server error", () => Promise.reject(refused(500, "x"))],
     ["a lost connection", () => Promise.reject(new Error("Network Error"))],

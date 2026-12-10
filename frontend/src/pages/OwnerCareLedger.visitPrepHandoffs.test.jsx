@@ -21,10 +21,10 @@ const LIST = { id: "pvpl1", template_name: "Farrier visit", horse_id: "Juniper",
   tasks: [], readiness: [{ key: "i1", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null }], reminders: [] };
 const HANDOFF = { id: "pdh1", horse_id: "Juniper", horse_name: "Juniper", purpose: "visit_results", purpose_note: null, provider_name: "Dr Avery",
   created_at: "2026-12-08T10:00:00+00:00", documents: [{ id: "d1", kind: "vet_report", title: "Lameness exam", filename: "exam.pdf", mime_type: "application/pdf", byte_size: 10 }] };
-const OFF = () => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not Found" } } }));
+const OFF = () => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not found" } } }));
 const serve = ({ prep, handoffs }) => api.get.mockImplementation((url) => (url === PREP ? prep() : url === HANDOFFS ? handoffs()
   : Promise.resolve({ data: summary })));
-const show = (address, purpose) => render(
+const show = (address) => render(
   <MemoryRouter initialEntries={[address]}><Routes>
     <Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} />
     <Route path="/my-horses/health/:horseId" element={<OwnerCareLedger purpose="health" />} />
@@ -44,7 +44,7 @@ test("while both are switched off (their routes answer 404) the owner's pages sh
   expect(screen.queryByTestId("owner-document-handoffs")).toBeNull();
   care.unmount();
   api.get.mockClear();
-  show("/my-horses/health/Juniper", "health");
+  show("/my-horses/health/Juniper");
   await screen.findByTestId("owner-purpose-health");
   await waitFor(() => expect(asked(HANDOFFS)).toBe(true));
   await new Promise((resolve) => setTimeout(resolve, 0));

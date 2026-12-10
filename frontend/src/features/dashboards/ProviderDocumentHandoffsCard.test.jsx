@@ -21,8 +21,8 @@ const doc = (id, over = {}) => ({ id, horse_id: "h1", kind: "vet_report", title:
   archived_at: null, ...over });
 const DOCS_H1 = [doc("d1"), doc("d2", { kind: "invoice_attachment" }), doc("d3", { status: "pending" }), doc("d4", { title: null, filename: "farrier.pdf" })];
 const PEOPLE_H1 = [
-  { user_id: "o1", name: "Olive Owner", role: "owner", relation: "owner" },
-  { user_id: "g1", name: "Gail Guardian", role: "owner", relation: "guardian_of_owner" },
+  { user_id: "o1", name: "Olive Owner", role: "horse_owner", relation: "owner" },
+  { user_id: "g1", name: "Gail Guardian", role: "horse_owner", relation: "guardian_of_owner" },
   { user_id: "t1", name: "Tess Trainer", role: "trainer", relation: "trainer" },
 ];
 const refused = (status, detail = "x") => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
@@ -30,7 +30,7 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 
 function serve({ handoffs = [handoff()], documents = () => Promise.resolve({ data: { items: DOCS_H1 } }), people = PEOPLE_H1 } = {}) {
   api.get.mockImplementation((url, config) => {
-    if (url === HANDOFFS) return Promise.resolve({ data: { items: handoffs, purposes: [] } });
+    if (url === HANDOFFS) return Promise.resolve({ data: { items: handoffs, purposes: ["visit_results", "certificate", "care_instructions", "follow_up", "other"] } });
     if (url === DOCUMENTS) return documents(config?.params?.horse_id);
     if (url === PEOPLE) return Promise.resolve({ data: { recipients: people } });
     return Promise.reject(refused(404));
@@ -51,7 +51,7 @@ describe("where the plan or the switch leaves it off, nothing new shows", () => 
   });
 
   test.each([
-    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404))],
+    ["a 404 (the switch is off)", () => Promise.reject(refused(404))],
     ["a refusal", () => Promise.reject(refused(403))],
     ["a server error", () => Promise.reject(refused(500))],
     ["a lost connection", () => Promise.reject(new Error("Network Error"))],

@@ -42,7 +42,7 @@ test.each([
   ["the switch is off (404)", refused(404, "Not found")],
 ])("a template save with no answer reads the card again; when %s, the card is taken away", async (_, refusal) => {
   const answers = {
-    [TEMPLATES]: [() => Promise.resolve({ data: { items: [template()] } }), () => Promise.reject(refusal)],
+    [TEMPLATES]: [() => Promise.resolve({ data: { items: [template()], kinds: ["task", "readiness", "reminder"] } }), () => Promise.reject(refusal)],
     [LISTS]: [() => Promise.resolve({ data: { items: [applied()] } }), () => Promise.reject(refusal)],
   };
   api.get.mockImplementation((url) => (answers[url] ? answers[url].shift()() : Promise.reject(refused(404, "Not found"))));
@@ -61,7 +61,7 @@ test.each([
 test("with messaging granted, a template with no tasks is applied without reading the horse's people", async () => {
   const quiet = template({ id: "pvpt2", name: "Questions only", items: [{ key: "i1", label: "Any lameness?", kind: "readiness" }] });
   api.get.mockImplementation((url) => {
-    if (url === TEMPLATES) return Promise.resolve({ data: { items: [quiet] } });
+    if (url === TEMPLATES) return Promise.resolve({ data: { items: [quiet], kinds: ["task", "readiness", "reminder"] } });
     if (url === LISTS) return Promise.resolve({ data: { items: [] } });
     if (url === PEOPLE) return Promise.resolve({ data: { recipients: PEOPLE_H2 } });
     return Promise.reject(refused(404, "Not found"));

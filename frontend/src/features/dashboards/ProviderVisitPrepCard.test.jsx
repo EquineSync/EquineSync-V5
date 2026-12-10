@@ -24,8 +24,8 @@ const applied = (over = {}) => ({ id: "pvpl1", template_name: "Farrier visit", h
   readiness: [{ key: "i2", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null }],
   reminders: [{ key: "i3", label: "No bute the day before" }], ...over });
 const PEOPLE_H1 = [
-  { user_id: "o1", name: "Olive Owner", role: "owner", relation: "owner" },
-  { user_id: "g1", name: "Gail Guardian", role: "owner", relation: "guardian_of_owner" },
+  { user_id: "o1", name: "Olive Owner", role: "horse_owner", relation: "owner" },
+  { user_id: "g1", name: "Gail Guardian", role: "horse_owner", relation: "guardian_of_owner" },
   { user_id: "m1", name: "Mo Manager", role: "barn_manager", relation: "barn_staff" },
 ];
 const refused = (status, detail = "x") => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
@@ -33,7 +33,7 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 
 function serve({ templates = [template()], lists = [applied()], people = PEOPLE_H1 } = {}) {
   api.get.mockImplementation((url) => {
-    if (url === TEMPLATES) return Promise.resolve({ data: { items: templates } });
+    if (url === TEMPLATES) return Promise.resolve({ data: { items: templates, kinds: ["task", "readiness", "reminder"] } });
     if (url === LISTS) return Promise.resolve({ data: { items: lists } });
     if (url === PEOPLE) return typeof people === "function" ? people() : Promise.resolve({ data: { recipients: people } });
     return Promise.reject(refused(404));
@@ -54,7 +54,7 @@ describe("where the plan or the switch leaves it off, nothing new shows", () => 
   });
 
   test.each([
-    ["a 404 (the route is not mounted)", () => Promise.reject(refused(404))],
+    ["a 404 (the switch is off)", () => Promise.reject(refused(404))],
     ["a refusal", () => Promise.reject(refused(403))],
     ["a server error", () => Promise.reject(refused(500))],
     ["a lost connection", () => Promise.reject(new Error("Network Error"))],
@@ -178,7 +178,7 @@ test("when the people cannot be read the form says so and can ask again", async 
 });
 
 test("a horse nobody can be assigned on says so", async () => {
-  serve({ people: [{ user_id: "g1", name: "Gail Guardian", role: "owner", relation: "guardian_of_owner" }] });
+  serve({ people: [{ user_id: "g1", name: "Gail Guardian", role: "horse_owner", relation: "guardian_of_owner" }] });
   show();
   const form = await screen.findByTestId("provider-visit-prep-apply-form");
   fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
