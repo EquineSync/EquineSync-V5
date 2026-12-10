@@ -1,7 +1,7 @@
 // Founder, 12 Nov 2026: downloads and account deletion work; deleting cancels a card plan with no refund. The page
 // shows what deleting would do before the person confirms, and an owner who has not paid can reach it.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
@@ -9,7 +9,7 @@ import { isNativeShell } from "../lib/nativeShell";
 import YourData from "./YourData";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { clear: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() }, tokens: { clear: jest.fn() } }));
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: jest.fn(() => false) }));
 jest.mock("../components/SessionsCard", () => () => <div data-testid="sessions-card">Sign out everywhere</div>);
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -21,13 +21,14 @@ const PREVIEW = [
   { kind: "kept", title: "Kept", items: ["Bills, payments and your plan's history: they are financial records."] },
   { kind: "held", title: "Held", items: ["A legal hold stops the later clean-up of the records it covers until it is lifted."] },
 ];
-const show = ({ check = ALLOW, preview = PREVIEW, logout = jest.fn().mockResolvedValue(true) } = {}) => {
-  api.get.mockImplementation((url) => url === "/account/deletion-check"
+const show = ({ check = ALLOW, preview = PREVIEW, consents = async () => ({ data: [] }),
+  user = { id: "o", role: "horse_owner", barn_id: "barn-a", payment_required: true }, logout = jest.fn().mockResolvedValue(true) } = {}) => {
+  api.get.mockImplementation((url) => url === "/my-practice-photo-consents" ? consents() : url === "/account/deletion-check"
     ? (check instanceof Error ? Promise.reject(check) : Promise.resolve({ data: check }))
     : url === "/account/deletion-preview"
       ? (preview instanceof Error ? Promise.reject(preview) : Promise.resolve({ data: { sections: preview } }))
       : Promise.resolve({ data: { account: { email: "o@example.test" } } }));
-  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: true }, logout });
+  useAuth.mockReturnValue({ user, logout });
   render(
     <MemoryRouter initialEntries={["/settings/your-data"]}>
       <Routes>
@@ -254,3 +255,36 @@ test.each([["unreachable", new Error("offline")], ["empty", []], ["missing", nul
     expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("your-data-delete-preview")).not.toBeInTheDocument();
   });
+
+test.each([
+  ["empty", []],
+  ["malformed", [{ consent_id: "invalid", granted_at: "2026-11-02T12:30:00Z" }]],
+])("fresh Your data remains dormant for a pending then %s photo consent list", async (_label, data) => {
+  let finish;
+  show({ consents: () => new Promise(resolve => { finish = resolve; }) });
+  expect(screen.queryByRole("region", { name: "Practice photo consents" })).toBeNull();
+  expect(api.get).toHaveBeenCalledWith("/my-practice-photo-consents", { _expectedUser: "o", _expectedBarn: "barn-a" });
+  await act(async () => finish({ data }));
+  expect(screen.queryByText(/photo consent/i)).toBeNull();
+  expect(screen.queryByRole("region", { name: "Practice photo consents" })).toBeNull();
+});
+
+test("fresh Your data lets the current grantor withdraw a former barn consent during switch-off", async () => {
+  const id = "b".repeat(64);
+  let rows = [{ consent_id: id, granted_at: "2026-11-02T12:30:00Z", former_barn: true }];
+  api.delete.mockImplementation(async () => { rows = []; return { status: 204 }; });
+  show({ consents: async () => ({ data: rows }), user: { id: "original", role: "groom", barn_id: "home" } });
+  expect(await screen.findByText(/Granted at a former barn/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /Withdraw photo consent ending bbbbbbbb/ }));
+  expect(await screen.findByText("Photo consent withdrawn.")).toBeVisible();
+  expect(await screen.findByText("No outstanding practice photo consents to withdraw here.")).toBeVisible();
+  expect(api.delete).toHaveBeenCalledWith("/practice-media/" + id, { _expectedUser: "original", _expectedBarn: "home" });
+  expect(screen.queryByRole("button", { name: /Withdraw photo consent/i })).toBeNull();
+});
+
+test("Your data skips consent discovery for an unrecognized role", async () => {
+  show({ user: { id: "o", barn_id: "barn-a", role: "unknown" } });
+  await confirmBox();
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/my-practice-photo-consents");
+  expect(screen.queryByText(/photo consent/i)).toBeNull();
+});

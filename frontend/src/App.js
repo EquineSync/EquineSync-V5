@@ -157,6 +157,7 @@ import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
+import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
@@ -347,6 +348,8 @@ function App() {
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/docusign/callback" element={<DocusignCallback />} />
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
+            {/* FF-45-R005: the guardian's bell notice (core/testimonial_consents.py) links here; the consents are on Settings. */}
+            <Route path="/me/testimonial-consents" element={<Navigate to="/settings#testimonial-consents" replace />} />
             <Route
               path="/owner/horses/:horseId"
               element={
@@ -403,6 +406,8 @@ function App() {
               <Route path="assist" element={<AdminAssist />} />
               <Route path="features" element={<AdminFeatures />} />
               <Route path="monitoring-proof" element={<AdminMonitoringProof />} />
+              {/* FF-45-R005: reached from Reports once the list answers (404 while PROVIDER_FEATURES omits testimonial_consents). */}
+              <Route path="testimonial-consents" element={<AdminTestimonialConsents />} />
             </Route>
             {/* Admin-7B — dedicated admin login route. Uses existing
                 /api/auth/login under the hood; no separate admin auth
