@@ -14,7 +14,7 @@ jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, defaul
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "p1", role: "veterinarian", full_name: "Dr Avery" } }) }));
 
 const NEW_READS = ["/service-provider/visit-prep/templates", "/service-provider/visit-prep", "/service-provider/document-handoffs"];
-const center = (capabilities) => ({ ...routes.successor_center, handovers_enabled: false, entitlements: { capabilities },
+const center = (capabilities) => ({ ...routes.successor_center, handovers_enabled: false, entitlements: entitlements(capabilities),
   provider: { id: "p1", name: "Dr Avery", role: "veterinarian" }, counts: {}, recent_vet_records: [], recent_farrier_records: [],
   visit_notes: [], shared_horses: [{ id: "h1", name: "Juniper" }] });
 
@@ -29,14 +29,22 @@ const CAPABILITIES = ["client_notes", "advanced_reporting", "document_uploads", 
 const every = (state) => Object.fromEntries(CAPABILITIES.map((key) => [key, state]));
 const WITHOUT_PLAN = every("locked");
 const WITH_PLAN = every("granted");
-// Each read answers in its own route's shape: the roster answers 404, as it does where its switch is off, and whatever
-// else the dashboard reads answers with an empty list.
+// The whole entitlements answer (resolve_provider_entitlements): the plan in force, then each capability's state.
+const entitlements = (capabilities) => (capabilities === WITHOUT_PLAN
+  ? { plan_code: "service_provider_free", subscription_status: null, premium: false, source: "free_default", capabilities,
+    verified_capabilities: [...CAPABILITIES].sort(), unverified_capabilities: [] }
+  : { plan_code: "service_provider_premium", subscription_status: "active", premium: true, source: "subscriptions", capabilities,
+    verified_capabilities: [...CAPABILITIES].sort(), unverified_capabilities: [] });
+// The reads of the three cards under test answer in their own route's shape, and the roster answers 404, as it does
+// where its switch is off. The dashboard's other cards are not under test here: their reads get an empty list object,
+// whatever shape their own route sends.
 const ROSTER = "/service-provider/roster";
 const notFound = () => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not found" } } }));
 const KINDS = ["task", "readiness", "reminder"];
 const EMPTY = {
   "/service-provider/visit-prep/templates": { items: [], kinds: KINDS },
   "/service-provider/document-handoffs": { items: [], purposes: ["visit_results", "certificate", "care_instructions", "follow_up", "other"] },
+  "/service-provider/documents": { items: [], kinds: ["vet_report", "farrier_report", "lab_result", "treatment_plan", "invoice_attachment", "other"] },
 };
 const answer = (url, capabilities, over = {}) => ({
   data: url === "/service-provider/operating-center" ? center(capabilities) : over[url] || EMPTY[url] || { items: [] } });

@@ -408,6 +408,7 @@ describe("after the person or barn on screen changes", () => {
     mockUser = { id: "u2", role: "groom", barn_id: "b1" };
     rerender(<HorseVisitPrepPanel horseId="h1" />);
     await waitFor(() => expect(reads()).toBe(2));
+    api.get.mockImplementation(() => Promise.reject(refused(404, "Horse not found")));   // the horse is not in the other barn
     act(() => activeBarn.set("b2"));
     rerender(<HorseVisitPrepPanel horseId="h1" />);
     await waitFor(() => expect(reads()).toBe(3));
