@@ -20,7 +20,7 @@ import { api } from "../lib/api";
 import CarePlanChangesPanel from "./CarePlanChangesPanel";
 
 test("staff see the prior value and record a change with a reason, the owner not told unless they choose", async () => {
-  api.get.mockResolvedValue({ data: { owner_view: false, changes: [{ id: "c1", sections: { feeding: { grain_feed_type: "Senior low-starch" } }, previous: { feeding: { grain_feed_type: "Senior" } }, reason: "Vet advised", effective_date: "2026-09-24", created_by_name: "Ada", owner_update_id: "ou1" }] } });
+  api.get.mockResolvedValue({ data: { owner_view: false, changes: [{ id: "c1", sections: { feeding: { grain_feed_type: "Senior low-starch" } }, previous: { feeding: { grain_feed_type: "Senior" } }, reason: "Vet advised", effective_date: "2026-09-24", created_by_name: "Ada", owner_update_id: "ou1", owner_told: true }] } });
   api.post.mockResolvedValue({ data: {} });
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
   expect(await screen.findByTestId("care-plan-change-c1")).toHaveTextContent("Senior");
@@ -91,9 +91,12 @@ test("a horse no one reads updates for says so before the owner is told", async 
 });
 
 // FF-11-R005 review: the success message does not claim an owner was told when the preview showed no one reads it.
-test("saving with no readers says no one was told, and with readers says the owner was", async () => {
+// #1888, the lead's review of 93696836 (items 3 and 5): the message names the people who can read the update now, as
+// the save's answer gives them, and a change published to no one says no one was told.
+test("saving with no readers says no one was told, and with readers names who can read it", async () => {
   const { toast } = require("sonner");
   api.post.mockResolvedValue({ data: { ...SHOWN, audience_user_ids: [], audience: [] } });
+  mockCareExecute.mockResolvedValue({ data: { id: "c1", owner_told: false, owner_update_id: "ou1", owner_readers: [] } });
   await fillChange();
   await userEvent.click(screen.getByTestId("care-plan-notify"));
   await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
@@ -101,16 +104,80 @@ test("saving with no readers says no one was told, and with readers says the own
   toast.success.mockClear();
   await userEvent.click(screen.getByTestId("care-plan-submit"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; no one reads this horse's updates yet, so no one was told"));
-  expect(toast.success).not.toHaveBeenCalledWith("Care plan changed; the owner has been told");
+  expect(toast.success).toHaveBeenCalledTimes(1);
   cleanup();
   api.post.mockResolvedValue({ data: SHOWN });
+  mockCareExecute.mockResolvedValue({ data: { id: "c2", owner_told: true, owner_update_id: "ou2", owner_readers: SHOWN.audience } });
   await fillChange();
   await userEvent.click(screen.getByTestId("care-plan-notify"));
   await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
   await screen.findByTestId("care-plan-owner-copy");
   toast.success.mockClear();
   await userEvent.click(screen.getByTestId("care-plan-submit"));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; the owner has been told"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Care plan changed; the owner update is published. Read by: Olive Owner, Lee Lessee"));
+  expect(toast.success).toHaveBeenCalledTimes(1);
+});
+
+// Item 3: the readers are those of the save's answer, not of the preview shown before it (a reader suspended or
+// reactivated between the two), and an update no one can read now does not claim anyone was told.
+test.each([
+  ["one reader suspended since the preview", [{ id: "own", name: "Olive Owner" }], "Care plan changed; the owner update is published. Read by: Olive Owner"],
+  ["every reader suspended since the preview", [], "Care plan changed; the owner update is published, but no one can read it now, so no one was told"],
+])("the saved message follows the save's answer: %s", async (_label, readers, message) => {
+  const { toast } = require("sonner");
+  api.post.mockResolvedValue({ data: SHOWN });
+  mockCareExecute.mockResolvedValue({ data: { id: "c3", owner_told: true, owner_update_id: "ou3", owner_readers: readers } });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  await screen.findByTestId("care-plan-owner-copy");
+  toast.success.mockClear();
+  await userEvent.click(screen.getByTestId("care-plan-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(message));
+  expect(toast.success).toHaveBeenCalledTimes(1);
+});
+
+// Item 3 and correction 3: a preview whose recorded readers cannot read now (suspended) says so, not "no one reads
+// this horse's updates yet", and names no one.
+test("a preview whose readers cannot read now says no one can read it now", async () => {
+  api.post.mockResolvedValue({ data: { ...SHOWN, audience_user_ids: ["own", "les"], audience: [] } });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  await userEvent.click(screen.getByTestId("care-plan-owner-preview"));
+  const line = await screen.findByTestId("care-plan-owner-audience");
+  expect(line).toHaveTextContent("No one can read this update now.");
+  expect(line).not.toHaveTextContent("Olive Owner");
+  expect(line).not.toHaveTextContent("No one reads this horse's updates yet");
+});
+
+// Item 5: the history gives the server's one answer, so a change published to no one is not marked "owner told".
+test("the history marks owner told only where the server says the owner was told", async () => {
+  api.get.mockResolvedValue({ data: { owner_view: false, changes: [
+    { id: "c1", sections: { turnout: { buddies: "Ned" } }, previous: {}, reason: "Settled", effective_date: "2026-12-01", owner_update_id: "ou1", owner_told: false },
+    { id: "c2", sections: { turnout: { buddies: "Ola" } }, previous: {}, reason: "Settled", effective_date: "2026-12-02", owner_update_id: "ou2", owner_told: true }] } });
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  expect(await screen.findByTestId("care-plan-change-c2")).toHaveTextContent("owner told");
+  expect(screen.getByTestId("care-plan-change-c1")).not.toHaveTextContent("owner told");
+});
+
+// Item 8: the two text buttons are readable: their text colour has at least 4.5:1 contrast with the card behind them.
+test("the owner-preview and history buttons use a text colour with enough contrast", async () => {
+  const colors = jest.requireActual("../../tailwind.config.js").theme.extend.colors.equine;
+  const luminance = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  api.post.mockResolvedValue({ data: SHOWN });
+  await fillChange();
+  await userEvent.click(screen.getByTestId("care-plan-notify"));
+  for (const id of ["care-plan-owner-preview", "care-plan-history-retry"]) {
+    const names = [...screen.getByTestId(id).classList].filter((c) => /^text-equine-[A-Za-z]+$/.test(c));
+    expect(names).toHaveLength(1);
+    const hex = colors[names[0].replace("text-equine-", "")];
+    expect(contrast(hex, colors.card)).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
 test("the owner sees which fields changed, when and why, and no form", async () => {

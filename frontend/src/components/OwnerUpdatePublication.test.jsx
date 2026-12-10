@@ -23,7 +23,7 @@ import ReviewQueue from "../pages/ReviewQueue";
 const SHOWN = { update_id: "u1", horse_id: "h1", body: "Mercury finished the evening hand-walk.", reviewed_version: "v3",
   audience_user_ids: ["own"], audience: [{ id: "own", name: "Olive Owner" }] };
 const DRAFT = { id: "u1", horse_id: "h1", body: SHOWN.body, kind: "routine", visibility: "owner_facing", status: "draft",
-  sensitive: false, created_at: "2026-12-05", updated_at: "v3" };
+  sensitive: false, created_at: "2026-12-05", updated_at: "v3", may_publish: true };
 
 function serve(list) {
   api.get.mockImplementation((url) => {
@@ -307,11 +307,11 @@ function serveShown(shown, status) {
     if (url.startsWith("/owner-updates")) return Promise.resolve({ data: [{ ...DRAFT, status, visibility: shown.visibility, author_user_id: "tr" }] });
     return Promise.resolve({ data: [] });
   });
-  api.post.mockResolvedValue({ data: {} });
+  api.post.mockResolvedValue({ data: { audience_user_ids: shown.audience_user_ids, audience: shown.audience } });
 }
 test.each([
   ["an internal note", INTERNAL, "Internal note", "The owner will read", "Published as an internal note. No owner reads it.", "Published to the owner."],
-  ["an owner-facing update (control)", OWNER_FACING, "The owner will read", "Internal note", "Published to the owner.", "Published as an internal note. No owner reads it."],
+  ["an owner-facing update (control)", OWNER_FACING, "The owner will read", "Internal note", "Published. Read by: Olive Owner.", "Published as an internal note. No owner reads it."],
   ["an owner-facing update no one reads yet", NO_READERS, "No owner reads this yet", "The owner will read", `Published. ${NONE_TOLD}`, "Published to the owner."],
 ])("B12 F: publishing %s is headed and reported as what it is", async (_label, shown, heading, notHeading, success, notSuccess) => {
   const { toast } = require("sonner");
@@ -327,7 +327,7 @@ test.each([
 });
 test.each([
   ["an internal note", INTERNAL, "Internal note", "The owner will read", "Approved as an internal note. No owner reads it.", "Approved & published to the owner."],
-  ["an owner-facing update (control)", OWNER_FACING, "The owner will read", "Internal note", "Approved & published to the owner.", "Approved as an internal note. No owner reads it."],
+  ["an owner-facing update (control)", OWNER_FACING, "The owner will read", "Internal note", "Approved & published. Read by: Olive Owner.", "Approved as an internal note. No owner reads it."],
   ["an owner-facing update no one reads yet", NO_READERS, "No owner reads this yet", "The owner will read", `Approved & published. ${NONE_TOLD}`, "Approved & published to the owner."],
 ])("B12 F: approving %s is headed and reported as what it is", async (_label, shown, heading, notHeading, success, notSuccess) => {
   const { toast } = require("sonner");
@@ -369,4 +369,177 @@ test.each(["draft", "pending_review"])("B12 D: an older %s list reload answering
   expect(await screen.findByTestId(`${confirm}-u1-copy`)).toHaveTextContent(SHOWN.body);
   await act(async () => held());                                     // the older reload answers last, with u1 still v3
   expect(screen.getByTestId(`${confirm}-u1-copy`)).toHaveTextContent(SHOWN.body);
+});
+
+// ---------------- #1888, the lead's review of 93696836 and the B12 recheck ----------------
+
+const PAGES = {
+  publish: { status: "draft", page: () => <HorseOwnerUpdates horseId="h1" />, open: "update-publish", confirm: "update-publish-confirm",
+    head: "Published", row: "owner-update-row" },
+  approve: { status: "pending_review", page: () => <MemoryRouter><ReviewQueue /></MemoryRouter>, open: "review-approve",
+    confirm: "review-approve-confirm", head: "Approved & published", row: "review-row" },
+};
+// One row of the screen's kind; the preview, the single read and the list are served from `server`, which a test changes.
+function serveRow(verb, server) {
+  const row = () => ({ ...DRAFT, status: PAGES[verb].status, author_user_id: "tr", ...server.row });
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/owner-updates/u1/publication-preview")) return server.preview ? server.preview() : Promise.resolve({ data: SHOWN });
+    if (url === "/owner-updates/u1") return server.single ? server.single() : Promise.resolve({ data: row() });
+    if (url.startsWith("/owner-updates")) return server.list ? server.list() : Promise.resolve({ data: server.gone ? [] : [row()] });
+    return Promise.resolve({ data: [] });
+  });
+}
+const lists = () => api.get.mock.calls.filter(([url]) => /^\/owner-updates(\?|$)/.test(url)).length;
+
+// Items 3 and C3: the preview names the people who can read the update now. Recorded readers who cannot read now (a
+// suspended account) are not named, and the preview says no one can read it now rather than that no one reads it yet.
+test.each(["publish", "approve"])("item 3: a %s preview whose readers cannot read now says so and names no one", async (verb) => {
+  const { page, open, confirm } = PAGES[verb];
+  serveRow(verb, { preview: () => Promise.resolve({ data: { ...SHOWN, visibility: "owner_facing", audience_user_ids: ["les", "own"], audience: [] } }) });
+  render(page());
+  await userEvent.click(await screen.findByTestId(`${open}-u1`));
+  const box = await screen.findByTestId(`${confirm}-u1`);
+  expect(box).toHaveTextContent("No one can read this now");
+  expect(screen.getByTestId(`${confirm}-u1-audience`)).toHaveTextContent("No one can read this update now.");
+  expect(box).not.toHaveTextContent("The owner will read");
+  expect(box).not.toHaveTextContent("No one reads this horse's updates yet");
+});
+
+// Item 3, C3 and CodeRabbit r4866141608: the notice after publishing names who can read the update now, as the answer
+// gives them (a reader suspended or reactivated since the preview), and never says "to the owner" by itself.
+test.each([
+  ["publish", [{ id: "les", name: "Lee Lessee" }], "Published. Read by: Lee Lessee."],
+  ["approve", [{ id: "les", name: "Lee Lessee" }], "Approved & published. Read by: Lee Lessee."],
+  ["publish", [], "Published. No one can read it now, so no one was told."],
+  ["approve", [], "Approved & published. No one can read it now, so no one was told."],
+])("item 3: a %s answered with readers %j is reported as the answer says", async (verb, readers, notice) => {
+  const { toast } = require("sonner");
+  const { page, open, confirm } = PAGES[verb];
+  serveRow(verb, {});
+  api.post.mockResolvedValue({ data: { audience_user_ids: ["les", "own"], audience: readers } });
+  render(page());
+  await userEvent.click(await screen.findByTestId(`${open}-u1`));
+  await userEvent.click(await screen.findByTestId(`${confirm}-u1-confirm`));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(notice));
+  expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining("Olive Owner"));
+  expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining("to the owner"));
+});
+
+// Item 4: the server says per row whether this person may publish (a draft) or approve (one waiting for review) it. A
+// row they may not is offered no Publish, and the review queue does not list it.
+test("item 4: a draft this person may not publish offers no Publish, and one they may does (control)", async () => {
+  serve([{ ...DRAFT, may_publish: false }, { ...OTHER, may_publish: true }]);
+  render(<HorseOwnerUpdates horseId="h1" />);
+  expect(await screen.findByTestId("update-publish-u2")).toBeInTheDocument();
+  expect(screen.getByTestId("owner-update-row-u1")).toBeInTheDocument();       // still listed: they may read it
+  expect(screen.getByTestId("update-submit-u1")).toBeInTheDocument();
+  expect(screen.queryByTestId("update-publish-u1")).not.toBeInTheDocument();
+});
+
+test("item 4: the review queue lists only the updates this person may approve", async () => {
+  serve([{ ...DRAFT, status: "pending_review", author_user_id: "tr", may_publish: false },
+    { ...OTHER, status: "pending_review", author_user_id: "tr", may_publish: true }]);
+  render(<MemoryRouter><ReviewQueue /></MemoryRouter>);
+  expect(await screen.findByTestId("review-row-u2")).toBeInTheDocument();
+  expect(screen.queryByTestId("review-row-u1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("review-approve-u1")).not.toBeInTheDocument();
+});
+
+// Item 6: a publish or approve whose answer is lost does not say it failed. It says the result is not known, checks
+// the update, and reports what the check finds; while the update is not published the confirmation stays open and
+// confirming again sends the same request (which cannot publish twice).
+test.each(["publish", "approve"])("item 6: a lost %s answer is checked, and found published it is reported and closed", async (verb) => {
+  const { toast } = require("sonner");
+  const { page, open, confirm, head } = PAGES[verb];
+  const server = {};
+  serveRow(verb, server);
+  api.post.mockImplementationOnce(() => { server.row = { status: "published" }; return Promise.reject(new Error("Network Error")); });
+  render(page());
+  await userEvent.click(await screen.findByTestId(`${open}-u1`));
+  await userEvent.click(await screen.findByTestId(`${confirm}-u1-confirm`));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(`${head}. The answer was lost; the update shows it is published.`));
+  expect(api.get).toHaveBeenCalledWith("/owner-updates/u1", expect.anything());
+  expect(toast.error).not.toHaveBeenCalledWith("Action failed.");
+  expect(toast.error).not.toHaveBeenCalledWith("Could not approve this update.");
+  await waitFor(() => expect(screen.queryByTestId(`${confirm}-u1`)).not.toBeInTheDocument());
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ["publish", "not published", (server) => { server.row = {}; },
+    "The answer was lost and the update is not published. Confirm again to send the same request; it cannot be published twice."],
+  ["approve", "not published", (server) => { server.row = {}; },
+    "The answer was lost and the update is not published. Confirm again to send the same request; it cannot be published twice."],
+  ["publish", "unreadable", (server) => { server.single = () => Promise.reject(new Error("Network Error")); },
+    "The answer was lost and the update could not be checked, so whether it was published is not known. Confirm again to send the same request; it cannot be published twice."],
+  ["approve", "unreadable", (server) => { server.single = () => Promise.reject(new Error("Network Error")); },
+    "The answer was lost and the update could not be checked, so whether it was published is not known. Confirm again to send the same request; it cannot be published twice."],
+])("item 6: a lost %s answer with the update %s keeps the confirmation open and says so", async (verb, _state, arrange, message) => {
+  const { toast } = require("sonner");
+  const { page, open, confirm } = PAGES[verb];
+  const server = {};
+  serveRow(verb, server);
+  arrange(server);
+  api.post.mockRejectedValueOnce({ response: { status: 502, data: "Bad gateway" } }).mockResolvedValueOnce({ data: {} });
+  render(page());
+  await userEvent.click(await screen.findByTestId(`${open}-u1`));
+  await userEvent.click(await screen.findByTestId(`${confirm}-u1-confirm`));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+  expect(toast.success).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByTestId(`${confirm}-u1-confirm`));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
+});
+
+// Item 6: a refused preview (the update was archived, published or moved since this list loaded, or this person may no
+// longer publish it) reloads the list, so the row shows what the server now has.
+test.each(["publish", "approve"])("item 6: a refused %s preview reloads the list", async (verb) => {
+  const { toast } = require("sonner");
+  const { page, open, row } = PAGES[verb];
+  const server = {};
+  serveRow(verb, server);
+  render(page());
+  await screen.findByTestId(`${row}-u1`);
+  const before = lists();
+  server.preview = () => Promise.reject({ response: { status: 404, data: { detail: "Owner update not found" } } });
+  server.gone = true;
+  await userEvent.click(screen.getByTestId(`${open}-u1`));
+  await waitFor(() => expect(lists()).toBe(before + 1));
+  await waitFor(() => expect(screen.queryByTestId(`${row}-u1`)).not.toBeInTheDocument());
+  expect(toast.error).toHaveBeenCalledWith("Owner update not found");
+});
+
+// CodeRabbit r4866141600: a list reload that fails keeps the last list shown and says so, with a retry, rather than
+// showing an empty list (which hides the draft and its Publish).
+test.each(["publish", "approve"])("a failed list reload on the %s screen keeps the last list and offers a retry", async (verb) => {
+  const { page, open, confirm, row } = PAGES[verb];
+  const server = {};
+  serveRow(verb, server);
+  render(page());
+  await screen.findByTestId(`${row}-u1`);
+  server.preview = () => Promise.resolve({ data: { ...SHOWN, reviewed_version: "v4" } });   // newer than the row: a reload
+  server.list = () => Promise.reject(new Error("Network Error"));
+  await userEvent.click(screen.getByTestId(`${open}-u1`));
+  expect(await screen.findByTestId("owner-updates-refresh-failed")).toHaveTextContent("Could not refresh");
+  expect(screen.getByTestId(`${row}-u1`)).toBeInTheDocument();
+  expect(screen.queryByTestId(verb === "publish" ? "updates-empty" : "review-empty")).not.toBeInTheDocument();
+  expect(screen.queryByTestId(`${confirm}-u1`)).not.toBeInTheDocument();   // v4 is not the row on screen
+  server.list = undefined;
+  server.row = { updated_at: "v4" };
+  await userEvent.click(screen.getByTestId("owner-updates-refresh-retry"));
+  await waitFor(() => expect(screen.queryByTestId("owner-updates-refresh-failed")).not.toBeInTheDocument());
+  expect(await screen.findByTestId(`${confirm}-u1`)).toBeInTheDocument();
+});
+
+// CodeRabbit r4866141616: submitting a draft for review refreshes the menu's waiting badge at once.
+test("submitting a draft for review tells the menu's badge to refresh", async () => {
+  serve([DRAFT]);
+  api.post.mockResolvedValue({ data: { ...DRAFT, status: "pending_review" } });
+  const heard = jest.fn();
+  window.addEventListener("owner-updates-changed", heard);
+  try {
+    render(<HorseOwnerUpdates horseId="h1" />);
+    await userEvent.click(await screen.findByTestId("update-submit-u1"));
+    await waitFor(() => expect(heard).toHaveBeenCalledTimes(1));
+  } finally { window.removeEventListener("owner-updates-changed", heard); }
 });

@@ -29,7 +29,7 @@ import ReviewQueue from "./ReviewQueue";
 const SHOWN = { update_id: "u1", horse_id: "h1", body: "Mercury finished the evening hand-walk.", reviewed_version: "v3",
   visibility: "owner_facing", audience_user_ids: ["own"], audience: [{ id: "own", name: "Olive Owner" }] };
 const WAITING = { id: "u1", horse_id: "h1", body: SHOWN.body, kind: "routine", visibility: "owner_facing", status: "pending_review",
-  sensitive: false, author_user_id: "tr", created_at: "2026-12-05", updated_at: "v3" };
+  sensitive: false, author_user_id: "tr", created_at: "2026-12-05", updated_at: "v3", may_publish: true };
 const REVIEWERS = ["admin", "barn_owner", "barn_manager", "trainer"];
 const OTHERS = ["groom", "working_student", "horse_owner", "parent", "rider"];
 
@@ -107,4 +107,30 @@ test.each(["groom", "horse_owner"])("B12 G: the menu asks no review count for %s
   await waitFor(() => expect(screen.getByTestId("sidebar")).toBeInTheDocument());
   expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/owner-updates?status=pending_review");
   expect(screen.queryByTestId("review-queue-badge")).not.toBeInTheDocument();
+});
+
+// #1888, the lead's review of 93696836 (item 4): a trainer who is not this horse's trainer is refused its preview and its
+// approval by the server. The rows the server lists for them say they may not approve them, so the queue offers them
+// nothing to approve and the menu's badge counts nothing for them; it counts only the rows this person may approve.
+test("item 4: a trainer the server refuses sees no row to approve and no badge, and their preview is never asked", async () => {
+  as("trainer");
+  api.get.mockImplementation((url) => {
+    if (url.includes("/publication-preview")) return Promise.reject({ response: { status: 403, data: { detail: "Not this horse's trainer" } } });
+    if (url.startsWith("/owner-updates")) return Promise.resolve({ data: [{ ...WAITING, may_publish: false }, { ...WAITING, id: "u2", may_publish: false }] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<MemoryRouter initialEntries={["/review-queue"]}><Sidebar /><Routes><Route path="/review-queue" element={<ReviewQueue />} /></Routes></MemoryRouter>);
+  expect(await screen.findByTestId("review-empty")).toBeInTheDocument();
+  expect(screen.queryByTestId("review-approve-u1")).not.toBeInTheDocument();
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/owner-updates?status=pending_review").length).toBeGreaterThanOrEqual(2));
+  expect(screen.queryByTestId("review-queue-badge")).not.toBeInTheDocument();
+  expect(api.get.mock.calls.map(([url]) => url).filter((url) => url.includes("/publication-preview"))).toEqual([]);
+});
+
+test("item 4: the menu's badge counts only the waiting updates this person may approve", async () => {
+  as("barn_owner");
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/owner-updates?status=pending_review"
+    ? [WAITING, { ...WAITING, id: "u2", may_publish: false }, { ...WAITING, id: "u3" }] : [] }));
+  render(<MemoryRouter initialEntries={["/review-queue"]}><Sidebar /></MemoryRouter>);
+  expect(await screen.findByTestId("review-queue-badge")).toHaveTextContent("2");
 });

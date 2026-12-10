@@ -342,9 +342,10 @@ def test_a_migrated_legacy_owner_only_update_reads_for_the_owner_who_read_it_bef
 @pytest.mark.requires_mongo
 def test_each_staff_row_says_whether_this_person_may_publish_or_approve_it(mongo):
     """The staff list marks each update with whether the person reading it may publish it (a draft) or approve it (one
-    pending review), as the server would decide: the horse's own trainer and barn management may; a trainer who is not
-    this horse's may not (their preview is refused too); the author of a sensitive update may not approve their own,
-    and another manager may. Nothing else changes in the rows."""
+    pending review), by the same authority the server checks: the horse's own trainer and barn management may; a
+    trainer who is not this horse's may not (their preview is refused too). It is authority only: the rule that the
+    author of a sensitive update may not approve their own stays where it is (the row's author, which the screen
+    already reads), so the author's own sensitive row still says True. Nothing else changes in the rows."""
     async def check(db, as_):
         draft = await pub._draft(as_)
         pending = await pub._submitted(as_, body="Mercury had his teeth floated.")
@@ -358,7 +359,7 @@ def test_each_staff_row_says_whether_this_person_may_publish_or_approve_it(mongo
         assert await rows("tr_other") == {draft["id"]: False, pending["id"]: False, sensitive["id"]: False}
         assert (await as_("tr_other").get(f"/api/owner-updates/{draft['id']}/publication-preview")).status_code == 403
         assert await rows("tr_own") == {draft["id"]: True, pending["id"]: True, sensitive["id"]: True}
-        assert await rows("mgr") == {draft["id"]: True, pending["id"]: True, sensitive["id"]: False}
+        assert await rows("mgr") == {draft["id"]: True, pending["id"]: True, sensitive["id"]: True}
         assert await rows("bo") == {draft["id"]: True, pending["id"]: True, sensitive["id"]: True}
         pending_only = await as_("tr_other").get("/api/owner-updates", params={"status": "pending_review"})
         assert {row["id"]: row["may_publish"] for row in pending_only.json()} == {pending["id"]: False,
