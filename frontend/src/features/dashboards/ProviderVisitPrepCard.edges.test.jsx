@@ -22,9 +22,10 @@ const template = (over = {}) => ({ id: "pvpt1", name: "Farrier visit", items: [
   { key: "i2", label: "Any lameness?", kind: "readiness" },
   { key: "i3", label: "No bute the day before", kind: "reminder" },
 ], ...over });
-const applied = (over = {}) => ({ id: "pvpl1", template_name: "Farrier visit", horse_id: "h1", horse_name: "Comet", day: "2026-12-14",
-  tasks: [{ key: "i1", label: "Bring him in", assignee_user_id: "o1", outcome: "not_needed", note: null, recorded_by: "o1", recorded_at: "2026-12-14T07:00:00+00:00" }],
-  readiness: [{ key: "i2", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null }],
+const applied = (over = {}) => ({ id: "pvpl1", template_name: "Farrier visit", horse_id: "h1", horse_name: "Comet", barn_id: "b1", day: "2026-12-14",
+  status: "open", created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep", professional: { user_id: "p1", name: "Dr Avery" },
+  tasks: [{ key: "i1", label: "Bring him in", assignee_user_id: "o1", outcome: "not_needed", note: null, recorded_by: "o1", recorded_at: "2026-12-14T07:00:00+00:00", history: [] }],
+  readiness: [{ key: "i2", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] }],
   reminders: [{ key: "i3", label: "No bute the day before" }], ...over });
 const PEOPLE_H2 = [{ user_id: "o2", name: "Owen Owner", role: "horse_owner", relation: "owner" }];
 const PLAN_REFUSAL = { code: "premium_required", capability: "client_notes", state: "locked", plan_code: "service_provider_free",
@@ -63,11 +64,11 @@ test("with messaging granted, a template with no tasks is applied without readin
   api.get.mockImplementation((url) => {
     if (url === TEMPLATES) return Promise.resolve({ data: { items: [quiet], kinds: ["task", "readiness", "reminder"] } });
     if (url === LISTS) return Promise.resolve({ data: { items: [] } });
-    if (url === PEOPLE) return Promise.resolve({ data: { recipients: PEOPLE_H2 } });
+    if (url === PEOPLE) return Promise.resolve({ data: { horse: { id: "h2", name: "Dart", barn_id: "b1" }, recipients: PEOPLE_H2 } });
     return Promise.reject(refused(404, "Not found"));
   });
   api.post.mockResolvedValueOnce({ data: applied({ id: "pvpl8", template_name: "Questions only", horse_id: "h2", horse_name: "Dart",
-    day: "2026-12-15", tasks: [], readiness: [{ key: "i1", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null }],
+    day: "2026-12-15", tasks: [], readiness: [{ key: "i1", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] }],
     reminders: [] }) });
   show();
   const form = await screen.findByTestId("provider-visit-prep-apply-form");

@@ -9,7 +9,7 @@ import { api } from "../lib/api";
 import { openProtectedFile } from "../lib/openProtectedFile";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() }, activeBarn: { get: () => "b1" } }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "o1", role: "horse_owner", barn_id: "b1" } }) }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "o1", role: "horse_owner", barn_id: "b0" } }) }));   // the home barn; b1 is the active one
 jest.mock("../lib/openProtectedFile", () => ({ openProtectedFile: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 
@@ -17,7 +17,8 @@ const SCOPE = { _expectedUser: "o1", _expectedBarn: "b1" };
 const HANDOFF = {
   id: "pdh1", horse_id: "h1", horse_name: "Comet", provider_user_id: "p1", provider_name: "Dr Vale",
   purpose: "care_instructions", purpose_note: "Box rest for a week", created_at: "2026-12-08T10:00:00+00:00",
-  documents: [{ id: "d1", kind: "vet_report", title: "Lameness work-up", filename: "workup.pdf", mime_type: "application/pdf", byte_size: 1200 }],
+  documents: [{ id: "d1", kind: "vet_report", title: "Lameness work-up", filename: "workup.pdf", mime_type: "application/pdf", byte_size: 1200,
+    uploaded_at: "2026-12-08T09:30:00+00:00" }],
 };
 
 beforeEach(() => {

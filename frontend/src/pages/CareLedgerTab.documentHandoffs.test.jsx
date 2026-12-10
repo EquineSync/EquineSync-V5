@@ -10,8 +10,9 @@ import { api } from "../lib/api";
 import CareLedgerTab from "./CareLedgerTab";
 
 const HANDOFFS = "/me/document-handoffs";
-const HANDOFF = { id: "pdh1", horse_id: "h1", horse_name: "Comet", purpose: "certificate", purpose_note: null, provider_name: "Dr Avery",
-  created_at: "2026-12-08T10:00:00+00:00", documents: [{ id: "d1", kind: "vet_report", title: "Coggins", filename: "coggins.pdf", mime_type: "application/pdf", byte_size: 10 }] };
+const HANDOFF = { id: "pdh1", horse_id: "h1", horse_name: "Comet", purpose: "certificate", purpose_note: null, provider_user_id: "p1", provider_name: "Dr Avery",
+  created_at: "2026-12-08T10:00:00+00:00", documents: [{ id: "d1", kind: "vet_report", title: "Coggins", filename: "coggins.pdf", mime_type: "application/pdf", byte_size: 10,
+    uploaded_at: "2026-12-08T09:30:00+00:00" }] };
 const serve = (handoffs) => api.get.mockImplementation((url) => (url === HANDOFFS ? handoffs() : Promise.resolve({ data: url === "/horse-ledger/h1"
   ? { horse: { id: "h1", name: "Comet" }, profile: {}, daily_checks: [], alerts: [], history: [] } : { items: [] } })));
 const asked = () => api.get.mock.calls.some(([url]) => url === HANDOFFS);

@@ -19,23 +19,29 @@ const template = (over = {}) => ({ id: "pvpt1", name: "Farrier visit", items: [
   { key: "i2", label: "Any lameness?", kind: "readiness" },
   { key: "i3", label: "No bute the day before", kind: "reminder" },
 ], ...over });
-const applied = (over = {}) => ({ id: "pvpl1", template_name: "Farrier visit", horse_id: "h1", horse_name: "Comet", day: "2026-12-14",
-  tasks: [{ key: "i1", label: "Bring him in", assignee_user_id: "o1", outcome: "not_needed", note: null, recorded_by: "o1", recorded_at: "2026-12-14T07:00:00+00:00" }],
-  readiness: [{ key: "i2", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null }],
+const applied = (over = {}) => ({ id: "pvpl1", template_name: "Farrier visit", horse_id: "h1", horse_name: "Comet", barn_id: "b1", day: "2026-12-14",
+  status: "open", created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep", professional: { user_id: "p1", name: "Dr Avery" },
+  tasks: [{ key: "i1", label: "Bring him in", assignee_user_id: "o1", outcome: "not_needed", note: null, recorded_by: "o1", recorded_at: "2026-12-14T07:00:00+00:00", history: [] }],
+  readiness: [{ key: "i2", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] }],
   reminders: [{ key: "i3", label: "No bute the day before" }], ...over });
 const PEOPLE_H1 = [
   { user_id: "o1", name: "Olive Owner", role: "horse_owner", relation: "owner" },
   { user_id: "g1", name: "Gail Guardian", role: "horse_owner", relation: "guardian_of_owner" },
   { user_id: "m1", name: "Mo Manager", role: "barn_manager", relation: "barn_staff" },
 ];
-const refused = (status, detail = "x") => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
+// With no words of its own, a status carries the body the server (or the gateway in front of it) sends with it.
+const BODY = { 401: { detail: "Session ended" }, 403: { detail: "Service provider account required" }, 404: { detail: "Not found" },
+  500: "Internal Server Error", 502: "<html><body><h1>502 Bad Gateway</h1></body></html>" };
+const refused = (status, detail) => Object.assign(new Error(`status ${status}`), { response: { status, data: detail === undefined ? BODY[status] : { detail } } });
+// The people answer names the horse it is for (routes/provider_messaging.py recipients).
+const scoped = (config, recipients) => ({ data: { horse: { ...HORSES.find((h) => h.id === config?.params?.horse_id), barn_id: "b1" }, recipients } });
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 function serve({ templates = [template()], lists = [applied()], people = PEOPLE_H1 } = {}) {
-  api.get.mockImplementation((url) => {
+  api.get.mockImplementation((url, config) => {
     if (url === TEMPLATES) return Promise.resolve({ data: { items: templates, kinds: ["task", "readiness", "reminder"] } });
     if (url === LISTS) return Promise.resolve({ data: { items: lists } });
-    if (url === PEOPLE) return typeof people === "function" ? people() : Promise.resolve({ data: { recipients: people } });
+    if (url === PEOPLE) return typeof people === "function" ? people(config) : Promise.resolve(scoped(config, people));
     return Promise.reject(refused(404));
   });
 }
@@ -114,7 +120,7 @@ test("a template is saved with its items and can then be applied", async () => {
 
 test("a template with tasks is applied with a person for each task, chosen from those messaging lists, guardians left out", async () => {
   serve({ lists: [] });
-  api.post.mockResolvedValueOnce({ data: applied({ id: "pvpl9", tasks: [{ ...applied().tasks[0], outcome: null, recorded_at: null }] }) });
+  api.post.mockResolvedValueOnce({ data: applied({ id: "pvpl9", tasks: [{ ...applied().tasks[0], outcome: null, recorded_by: null, recorded_at: null }] }) });
   show();
   const form = await screen.findByTestId("provider-visit-prep-apply-form");
   const add = within(form).getByTestId("provider-visit-prep-apply");
@@ -152,7 +158,8 @@ test("without the messaging capability a template with tasks cannot be applied, 
 test("a template with no tasks is applied without looking anybody up", async () => {
   const quiet = template({ id: "pvpt2", name: "Questions only", items: [{ key: "i1", label: "Any lameness?", kind: "readiness" }] });
   serve({ templates: [quiet], lists: [] });
-  api.post.mockResolvedValueOnce({ data: applied({ id: "pvpl8", tasks: [] }) });
+  api.post.mockResolvedValueOnce({ data: applied({ id: "pvpl8", template_name: "Questions only", horse_id: "h2", horse_name: "Dart", day: "2026-12-15",
+    tasks: [], readiness: [{ key: "i1", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] }], reminders: [] }) });
   show({ messagingGranted: false });
   const form = await screen.findByTestId("provider-visit-prep-apply-form");
   fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt2" } });
@@ -165,7 +172,7 @@ test("a template with no tasks is applied without looking anybody up", async () 
 
 test("when the people cannot be read the form says so and can ask again", async () => {
   let fail = true;
-  serve({ people: () => (fail ? Promise.reject(refused(502)) : Promise.resolve({ data: { recipients: PEOPLE_H1 } })) });
+  serve({ people: (config) => (fail ? Promise.reject(refused(502)) : Promise.resolve(scoped(config, PEOPLE_H1))) });
   show();
   const form = await screen.findByTestId("provider-visit-prep-apply-form");
   fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });

@@ -17,10 +17,14 @@ const READ = "/me/document-handoffs";
 const handoff = (over = {}) => ({
   id: "pdh1", horse_id: "h1", horse_name: "Comet", provider_user_id: "p1", provider_name: "Dr Vale",
   purpose: "care_instructions", purpose_note: "Box rest for a week", created_at: "2026-12-08T10:00:00+00:00",
-  documents: [{ id: "d1", kind: "vet_report", title: "Lameness work-up", filename: "workup.pdf", mime_type: "application/pdf", byte_size: 1200 }],
+  documents: [{ id: "d1", kind: "vet_report", title: "Lameness work-up", filename: "workup.pdf", mime_type: "application/pdf", byte_size: 1200,
+    uploaded_at: "2026-12-08T09:30:00+00:00" }],
   ...over,
 });
-const refused = (status) => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail: "x" } } });
+// With no words of its own, a status carries the body the server (or the gateway in front of it) sends with it.
+const BODY = { 401: { detail: "Session ended" }, 403: { detail: "Email not verified" }, 404: { detail: "Not found" },
+  500: "Internal Server Error", 502: "<html><body><h1>502 Bad Gateway</h1></body></html>" };
+const refused = (status, detail) => Object.assign(new Error(`status ${status}`), { response: { status, data: detail === undefined ? BODY[status] : { detail } } });
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 beforeEach(() => { jest.clearAllMocks(); });
@@ -76,7 +80,7 @@ test("a handoff whose documents can no longer be opened says so and offers nothi
 
 test("a document that cannot be opened says so and the list is read again", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockResolvedValueOnce({ data: { items: [] } });
-  openProtectedFile.mockRejectedValueOnce(refused(404));
+  openProtectedFile.mockRejectedValueOnce(refused(404, "Document not found"));
   render(<DocumentHandoffsReceived horseId="h1" />);
   fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This document could not be opened, so the list is being read again."));
@@ -97,7 +101,7 @@ test("a document that cannot be opened, and a list that cannot be read again, le
 
 test.each([[401], [403], [404]])("a read again refused with %s takes the handoffs away", async (status) => {
   api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockRejectedValueOnce(refused(status));
-  openProtectedFile.mockRejectedValueOnce(refused(404));
+  openProtectedFile.mockRejectedValueOnce(refused(404, "Document not found"));
   render(<DocumentHandoffsReceived horseId="h1" />);
   fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
   await waitFor(() => expect(screen.queryByTestId("document-handoffs-received")).toBeNull());
@@ -135,7 +139,7 @@ describe("after the person or barn on screen changes", () => {
     let live = true;
     mockContext.capture = () => () => live;
     api.get.mockResolvedValue({ data: { items: [handoff()] } });
-    openProtectedFile.mockImplementationOnce(async () => { live = false; throw refused(404); });
+    openProtectedFile.mockImplementationOnce(async () => { live = false; throw refused(404, "Document not found"); });
     render(<DocumentHandoffsReceived horseId="h1" />);
     fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
     await waitFor(() => expect(openProtectedFile).toHaveBeenCalledTimes(1));

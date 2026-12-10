@@ -30,7 +30,7 @@ describe("where the switch is off nothing new shows", () => {
   test.each([
     ["a 404 (the switch is off)", () => Promise.reject(refused(404, "Not found"))],
     ["a refusal", () => Promise.reject(refused(403, "Service provider account required"))],
-    ["a server error", () => Promise.reject(refused(500, "x"))],
+    ["a server error", () => Promise.reject(Object.assign(new Error("status 500"), { response: { status: 500, data: "Internal Server Error" } }))],
     ["a lost connection", () => Promise.reject(new Error("Network Error"))],
     ["an answer that is not a roster", () => Promise.resolve({ data: { items: [] } })],
   ])("%s shows nothing", async (_, answer) => {

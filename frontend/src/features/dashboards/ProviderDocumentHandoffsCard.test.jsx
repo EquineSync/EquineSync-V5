@@ -19,20 +19,26 @@ const handoff = (over = {}) => ({ id: "pdh1", horse_id: "h1", horse_name: "Comet
   created_at: "2026-12-08T10:00:00+00:00", withdrawn_at: null, ...over });
 const doc = (id, over = {}) => ({ id, horse_id: "h1", kind: "vet_report", title: `Report ${id}`, filename: `${id}.pdf`, status: "uploaded",
   archived_at: null, ...over });
-const DOCS_H1 = [doc("d1"), doc("d2", { kind: "invoice_attachment" }), doc("d3", { status: "pending" }), doc("d4", { title: null, filename: "farrier.pdf" })];
+const DOCS_H1 = [doc("d1"), doc("d2", { kind: "invoice_attachment" }), doc("d3", { status: "upload_pending" }), doc("d4", { title: null, filename: "farrier.pdf" })];
 const PEOPLE_H1 = [
   { user_id: "o1", name: "Olive Owner", role: "horse_owner", relation: "owner" },
   { user_id: "g1", name: "Gail Guardian", role: "horse_owner", relation: "guardian_of_owner" },
   { user_id: "t1", name: "Tess Trainer", role: "trainer", relation: "trainer" },
 ];
-const refused = (status, detail = "x") => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
+// With no words of its own, a status carries the body the server (or the gateway in front of it) sends with it.
+const BODY = { 401: { detail: "Session ended" }, 403: { detail: "Service provider account required" }, 404: { detail: "Not found" },
+  500: "Internal Server Error", 502: "<html><body><h1>502 Bad Gateway</h1></body></html>" };
+const refused = (status, detail) => Object.assign(new Error(`status ${status}`), { response: { status, data: detail === undefined ? BODY[status] : { detail } } });
+// The documents answer carries the kinds, and the people answer the horse it is for (routes/provider_documents.py, provider_messaging.py).
+const KINDS = ["vet_report", "farrier_report", "lab_result", "treatment_plan", "invoice_attachment", "other"];
+const docsAnswer = (items) => ({ data: { items, kinds: KINDS } });
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-function serve({ handoffs = [handoff()], documents = () => Promise.resolve({ data: { items: DOCS_H1 } }), people = PEOPLE_H1 } = {}) {
+function serve({ handoffs = [handoff()], documents = () => Promise.resolve(docsAnswer(DOCS_H1)), people = PEOPLE_H1 } = {}) {
   api.get.mockImplementation((url, config) => {
     if (url === HANDOFFS) return Promise.resolve({ data: { items: handoffs, purposes: ["visit_results", "certificate", "care_instructions", "follow_up", "other"] } });
     if (url === DOCUMENTS) return documents(config?.params?.horse_id);
-    if (url === PEOPLE) return Promise.resolve({ data: { recipients: people } });
+    if (url === PEOPLE) return Promise.resolve({ data: { horse: { ...HORSES.find((h) => h.id === config?.params?.horse_id), barn_id: "b1" }, recipients: people } });
     return Promise.reject(refused(404));
   });
 }
@@ -128,16 +134,16 @@ test("an answer about a horse no longer chosen is not shown", async () => {
   const form = await screen.findByTestId("provider-document-handoff-form");
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h2" } });
-  await act(async () => { held.h2({ data: { items: [doc("d7", { horse_id: "h2", title: "Dart's report" })] } }); });
-  await act(async () => { held.h1({ data: { items: DOCS_H1 } }); });
+  await act(async () => { held.h2(docsAnswer([doc("d7", { horse_id: "h2", title: "Dart's report" })])); });
+  await act(async () => { held.h1(docsAnswer(DOCS_H1)); });
   const docs = within(form).getByTestId("provider-document-handoff-documents");
   expect(within(docs).getAllByRole("checkbox").map((box) => box.parentElement.textContent)).toEqual(["Dart's report"]);
 });
 
 test("a horse with no documents to hand off, or whose documents cannot be read, says so", async () => {
   let fail = true;
-  serve({ handoffs: [], documents: (horse) => (horse === "h2" ? Promise.resolve({ data: { items: [] } })
-    : fail ? Promise.reject(refused(502)) : Promise.resolve({ data: { items: DOCS_H1 } })) });
+  serve({ handoffs: [], documents: (horse) => (horse === "h2" ? Promise.resolve(docsAnswer([]))
+    : fail ? Promise.reject(refused(502)) : Promise.resolve(docsAnswer(DOCS_H1))) });
   show();
   const form = await screen.findByTestId("provider-document-handoff-form");
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h2" } });

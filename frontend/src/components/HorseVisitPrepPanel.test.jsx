@@ -1,4 +1,5 @@
-// FF-26-R004, the horse's side: a provider's visit prep, in the shape core/provider_visit_prep's list view returns.
+// FF-26-R004, the horse's side: a provider's visit prep, with the fields core/provider_visit_prep's list view returns.
+// Item keys here say what each item is (t1, q1, r1). The server numbers them i1, i2 and so on; the screen reads a key as given.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import HorseVisitPrepPanel, { mayAnswerVisitPrep, VISIT_PREP_CLOSED } from "./HorseVisitPrepPanel";
@@ -13,7 +14,8 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser })
 
 const READ = "/horses/h1/visit-prep";
 const list = (over = {}) => ({
-  id: "vp1", template_name: "Farrier visit", horse_id: "h1", day: "2026-12-14", status: "open",
+  id: "vp1", template_name: "Farrier visit", horse_id: "h1", horse_name: "Comet", barn_id: "b1", day: "2026-12-14", status: "open",
+  created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep",
   professional: { user_id: "p1", name: "Pat Farrier" },
   tasks: [
     { key: "t1", label: "Bring him in from the field", assignee_user_id: "u1", outcome: null, note: null, recorded_by: null, recorded_at: null, history: [] },
@@ -24,6 +26,9 @@ const list = (over = {}) => ({
   ...over,
 });
 const refused = (status, detail) => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
+// A failure that carries no JSON of the app's: the server's own 500, or the gateway in front of it.
+const failed = (status, body) => Object.assign(new Error(`status ${status}`), { response: { status, data: body } });
+const GATEWAY = "<html><body><h1>502 Bad Gateway</h1></body></html>";
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const reads = () => api.get.mock.calls.filter(([url]) => url === READ).length;
 const HORSE = "/horses/h1";
@@ -36,10 +41,10 @@ beforeEach(() => {
 describe("where the switch is off, or the list cannot be read, nothing new shows", () => {
   test.each([
     ["a 404 (the switch is off)", () => Promise.reject(refused(404, "Not found"))],
-    ["a refusal", () => Promise.reject(refused(403, "Not allowed"))],
-    ["a server error", () => Promise.reject(refused(500, "x"))],
+    ["a refusal", () => Promise.reject(refused(403, "Insufficient permissions"))],
+    ["a server error", () => Promise.reject(failed(500, "Internal Server Error"))],
     ["a lost connection", () => Promise.reject(new Error("Network Error"))],
-    ["an answer that is not a list", () => Promise.resolve({ data: { detail: "x" } })],
+    ["an answer that is not a list", () => Promise.resolve({ data: "<!doctype html><title>Sign in</title>" })],
     ["no visit prep on the horse", () => Promise.resolve({ data: { items: [] } })],
   ])("%s shows nothing", async (_, answer) => {
     api.get.mockImplementation(answer);
@@ -147,7 +152,7 @@ test("a refused answer says why in the server's words and stops offering answers
 });
 
 test("an answer someone gave says it was them only for the reader who gave it", async () => {
-  const answered = { key: "q1", label: "Any lameness this week?", answer: "unknown", note: null, recorded_by: "u9", recorded_at: "2026-12-11T10:00:00+00:00" };
+  const answered = { key: "q1", label: "Any lameness this week?", answer: "unknown", note: null, recorded_by: "u9", recorded_at: "2026-12-11T10:00:00+00:00", history: [] };
   api.get.mockResolvedValue({ data: { items: [list({ readiness: [answered] })] } });
   render(<HorseVisitPrepPanel horseId="h1" answerable />);
   expect(await screen.findByTestId("horse-visit-prep-question-vp1-q1")).toHaveTextContent("Unknown, answered");
@@ -160,13 +165,13 @@ test("once shown, a failed read keeps the list and says it may be out of date; a
   api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."));
   render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
   fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
-  api.get.mockRejectedValueOnce(refused(502, "x"));
+  api.get.mockRejectedValueOnce(failed(502, GATEWAY));
   const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
   fireEvent.click(within(form).getByLabelText("Done"));
   fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
   expect(await screen.findByTestId("horse-visit-prep-stale")).toHaveTextContent("This may be out of date: it could not be read again.");
   expect(screen.getByTestId("horse-visit-prep-list-vp1")).toBeInTheDocument();
-  api.get.mockRejectedValueOnce(refused(403, "Not allowed"));
+  api.get.mockRejectedValueOnce(refused(403, "Insufficient permissions"));
   api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."));
   fireEvent.click(within(screen.getByTestId("horse-visit-prep-record-vp1-t1")).getByTestId("horse-visit-prep-record-vp1-t1-save"));
   await waitFor(() => expect(screen.queryByTestId("horse-visit-prep")).toBeNull());
@@ -300,7 +305,7 @@ test("a read already on its way when a save answers does not put back what the s
 test("a save on one list answered while another list's read again is on its way reads again, so that list is not left as it was", async () => {
   const other = list({ id: "vp2", template_name: "Vet visit", readiness: [], tasks: [{ ...list().tasks[0] }] });
   const done = (by) => ({ outcome: "done", recorded_by: by, recorded_at: "2026-12-14T07:01:00+00:00" });
-  const vp1Now = list({ tasks: [{ ...list().tasks[0], ...done("u9") }, list().tasks[1]] });   // what changed vp1 meanwhile
+  const vp1Now = list({ tasks: [{ ...list().tasks[0], ...done("u1") }, list().tasks[1]] });   // recorded meanwhile from the reader's other device: only its assignee records a task
   const vp2Saved = { ...other, tasks: [{ ...other.tasks[0], ...done("u1") }] };
   let lateRead;
   api.get.mockResolvedValueOnce({ data: { items: [list(), other] } })
@@ -337,7 +342,7 @@ describe("a save answered beside reads of the lists", () => {
     let lateRead;
     api.get.mockResolvedValueOnce({ data: { items: [both({})] } })
       .mockImplementationOnce(() => new Promise((resolve) => { lateRead = resolve; }))
-      .mockRejectedValueOnce(refused(502, "Bad gateway"));
+      .mockRejectedValueOnce(failed(502, GATEWAY));
     api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."))
       .mockResolvedValueOnce({ data: both(t3Done) });
     render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
@@ -351,7 +356,7 @@ describe("a save answered beside reads of the lists", () => {
   });
 
   test("reads nothing more once the reads before it have ended, a failed one included", async () => {
-    api.get.mockResolvedValueOnce({ data: { items: [both({})] } }).mockRejectedValueOnce(refused(502, "Bad gateway"));
+    api.get.mockResolvedValueOnce({ data: { items: [both({})] } }).mockRejectedValueOnce(failed(502, GATEWAY));
     api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."))
       .mockResolvedValueOnce({ data: both(t3Done) });
     render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
