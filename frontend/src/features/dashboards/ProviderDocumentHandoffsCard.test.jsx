@@ -15,7 +15,7 @@ const DOCUMENTS = "/service-provider/documents";
 const PEOPLE = "/service-provider/messages/recipients";
 const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Dart" }];
 const handoff = (over = {}) => ({ id: "pdh1", horse_id: "h1", horse_name: "Comet", barn_id: "b1", purpose: "visit_results",
-  purpose_note: null, document_ids: ["d1", "d2"], recipient_user_ids: ["o1"], status: "active",
+  purpose_note: null, document_ids: ["d1", "d4"], recipient_user_ids: ["o1"], status: "active",
   created_at: "2026-12-08T10:00:00+00:00", withdrawn_at: null, ...over });
 const doc = (id, over = {}) => ({ id, horse_id: "h1", horse_name: "Comet", barn_id: "b1", provider_user_id: "p1", provider_name: "Dr Avery",
   kind: "vet_report", title: `Report ${id}`, filename: `${id}.pdf`, mime_type: "application/pdf", byte_size: 48213, status: "uploaded",
@@ -74,7 +74,7 @@ describe("where the plan or the switch leaves it off, nothing new shows", () => 
 });
 
 test("the card lists handoffs with words for their status, and reads no documents until a horse is chosen", async () => {
-  serve({ handoffs: [handoff(), handoff({ id: "pdh2", horse_name: "Dart", purpose: "other", purpose_note: "Insurance form",
+  serve({ handoffs: [handoff(), handoff({ id: "pdh2", horse_id: "h2", horse_name: "Dart", purpose: "other", purpose_note: "Insurance form",
     document_ids: ["d9"], recipient_user_ids: ["o1", "t1"], status: "withdrawn", withdrawn_at: "2026-12-09T10:00:00+00:00" })] });
   show();
   const card = await screen.findByTestId("provider-document-handoffs");
@@ -135,7 +135,7 @@ test("an answer about a horse no longer chosen is not shown", async () => {
   const form = await screen.findByTestId("provider-document-handoff-form");
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h2" } });
-  await act(async () => { held.h2(docsAnswer([doc("d7", { horse_id: "h2", title: "Dart's report" })])); });
+  await act(async () => { held.h2(docsAnswer([doc("d7", { horse_id: "h2", horse_name: "Dart", title: "Dart's report" })])); });
   await act(async () => { held.h1(docsAnswer(DOCS_H1)); });
   const docs = within(form).getByTestId("provider-document-handoff-documents");
   expect(within(docs).getAllByRole("checkbox").map((box) => box.parentElement.textContent)).toEqual(["Dart's report"]);

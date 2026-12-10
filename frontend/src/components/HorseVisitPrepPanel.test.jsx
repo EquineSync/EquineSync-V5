@@ -32,6 +32,10 @@ const GATEWAY = "<html><body><h1>502 Bad Gateway</h1></body></html>";
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const reads = () => api.get.mock.calls.filter(([url]) => url === READ).length;
 const HORSE = "/horses/h1";
+// The list read answers with the lists. The horse read, made only where the page does not say who may answer, answers
+// with the horse's row: the server answers it only to a reader whose barn is the horse's.
+const HORSE_ROW = { id: "h1", barn_id: "b1", name: "Comet", status: "active", owner_id: "o1", trainer_id: "t1" };
+const serveLists = (items) => api.get.mockImplementation((url) => Promise.resolve({ data: url === HORSE ? HORSE_ROW : { items } }));
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -57,7 +61,7 @@ describe("where the switch is off, or the list cannot be read, nothing new shows
 });
 
 test("tasks say whose they are, only the assignee records one, and reminders are for information only", async () => {
-  api.get.mockResolvedValue({ data: { items: [list()] } });
+  serveLists([list()]);
   render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
   const panel = await screen.findByTestId("horse-visit-prep");
   expect(panel).toHaveTextContent("It is optional: nothing follows from leaving it unanswered, and it never completes a care task or records a dose.");
@@ -76,7 +80,7 @@ test("tasks say whose they are, only the assignee records one, and reminders are
 });
 
 test("recording a task sends the time last seen and shows the list the server answers with", async () => {
-  api.get.mockResolvedValue({ data: { items: [list()] } });
+  serveLists([list()]);
   const after = list({ tasks: [{ ...list().tasks[0], outcome: "done", note: "In at 7", recorded_by: "u1", recorded_at: "2026-12-14T07:05:00+00:00" }, list().tasks[1]] });
   api.post.mockResolvedValueOnce({ data: after });
   render(<HorseVisitPrepPanel horseId="h1" />);
@@ -95,7 +99,7 @@ test("recording a task sends the time last seen and shows the list the server an
 });
 
 test("a change made meanwhile is refused in the server's words and the list is read again", async () => {
-  api.get.mockResolvedValue({ data: { items: [list()] } });
+  serveLists([list()]);
   api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."));
   render(<HorseVisitPrepPanel horseId="h1" />);
   fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
@@ -107,7 +111,7 @@ test("a change made meanwhile is refused in the server's words and the list is r
 });
 
 test("with no answer to a save the list is read again, and the reader is asked to check it before saving again", async () => {
-  api.get.mockResolvedValue({ data: { items: [list()] } });
+  serveLists([list()]);
   api.post.mockRejectedValueOnce(new Error("Network Error"));
   render(<HorseVisitPrepPanel horseId="h1" />);
   fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
@@ -120,7 +124,7 @@ test("with no answer to a save the list is read again, and the reader is asked t
 });
 
 test("someone who may answer a question answers it, and the answer shows as theirs", async () => {
-  api.get.mockResolvedValue({ data: { items: [list()] } });
+  serveLists([list()]);
   const answered = { ...list().readiness[0], answer: "no", note: "Sound all week", recorded_by: "u1", recorded_at: "2026-12-12T08:00:00+00:00" };
   api.post.mockResolvedValueOnce({ data: list({ readiness: [answered] }) });
   render(<HorseVisitPrepPanel horseId="h1" answerable />);
@@ -137,7 +141,7 @@ test("someone who may answer a question answers it, and the answer shows as thei
 });
 
 test("a refused answer says why in the server's words and stops offering answers", async () => {
-  api.get.mockResolvedValue({ data: { items: [list()] } });
+  serveLists([list()]);
   api.post.mockRejectedValueOnce(refused(403, "You are not connected to this horse."));
   render(<HorseVisitPrepPanel horseId="h1" answerable />);
   fireEvent.click(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open"));
@@ -153,7 +157,7 @@ test("a refused answer says why in the server's words and stops offering answers
 
 test("an answer someone gave says it was them only for the reader who gave it", async () => {
   const answered = { key: "q1", label: "Any lameness this week?", answer: "unknown", note: null, recorded_by: "u9", recorded_at: "2026-12-11T10:00:00+00:00", history: [] };
-  api.get.mockResolvedValue({ data: { items: [list({ readiness: [answered] })] } });
+  serveLists([list({ readiness: [answered] })]);
   render(<HorseVisitPrepPanel horseId="h1" answerable />);
   expect(await screen.findByTestId("horse-visit-prep-question-vp1-q1")).toHaveTextContent("Unknown, answered");
   expect(screen.getByTestId("horse-visit-prep-question-vp1-q1")).toHaveTextContent("by another person");
@@ -197,7 +201,7 @@ describe("who the panel offers answers to, as the server decides it", () => {
 
 test("once the provider's access has ended, the first refusal saying so replaces that list's buttons with the server's sentence", async () => {
   const other = list({ id: "vp2", template_name: "Vet visit", tasks: [{ ...list().tasks[0] }] });
-  api.get.mockResolvedValue({ data: { items: [list(), other] } });
+  serveLists([list(), other]);
   api.post.mockRejectedValueOnce(refused(409, VISIT_PREP_CLOSED));
   render(<HorseVisitPrepPanel horseId="h1" answerable />);
   fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
@@ -220,11 +224,11 @@ describe("where the page does not say who may answer, the panel reads the horse 
   const serveWith = (horseAnswer) => api.get.mockImplementation((url) => (url === READ
     ? Promise.resolve({ data: { items: [list()] } }) : url === HORSE ? horseAnswer() : Promise.reject(refused(404, "Not found"))));
   test.each([
-    ["the horse's owner is offered answers", { id: "o1", role: "horse_owner" }, () => Promise.resolve({ data: horse }), true],
-    ["the horse's trainer is offered answers", { id: "t1", role: "trainer", barn_id: "b9" }, () => Promise.resolve({ data: horse }), true],
-    ["a reader the horse does not name as owner or trainer (an active leasee reads, but the server takes no answer) is not", { id: "l1", role: "rider" }, () => Promise.resolve({ data: horse }), false],
-    ["an owner who is a minor is not", { id: "o1", role: "horse_owner", minor_status: "minor_13_to_17" }, () => Promise.resolve({ data: horse }), false],
-    ["nobody is, when the horse cannot be read", { id: "o1", role: "horse_owner" }, () => Promise.reject(refused(404, "Horse not found")), false],
+    ["the horse's owner is offered answers", { id: "o1", role: "horse_owner", barn_id: "b1" }, () => Promise.resolve({ data: horse }), true],
+    ["the horse's trainer is offered answers", { id: "t1", role: "trainer", barn_id: "b1" }, () => Promise.resolve({ data: horse }), true],
+    ["a reader the horse does not name as owner or trainer (an active leasee reads, but the server takes no answer) is not", { id: "l1", role: "rider", barn_id: "b1" }, () => Promise.resolve({ data: horse }), false],
+    ["an owner who is a minor is not", { id: "o1", role: "horse_owner", barn_id: "b1", minor_status: "minor_13_to_17" }, () => Promise.resolve({ data: horse }), false],
+    ["nobody is, when the horse cannot be read", { id: "o1", role: "horse_owner", barn_id: "b1" }, () => Promise.reject(refused(404, "Horse not found")), false],
   ])("%s", async (_, user, horseAnswer, offered) => {
     mockUser = user;
     serveWith(horseAnswer);
@@ -236,7 +240,7 @@ describe("where the page does not say who may answer, the panel reads the horse 
   });
 
   test("a page that says who may answer is taken at its word, and the horse is not read", async () => {
-    mockUser = { id: "l1", role: "rider" };
+    mockUser = { id: "l1", role: "rider", barn_id: "b1" };
     serveWith(() => Promise.resolve({ data: horse }));
     render(<HorseVisitPrepPanel horseId="h1" answerable={false} />);
     await screen.findByTestId("horse-visit-prep-question-vp1-q1");
@@ -271,7 +275,7 @@ test("of two saves on their way, the older one's answer does not replace the new
 });
 
 test("where no list has a question, the horse is not read to decide who may answer", async () => {
-  api.get.mockResolvedValue({ data: { items: [list({ readiness: [] })] } });
+  serveLists([list({ readiness: [] })]);
   render(<HorseVisitPrepPanel horseId="h1" />);
   await screen.findByTestId("horse-visit-prep-task-vp1-t1");
   await settle();
@@ -378,7 +382,7 @@ describe("after the person or barn on screen changes", () => {
   test("a record the server answers after the context changed is not applied and the form stays open", async () => {
     let live = true;
     mockContext.capture = () => () => live;
-    api.get.mockResolvedValue({ data: { items: [list()] } });
+    serveLists([list()]);
     let answer;
     api.post.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
     render(<HorseVisitPrepPanel horseId="h1" />);
@@ -397,7 +401,7 @@ describe("after the person or barn on screen changes", () => {
   });
 
   test("a different person, or a different barn, gets the panel read afresh", async () => {
-    api.get.mockResolvedValue({ data: { items: [list()] } });
+    serveLists([list()]);
     const { rerender } = render(<HorseVisitPrepPanel horseId="h1" />);
     await screen.findByTestId("horse-visit-prep");
     expect(reads()).toBe(1);

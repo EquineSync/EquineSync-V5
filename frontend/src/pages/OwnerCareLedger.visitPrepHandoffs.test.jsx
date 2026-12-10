@@ -16,6 +16,7 @@ jest.mock("../components/HorseDocumentsSection", () => () => null);
 jest.mock("../components/ProviderDocumentsList", () => () => null);
 const summary = { horse_id: "Juniper", care_status: "all_clear", summary_cards: [], visible_sections: { identity: { name: "Juniper" } }, recent_owner_requests: [], training_summary: {} };
 const PREP = "/horses/Juniper/visit-prep";
+const HORSE = { id: "Juniper", barn_id: "barn-a", name: "Juniper", status: "active", owner_id: "alex" };   // read by the panel to decide who may answer
 const HANDOFFS = "/me/document-handoffs";
 const LIST = { id: "pvpl1", template_name: "Farrier visit", horse_id: "Juniper", horse_name: "Juniper", barn_id: "barn-a", day: "2026-12-14", status: "open",
   created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep", professional: { user_id: "p1", name: "Dr Avery" },
@@ -25,7 +26,7 @@ const HANDOFF = { id: "pdh1", horse_id: "Juniper", horse_name: "Juniper", purpos
     uploaded_at: "2026-12-08T09:30:00+00:00" }] };
 const OFF = () => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not found" } } }));
 const serve = ({ prep, handoffs }) => api.get.mockImplementation((url) => (url === PREP ? prep() : url === HANDOFFS ? handoffs()
-  : Promise.resolve({ data: summary })));
+  : Promise.resolve({ data: url === "/horses/Juniper" ? HORSE : summary })));
 const show = (address) => render(
   <MemoryRouter initialEntries={[address]}><Routes>
     <Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} />
