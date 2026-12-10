@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
-import { LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
+import { GONE, LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
 
 // FF-27-R008: every /disputes route answers 404 while PROVIDER_FEATURES omits
 // `disputes` (production). The list read is the probe: nothing about disputes
@@ -31,6 +31,12 @@ export default function useDisputes() {
       loaded.current = true;
       setState({ available: true, items: data.items.filter(isServed), failed: false,
         kinds: Array.isArray(data.kinds) ? data.kinds : null });
+      // The list is every case as the server has it now. A notice that said its case could not be read again
+      // carries the words for once it has been (onceRead), so it does not go on saying the case may be out of date.
+      setSteps((before) => (Object.values(before).some((step) => step.notice?.onceRead)
+        ? Object.fromEntries(Object.entries(before).map(([id, step]) => [id, step.notice?.onceRead
+          ? { ...step, notice: { ok: step.notice.ok, text: step.notice.onceRead } } : step]))
+        : before));
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -54,17 +60,19 @@ export default function useDisputes() {
     setState((before) => ({ ...before, items: before.items.filter((item) => item.id !== id) }));
   }, []);
 
-  // Read one case again (after a 409, the server's own read is what is true now).
+  // Read one case again (after a 409, the server's own read is what is true now). Answers the case only when it
+  // was put in place; GONE when the server says this reader is no longer a party to it, so it left the list; and
+  // null when the read failed or answered something that is not a case, so what is shown is as old as before.
   const refresh = useCallback(async (id) => {
     const current = capture();
     try {
       const { data } = await api.get(`${ROUTE}/${id}`, requestConfig);
-      if (!current()) return null;
+      if (!current() || !isServed(data)) return null;
       replace(data);
       return data;
     } catch (error) {
       if (!current()) return null;
-      if (error?.response?.status === 404) drop(id);   // no longer a party to it
+      if (error?.response?.status === 404) { drop(id); return GONE; }
       return null;
     }
   }, [capture, requestConfig, replace, drop]);

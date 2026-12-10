@@ -27,6 +27,15 @@ const STEP_UP = (verb) => `Enter your authenticator code in the box that opened,
 const EMPTY_DECISION = { decision: null, reason: "" };
 const EMPTY_TOOL = { action: null, reason: "", notice: "" };
 const DIRECTORY_OFF = "The provider directory is switched off in this environment.";
+// After a 409 the queue is read again, and the notice ends with how that read went. It is said from `failed`, the
+// queue's latest read, and only once that read has answered: so it never says "read again" over a queue that was
+// not, and it stops saying "could not be read again" once Try again has read it.
+const NOT_READ_AGAIN = "The queue could not be read again, so what is listed may be out of date.";
+const REREAD = {
+  decision: (failed) => (failed ? NOT_READ_AGAIN : "The queue was read again."),
+  tool: (failed) => (failed ? `Nothing was changed. ${NOT_READ_AGAIN}` : "Nothing was changed; the queue was read again."),
+};
+const noticeWords = (notice, failed) => (notice?.reread ? `${notice.words} ${REREAD[notice.reread](failed)}` : notice);
 
 function Fields({ fields }) {
   const shown = FIELDS.filter((field) => fields && fields[field.name] && typeof fields[field.name] === "object");
@@ -144,8 +153,10 @@ function DirectoryReview() {
       } else if (status === 409 || status === 404) {
         // It changed since it was shown: what was typed answered the old version, so it goes and the queue is read again.
         setDecision(EMPTY_DECISION);
-        setDecisionNotice(`${refusal(error, "This version changed.")} The queue was read again.`);
-        await load();
+        const words = refusal(error, "This version changed.");
+        await load();   // if this says the directory is switched off, the section shows only those words
+        if (!current()) return;
+        setDecisionNotice({ words, reread: "decision" });
       } else {
         setDecisionNotice(refusal(error, "The decision could not be saved."));
       }
@@ -184,8 +195,10 @@ function DirectoryReview() {
       } else if (status === 409) {
         // The listing changed: what was typed answered the old listing, so it goes and the queue is read again.
         setTool(EMPTY_TOOL);
-        setToolNotice(`${refusal(error, "This listing changed.")} Nothing was changed; the queue was read again.`);
+        const words = refusal(error, "This listing changed.");
         await load();
+        if (!current()) return;
+        setToolNotice({ words, reread: "tool" });
       } else {
         setToolNotice(refusal(error, action === "restrict" ? "The listing could not be restricted." : "The restriction could not be lifted."));
       }
@@ -310,7 +323,7 @@ function DirectoryReview() {
         })}
       </div>
       {/* Outside the row: a refused decision re-reads the queue, and the version it answered may have left it. */}
-      {decisionNotice && <p className="mb-6 text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{decisionNotice}</p>}
+      {decisionNotice && <p className="mb-6 text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{noticeWords(decisionNotice, failed)}</p>}
 
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 space-y-3" data-testid="admin-directory-listing-tools">
         <h3 className="text-[14px] text-equinesync-graphite font-medium">A listing</h3>
@@ -359,7 +372,7 @@ function DirectoryReview() {
             </button>
           </form>
         )}
-        {toolNotice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-tool-notice">{toolNotice}</p>}
+        {toolNotice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-tool-notice">{noticeWords(toolNotice, failed)}</p>}
         {result && (
           <div className="rounded-lg border border-equinesync-graphite/15 p-3 space-y-2" data-testid="admin-directory-listing-result">
             <p className="text-[13px] text-equinesync-graphite">
