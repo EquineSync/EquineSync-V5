@@ -17,7 +17,7 @@ jest.mock("../components/ProviderDocumentsList", () => () => null);
 const summary = { horse_id: "Juniper", care_status: "all_clear", summary_cards: [], visible_sections: { identity: { name: "Juniper" } }, recent_owner_requests: [], training_summary: {} };
 const PREP = "/horses/Juniper/visit-prep";
 const HANDOFFS = "/me/document-handoffs";
-const LIST = { id: "pvpl1", template_name: "Farrier visit", horse_id: "Juniper", horse_name: "Juniper", barn_id: null, day: "2026-12-14", status: "open",
+const LIST = { id: "pvpl1", template_name: "Farrier visit", horse_id: "Juniper", horse_name: "Juniper", barn_id: "barn-a", day: "2026-12-14", status: "open",
   created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep", professional: { user_id: "p1", name: "Dr Avery" },
   tasks: [], readiness: [{ key: "i1", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] }], reminders: [] };
 const HANDOFF = { id: "pdh1", horse_id: "Juniper", horse_name: "Juniper", purpose: "visit_results", purpose_note: null, provider_user_id: "p1", provider_name: "Dr Avery",

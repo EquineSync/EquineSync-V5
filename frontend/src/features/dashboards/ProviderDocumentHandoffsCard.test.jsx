@@ -17,9 +17,10 @@ const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Dart" }];
 const handoff = (over = {}) => ({ id: "pdh1", horse_id: "h1", horse_name: "Comet", barn_id: "b1", purpose: "visit_results",
   purpose_note: null, document_ids: ["d1", "d2"], recipient_user_ids: ["o1"], status: "active",
   created_at: "2026-12-08T10:00:00+00:00", withdrawn_at: null, ...over });
-const doc = (id, over = {}) => ({ id, horse_id: "h1", kind: "vet_report", title: `Report ${id}`, filename: `${id}.pdf`, status: "uploaded",
-  archived_at: null, ...over });
-const DOCS_H1 = [doc("d1"), doc("d2", { kind: "invoice_attachment" }), doc("d3", { status: "upload_pending" }), doc("d4", { title: null, filename: "farrier.pdf" })];
+const doc = (id, over = {}) => ({ id, horse_id: "h1", horse_name: "Comet", barn_id: "b1", provider_user_id: "p1", provider_name: "Dr Avery",
+  kind: "vet_report", title: `Report ${id}`, filename: `${id}.pdf`, mime_type: "application/pdf", byte_size: 48213, status: "uploaded",
+  sha256: "9f2c".repeat(16), created_at: "2026-12-08T09:00:00+00:00", uploaded_at: "2026-12-08T09:01:00+00:00", archived_at: null, ...over });
+const DOCS_H1 = [doc("d1"), doc("d2", { kind: "invoice_attachment" }), doc("d3", { status: "upload_pending", sha256: null, uploaded_at: null }), doc("d4", { title: "farrier.pdf", filename: "farrier.pdf" })];
 const PEOPLE_H1 = [
   { user_id: "o1", name: "Olive Owner", role: "horse_owner", relation: "owner" },
   { user_id: "g1", name: "Gail Guardian", role: "horse_owner", relation: "guardian_of_owner" },

@@ -188,7 +188,7 @@ describe("who the panel offers answers to, as the server decides it", () => {
     ["an admin of another barn", { id: "a2", role: "admin", barn_id: "b2" }, false],
     ["a groom of its barn", { id: "g1", role: "groom", barn_id: "b1" }, false],
     ["another trainer at its barn", { id: "t2", role: "trainer", barn_id: "b1" }, false],
-    ["an owner who is a minor", { id: "o1", role: "horse_owner", minor_status: "minor" }, false],
+    ["an owner who is a minor", { id: "o1", role: "horse_owner", minor_status: "minor_13_to_17" }, false],
     ["nobody signed in", null, false],
   ])("%s", (_, user, expected) => {
     expect(mayAnswerVisitPrep(user, horse)).toBe(expected);
@@ -223,7 +223,7 @@ describe("where the page does not say who may answer, the panel reads the horse 
     ["the horse's owner is offered answers", { id: "o1", role: "horse_owner" }, () => Promise.resolve({ data: horse }), true],
     ["the horse's trainer is offered answers", { id: "t1", role: "trainer", barn_id: "b9" }, () => Promise.resolve({ data: horse }), true],
     ["a reader the horse does not name as owner or trainer (an active leasee reads, but the server takes no answer) is not", { id: "l1", role: "rider" }, () => Promise.resolve({ data: horse }), false],
-    ["an owner who is a minor is not", { id: "o1", role: "horse_owner", minor_status: "minor" }, () => Promise.resolve({ data: horse }), false],
+    ["an owner who is a minor is not", { id: "o1", role: "horse_owner", minor_status: "minor_13_to_17" }, () => Promise.resolve({ data: horse }), false],
     ["nobody is, when the horse cannot be read", { id: "o1", role: "horse_owner" }, () => Promise.reject(refused(404, "Horse not found")), false],
   ])("%s", async (_, user, horseAnswer, offered) => {
     mockUser = user;

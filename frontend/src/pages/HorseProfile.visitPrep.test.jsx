@@ -32,9 +32,9 @@ jest.mock("./CareLedgerTab", () => stub("care-ledger"));
 jest.mock("../components/ContextualAssistantAvailability", () => stub("assistant"));
 jest.mock("../components/LifeEventsPanel", () => stub("life-events"));
 
-const HORSE = { id: "h-1", name: "Bella", discipline: "Hunter", status: "active", breed: "TB", age: 9, color: "bay", height_hands: 16 };
+const HORSE = { id: "h-1", barn_id: "barn-a", name: "Bella", discipline: "Hunter", status: "active", breed: "TB", age: 9, color: "bay", height_hands: 16 };
 const PREP = "/horses/h-1/visit-prep";
-const LIST = { id: "pvpl1", template_name: "Farrier visit", horse_id: "h-1", horse_name: "Bella", barn_id: null, day: "2026-12-14", status: "open",
+const LIST = { id: "pvpl1", template_name: "Farrier visit", horse_id: "h-1", horse_name: "Bella", barn_id: "barn-a", day: "2026-12-14", status: "open",
   created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep", professional: { user_id: "p1", name: "Dr Avery" },
   tasks: [], readiness: [{ key: "i1", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] }], reminders: [] };
 const serve = (prep) => api.get.mockImplementation((url) => (url === PREP ? prep() : Promise.resolve({ data: url === "/horses/h-1" ? HORSE : [] })));

@@ -17,7 +17,7 @@ const TEMPLATES = "/service-provider/visit-prep/templates";
 const LISTS = "/service-provider/visit-prep";
 const PEOPLE = "/service-provider/messages/recipients";
 const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Dart" }];
-const template = (over = {}) => ({ id: "pvpt1", name: "Farrier visit", items: [
+const template = (over = {}) => ({ id: "pvpt1", provider_user_id: "p1", name: "Farrier visit", archived: false, created_at: "2026-12-01T09:00:00+00:00", items: [
   { key: "i1", label: "Bring him in", kind: "task" },
   { key: "i2", label: "Any lameness?", kind: "readiness" },
   { key: "i3", label: "No bute the day before", kind: "reminder" },

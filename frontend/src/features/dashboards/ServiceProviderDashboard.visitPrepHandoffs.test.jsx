@@ -72,7 +72,7 @@ test.each([
 
 // Each card is told on its own whether the plan includes provider messaging: a horse chosen in each card reads its people
 // only where it does (useProviderRecipients reads them per horse, as the horse is chosen).
-const TEMPLATE = { id: "pvpt1", name: "Farrier visit", items: [{ key: "i1", label: "Bring him in", kind: "task" }] };
+const TEMPLATE = { id: "pvpt1", provider_user_id: "p1", name: "Farrier visit", archived: false, created_at: "2026-12-01T09:00:00+00:00", items: [{ key: "i1", label: "Bring him in", kind: "task" }] };
 const serveWithTemplate = (capabilities) => api.get.mockImplementation((url) => Promise.resolve(answer(url, capabilities, {
   "/service-provider/visit-prep/templates": { items: [TEMPLATE], kinds: KINDS },
   "/service-provider/messages/recipients": { horse: { id: "h1", name: "Juniper", barn_id: "b1" }, recipients: [] },
@@ -109,7 +109,7 @@ test("with provider messaging each card reads the people it can name for the hor
 // FF-26-R001: the roster sits on the dashboard every provider lands on, whatever else is switched on.
 test("the roster by location shows on the dashboard where the server has it, and nothing where it does not", async () => {
   const roster = { complete: true, horse_count: 1, location_count: 1,
-    locations: [{ barn_id: "b1", barn_name: "Hillside Barn", horse_count: 1, horses: [{ id: "h1", name: "Juniper", allergies: [],
+    locations: [{ barn_id: "b1", barn_name: "Hillside Barn", horse_count: 1, horses: [{ id: "h1", barn_id: "b1", name: "Juniper", breed: "Hanoverian", age: 9, sex: "mare", status: "active", discipline: "dressage", allergies: [],
       services: [{ category: "vet", source: "assignment", last_service_date: null, next_due_date: null }] }] }] };
   api.get.mockImplementation((url) => (url === "/service-provider/roster" ? Promise.resolve({ data: roster })
     : Promise.resolve(answer(url, {}))));
