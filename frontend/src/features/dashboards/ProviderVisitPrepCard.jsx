@@ -18,7 +18,9 @@ const KIND_LABEL = { task: "A task for someone at the barn", readiness: "A quest
 const OUTCOME = { done: "Done", not_done: "Not done", not_needed: "Not needed" };
 const ANSWER = { yes: "Yes", no: "No", unknown: "Unknown" };
 const GONE = new Set([401, 403, 404]);
-const LOST = "No answer came back, so your visit prep has been read again. Check whether this was saved before saving again.";
+// Said when a save gets no answer. A new read of the card is started then, and nothing is said of it here: if it
+// fails, the card says so itself.
+const LOST = "No answer came back, so this may have been saved. Check whether it was before saving again.";
 const detailText = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   if (typeof detail === "string") return detail;
@@ -59,8 +61,8 @@ function VisitPrep({ messagingGranted, horses }) {
       <p className="text-[12.5px] text-equine-inkMuted mt-1">
         Reusable lists of what you would like ready when you visit. Applied to a shared horse and a day, a list shows on
         the horse for its owner, an active leasee (who only reads it), its trainer and barn staff with health access: each
-        task is recorded by the person you assign it to, and the horse's owner, trainer or the barn's admin and managers
-        answer your questions. Nobody is notified, and it never changes the barn's care tasks.
+        task is recorded by the person you assign it to, and your questions are answered by the horse's owner or trainer
+        or the barn's admin and managers, never by a minor. Nobody is notified, and it never changes the barn's care tasks.
       </p>
       {stale ? (
         <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-visit-prep-stale">
@@ -157,7 +159,7 @@ function TemplateForm({ scope, onSaved, onLost }) {
               {Object.entries(KIND_LABEL).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
-          <button type="button" className="btn-secondary text-[12px]" disabled={items.length === 1}
+          <button type="button" className="btn-secondary text-[12px]" disabled={items.length === 1} aria-label={`Remove item ${index + 1}`}
             onClick={() => setItems((now) => now.filter((_, i) => i !== index))}>Remove</button>
         </div>
       ))}

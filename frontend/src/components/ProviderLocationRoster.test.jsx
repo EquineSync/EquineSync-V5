@@ -51,7 +51,7 @@ test("lists every horse under the barn it is in, with what the provider is share
   const dart = screen.getByTestId("provider-roster-horse-h_dart");
   expect(dart).toHaveTextContent("Hanoverian · gelding · age 9 · dressage · active");
   expect(screen.getByTestId("provider-roster-service-h_dart")).toHaveTextContent(/^Farrier · Barn-approved access · last service .+ · next due .+$/);
-  expect(screen.getByTestId("provider-roster-service-h_comet_bbbbbb")).toHaveTextContent(/^Vet · Shared by the owner$/);
+  expect(screen.getByTestId("provider-roster-service-h_comet_bbbbbb")).toHaveTextContent(/^Vet · Ledger access$/);   // names nobody: the roster does not say who made the share
   expect(screen.getByTestId("provider-roster-horse-h_comet_aaaaaa")).toHaveTextContent("Allergies: penicillin");
 });
 

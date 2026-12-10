@@ -8,7 +8,9 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 // off it answers 404, and a read that fails for any other reason cannot tell, so it shows nothing either. Past the
 // server's ceiling it refuses the whole roster rather than cut it, and says so; those words are shown.
 // Horses are kept apart by id: two horses with the same name stay two rows, and each says which record it is.
-const SOURCE = { assignment: "Barn-approved access", fd27_grant: "Shared by the owner" };
+// A ledger share is made by the horse's owner, its trainer or the barn's admin or manager (core/horse_ledger_grants
+// .grantor_role), and the roster does not say which, so its label names nobody.
+const SOURCE = { assignment: "Barn-approved access", fd27_grant: "Ledger access" };
 const words = (value) => String(value || "").replace(/_/g, " ");
 const capital = (value) => { const text = words(value); return text ? text[0].toUpperCase() + text.slice(1) : ""; };
 

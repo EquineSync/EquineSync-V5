@@ -12,7 +12,6 @@ jest.mock("../components/HealthReviewGrantToggle", () => () => null);
 jest.mock("../components/StallRestPanel", () => () => null);
 jest.mock("../components/CarePlanChangesPanel", () => () => null);
 jest.mock("../components/ProviderDocumentsList", () => () => <section>Existing provider documents</section>);
-jest.mock("../components/DocumentHandoffsReceived", () => () => null);   // reads on its own; its own tests cover it
 import OwnerCareLedger from "./OwnerCareLedger";
 import OwnerHorses from "./OwnerHorses";
 import { OWNER_NAVIGATION, INDIVIDUAL_OWNER_NAVIGATION } from "../lib/roleNavigation";

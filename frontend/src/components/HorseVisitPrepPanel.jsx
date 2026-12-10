@@ -9,9 +9,10 @@ import { isMinorAccount } from "../lib/billingAccess";
 // answers 404, a person it does not let read gets 403, and a first read that fails for another reason cannot tell,
 // so it shows nothing either. A horse with no visit prep shows nothing.
 // A task is recorded only by the person it is assigned to; a question about the horse is answered by the owner, the
-// horse's trainer or the barn's admin and managers (the server refuses anyone else, in its own words, and the panel
-// then stops offering answers). Recording again sends the time last seen, so a change made meanwhile is refused and
-// the list is read again. A list stays readable after the provider's access to the horse ends, but nothing more can
+// horse's trainer or the barn's admin and managers (the server refuses anyone else, in its own words; the panel then
+// stops offering answers, and a form open at that moment stays, with what was typed and the server's sentence).
+// Recording again sends the time last seen, so a change made meanwhile is refused, in the server's words, and a new
+// read of the list is started. A list stays readable after the provider's access to the horse ends, but nothing more can
 // be recorded on it: the first refusal saying so replaces that list's buttons with the server's sentence.
 const OUTCOMES = [["done", "Done"], ["not_done", "Not done"], ["not_needed", "Not needed"]];
 const ANSWERS = [["yes", "Yes"], ["no", "No"], ["unknown", "Unknown"]];
@@ -29,14 +30,26 @@ const OWNER_FIELDS = ["owner_id", "primary_owner_id", "owner_user_id"];
 const OWNER_LIST_FIELDS = ["secondary_owner_ids", "owner_user_ids"];
 const TRAINER_FIELDS = ["trainer_id", "trainer_user_id"];
 
+// The server reads the stored account, so the barn and role that count are the person's home ones, not those of a
+// second barn they are working in (core/active_barn.apply_active_barn puts each request, and so /auth/me, in the
+// working barn, and keeps the home barn's id beside it). While the person is working at home their role is the home
+// one. Away from home this does not look for it: a horse on this page is in the working barn, which is then not the
+// home barn, so the server's comparison fails whatever that role is.
+function homeBarnAndRole(user) {
+  const home = user?.home_barn_id || user?.barn_id;
+  return [home, home === user?.barn_id ? user?.role : null];
+}
+
 // Who the server lets answer a question about the horse (core/provider_visit_prep._still_connected): its owner, its
-// trainer, or an admin or manager of its barn. Used to decide whether to offer an answer; the server still decides.
+// trainer, or someone whose home barn is the horse's and who is an admin or manager there. Used to decide whether to
+// offer an answer; the server still decides.
 export function mayAnswerVisitPrep(user, horse) {
   const uid = user?.id;
   if (!uid || !horse || isMinorAccount(user)) return false;   // the server takes no answer from a minor
   if (OWNER_FIELDS.some((f) => horse[f] === uid) || OWNER_LIST_FIELDS.some((f) => (horse[f] || []).includes(uid))) return true;
   if (TRAINER_FIELDS.some((f) => horse[f] === uid)) return true;
-  return Boolean(horse.barn_id) && user.barn_id === horse.barn_id && ["admin", "barn_manager"].includes(user.role);
+  const [barn, role] = homeBarnAndRole(user);
+  return Boolean(horse.barn_id) && barn === horse.barn_id && ["admin", "barn_manager"].includes(role);
 }
 
 export default function HorseVisitPrepPanel(props) {
@@ -51,6 +64,8 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   const [lists, setLists] = useState(null);
   const [stale, setStale] = useState(false);
   const [refusal, setRefusal] = useState(null);   // the server refused this person's answers: stop offering them
+  const [held, setHeld] = useState(0);   // answer forms open now: under a refusal each shows the server's sentence itself
+  const hold = useCallback((change) => setHeld((now) => now + change), []);
   const scope = useOperationalContext(() => { setLists(null); setStale(false); });
   const { capture, requestConfig } = scope;
   const latest = useRef(0);
@@ -108,7 +123,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
           This may be out of date: it could not be read again.
         </p>
       ) : null}
-      {refusal ? (
+      {refusal && held === 0 ? (
         <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-refusal`}>{refusal}</p>
       ) : null}
       {lists.map((list) => (
@@ -153,9 +168,10 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
                       : "Not answered yet"}
                     {item.note ? ` · “${item.note}”` : ""}
                   </div>
-                  {mayAnswer && !refusal && !closed.has(list.id) ? (
+                  {mayAnswer && !closed.has(list.id) ? (
                     <Record horseId={horseId} list={list} item={item} choices={ANSWERS} scope={scope} latest={latest} saves={saves}
-                      onSaved={saved} onChanged={load} onClosed={close} onRefused={setRefusal} testid={`${testid}-answer-${list.id}-${item.key}`} />
+                      onSaved={saved} onChanged={load} onClosed={close} onRefused={setRefusal} refusal={refusal} onHeld={hold}
+                      testid={`${testid}-answer-${list.id}-${item.key}`} />
                   ) : null}
                 </li>
               ))}
@@ -176,16 +192,23 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   );
 }
 
-function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, onChanged, onClosed, onRefused, testid }) {
+// `refusal` is the server's sentence once it has refused this person's answers: no further answer is offered, and a
+// form already open stays, with what was typed, the sentence, and nothing to send.
+function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, onChanged, onClosed, onRefused, refusal = null, onHeld, testid }) {
   const recorded = Boolean(item.recorded_at);
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  useEffect(() => {   // an open answer form is counted, so the panel does not say a refusal a second time above it
+    if (!open || !onHeld) return undefined;
+    onHeld(1);
+    return () => onHeld(-1);
+  }, [open, onHeld]);
   const send = async (event) => {
     event.preventDefault();
-    if (!value || busy) return;
+    if (!value || busy || refusal) return;
     const current = scope.capture();
     const startedAt = latest.current;
     const save = ++saves.current;
@@ -200,27 +223,30 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
     } catch (err) {
       if (!current()) return;
       const status = err?.response?.status;
-      if (status === 403 && onRefused) { onRefused(detailText(err, "You cannot answer this.")); return; }
-      if (!err?.response) {   // no answer: it may have been saved, so read the list again before anything is resent
-        setError("No answer came back, so the list has been read again. Check whether this was saved before saving again.");
+      if (status === 403 && onRefused) { onRefused(detailText(err, "You cannot answer this.")); return; }   // this form stays open
+      if (!err?.response) {   // no answer: it may have been saved, so a new read of the list is started
+        setError("No answer came back, so this may have been saved. Check whether it was before saving again.");
         onChanged();
         return;
       }
       if (status === 409 && err?.response?.data?.detail === VISIT_PREP_CLOSED) { onClosed(list.id); return; }
-      const text = detailText(err, "This could not be saved. Try again.");
-      setError(status === 409 ? `${text} It has been read again.` : text);
-      if (status === 409) onChanged();   // a change meanwhile: read the list again
+      setError(detailText(err, "This could not be saved. Try again."));
+      if (status === 409) onChanged();   // a change meanwhile: a new read of the list is started
     } finally {
       if (current()) setBusy(false);
     }
   };
   if (!open) {
+    if (refusal) return null;
+    const words = recorded ? "Change" : choices === OUTCOMES ? "Record what happened" : "Answer";
     return (
-      <button type="button" className="btn-secondary text-[12px] mt-1" onClick={() => setOpen(true)} data-testid={`${testid}-open`}>
-        {recorded ? "Change" : choices === OUTCOMES ? "Record what happened" : "Answer"}
+      <button type="button" className="btn-secondary text-[12px] mt-1" onClick={() => setOpen(true)} aria-label={`${words}: ${item.label}`}
+        data-testid={`${testid}-open`}>
+        {words}
       </button>
     );
   }
+  const said = refusal || error;
   return (
     <form onSubmit={send} className="mt-2 grid gap-2" data-testid={testid}>
       <fieldset className="flex flex-wrap gap-3">
@@ -236,9 +262,9 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
         A note (optional)
         <input className="input w-full mt-1" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
       </label>
-      {error ? <p role="alert" className="text-[12.5px] text-equine-ink" data-testid={`${testid}-error`}>{error}</p> : null}
+      {said ? <p role="alert" className="text-[12.5px] text-equine-ink" data-testid={`${testid}-error`}>{said}</p> : null}
       <div className="flex gap-2">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!value || busy} data-testid={`${testid}-save`}>
+        <button type="submit" className="btn-primary text-[12px]" disabled={!value || busy || Boolean(refusal)} data-testid={`${testid}-save`}>
           {busy ? "Saving…" : "Save"}
         </button>
         <button type="button" className="btn-secondary text-[12px]" onClick={() => { setOpen(false); setError(null); }} disabled={busy}>

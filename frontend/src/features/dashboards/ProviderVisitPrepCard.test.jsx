@@ -79,7 +79,7 @@ test("the card says who sees a list and that nothing is notified; applied lists 
   show();
   const card = await screen.findByTestId("provider-visit-prep");
   expect(card).toHaveTextContent("a list shows on the horse for its owner, an active leasee (who only reads it), its trainer and barn staff with health access");
-  expect(card).toHaveTextContent("the horse's owner, trainer or the barn's admin and managers answer your questions");
+  expect(card).toHaveTextContent("your questions are answered by the horse's owner or trainer or the barn's admin and managers, never by a minor.");
   expect(card).toHaveTextContent("Nobody is notified, and it never changes the barn's care tasks.");
   const row = within(card).getByTestId("provider-visit-prep-list-pvpl1");
   expect(row).toHaveTextContent("Comet · for");
@@ -108,6 +108,8 @@ test("a template is saved with its items and can then be applied", async () => {
   fireEvent.change(within(form).getByLabelText("Template name"), { target: { value: " Dentist " } });
   fireEvent.change(within(form).getByLabelText("Item 1"), { target: { value: " Halter on " } });
   fireEvent.click(within(form).getByRole("button", { name: "Add an item" }));
+  expect(within(form).getAllByRole("button", { name: /^Remove item \d+$/ }).map((button) => button.getAttribute("aria-label")))
+    .toEqual(["Remove item 1", "Remove item 2"]);   // each says which item it removes
   expect(save).toBeDisabled();   // every item needs words
   fireEvent.change(within(form).getByLabelText("Item 2"), { target: { value: "Sedation planned?" } });
   fireEvent.change(within(within(form).getByTestId("provider-visit-prep-template-item-1")).getByLabelText("Kind of item"), { target: { value: "readiness" } });
@@ -141,6 +143,37 @@ test("a template with tasks is applied with a person for each task, chosen from 
   expect(await screen.findByTestId("provider-visit-prep-list-pvpl9")).toBeInTheDocument();
   expect(toast.success).toHaveBeenCalledWith("Visit prep added for Comet.");
   expect(peopleReads()).toHaveLength(1);
+});
+
+// With the barn's minor-sender rule off (the default) the people answer lists a minor owner like anyone else, with
+// nothing to say they are a minor (core/provider_messaging.recipients_for_horse), and the server refuses a task
+// assigned to one (core/provider_visit_prep.py).
+test("with the minor-sender rule off a minor owner is listed; assigning them a task is refused in the server's words and nothing is lost or saved", async () => {
+  serve({ lists: [], people: [
+    { user_id: "o7", name: "Robin Rider", role: "horse_owner", relation: "owner" },
+    { user_id: "m1", name: "Mo Manager", role: "barn_manager", relation: "barn_staff" },
+  ] });
+  api.post.mockRejectedValueOnce(refused(422, "Visit prep tasks are not assigned to a minor."));
+  show();
+  const form = await screen.findByTestId("provider-visit-prep-apply-form");
+  fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+  fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+  const who = await within(form).findByTestId("provider-visit-prep-assign-i1");
+  expect(within(who).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose a person", "Robin Rider (owner)", "Mo Manager (barn staff)"]);
+  fireEvent.change(within(form).getByLabelText("Day of the visit"), { target: { value: "2026-12-14" } });
+  fireEvent.change(who, { target: { value: "o7" } });
+  fireEvent.click(within(form).getByTestId("provider-visit-prep-apply"));
+  expect((await within(form).findByTestId("provider-visit-prep-apply-error")).textContent).toBe("Visit prep tasks are not assigned to a minor.");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith(LISTS, { template_id: "pvpt1", horse_id: "h1", day: "2026-12-14", assignments: { i1: "o7" } }, {});
+  expect(within(form).getByLabelText("Template")).toHaveValue("pvpt1");   // what was chosen stays
+  expect(within(form).getByLabelText("Horse")).toHaveValue("h1");
+  expect(within(form).getByLabelText("Day of the visit")).toHaveValue("2026-12-14");
+  expect(within(form).getByTestId("provider-visit-prep-assign-i1")).toHaveValue("o7");
+  expect(screen.getByTestId("provider-visit-prep-none")).toHaveTextContent("No visit prep applied yet.");   // nothing was added
+  expect(toast.success).not.toHaveBeenCalled();
+  fireEvent.change(within(form).getByTestId("provider-visit-prep-assign-i1"), { target: { value: "m1" } });   // another person can be chosen
+  expect(within(form).getByTestId("provider-visit-prep-apply")).toBeEnabled();
 });
 
 test("without the messaging capability a template with tasks cannot be applied, and nobody is looked up", async () => {
@@ -207,7 +240,7 @@ test("a refused apply shows the server's words; one with no answer reads the car
   expect(await within(form).findByTestId("provider-visit-prep-apply-error")).toHaveTextContent("Template not found");
   const reads = api.get.mock.calls.filter(([url]) => url === TEMPLATES).length;
   fireEvent.click(within(form).getByTestId("provider-visit-prep-apply"));
-  await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-apply-error"))
-    .toHaveTextContent("No answer came back, so your visit prep has been read again. Check whether this was saved before saving again."));
+  await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-apply-error").textContent)
+    .toBe("No answer came back, so this may have been saved. Check whether it was before saving again."));
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === TEMPLATES)).toHaveLength(reads + 1));
 });

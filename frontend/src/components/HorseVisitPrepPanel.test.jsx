@@ -69,7 +69,7 @@ test("tasks say whose they are, only the assignee records one, and reminders are
   expect(within(panel).getByTestId("horse-visit-prep-list-vp1")).toHaveTextContent("From Pat Farrier");
   const mine = within(panel).getByTestId("horse-visit-prep-task-vp1-t1");
   expect(mine).toHaveTextContent("Task · Assigned to you · Not recorded yet");
-  expect(within(mine).getByRole("button", { name: "Record what happened" })).toBeInTheDocument();
+  expect(within(mine).getByRole("button", { name: "Record what happened: Bring him in from the field" })).toHaveTextContent(/^Record what happened$/);
   const theirs = within(panel).getByTestId("horse-visit-prep-task-vp1-t2");
   expect(theirs).toHaveTextContent("Task · Assigned to another person · Done, recorded");
   expect(within(theirs).queryByRole("button")).toBeNull();
@@ -95,10 +95,11 @@ test("recording a task sends the time last seen and shows the list the server an
   await waitFor(() => expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("Task · Assigned to you · Done, recorded"));
   expect(screen.getByTestId("horse-visit-prep-task-vp1-t1")).toHaveTextContent("“In at 7”");
   expect(screen.getByTestId("horse-visit-prep-record-vp1-t1-open")).toHaveTextContent("Change");
+  expect(screen.getByTestId("horse-visit-prep-record-vp1-t1-open")).toHaveAccessibleName("Change: Bring him in from the field");
   expect(reads()).toBe(1);
 });
 
-test("a change made meanwhile is refused in the server's words and the list is read again", async () => {
+test("a change made meanwhile is refused in the server's words alone, and a new read of the list is started", async () => {
   serveLists([list()]);
   api.post.mockRejectedValueOnce(refused(409, "This item changed. Reload it and try again."));
   render(<HorseVisitPrepPanel horseId="h1" />);
@@ -106,11 +107,12 @@ test("a change made meanwhile is refused in the server's words and the list is r
   const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
   fireEvent.click(within(form).getByLabelText("Not needed"));
   fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
-  expect(await within(form).findByRole("alert")).toHaveTextContent("This item changed. Reload it and try again. It has been read again.");
+  expect((await within(form).findByRole("alert")).textContent).toBe("This item changed. Reload it and try again.");
   expect(reads()).toBe(2);
+  expect(within(form).getByLabelText("Not needed")).toBeChecked();   // what was chosen stays
 });
 
-test("with no answer to a save the list is read again, and the reader is asked to check it before saving again", async () => {
+test("with no answer to a save the reader is told it may have been saved, and a new read of the list is started", async () => {
   serveLists([list()]);
   api.post.mockRejectedValueOnce(new Error("Network Error"));
   render(<HorseVisitPrepPanel horseId="h1" />);
@@ -118,8 +120,8 @@ test("with no answer to a save the list is read again, and the reader is asked t
   const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
   fireEvent.click(within(form).getByLabelText("Done"));
   fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
-  expect(await within(form).findByRole("alert"))
-    .toHaveTextContent("No answer came back, so the list has been read again. Check whether this was saved before saving again.");
+  expect((await within(form).findByRole("alert")).textContent)
+    .toBe("No answer came back, so this may have been saved. Check whether it was before saving again.");
   expect(reads()).toBe(2);
 });
 
@@ -128,7 +130,8 @@ test("someone who may answer a question answers it, and the answer shows as thei
   const answered = { ...list().readiness[0], answer: "no", note: "Sound all week", recorded_by: "u1", recorded_at: "2026-12-12T08:00:00+00:00" };
   api.post.mockResolvedValueOnce({ data: list({ readiness: [answered] }) });
   render(<HorseVisitPrepPanel horseId="h1" answerable />);
-  fireEvent.click(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open"));
+  expect(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open")).toHaveAccessibleName("Answer: Any lameness this week?");
+  fireEvent.click(screen.getByTestId("horse-visit-prep-answer-vp1-q1-open"));
   const form = screen.getByTestId("horse-visit-prep-answer-vp1-q1");
   fireEvent.click(within(form).getByLabelText("No"));
   fireEvent.change(within(form).getByLabelText("A note (optional)"), { target: { value: "Sound all week" } });
@@ -140,19 +143,62 @@ test("someone who may answer a question answers it, and the answer shows as thei
   expect(screen.getByTestId("horse-visit-prep-answer-vp1-q1-open")).toHaveTextContent("Change");
 });
 
-test("a refused answer says why in the server's words and stops offering answers", async () => {
-  serveLists([list()]);
-  api.post.mockRejectedValueOnce(refused(403, "You are not connected to this horse."));
-  render(<HorseVisitPrepPanel horseId="h1" answerable />);
-  fireEvent.click(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open"));
-  const form = screen.getByTestId("horse-visit-prep-answer-vp1-q1");
-  fireEvent.click(within(form).getByLabelText("No"));
-  fireEvent.click(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/visit-prep/vp1/items/q1",
-    { value: "no", note: null, expected_recorded_at: null }, {}));
-  expect(await screen.findByTestId("horse-visit-prep-refusal")).toHaveTextContent("You are not connected to this horse.");
-  expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q1-open")).toBeNull();
-  expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q1")).toBeNull();
+describe("an answer the server refuses", () => {
+  const REFUSAL = "You are not connected to this horse.";
+  const second = { key: "q2", label: "Shoes on all round?", answer: null, note: null, recorded_by: null, recorded_at: null, history: [] };
+  const refuse = async () => {
+    serveLists([list({ readiness: [list().readiness[0], second] })]);
+    api.post.mockRejectedValueOnce(refused(403, REFUSAL));
+    render(<HorseVisitPrepPanel horseId="h1" answerable />);
+    fireEvent.click(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open"));
+    const form = screen.getByTestId("horse-visit-prep-answer-vp1-q1");
+    fireEvent.click(within(form).getByLabelText("No"));
+    fireEvent.change(within(form).getByLabelText("A note (optional)"), { target: { value: "Sound all week" } });
+    fireEvent.click(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/visit-prep/vp1/items/q1",
+      { value: "no", note: "Sound all week", expected_recorded_at: null }, {}));
+    return form;
+  };
+
+  test("says why in the server's words, keeps what was typed, and offers no further answer", async () => {
+    const form = await refuse();
+    expect((await within(form).findByRole("alert")).textContent).toBe(REFUSAL);
+    expect(within(form).getByLabelText("No")).toBeChecked();
+    expect(within(form).getByLabelText("A note (optional)")).toHaveValue("Sound all week");
+    expect(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save")).toBeDisabled();
+    expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q2-open")).toBeNull();   // the other question is no longer offered
+    expect(screen.getAllByText(REFUSAL)).toHaveLength(1);   // said once, in the form
+    expect(screen.getByTestId("horse-visit-prep-record-vp1-t1-open")).toBeInTheDocument();   // their own task is still theirs to record
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("once that form is closed the panel says why no answer is offered", async () => {
+    const form = await refuse();
+    await within(form).findByRole("alert");
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByTestId("horse-visit-prep-refusal")).toHaveTextContent(REFUSAL);
+    expect(screen.getAllByText(REFUSAL)).toHaveLength(1);
+    expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q1")).toBeNull();
+    expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q1-open")).toBeNull();
+    expect(screen.queryByTestId("horse-visit-prep-answer-vp1-q2-open")).toBeNull();
+  });
+
+  test("a second form open at that moment keeps what was typed in it too", async () => {
+    serveLists([list({ readiness: [list().readiness[0], second] })]);
+    api.post.mockRejectedValueOnce(refused(403, REFUSAL));
+    render(<HorseVisitPrepPanel horseId="h1" answerable />);
+    fireEvent.click(await screen.findByTestId("horse-visit-prep-answer-vp1-q1-open"));
+    fireEvent.click(screen.getByTestId("horse-visit-prep-answer-vp1-q2-open"));
+    const other = screen.getByTestId("horse-visit-prep-answer-vp1-q2");
+    fireEvent.change(within(other).getByLabelText("A note (optional)"), { target: { value: "Fronts only" } });
+    const form = screen.getByTestId("horse-visit-prep-answer-vp1-q1");
+    fireEvent.click(within(form).getByLabelText("Yes"));
+    fireEvent.click(within(form).getByTestId("horse-visit-prep-answer-vp1-q1-save"));
+    expect((await within(form).findByRole("alert")).textContent).toBe(REFUSAL);
+    expect(within(other).getByLabelText("A note (optional)")).toHaveValue("Fronts only");
+    expect(within(other).getByTestId("horse-visit-prep-answer-vp1-q2-save")).toBeDisabled();
+    expect(screen.queryByTestId("horse-visit-prep-refusal")).toBeNull();   // each open form says it; the panel does not say it again
+  });
 });
 
 test("an answer someone gave says it was them only for the reader who gave it", async () => {
@@ -187,10 +233,21 @@ describe("who the panel offers answers to, as the server decides it", () => {
     ["the owner", { id: "o1", role: "horse_owner", barn_id: "b9" }, true],
     ["a second owner", { id: "o2", role: "horse_owner" }, true],
     ["the horse's trainer", { id: "t1", role: "trainer", barn_id: "b9" }, true],
-    ["an admin of its barn", { id: "a1", role: "admin", barn_id: "b1" }, true],
-    ["a manager of its barn", { id: "m1", role: "barn_manager", barn_id: "b1" }, true],
-    ["an admin of another barn", { id: "a2", role: "admin", barn_id: "b2" }, false],
-    ["a groom of its barn", { id: "g1", role: "groom", barn_id: "b1" }, false],
+    ["an admin of its barn", { id: "a1", role: "admin", barn_id: "b1", home_barn_id: "b1" }, true],
+    ["a manager of its barn", { id: "m1", role: "barn_manager", barn_id: "b1", home_barn_id: "b1" }, true],
+    ["an admin of another barn", { id: "a2", role: "admin", barn_id: "b2", home_barn_id: "b2" }, false],
+    ["a groom of its barn", { id: "g1", role: "groom", barn_id: "b1", home_barn_id: "b1" }, false],
+    // Someone with more than one barn, as /auth/me sends them: role and barn_id are those of the barn they are working
+    // in, home_barn_id is the stored account's, and `barns` lists each barn (core/active_barn). The server reads the
+    // stored account, so the home barn decides.
+    ["an admin of its barn through a second-barn membership, whose home barn is another",
+      { id: "a3", role: "admin", barn_id: "b1", home_barn_id: "b7", workspace: "barn", barns: [
+        { barn_id: "b7", role: "groom", home: true, name: "Home Farm", active: false },
+        { barn_id: "b1", role: "admin", home: false, name: "Hillside Barn", active: true }] }, false],
+    ["a manager of its barn, at home there, who also belongs to another barn",
+      { id: "m2", role: "barn_manager", barn_id: "b1", home_barn_id: "b1", barns: [
+        { barn_id: "b1", role: "barn_manager", home: true, name: "Hillside Barn", active: true },
+        { barn_id: "b3", role: "groom", home: false, name: "River Farm", active: false }] }, true],
     ["another trainer at its barn", { id: "t2", role: "trainer", barn_id: "b1" }, false],
     ["an owner who is a minor", { id: "o1", role: "horse_owner", minor_status: "minor_13_to_17" }, false],
     ["nobody signed in", null, false],
