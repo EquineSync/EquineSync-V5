@@ -298,6 +298,17 @@ def test_an_archived_horses_records_stay_its_own(client, db, reach):
         assert refused(response), response.text
 
 
+def test_an_archived_horses_name_still_answers_to_it_and_opens_where_the_delegator_reaches_it(client, db, reach):
+    # Read only by its name, an archived horse's record would answer to no horse here, and so could be Comet, which
+    # mgr_removed was removed from. The fence reads archived horses too, so the manager's own fence opens it.
+    db.horses.insert_one({"id": "h_old", "barn_id": BARN, "name": "Old Timer", "status": "archived",
+                          "owner_user_id": "owner_f"})
+    add_record(db, "health_reminders", "reminder-old", "Old Timer", {"reminder_type": "vaccine", "due_date": "2026-12-01"})
+    assert create(client, "health-reminders", "mgr_removed", "Old Timer").status_code == 200   # their own fence: open
+    delegate(db, "mgr_removed", "bo_d")
+    assert create(client, "health-reminders", "bo_d", "Old Timer").status_code == 200
+    assert archive(client, "health-reminders", "reminder-old", "bo_d").status_code == 200
+
 def test_a_barn_name_is_that_horses_name(client, db, reach):
     db.horses.update_one({"id": "h_open"}, {"$set": {"barn_name": "Prancer"}})
     delegate(db, "mgr_removed", "bo_d")   # removed from Comet, not from Dasher, who goes by Prancer in the barn
