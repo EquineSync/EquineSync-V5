@@ -85,13 +85,38 @@ async def readers_now(db, doc: Dict[str, Any], audience: Iterable[str]) -> List[
     a lessee whose role is rider or parent reads none); and, for a minor it is hidden from, the current guardians who
     read it in their place, as every delivery decides (core/owner_update_readers.email_audience). It never widens the
     audience: no one is named who is not a recorded reader or a guardian standing in for one. ``doc`` gives the barn,
-    the horse and the author (its sender stamp, when it has one). Each is named by their account's full name."""
-    from core import barn_members, owner_update_readers
+    the horse and the author (its sender stamp, when it has one). Each is named by their account's full name.
+
+    The fresh review of this successor (finding 1): a recorded reader is named only while they still read this
+    horse's updates, as the app judges it (core/owner_update_email.care_update_audience): named on the horse now (an
+    owner, directly or through an owner record of this barn, or an active lessee), and, for a fenced kind (a billing or
+    incident note, or legacy media), past the previous owner's fence (FF-31-R009), an owner record linked to them
+    counting towards their owning it now (core/ownership_period.cut_for)."""
+    from core import barn_members, owner_update_readers, ownership_period
     ids = sorted({uid for uid in (audience or []) if isinstance(uid, str) and uid})
     barn_id = doc.get("barn_id")
     if not ids or not isinstance(barn_id, str) or not barn_id:
         return []
+    horse = await db.horses.find_one({"id": doc.get("horse_id"), "barn_id": barn_id}, {"_id": 0})
+    if not horse:
+        return []
+    on_horse = set(await audience_at_publish(db, horse))   # named on the horse now: owners, record people, lessees
+    ids = [uid for uid in ids if uid in on_horse]
+    if not ids:
+        return []
     reading = await barn_members.members(db, barn_id, {"horse_owner"}, only=ids)
+    if ownership_period.fenced_kind(doc):
+        cuts: ownership_period.Cache = {}
+        kept = set()
+        for uid in sorted(reading):
+            links = await db.owners.find(
+                {"barn_id": barn_id, "$or": [{field: uid} for field in fd08.RECORD_PEOPLE_FIELDS]},
+                {"_id": 0, "id": 1}).to_list(None)
+            if await ownership_period.owner_update_readable(
+                    db, doc, reader_ids=[uid], cache=cuts,
+                    owner_links=sorted({row["id"] for row in links if isinstance(row.get("id"), str) and row["id"]})):
+                kept.add(uid)
+        reading = kept
     told = await owner_update_readers.email_audience(db, doc, sorted(reading), author_field="author_user_id", care=True)
     if not told:
         return []

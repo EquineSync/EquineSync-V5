@@ -1416,9 +1416,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if audience != told["audience_user_ids"]:   # FF-11-R005 B: only to the readers the preview showed
                 raise HTTPException(409, "Who reads this update changed since you reviewed it. Review it again before "
                                          "saving.")
-            # #1888 item 3, correction 3: who of them can read it now, read with them, before anything is written.
-            readers = await publication.readers_now(
-                db, {"barn_id": horse["barn_id"], "horse_id": horse_id, "author_user_id": user.get("id")}, audience)
+            # #1888 item 3, correction 3: who of them can read it now, read with them, before anything is written. It is
+            # for the answer only: if it cannot be read, the save goes on and its answer names no one (the fresh review
+            # of this successor, finding 3), rather than its claim being left pending with nothing written.
+            try:
+                readers = await publication.readers_now(
+                    db, {"barn_id": horse["barn_id"], "horse_id": horse_id, "author_user_id": user.get("id")}, audience)
+            except Exception:  # noqa: BLE001 - the answer only; _told_outcome tries once more after the writes
+                import logging
+                logging.getLogger(__name__).exception("owner update readers unreadable for the care-plan save of "
+                                                      "horse=%s", horse_id)
+                readers = None
         delivery_pending = False
         import uuid as _uuid
         change_id, update_id = f"cpc_{_uuid.uuid4().hex[:24]}", f"ou_{_uuid.uuid4().hex[:24]}"
@@ -1564,14 +1572,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")  # audit finding 18: full rows are the staff's
         rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0, **STAFF_HIDDEN}).sort("created_at", -1).to_list(200)
         if not owner_view:
-            # #1888 item 5: each change gives the acknowledgment's one answer to whether the owner was told.
+            # #1888 item 5: each change gives the acknowledgment's one answer to whether the owner was told. The update
+            # is found as the acknowledgment finds it: by the change's link, or, where recording the link failed, by the
+            # change its publication records (the fresh review of this successor, finding 4).
             from core import owner_update_publication as publication
             linked = sorted({r["owner_update_id"] for r in rows if isinstance(r.get("owner_update_id"), str)})
-            updates = {u["id"]: u for u in await db.owner_updates.find(
-                {"id": {"$in": linked}, "horse_id": horse_id, "barn_id": horse["barn_id"]},
-                {"_id": 0, "id": 1, publication.AUDIENCE: 1}).to_list(None)} if linked else {}
+            unlinked = sorted({r["id"] for r in rows if not r.get("owner_update_id") and isinstance(r.get("id"), str)})
+            ways = ([{"id": {"$in": linked}}] if linked else []) + \
+                ([{"publication.care_plan_change_id": {"$in": unlinked}}] if unlinked else [])
+            found = await db.owner_updates.find(
+                {"horse_id": horse_id, "barn_id": horse["barn_id"], "$or": ways},
+                {"_id": 0, "id": 1, publication.AUDIENCE: 1, "publication.care_plan_change_id": 1}).to_list(None) \
+                if ways else []
+            updates = {u["id"]: u for u in found}
+            marked = {(u.get("publication") or {}).get("care_plan_change_id"): u for u in found
+                      if isinstance(u.get("publication"), dict)}
             for row in rows:
-                row["owner_told"] = bool(row.get("owner_update_id")) and _told_someone(updates.get(row["owner_update_id"]))
+                if row.get("owner_update_id"):   # a link whose update cannot be found still reads as told, as before
+                    row["owner_told"] = _told_someone(updates.get(row["owner_update_id"]))
+                else:
+                    row["owner_told"] = row.get("id") in marked and _told_someone(marked[row["id"]])
             return {"owner_view": False, "changes": rows}
         # Founder, 31 Oct 2026 15:21Z: the owner sees every care-plan change and every field it touched.
         # The values (and what they replaced) wait for the reviewed notes release.

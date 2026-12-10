@@ -190,7 +190,10 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
             <div className="md:col-span-4 rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid="care-plan-owner-step">
               {shownCopy ? (
                 <>
-                  <div className="label-eyebrow mb-1">The owner will read</div>
+                  <div className="label-eyebrow mb-1">
+                    {shownCopy.audience?.length ? "The owner will read"
+                      : shownCopy.audience_user_ids?.length ? "No one can read this now" : "No owner reads this yet"}
+                  </div>
                   <p className="text-equine-ink" data-testid="care-plan-owner-copy">{shownCopy.body}</p>
                   <p className="text-equine-inkMuted mt-1" data-testid="care-plan-owner-audience">
                     {shownCopy.audience?.length ? `Read by: ${readerNames(shownCopy.audience)}`
