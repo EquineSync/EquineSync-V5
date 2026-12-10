@@ -175,7 +175,11 @@ async def authorize(db, user, context):
             from core.leasee_grants import may_write_as_owner  # founder C104: a minor's guardian, as POST /horse-transfers
             if not await may_write_as_owner(db, user, horse): deny()
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
-        elif name in {"stall_start", "stall_end"}: require_capability(user, "stall_rest:manage")
+        elif name in {"stall_start", "stall_end"}:
+            require_capability(user, "stall_rest:manage")
+            # #1780: the delegator's reach too, for its source, command, receipt and private draft
+            from core.delegation import require_for_horse
+            await require_for_horse(db, user, "stall_rest:manage", horse)
         elif name == "alert_close":
             from core.barn_scope import DAILY_CHECK_ROLES  # read when used: harnesses stub barn_scope
             if role not in DAILY_CHECK_ROLES: deny()
