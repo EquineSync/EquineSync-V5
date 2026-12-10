@@ -5,8 +5,9 @@ With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving a re
 modules needs ``health:write`` for every horse each version of the record may be about. These records name their horse
 in free text, so the horses are read as the fence reads them for someone the owner removed from a horse
 (``health_module_fence``): a server-written horse id decides; otherwise every horse in the barn that answers to the name;
-a name that answers to no horse (or no name, or one that isn't text) could be any horse, so every horse here someone was
-removed from; a renamed record, the new name's horses too; and any horse a client named by id. The actor holds it for a
+a name that answers to no horse here (or no name, or one that isn't text) could be any horse, so every horse, here or in
+another barn, that someone who delegates health:write here was removed from, as a delegator's own fence closes such a
+name to them for a removal anywhere; a renamed record, the new name's horses too; and any horse a client named by id. The actor holds it for a
 horse by their own role, or by a live delegation whose delegator holds it for that horse now
 (``core.delegation.holds_for_horse``, the first family's check). So a delegate writes no record their delegator's own
 fence would keep from them.
@@ -25,6 +26,7 @@ import pytest
 from core.auth import create_token
 
 BARN = "barn_health_reach"
+BARN2 = "barn_health_reach_2"   # another barn, where a horse may be now
 USERS = {"owner_f": "horse_owner", "mgr_removed": "barn_manager", "mgr_other": "barn_manager",
          "tr_demoted": "trainer", "groom_direct": "groom", "groom_removed": "groom", "bo_d": "barn_owner"}
 REFUSED = "Insufficient permissions"   # core.permissions.require's refusal for health:write, word for word
@@ -269,7 +271,10 @@ def test_a_record_with_a_server_written_horse_is_that_horses(client, db, reach):
     add_record(db, "farrier_history", "visit-comet", "Dasher", {"farrier_name": "Pat"}, horse_id="h_fenced")
     add_record(db, "farrier_history", "visit-dasher", "Dasher", {"farrier_name": "Pat"}, horse_id="h_open")
     add_record(db, "farrier_history", "visit-none", None, {"farrier_name": "Pat"}, horse_id=None)
-    add_record(db, "farrier_history", "visit-both", "Dasher", {"farrier_name": "Pat"}, horse_ids=["h_open", "h_fenced"])
+    # A visit to several horses, stored as the task engine stores it (task_engine._build_farrier_record): its first
+    # horse in horse_id, every horse in horse_ids. horse_id alone would say Dasher; horse_ids names Comet too.
+    add_record(db, "farrier_history", "visit-both", "Dasher", {"farrier_name": "Pat"}, horse_id="h_open",
+               horse_ids=["h_open", "h_fenced"])
     delegate(db, "mgr_removed", "bo_d")
     for response in (edit(client, "farrier-history", "visit-comet", "bo_d", notes="changed"),
                      archive(client, "farrier-history", "visit-comet", "bo_d"),
@@ -292,6 +297,17 @@ def test_an_archived_horses_records_stay_its_own(client, db, reach):
                      archive(client, "health-reminders", "reminder-old", "bo_d")):
         assert refused(response), response.text
 
+
+def test_an_archived_horses_name_still_answers_to_it_and_opens_where_the_delegator_reaches_it(client, db, reach):
+    # Read only by its name, an archived horse's record would answer to no horse here, and so could be Comet, which
+    # mgr_removed was removed from. The fence reads archived horses too, so the manager's own fence opens it.
+    db.horses.insert_one({"id": "h_old", "barn_id": BARN, "name": "Old Timer", "status": "archived",
+                          "owner_user_id": "owner_f"})
+    add_record(db, "health_reminders", "reminder-old", "Old Timer", {"reminder_type": "vaccine", "due_date": "2026-12-01"})
+    assert create(client, "health-reminders", "mgr_removed", "Old Timer").status_code == 200   # their own fence: open
+    delegate(db, "mgr_removed", "bo_d")
+    assert create(client, "health-reminders", "bo_d", "Old Timer").status_code == 200
+    assert archive(client, "health-reminders", "reminder-old", "bo_d").status_code == 200
 
 def test_a_barn_name_is_that_horses_name(client, db, reach):
     db.horses.update_one({"id": "h_open"}, {"$set": {"barn_name": "Prancer"}})
@@ -364,6 +380,153 @@ def test_the_other_feature_modules_are_unchanged(client, db, reach):
     assert client.delete(f"/api/feature-modules/supply-inventory/records/{record_id}", headers=h("bo_d")).status_code == 200
 
 
+
+# ---------------- a name that answers to no horse here, wherever the horse is now (the lead's review of #1895) -------
+
+def away(db, horse_id, name, removed):
+    """A horse in another barn, with the people its owner removed from it."""
+    db.barns.update_one({"id": BARN2}, {"$setOnInsert": {"id": BARN2, "name": BARN2, "status": "active",
+                                                         "timezone": "UTC"}}, upsert=True)
+    db.horses.insert_one({"id": horse_id, "barn_id": BARN2, "name": name, "status": "active",
+                          "owner_user_id": "owner_f", "removed_custodian_user_ids": list(removed)})
+
+
+def _unanswering_elsewhere(monkeypatch):
+    from core import health_module_fence
+
+    async def unanswering(*args, **kwargs):
+        raise RuntimeError("the store cannot answer")
+    monkeypatch.setattr(health_module_fence, "_removed_from_by_grantors", unanswering, raising=False)
+
+
+@pytest.mark.parametrize("key", MODULE_KEYS)
+def test_a_removed_horse_that_moved_barns_leaves_its_name_only_records_closed_to_the_delegate(client, db, reach, key):
+    # Comet, which mgr_removed was removed from, moves to another barn. Its records here keep only its name, and no
+    # horse here answers to it now. The manager's own fence keeps a name that answers to no horse from the manager (it
+    # could be Comet), wherever Comet is, so it keeps it from the manager's delegate too.
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"barn_id": BARN2}})
+    assert create(client, key, "mgr_removed", "Comet").status_code == 404
+    assert edit(client, key, f"{key}-comet", "mgr_removed", notes="x").status_code == 404
+    delegate(db, "mgr_removed", "bo_d")
+    before = row(db, key, f"{key}-comet")
+    for response in (create(client, key, "bo_d", "Comet"),
+                     edit(client, key, f"{key}-comet", "bo_d", notes="changed"),
+                     archive(client, key, f"{key}-comet", "bo_d")):
+        assert refused(response), response.text
+    assert row(db, key, f"{key}-comet") == before
+    assert records_named(db, key, "Comet") == 1
+    # A horse here the manager still reaches is unaffected.
+    assert create(client, key, "bo_d", "Dasher").status_code == 200
+
+
+@pytest.mark.parametrize("key", MODULE_KEYS)
+def test_a_delegator_removed_from_a_horse_in_a_second_barn_passes_on_no_name_that_answers_to_no_horse_here(
+        client, db, reach, key):
+    away(db, "h_away", "Vixen", ["mgr_other"])
+    for name in ("Nobody Known", "Vixen"):   # neither answers to a horse here
+        assert create(client, key, "mgr_other", name).status_code == 404   # the manager's own fence
+    delegate(db, "mgr_other", "bo_d")
+    before = row(db, key, f"{key}-nobody")
+    for response in (create(client, key, "bo_d", "Nobody Known"),
+                     create(client, key, "bo_d", "Vixen"),
+                     edit(client, key, f"{key}-nobody", "bo_d", notes="changed"),
+                     archive(client, key, f"{key}-nobody", "bo_d"),
+                     edit(client, key, f"{key}-dasher", "bo_d", horse_name="Nobody Known")):   # renamed onto one
+        assert refused(response), response.text
+    assert row(db, key, f"{key}-nobody") == before
+    assert row(db, key, f"{key}-dasher")["data"]["horse_name"] == "Dasher"
+    # A name that answers to a horse here is that horse's, for the manager's fence and for the delegate alike.
+    assert create(client, key, "mgr_other", "Comet").status_code == 200
+    assert create(client, key, "bo_d", "Comet").status_code == 200
+
+
+def test_a_record_with_no_name_or_a_name_that_is_not_text_is_closed_by_a_removal_in_another_barn(client, db, reach):
+    away(db, "h_away", "Vixen", ["mgr_other"])
+    add_record(db, "farrier_history", "visit-none", None, {"farrier_name": "Pat"}, horse_id=None)
+    delegate(db, "mgr_other", "bo_d")
+    unnamed = archive(client, "farrier-history", "visit-none", "bo_d")
+    not_text = client.post("/api/feature-modules/injury-tracking/records", headers=h("bo_d"),
+                           json={"data": {"horse_name": ["Vixen"], "case_title": "Left fore", "status": "open"}})
+    for response in (unnamed, not_text):
+        assert refused(response), response.text
+    assert row(db, "farrier-history", "visit-none").get("archived_at") is None
+
+
+def test_a_removal_in_another_barn_is_judged_per_horse_like_any_other(client, db, reach):
+    # Each delegator was removed from a horse somewhere else, a different one each. A name that answers to no horse here
+    # could be either horse, and each is reached through the other delegator: per horse, as a name two horses here
+    # answer to is (test_a_different_delegator_may_reach_each_horse_a_name_answers_to).
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"barn_id": BARN2}})   # mgr_removed's, moved away
+    away(db, "h_away", "Vixen", ["mgr_other"])
+    delegate(db, "mgr_removed", "bo_d")
+    delegate(db, "mgr_other", "bo_d")
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+    # Removed from the same horse, they pass on nothing for it.
+    db.horses.update_one({"id": "h_away"}, {"$push": {"removed_custodian_user_ids": "mgr_removed"}})
+    assert refused(create(client, "health-reminders", "bo_d", "Nobody Known"))
+
+
+def test_a_removal_elsewhere_counts_only_for_someone_who_delegates_here(client, db, reach):
+    # Someone removed from a horse in another barn who delegates nothing here can't close a name to this delegate.
+    away(db, "h_away", "Vixen", ["groom_direct"])
+    delegate(db, "mgr_other", "bo_d")
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+    # Nor does a delegation that is not live: one offered and not yet accepted.
+    delegate(db, "mgr_removed", "bo_d", did="dlg_pending")
+    db.delegations.update_one({"id": "dlg_pending"}, {"$set": {"status": "pending"}})
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"barn_id": BARN2}})
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+
+
+def test_a_delegation_of_another_capability_brings_no_removal_elsewhere_into_it(client, db, reach):
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"barn_id": BARN2}})   # mgr_removed's, moved away
+    delegate(db, "mgr_removed", "bo_d", caps=("operations:write",))
+    delegate(db, "mgr_other", "bo_d")
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+
+
+def test_a_delegation_at_another_barn_brings_no_removal_elsewhere_into_it(client, db, reach):
+    away(db, "h_away", "Vixen", ["mgr_other"])
+    delegate(db, "mgr_removed", "bo_d", did="dlg_elsewhere")
+    db.delegations.update_one({"id": "dlg_elsewhere"}, {"$set": {"barn_id": BARN2}})
+    delegate(db, "tr_demoted", "bo_d")   # a trainer here, removed from no horse
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+
+
+def test_a_name_that_answers_to_a_horse_here_reads_nothing_about_other_barns(client, db, reach, monkeypatch):
+    _unanswering_elsewhere(monkeypatch)
+    delegate(db, "mgr_other", "bo_d")
+    assert create(client, "health-reminders", "bo_d", "Dasher").status_code == 200
+    assert edit(client, "health-reminders", "health-reminders-dasher", "bo_d", notes="changed").status_code == 200
+
+
+def test_a_change_between_two_names_that_answer_to_no_horse_here_reads_other_barns_once(client, db, reach, monkeypatch):
+    from core import health_module_fence
+    original, calls = health_module_fence._removed_from_by_grantors, []
+
+    async def counted(*args, **kwargs):
+        calls.append(args[1:])
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(health_module_fence, "_removed_from_by_grantors", counted)
+    delegate(db, "mgr_other", "bo_d")
+    response = edit(client, "health-reminders", "health-reminders-nobody", "bo_d", horse_name="Nobody Else")
+    assert response.status_code == 200, response.text
+    assert calls == [(BARN, "health:write")]
+
+def test_a_store_that_cannot_say_where_the_delegators_were_removed_refuses_with_503_and_writes_nothing(
+        client, db, reach, monkeypatch):
+    from core import delegation
+    _unanswering_elsewhere(monkeypatch)
+    delegate(db, "mgr_other", "bo_d")
+    before = row(db, "health-reminders", "health-reminders-nobody")
+    for response in (create(client, "health-reminders", "bo_d", "Nobody Known"),
+                     edit(client, "health-reminders", "health-reminders-nobody", "bo_d", notes="changed"),
+                     archive(client, "health-reminders", "health-reminders-nobody", "bo_d"),
+                     edit(client, "health-reminders", "health-reminders-dasher", "bo_d", horse_name="Nobody Known")):
+        assert response.status_code == 503 and response.json()["detail"] == delegation.AUTHORITY_UNCHECKED, response.text
+    assert row(db, "health-reminders", "health-reminders-nobody") == before
+    assert records_named(db, "health-reminders", "Nobody Known") == 1
+
 def _released(monkeypatch):
     from core import quick_add_commands
     original, calls = quick_add_commands.release_claim, []
@@ -420,6 +583,7 @@ def test_with_the_switch_off_the_check_reads_nothing(client, db, monkeypatch):
         raise RuntimeError("the store cannot answer")
     monkeypatch.setattr(health_module_fence, "horses_named_by", unanswering)
     monkeypatch.setattr(health_module_fence, "_barn_horses", unanswering, raising=False)
+    monkeypatch.setattr(health_module_fence, "_removed_from_by_grantors", unanswering, raising=False)
     monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
     delegate(db, "mgr_removed", "bo_d")
     assert create(client, "health-reminders", "bo_d", "Comet").status_code == 200
@@ -468,8 +632,10 @@ def test_someone_who_writes_by_their_own_role_is_not_asked(client, db, reach, mo
     async def unanswering(*args, **kwargs):
         raise RuntimeError("the store cannot answer")
     monkeypatch.setattr(health_module_fence, "_barn_horses", unanswering, raising=False)
+    monkeypatch.setattr(health_module_fence, "_removed_from_by_grantors", unanswering, raising=False)
     monkeypatch.setattr(health_module_fence, "horses_named_by", unanswering)
     monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
+    assert create(client, "health-reminders", "groom_direct", "Nobody Known").status_code == 200
     assert create(client, "health-reminders", "groom_direct", "Comet").status_code == 200
     assert edit(client, "health-reminders", "health-reminders-comet", "groom_direct", notes="changed").status_code == 200
     assert archive(client, "health-reminders", "health-reminders-comet", "groom_direct").status_code == 200

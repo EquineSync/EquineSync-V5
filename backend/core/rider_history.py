@@ -7,8 +7,9 @@ The history is what EquineSync recorded, each piece with its date, discipline an
 * an event result (FF-17-R011): the outcome and the numbers the show office, an official
   results page or the trainer recorded. Families see only the published copy; staff see
   the current record and whether it is published;
-* a lesson the trainer recorded as completed. Lessons record no discipline. The rating
-  goes only to management and to the trainer who taught or covers that lesson;
+* a lesson the trainer recorded as completed. Lessons record no discipline. Management
+  and the trainer who taught or covers that lesson see the rating, or an unknown value.
+  Other history readers see the same withheld field for every completed lesson;
 * a practice self-report: the rider's own account, never an assessment.
 
 A comparison sets the chosen pieces side by side, grouped by discipline and kind. A value one
@@ -21,6 +22,7 @@ rider's family under the lesson-workspace rule, where a minor's guardian reads f
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 from typing import Any, Dict, List, Tuple
 
 from fastapi import HTTPException
@@ -131,8 +133,15 @@ async def _lessons(db, user, rider, staff: bool, zone, gaps: List[str]) -> List[
                  "source": {"kind": "trainer_record", "reference": row.get("substitute_trainer_name") or row.get("trainer_name")},
                  "values": {}}
         taught_by = row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")
-        if type(row.get("rating")) is int and (raters is None or (taught_by and taught_by in raters)):
-            piece["values"] = {"trainer_rating": row["rating"]}
+        # The withheld projection is identical whether this lesson was rated or not.
+        if raters is not None and (not taught_by or taught_by not in raters):
+            piece["withheld"] = ["trainer_rating"]
+        else:
+            rating = row.get("rating")
+            if isinstance(rating, (int, float)) and not isinstance(rating, bool) and isfinite(rating):
+                piece["values"] = {"trainer_rating": rating}
+            else:
+                piece["unknown"] = ["trainer_rating"]
         out.append(piece)
     return out
 
@@ -184,9 +193,13 @@ async def compare(db, user, rider_id: str, select: Any) -> Dict[str, Any]:
     out = []
     for discipline, kind in sorted(groups):
         members = groups[(discipline, kind)]
-        recorded = sorted({k for p in members for k, v in p["values"].items() if v is not None})
-        out.append({"discipline": discipline, "kind": kind, "fields": recorded,
-                    "pieces": [{**p, "unknown": [k for k in recorded if p["values"].get(k) is None
+        fields = {k for p in members for k, v in p["values"].items() if v is not None}
+        if kind == "lesson_completed_by_trainer":
+            fields.add("trainer_rating")
+        ordered = sorted(fields)
+        out.append({"discipline": discipline, "kind": kind, "fields": ordered,
+                    "pieces": [{**p, "unknown": [k for k in ordered if p["values"].get(k) is None
+                                                 and k not in p.get("withheld", [])
                                                  and k not in (p.get("not_applicable") or [])]} for p in members]})
     notes = [NOTE]
     if len(out) > 1:

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { PracticeFileChoice, PrivatePracticeFile, uploadPracticeFile } from "./PrivatePracticeFile";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { barnTime, LESSON_TIME } from "../lib/barnTime";
@@ -18,17 +19,19 @@ const refusal = (error, fallback) => {
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
 
-function Report({ report }) {
+function Report({ report, media }) {
   return <li className="mt-2 border-l-2 border-equine-hairline pl-3" data-testid={`practice-report-${report.id}`}>
     <p className="text-sm">Practised {dayText(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
     <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
     {report.item_changed_since && <p className="text-[12px] text-equine-inkMuted">The item has changed since this report.</p>}
+    {media && <PrivatePracticeFile reportId={report.id} family />}
     {report.response && <p className="text-sm mt-1">Trainer's reply: {report.response.text}</p>}
   </li>;
 }
 
-function ReportForm({ item, zone, requestConfig, attempts, saving, setSaving, onDone, onChanged, onRefused, onLost }) {
+function ReportForm({ item, media, zone, requestConfig, attempts, saving, setSaving, onDone, onChanged, onRefused, onLost }) {
   const today = barnToday(zone);
+  const [selection, setSelection] = useState(null);
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
   const [message, setMessage] = useState("");
@@ -36,17 +39,28 @@ function ReportForm({ item, zone, requestConfig, attempts, saving, setSaving, on
   const send = async (event) => {
     event.preventDefault();
     if (saving) return;
+    if (selection && (!selection.accepted || selection.version !== item.version || selection.file.type !== "image/png" ||
+        !selection.file.size || selection.file.size > 1048576)) {
+      setMessage("Select a PNG up to 1 MiB and confirm who may review it.");
+      return;
+    }
     const text = note.trim();
     // Kept above the form. After a lost answer the same report goes again exactly as first sent, with its request id and
     // item version, even if the item has changed since: the server replays it, and only a refusal proves nothing was kept.
     const prior = attempts.current[item.id];
-    const attempt = prior?.day === day && prior?.text === text ? prior : { id: newId(), day, text, version: item.text_version };
+    const attempt = prior?.day === day && prior?.text === text && prior.selection === selection ? prior : {
+      id: newId(), day, text, version: item.text_version, selection, expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(),
+    };
     attempts.current[item.id] = attempt;
     setSaving(true);
     setMessage("");
     try {
+      if (selection && !attempt.evidence) {
+        attempt.evidence = await uploadPracticeFile(item.id, selection, attempt, requestConfig);
+      }
+      const evidence = attempt.evidence;
       await api.post(`/practice-items/${encodeURIComponent(item.id)}/reports`,
-        { request_id: attempt.id, item_version: attempt.version, practiced_on: day, note: text || null }, requestConfig);
+        { request_id: attempt.id, item_version: attempt.version, practiced_on: day, note: text || null, ...(evidence && { evidence }) }, requestConfig);
       delete attempts.current[item.id]; // saved: the next report is a new one, even with the same words
       onDone();
     } catch (error) {
@@ -54,6 +68,12 @@ function ReportForm({ item, zone, requestConfig, attempts, saving, setSaving, on
       const status = error?.response?.status;
       const lost = !error?.response || status >= 500;
       if (!lost) delete attempts.current[item.id];
+      if (selection && status === 404) {
+        setMessage("Private review is unavailable. Check the file, reviewer and current practice item. "
+          + "To withdraw a photo consent that is still outstanding, reopen My lessons or Settings → Your data.");
+        onLost();
+        return;
+      }
       if (code === "item_changed" || code === "item_archived") { onChanged(refusal(error, "This item changed. Check it and report again.")); return; }
       if ([401, 403, 404].includes(status)) { onRefused(status, refusal(error, "This report could not be saved.")); return; }
       if (lost) { setMessage("We couldn't confirm this was saved. Check the list before saving again."); onLost(); return; }
@@ -70,6 +90,7 @@ function ReportForm({ item, zone, requestConfig, attempts, saving, setSaving, on
     <label className="block text-sm">Note (optional)
       <textarea className="input-field mt-1 w-full" rows={2} maxLength={NOTE_LIMIT} value={note} disabled={saving} onChange={(e) => setNote(e.target.value)} />
     </label>
+    {media && <PracticeFileChoice item={item} requestConfig={requestConfig} disabled={saving} selection={selection} onChange={setSelection} />}
     {message && <p role="alert" className="text-sm">{message}</p>}
     <button type="submit" className="btn-secondary" disabled={saving || !day}>{saving ? "Saving…" : "Save report"}</button>
   </form>;
@@ -83,7 +104,7 @@ export default function PracticeList({ riderId, zone }) {
   const epoch = useRef(0);
   const opened = useRef(false);
   const attempts = useRef({});
-  const { capture, requestConfig, locked, lock } = useOperationalContext(() => { epoch.current += 1; opened.current = false; setView(null); setLogging(null); });
+  const { capture, requestConfig, locked, lock } = useOperationalContext(() => { epoch.current += 1; attempts.current = {}; opened.current = false; setView(null); setLogging(null); });
   useEffect(() => {
     epoch.current += 1; opened.current = false; attempts.current = {}; setView(null); setLogging(null); setMessage("");
     return () => { epoch.current += 1; opened.current = false; };
@@ -136,16 +157,16 @@ export default function PracticeList({ riderId, zone }) {
             onClick={() => { setLogging((now) => (now === item.id ? null : item.id)); setMessage(""); }}>
             {logging === item.id ? "Cancel" : "Log practice"}
           </button>
-          {logging === item.id && <ReportForm item={item} zone={zone} requestConfig={requestConfig} attempts={attempts} saving={saving} setSaving={setSaving}
+          {logging === item.id && <ReportForm media={result.private_media_enabled} item={item} zone={zone} requestConfig={requestConfig} attempts={attempts} saving={saving} setSaving={setSaving}
             onDone={() => { setLogging(null); setMessage("Practice logged."); again(); }}
             onChanged={(text) => { setMessage(text); again(); }} onLost={again}
             onRefused={(status, text) => { if (status !== 403) { lock(); return; } setMessage(text); again(); }} />}
-          <ul>{result.self_reports.filter((report) => report.item_id === item.id).map((report) => <Report key={report.id} report={report} />)}</ul>
+          <ul>{result.self_reports.filter((report) => report.item_id === item.id).map((report) => <Report key={report.id} report={report} media={result.private_media_enabled} />)}</ul>
         </li>)}
       </ul>}
       {earlier.length > 0 && <>
         <h4 className="font-semibold mt-4">Reports on items no longer on the list</h4>
-        <ul>{earlier.map((report) => <Report key={report.id} report={report} />)}</ul>
+        <ul>{earlier.map((report) => <Report key={report.id} report={report} media={result.private_media_enabled} />)}</ul>
       </>}
       {result.observed_lessons.length > 0 && <>
         <h4 className="font-semibold mt-4">Lessons the trainer recorded as completed</h4>

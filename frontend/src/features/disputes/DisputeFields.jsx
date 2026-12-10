@@ -1,0 +1,77 @@
+import React, { useState } from "react";
+import { LINK_TYPES, MAX_LINKS } from "./disputeWords";
+
+export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-white px-3 py-2 text-[13px] text-equine-ink";
+
+// Links a party asserts ({type, id}); the server keeps them as not verified.
+// Rows with a blank id are left out of what is sent.
+export const cleanLinks = (rows) => rows
+  .map((row) => ({ type: row.type, id: String(row.id || "").trim().slice(0, 120) }))
+  .filter((row) => row.type && row.id);
+
+export function LinksEditor({ value, onChange, disabled, testid }) {
+  const set = (index, patch) => onChange(value.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  return (
+    <div className="grid gap-2" data-testid={testid}>
+      {value.map((row, index) => (
+        <div key={index} className="flex gap-2 items-center">
+          <select className={`${FIELD} !w-48`} value={row.type} disabled={disabled} aria-label="Kind of record"
+            onChange={(event) => set(index, { type: event.target.value })} data-testid={`${testid}-type-${index}`}>
+            {LINK_TYPES.map(([type, label]) => <option key={type} value={type}>{label}</option>)}
+          </select>
+          <input className={FIELD} value={row.id} maxLength={120} disabled={disabled} aria-label="Record reference"
+            onChange={(event) => set(index, { id: event.target.value })} data-testid={`${testid}-id-${index}`} />
+          <button type="button" className="text-[12px] underline text-equine-inkMuted" disabled={disabled}
+            onClick={() => onChange(value.filter((_, i) => i !== index))}>Remove</button>
+        </div>
+      ))}
+      {value.length < MAX_LINKS && (
+        <button type="button" className="text-[12px] underline text-equine-inkMuted justify-self-start" disabled={disabled}
+          onClick={() => onChange([...value, { type: LINK_TYPES[0][0], id: "" }])} data-testid={`${testid}-add`}>
+          Link a record
+        </button>
+      )}
+    </div>
+  );
+}
+
+// One text box and one button, for the steps whose body is {text}.
+export function TextStep({ label, hint, maxLength, button, busy, onSubmit, onCancel, testid }) {
+  const [text, setText] = useState("");
+  const ready = text.trim().length > 0 && !busy;
+  return (
+    <form className="grid gap-2 mt-2" data-testid={testid}
+      onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit(text.trim()); }}>
+      <label className="text-[12.5px] text-equine-inkMuted">{label}
+        <textarea className={FIELD} rows={3} maxLength={maxLength} value={text} disabled={busy}
+          onChange={(event) => setText(event.target.value)} data-testid={`${testid}-text`} />
+      </label>
+      {hint && <p className="text-[12.5px] text-equine-inkMuted">{hint}</p>}
+      <div className="flex gap-3 items-center">
+        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : button}</button>
+        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+// A step that closes or commits the case asks once more before it is sent.
+export function ConfirmStep({ label, question, confirm, busy, onConfirm, testid, primary = false }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return (
+      <button type="button" className={primary ? "btn-primary text-[12px]" : "btn-secondary text-[12px]"} disabled={busy}
+        onClick={() => setAsking(true)} data-testid={testid}>{label}</button>
+    );
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2" data-testid={`${testid}-ask`}>
+      <span className="text-[12.5px] text-equine-ink">{question}</span>
+      <button type="button" className="btn-primary text-[12px]" disabled={busy}
+        onClick={async () => { await onConfirm(); setAsking(false); }} data-testid={`${testid}-confirm`}>
+        {busy ? "Sending..." : confirm}
+      </button>
+      <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={() => setAsking(false)}>Not now</button>
+    </span>
+  );
+}
