@@ -15,8 +15,7 @@ Behind ``TRAINING_FEATURES=practice``.
   is refused, and trainer text to a minor honours the guardian's contact
   restrictions. A report is labelled self-reported: it is a progress or
   intention report, never professional attainment or lesson completion.
-  Reports carry text only; photos and files wait for the media-release
-  consent path, so no evidence is collected yet.
+  A separate practice_media gate admits one privately consented file.
 * **Trainer response (R006).** The trainer responds to a report and chooses,
   each time, whether the family sees the response. The rider's timeline keeps
   assigned items, self-reports, trainer responses and lessons the trainer
@@ -152,6 +151,31 @@ async def verified_guardian(db, user, rider: Dict[str, Any]) -> bool:
     return False
 
 
+async def _guard_contact_block(db, user, rider: Dict[str, Any]) -> None:
+    """FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): trainer text that would reach someone who has blocked its
+    author gets the neutral refusal, and nothing is written. The readers are found as the family's own read finds
+    them (own_lessons.visible_riders), widely: the account that holds the rider record, the rider's own login, the
+    user the rider's student profile (in this barn) is linked to, or, when it is linked to nobody, anyone whose user
+    row names it, and every guardian with an active link to it."""
+    from core import contact_blocks
+    if not contact_blocks.enabled():
+        return
+    people = {rider.get("account_user_id"), rider.get("user_id")}
+    sid = rider.get("student_profile_id")
+    if sid:
+        student = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]},
+                                                     {"_id": 0, "linked_user_id": 1})
+        people.add((student or {}).get("linked_user_id"))
+        if student is not None and student.get("linked_user_id") is None:   # a user row naming it reads it only then
+            people.update(u.get("id") for u in await db.users.find({"student_profile_id": sid},
+                                                                   {"_id": 0, "id": 1}).to_list(50))
+        if student is not None:                       # guardians read through a profile in the rider's barn only
+            people.update(link.get("guardian_user_id") for link in await db.guardian_links.find(
+                {"student_profile_id": sid, "status": "active"}, {"_id": 0, "guardian_user_id": 1}).to_list(50))
+    await contact_blocks.refuse_if_blocked(db, barn_id=rider["barn_id"], sender_id=user.get("id"),
+                                           recipient_ids=[p for p in people if p])
+
+
 async def _guard_minor_contact(db, user, rider: Dict[str, Any]) -> None:
     """Trainer text reaching a minor honours the guardian's contact restrictions."""
     from core import minor_contact_restrictions as mcr
@@ -205,6 +229,7 @@ async def add_item(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, A
         if prior.get("create_body_hash") != body_hash:
             raise te._changed("request_id_reused", "This request id was already used for a different item.")
         return _item_view(prior, staff=True)
+    await _guard_contact_block(db, user, rider)        # after the replay: an item stored before a block replays
     # A trainer-confirmed AI draft (FF-16-R003): the server checks the draft; a client never sets the mark itself.
     drafted: Dict[str, Any] = {}
     if body.get("ai_draft") is not None:
@@ -274,6 +299,9 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     update["$inc"] = {"version": 1, **({"text_version": 1} if "text" in sets else {})}
     if "text" in sets:
         await _guard_minor_contact(db, user, rider)
+    if sets.get("status", row.get("status")) == "active" and ("text" in sets or row.get("status") != "active"):
+        # new words on a listed item, or an archived item put back (the family never sees archived items)
+        await _guard_contact_block(db, user, rider)
     result = await db[ITEMS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
     if result.modified_count != 1:
         raise te._changed("item_changed", "This item changed. Review it again.")
@@ -304,6 +332,18 @@ async def reorder(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, An
 # ---------------------------------------------------------------- family: self-reports
 
 async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return await _report(db, user, item_id, body)
+    except HTTPException as error:
+        # After a refusal the form starts a new attempt, so this request's own unbound
+        # upload has no further use. No reply or a 5xx keeps it for the retry.
+        if 400 <= error.status_code < 500 and body.get("evidence") is not None:
+            from core import practice_media
+            await practice_media.release_unbound(db, user, item_id, body.get("request_id"), body["evidence"])
+        raise
+
+
+async def _report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     te = _te()
     row = await _item(db, user, item_id)
     await _family_rider(db, user, row["rider_id"])
@@ -315,9 +355,16 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
         prior = await db[REPORTS].find_one({"barn_id": row["barn_id"], "request_id": request_id}, {"_id": 0})
         if prior and (prior.get("body_hash") != body_hash or prior.get("reported_by_user_id") != user.get("id")):
             raise te._changed("request_id_reused", "This request id was already used for a different report.")
+        if prior and evidence is not None:
+            await practice_media.report_consent(db, user, prior["id"])
         return _report_view(prior, {row["id"]: row}, staff=False) if prior else None
 
-    stored = await replay()  # an exact retry returns the stored report, whatever changed since
+    evidence = body.get("evidence")
+    private_ref = {}
+    if evidence is not None:
+        from core import practice_media
+        private_ref["private_consent_id"] = await practice_media.for_report(db, user, row, evidence, request_id)
+    stored = await replay()
     if stored:
         return stored
     if row["status"] != "active":
@@ -335,13 +382,13 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
     if practiced_on.isoformat() < await _barn_day(db, row["barn_id"], row.get("created_at")):
         raise HTTPException(422, "The date you practised can't be before this item was added.")
     note = te._text(body.get("note"), "note", TEXT_LIMIT)
-    if body.get("evidence") is not None:
-        raise HTTPException(422, "Photos and files cannot be attached yet; describe the practice in the note.")
     doc = {"id": te._new("prr"), "barn_id": row["barn_id"], "rider_id": row["rider_id"], "item_id": row["id"],
            "item_version": row["text_version"], "item_text_at_report": row["text"], "practiced_on": practiced_on.isoformat(),
            "note": note, "reported_by_user_id": user.get("id"), "reported_at": _now(), "response": None,
-           "request_id": request_id, "body_hash": body_hash}
+           "request_id": request_id, "body_hash": body_hash, **private_ref}
     from pymongo.errors import DuplicateKeyError
+    if evidence is not None:
+        await practice_media.bind_report(db, user, row, private_ref["private_consent_id"], request_id, body_hash)
     try:
         await db[REPORTS].insert_one(dict(doc))
     except DuplicateKeyError:  # a concurrent identical retry won: return it
@@ -391,6 +438,8 @@ async def respond(db, user, report_id: str, body: Dict[str, Any]) -> Dict[str, A
             return await _respond_view(db, user, row)  # an exact retry
         if body.get("replaces_responded_at") != row["response"].get("responded_at"):
             raise te._changed("response_changed", "This report already has a response. Review it before replacing it.")
+    if shared:
+        await _guard_contact_block(db, user, rider)    # after the exact retry, which replays
     match = {"id": row["id"], "barn_id": row["barn_id"], "response": row.get("response")}
     update: Dict[str, Any] = {"$set": {"response": response}}
     if row.get("response"):  # a replaced response stays in the history
@@ -423,7 +472,9 @@ async def _timeline(db, rider: Dict[str, Any], *, staff: bool) -> Dict[str, Any]
     # Only lessons this rider actually rode: a substitute rider takes the rider's place.
     lessons = [l for l in lessons if (l.get("substitute_rider_id") or l.get("rider_id")) == rider["id"]]
     zone = await barn_clock.barn_zone(db, rider["barn_id"])  # a start with no offset is the barn's wall clock
-    return {"rider_id": rider["id"], "barn_timezone": getattr(zone, "key", None),
+    from core import training_features
+    media = {"private_media_enabled": True} if training_features.enabled(training_features.PRACTICE_MEDIA) else {}
+    return {**media, "rider_id": rider["id"], "barn_timezone": getattr(zone, "key", None),
             "items": [_item_view(i, staff=staff) for i in items],
             "self_reports": [_report_view(r, by_id, staff=staff) for r in reports],
             # Observed evidence: lessons the trainer recorded as completed, kept apart from self-reports.

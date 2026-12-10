@@ -9,7 +9,8 @@ import { api } from "../lib/api";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: "barn_manager", barn_id: "b" } }) }));
 jest.mock("../components/onboarding/OperationalRecoveryStatus", () => () => null);
-jest.mock("../hooks/useOperationalRecovery", () => () => ({ capture: () => () => true, requestConfig: undefined, busy: false, recovery: {} }));
+const mockCapture = () => () => true;
+jest.mock("../hooks/useOperationalRecovery", () => () => ({ capture: mockCapture, requestConfig: undefined, busy: false, recovery: {} }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 
 const stallRow = (id, stall, extra = {}) => ({ id, horse_name: "Star", location_type: "stall", stall_id: stall, barn_area: "Main",

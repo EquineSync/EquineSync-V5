@@ -1,6 +1,6 @@
 // FD-2026-09-28-38 item 5: the recurring section is gated by the capability and posts a template.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -11,12 +11,14 @@ jest.mock("../lib/api", () => {
 });
 import { api } from "../lib/api";
 import ProviderInvoices from "./ProviderInvoices";
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "author", barn_id: "barn", role: "trainer" } }) }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "author", barn_id: "barn", role: "veterinarian" } }) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ready:true,status:"ready",preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true),guardLeave:action=>action()}) }));
 jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>({files:[],ready:true,busy:false,clearDisplay:jest.fn()})}));
 
-function mockApi(state) {
+// `me`: GET /subscriptions/me, which says whether the web Checkout would open (the plan links show only then).
+function mockApi(state, me = { checkout_open: true }) {
   api.get.mockImplementation((url) => {
+    if (url === "/subscriptions/me") return Promise.resolve({ data: me });
     if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
     if (url === "/service-provider/operating-center") return Promise.resolve({ data: { shared_horses: [{ id: "h1", name: "Bella" }], grants: [], entitlements: { capabilities: { recurring_invoices: state } } } });
     if (url === "/service-provider/invoices") return Promise.resolve({ data: [] });
@@ -33,6 +35,40 @@ test("off the plan the section is locked", async () => {
   render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
   expect(await screen.findByTestId("provider-recurring-locked")).toBeInTheDocument();
   expect(screen.queryByTestId("provider-recurring-form")).toBeNull();
+});
+
+// #1618: the locked section links to Membership, where the Provider plan is chosen; a capability not yet available
+// is opened by no plan, so it gets no link.
+test("off the plan the locked section links to Membership", async () => {
+  mockApi("locked");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const locked = await screen.findByTestId("provider-recurring-locked");
+  const link = await screen.findByTestId("provider-recurring-plan-link");
+  expect(locked).toHaveTextContent("Upgrade on Membership to bill a client on a schedule");
+  expect(locked).not.toHaveTextContent("Billing");
+  expect(link).toHaveAttribute("href", "/billing/subscription");
+  expect(link.textContent).toBe("Choose the Provider plan on Membership");
+});
+
+test("off the plan the branding card links to Membership too", async () => {
+  mockApi("locked");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const branding = await screen.findByTestId("provider-branding-locked");
+  expect(await within(branding).findByTestId("provider-branding-plan-link")).toHaveAttribute("href", "/billing/subscription");
+});
+
+test("a recurring-invoice capability not yet available gets no link", async () => {
+  mockApi("disabled_pending_verification");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  await screen.findByTestId("provider-recurring-locked");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
+});
+
+test("on the plan there is no link", async () => {
+  mockApi("granted");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  await screen.findByTestId("provider-recurring-invoices");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
 });
 
 test("on the plan a monthly template posts with one line and the schedule", async () => {
@@ -80,4 +116,35 @@ test.each([
   if (shown) expect(await screen.findByTestId(shown)).toBeInTheDocument();
   else await waitFor(() => expect(screen.queryByTestId("provider-recurring-end-prec_1")).toBeNull());
   expect(toast.error).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["closed", { checkout_open: false }],
+  ["not said", {}],
+])("while the web Checkout would refuse (%s), the locked sections keep their words and offer no link", async (_name, me) => {
+  mockApi("locked", me);
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const locked = await screen.findByTestId("provider-recurring-locked");
+  await screen.findByTestId("provider-branding-locked");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.anything()));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(locked).toHaveTextContent("Recurring invoices and automatic payment reminders are part of the Provider plan.");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
+  expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
+  expect(locked).not.toHaveTextContent("Upgrade");
+});
+
+test("a page whose center could not be read keeps the locked words and sends no one to choose the plan", async () => {
+  mockApi("locked");
+  const answer = api.get.getMockImplementation();
+  api.get.mockImplementation((url, cfg) => (url === "/service-provider/operating-center"
+    ? Promise.reject({ response: { status: 500, data: { detail: "boom" } } }) : answer(url, cfg)));
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const locked = await screen.findByTestId("provider-recurring-locked");
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(locked).toHaveTextContent("Recurring invoices and automatic payment reminders are part of the Provider plan.");
+  expect(locked).not.toHaveTextContent("Upgrade");
+  expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
+  expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
+  expect(api.get).not.toHaveBeenCalledWith("/subscriptions/me", expect.anything());
 });

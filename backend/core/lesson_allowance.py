@@ -291,7 +291,7 @@ def _count(version: Optional[Dict[str, Any]]) -> Optional[int]:
     return count if period in PERIODS and 0 <= count <= MAX_ROWS else None
 
 
-async def _zone(db, user, session):
+async def allowance_zone(db, user, session=None):
     from core import barn_clock
     from core.lesson_coverage_safety import _SessionDB
     from core.tenancy import find_barn_doc
@@ -327,6 +327,58 @@ def _evidenced(version: Dict[str, Any]) -> bool:
                 and version.get("payer_user_id") and version.get("accepted_by") == version.get("payer_user_id"))
 
 
+async def current_period(db, user, row, version, day, zone):
+    """Balance for a family-visible, accepted rider or student agreement, in quarter-units."""
+    accepted = _accepted(row)
+    if not accepted or not _evidenced(version) or _count(version) is None:
+        return None
+    if any(v.get("beneficiary") != version.get("beneficiary") or
+           v.get("payer_user_id") != version.get("payer_user_id") for v in accepted):
+        return None  # A family read cannot aggregate another beneficiary's history.
+    start, end = period_bounds(version["allowance_period"], day, version)
+    counted, count, first, last = period_count(accepted, version, start, end, day)
+    if count is None or not _evidenced(counted):
+        return None
+    used = await open_uses(db, user, row["id"], first, last)
+    if used is None:
+        return None
+    return {"start": first.isoformat(), "end": last.isoformat() if last else None, "zone": zone.key,
+            "total_quarters": count * 4, "used_quarters": used, "remaining_quarters": max(0, count * 4 - used)}
+
+
+async def attach_trainer_uses(db, user, lessons):
+    """Return only the signed-in trainer's recorded uses on their current lesson and rider."""
+    def assignment(row):
+        trainer = row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")
+        rider = row.get("substitute_rider_id") or row.get("rider_id")
+        return trainer, rider
+
+    owned = {row["id"]: row for row in lessons if assignment(row)[0] == user["id"]}
+    histories = {}
+    if not owned:
+        return
+    fields = ("id", "lesson_id", "agreement_id", "version", "kind", "state", "unit_quarters")
+    query = barn_filter(user, {"trainer_user_id": user["id"], "lesson_id": {"$in": list(owned)}})
+    projection = {key: 1 for key in (*fields, "rider_id")}
+    async for use in db[COLLECTION].find(query, projection).sort([("used_at", 1), ("id", 1)]):
+        lesson = owned.get(use["lesson_id"])
+        if not lesson or not use.get("rider_id") or use["rider_id"] != assignment(lesson)[1]:
+            continue
+        rate = use.get("unit_quarters", 4)
+        if type(rate) is not int or rate not in (1, 2, 4) or use.get("state") not in ("used", "returned"):
+            continue
+        history = {key: use.get(key) for key in fields}
+        history["unit_quarters"] = rate
+        histories.setdefault(lesson["id"], []).append(history)
+    if histories:
+        fields = ("id", "trainer_id", "trainer_user_id", "substitute_trainer_id", "rider_id", "substitute_rider_id")
+        query = barn_filter(user, {"id": {"$in": list(histories)}})
+        async for current in db.lessons.find(query, {key: 1 for key in fields}):
+            lesson = owned[current["id"]]
+            if assignment(current) == assignment(lesson):
+                lesson["allowance_uses"] = histories[current["id"]]
+
+
 async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     """What this lesson's rider and student agreements say, read in the caller's transaction when it passes one.
     Checks the agreement rows as needs_review does, so whatever it would refuse is a review here too."""
@@ -356,7 +408,7 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
         return REVIEW  # a list or empty id still matches the lookup; a legacy row is a review, never an error
     if lesson.get("student_profile_id") and lesson["student_profile_id"] != rider.get("student_profile_id"):
         return REVIEW
-    zone = await _zone(db, user, session)
+    zone = await allowance_zone(db, user, session)
     day = lesson_day(lesson.get("start_time"), zone)
     if day is None:
         return REVIEW

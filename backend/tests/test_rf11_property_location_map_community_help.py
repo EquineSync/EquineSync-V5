@@ -71,6 +71,10 @@ class _Cursor:
             self.rows.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
         return self
 
+    async def __aiter__(self):
+        for row in self.rows:
+            yield _project(row, self.projection)
+
     async def to_list(self, limit):
         return [_project(row, self.projection) for row in self.rows[:limit]]
 
@@ -133,6 +137,7 @@ class _FakeDB:
             }
         ])
         # The reader's own horses decide what an owner sees (FD-2026-09-09-24).
+        self.student_profiles = _Collection([])
         self.owners = _Collection([])
         self.horses = _Collection([
             {"id": "horse-juniper", "barn_id": "barn-1", "name": "Juniper", "owner_user_id": "owner-1"},
