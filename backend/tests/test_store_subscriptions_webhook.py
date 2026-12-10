@@ -235,6 +235,39 @@ def test_empty_credentials_never_authenticate(value):
     assert wh.verify_authorization(value, value) is False
 
 
+# A header a sender could really present: close to the configured value, so a log that echoed either would show it.
+MISTYPED = SECRET + "-mistyped"
+BODY_MARKER = "synthetic-webhook-body-marker"
+
+
+@pytest.mark.parametrize(("enabled", "configured", "header", "status", "reason"), [
+    (None, None, MISTYPED, 503, "receiver_not_enabled"),
+    ("false", SECRET, SECRET, 503, "receiver_not_enabled"),
+    ("true", SECRET, None, 401, "no_credential"),
+    (None, SECRET, "Bearer ", 401, "no_credential"),
+    ("true", SECRET, MISTYPED, 401, "credential_mismatch"),
+    (None, SECRET, f"Bearer {MISTYPED}", 401, "credential_mismatch"),
+], ids=["unused", "switched-off", "no-header", "scheme-only-header", "mistyped-header", "mistyped-bearer-header"])
+def test_each_refusal_writes_one_log_line_that_names_it_and_nothing_secret(monkeypatch, caplog, enabled, configured,
+                                                                          header, status, reason):
+    """Every case is a configuration the service starts with and a request a sender can make."""
+    import logging
+
+    for key, value in (("REVENUECAT_WEBHOOK_ENABLED", enabled), ("REVENUECAT_WEBHOOK_SECRET", configured)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    body = _event("TEST", event_id="e-refused", at=T0, note=BODY_MARKER)
+    with caplog.at_level(logging.DEBUG):
+        response = _post(_client(_DB()), body, auth=header)
+    assert response.status_code == status
+    lines = [record.getMessage() for record in caplog.records if record.name == wh.logger.name]
+    assert lines == [f"store-subscriptions webhook refused: status={status} reason={reason}"]
+    for value in (MISTYPED, SECRET, BODY_MARKER):   # the header, the configured value, the body: in no logger's line
+        assert value not in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Purchase, idempotency, and what never lands
 # ---------------------------------------------------------------------------

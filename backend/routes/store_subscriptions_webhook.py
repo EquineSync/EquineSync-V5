@@ -136,6 +136,21 @@ class _AccountUnresolved(RuntimeError):
     """No EquineSync user matches any of the event's app user ids yet."""
 
 
+# Why a delivery was refused before its body was read. One of these fixed words is the only thing a refusal logs.
+REFUSED_CONFIG_INVALID = "config_invalid"            # the switch is not true/false, or it is on without a usable secret
+REFUSED_NOT_ENABLED = "receiver_not_enabled"         # the switch is false, or neither switch nor secret is set
+REFUSED_NO_CREDENTIAL = "no_credential"              # no Authorization header, or one with nothing after the scheme
+REFUSED_CREDENTIAL_MISMATCH = "credential_mismatch"  # a value was sent and it is not the configured one
+
+
+def _refusal(status_code: int, reason: str, detail: str) -> HTTPException:
+    """The refusal to raise, after one log line that says which refusal it was. A mistyped dashboard value would
+    otherwise show only on the sender's side. The line carries the status and one of the fixed words above: never the
+    header, the configured value or the body (which has not been read)."""
+    logger.warning("store-subscriptions webhook refused: status=%s reason=%s", status_code, reason)
+    return HTTPException(status_code, detail)
+
+
 # ----------------------------------------------------------------------
 # Router
 # ----------------------------------------------------------------------
@@ -149,11 +164,13 @@ class _AuthenticatedWebhookRoute(APIRoute):
             try:
                 secret = revenuecat_webhook_secret()
             except ConfigError:
-                raise HTTPException(503, "Webhook unavailable.") from None
+                raise _refusal(503, REFUSED_CONFIG_INVALID, "Webhook unavailable.") from None
             if secret is None:
-                raise HTTPException(503, "Webhook unavailable.")
-            if not verify_authorization(request.headers.get("Authorization"), secret):
-                raise HTTPException(401, "Invalid webhook authorization.")
+                raise _refusal(503, REFUSED_NOT_ENABLED, "Webhook unavailable.")
+            presented = request.headers.get("Authorization")
+            if not verify_authorization(presented, secret):
+                reason = REFUSED_CREDENTIAL_MISMATCH if revenuecat_credential(presented) else REFUSED_NO_CREDENTIAL
+                raise _refusal(401, reason, "Invalid webhook authorization.")
             return await handler(request)
 
         return authenticated
