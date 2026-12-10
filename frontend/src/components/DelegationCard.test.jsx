@@ -1506,3 +1506,118 @@ test("two overlapping reads of the signed-in user that land after the card has g
     expect(refreshMe()).toHaveBeenCalledTimes(2);
   } finally { jest.useRealTimers(); }
 });
+
+// The lead's follow-up to #1870 (its known limits 2 and 3). The client refuses the response to a request sent before the
+// session's identity version moved, as when a read of the signed-in user lands while an answer is on its way
+// (lib/api.js: "The response belongs to an earlier session or barn." for a response, "The request belongs to an earlier
+// session or barn." for an error). The answer may have been saved, so no toast says it failed: the card reads the
+// signed-in user (for an accept), the list and the record, and the list shows what was saved.
+const REFUSED_ON_RETURN = ["The response belongs to an earlier session or barn.", "The request belongs to an earlier session or barn."];
+test.each(REFUSED_ON_RETURN)("an accept whose response the client refused (%s) shows no failure toast, and the card still reads the signed-in user, the list and the record", async (message) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(new Error(message));
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  const before = listed();
+  fireEvent.click(accept);
+  await waitFor(() => expect(listed()).toBe(before + 1));
+  await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each(REFUSED_ON_RETURN)("a decline whose response the client refused (%s) shows no failure toast, and the card still reads the list and the record", async (message) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(new Error(message));
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  const before = listed();
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(listed()).toBe(before + 1));
+  await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+// The client's refusals before a request is sent: nothing was saved, so the toast still says so.
+test.each([
+  "This request belongs to an earlier confirmed session.",
+  "Confirm the current signed-in session before continuing.",
+  "This saved work belongs to another session.",
+  "The queued work belongs to another active barn.",
+  "The signed-in session changed in another tab. Reload to confirm your access.",
+])("an accept the client refused to send (%s) still says it could not accept", async (message) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(new Error(message));
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not accept"));
+});
+
+// The lead's follow-up to #1870 (its known limit 2): a grant sent while the card's read of the signed-in user is out has
+// its response refused when that read lands. Offer is held while an accept waits for that read, ME_WAIT_MS at most.
+const offerForm = () => {
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-12-20T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+};
+const delegatorWithAnOffer = () => listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [offer({ can_respond: true })] });
+
+test("Offer is held while an accept waits for its read of the signed-in user, and can be sent once that read is done", async () => {
+  delegatorWithAnOffer();
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  const me = deferred(); mockAuth.current.refreshMe.mockReturnValue(me.promise);
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  offerForm();
+  expect(screen.getByTestId("delegation-submit")).not.toBeDisabled();
+  fireEvent.click(accept);
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId("delegation-submit")).toBeDisabled();
+  fireEvent.submit(screen.getByTestId("delegation-form"));  // as a click that lands before the render that turns it off
+  await act(async () => {});
+  expect(mockAccessExecute).not.toHaveBeenCalled();
+  await act(async () => { me.resolve({ id: "me" }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-submit")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledTimes(1));
+  expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.objectContaining({ to_user_id: "g1", reason: "Show weekend" }));
+});
+
+test("Offer is held five seconds at most for a read of the signed-in user that never answers", async () => {
+  jest.useFakeTimers();
+  try {
+    delegatorWithAnOffer();
+    api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+    mockAuth.current.refreshMe.mockReturnValue(new Promise(() => {}));  // never answers
+    render(<DelegationCard />);
+    const accept = await screen.findByTestId("delegation-accept-d2");
+    offerForm();
+    fireEvent.click(accept);
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(screen.getByTestId("delegation-submit")).toBeDisabled();
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    await waitFor(() => expect(screen.getByTestId("delegation-submit")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("delegation-submit"));
+    await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledTimes(1));
+  } finally { jest.useRealTimers(); }
+});
+
+test("a decline, which reads nothing, holds no Offer while it is on its way", async () => {
+  delegatorWithAnOffer();
+  const post = deferred(); api.post.mockReturnValue(post.promise);
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  offerForm();
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId("delegation-submit")).not.toBeDisabled();
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledTimes(1));
+  await act(async () => { post.resolve({ data: { id: "d2", status: "declined" } }); });
+});

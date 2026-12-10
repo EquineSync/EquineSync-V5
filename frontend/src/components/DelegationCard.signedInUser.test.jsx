@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { api, tokens, sessionIdentity } from "../lib/api";
 import { can } from "../lib/permissions";
+import { toast } from "sonner";
 import DelegationCard from "./DelegationCard";
 
 jest.mock("../lib/writeQueue", () => ({ setWriteQueueContext: jest.fn() }));
@@ -14,13 +15,21 @@ jest.mock("../native/storeBilling", () => ({ configureStoreBilling: jest.fn(), l
 jest.mock("../lib/analytics", () => ({ EVENTS: {}, resetAnalytics: jest.fn(), setRoleContext: jest.fn(), track: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 // Someone who cannot delegate: the editor is off, and an answer is a plain request (as in DelegationCard.test.jsx).
-// Its read is one function, as the hook's is: the card reads the list again whenever it changes.
+// Its read is one function, as the hook's is: the card reads the list again whenever it changes. For a delegator
+// (mockEditor.on), a grant is one request through the client, as the editor's command is.
 const mockRead = (...args) => require("../lib/api").api.get(...args);
-jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({
-  disabled: true, locked: false, pending: null, busy: false, recovery: { status: "ready" },
+const mockEditor = { on: false };
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: (options) => ({
+  disabled: !mockEditor.on, locked: false, pending: null, busy: false, recovery: { status: "ready" },
   read: mockRead, refreshSource: jest.fn(), capture: () => () => true,
   sourceReview: null, reviewSource: async () => false, acceptReviewedSource: () => {}, requestConfig: {},
-  guardLeave: (action) => action(), execute: async () => null,
+  guardLeave: (action) => action(),
+  execute: async (action, data) => {
+    if (!mockEditor.on) return null;
+    const result = await require("../lib/api").api.post("/delegations", data);
+    await options.onSuccess?.(result.data, action);
+    return result;
+  },
 }) }));
 
 const CAP = "incident:resolve";
@@ -39,6 +48,7 @@ const meReads = () => api.get.mock.calls.filter(([url]) => url === "/auth/me").l
 
 let me, saved;
 beforeEach(() => {
+  mockEditor.on = false;
   localStorage.clear(); tokens.clear(); sessionIdentity.set(null);
   tokens.set({ token: "access-g", refresh_token: "refresh-g" });
   saved = false; me = () => groom(saved ? [CAP] : []);
@@ -130,7 +140,8 @@ describe("through the real API client", () => {
   beforeEach(() => {
     jest.restoreAllMocks();  // no spies here: every request goes through the client to the adapter
     adapter = api.defaults.adapter;
-    server = { held: new Set(), posts: [], answered: false, listDelay: 0, holdMe: false, holdNext: 0, meQueue: [], meReads: 0, listReads: 0, answer: "saved" };
+    server = { held: new Set(), posts: [], answered: false, listDelay: 0, holdMe: false, holdNext: 0, meQueue: [], meReads: 0, listReads: 0, answer: "saved",
+      canDelegate: false, grants: 0, holdAnswers: false, answerQueue: [] };
     api.defaults.adapter = async (config) => {
       const url = config.url;
       if (url === "/auth/me") {
@@ -144,15 +155,19 @@ describe("through the real API client", () => {
         else if (server.holdMe && server.answered) await new Promise((release) => server.meQueue.push(release));
         return reply(config, snapshot);
       }
+      if (url === "/delegations" && config.method === "post") { server.grants += 1; return reply(config, { id: "d9", status: "pending" }); }
+      if (url === "/staff-portal/staff-directory") return reply(config, [{ id: "g1", full_name: "Gus Groom", role: "groom" }]);
       if (url === "/delegations") {
         server.listReads += 1;
-        const list = { acceptance_required: true, can_delegate: false, active_for_me: [...server.held], delegable_capabilities: [], delegations: offers() };
+        const list = { acceptance_required: true, can_delegate: server.canDelegate, active_for_me: [...server.held],
+          delegable_capabilities: server.canDelegate ? [CAP2] : [], delegations: offers() };
         if (server.answered && server.listDelay) await later(server.listDelay);  // the list answers after the user read does
         return reply(config, list);
       }
       const answer = /^\/delegations\/(d\d)\/respond$/.exec(url);
       if (answer && config.method === "post") {
         server.posts.push(answer[1]); server.answered = true; server.held.add(capOf[answer[1]]);  // saved, or saved elsewhere
+        if (server.holdAnswers) await new Promise((release) => server.answerQueue.push(release));  // saved; its response held
         if (server.answer === "409") throw failure(config, 409, { detail: "This delegation is not awaiting an answer" });
         if (server.answer === "503") throw failure(config, 503, { detail: "Service unavailable" });
         return reply(config, { id: answer[1], status: "active" });
@@ -315,5 +330,63 @@ describe("through the real API client", () => {
       expect(server.meReads).toBe(4);  // the first session's own, the two accepts', and the new session's own
       expect(server.posts).toEqual(["d2", "d3"]);
     } finally { jest.useRealTimers(); }
+  });
+
+  // The lead's follow-up to #1870 (its known limit 3): the first accept's read of the signed-in user answers after five
+  // seconds, the second offer's accept is sent once its control is back on, and the first read lands while that answer
+  // is on its way. The read moves the session's identity version, so the client refuses the second answer's response,
+  // although the server saved it. No toast says it failed; the card reads the user and the list, which show it.
+  test("an accept whose response the client refuses, because an earlier accept's read of the signed-in user landed while it was on its way, shows no failure toast, and the card shows the answer", async () => {
+    jest.useFakeTimers();
+    try {
+      mountSignedIn();
+      await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents"));
+      server.holdNext = 1;  // the first accept's read of the signed-in user; any later read answers at once
+      fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+      await waitFor(() => expect(server.meQueue).toHaveLength(1));
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      const second = await screen.findByTestId("delegation-accept-d3");
+      await waitFor(() => expect(second).not.toBeDisabled());
+      server.holdAnswers = true;
+      fireEvent.click(second);
+      await waitFor(() => expect(server.answerQueue).toHaveLength(1));
+      await releaseInOrder();  // the first read lands while the second answer is on its way
+      await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
+      server.holdAnswers = false;
+      for (const release of server.answerQueue.splice(0)) { await act(async () => { release(); }); await settle(); }
+      await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
+      await waitFor(() => expect(screen.getByTestId("delegation-d3")).toHaveTextContent("live"));
+      await settle();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledTimes(1);  // the first accept's "Accepted"; the second says nothing
+      expect(server.posts).toEqual(["d2", "d3"]);
+    } finally { jest.useRealTimers(); }
+  });
+
+  // The lead's follow-up to #1870 (its known limit 2): a grant sent while the card's read of the signed-in user is out
+  // would have its response refused when that read lands. Offer is held until the read is done, and then goes.
+  test("a delegator's Offer is held while an accept's read of the signed-in user is out, and goes once that read is done", async () => {
+    mockEditor.on = true; server.canDelegate = true;
+    mountSignedIn();
+    const accept = await screen.findByTestId("delegation-accept-d2");
+    server.holdNext = 1;  // the accept's read of the signed-in user
+    await waitFor(() => expect(screen.getByTestId("delegation-to")).toHaveTextContent("Gus Groom"));
+    fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+    fireEvent.click(screen.getByTestId(`delegation-cap-${CAP2}`));
+    fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-12-20T18:00" } });
+    fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+    fireEvent.click(accept);
+    await waitFor(() => expect(server.meQueue).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("delegation-submit"));
+    await act(async () => { await later(5); });
+    expect(server.grants).toBe(0);  // not sent while the read is out
+    for (const release of server.meQueue.splice(0)) await act(async () => { release(); await later(5); });
+    await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
+    await waitFor(() => expect(screen.getByTestId("delegation-submit")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("delegation-submit"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Offered; it applies once they accept it"));
+    expect(server.grants).toBe(1);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(server.posts).toEqual(["d2"]);
   });
 });
