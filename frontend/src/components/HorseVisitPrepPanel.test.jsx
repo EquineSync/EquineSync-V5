@@ -265,6 +265,23 @@ describe("an answer the server refuses", () => {
   });
 });
 
+// A task's own refusal is not read as more than it says: it shows in that form, in the server's words. Only a refused
+// answer is known to cover the person's task as well (the checks an answer fails come before the task's own).
+test("a task the server refuses says so in its own form, in the server's words, and nothing else on the panel changes", async () => {
+  serveLists([list()]);
+  api.post.mockRejectedValueOnce(refused(403, "You are not connected to this horse."));
+  render(<HorseVisitPrepPanel horseId="h1" answerable />);
+  fireEvent.click(await screen.findByTestId("horse-visit-prep-record-vp1-t1-open"));
+  const form = screen.getByTestId("horse-visit-prep-record-vp1-t1");
+  fireEvent.click(within(form).getByLabelText("Done"));
+  fireEvent.click(within(form).getByTestId("horse-visit-prep-record-vp1-t1-save"));
+  expect((await within(form).findByRole("alert")).textContent).toBe("You are not connected to this horse.");
+  expect(within(form).getByLabelText("Done")).toBeChecked();
+  expect(screen.queryByTestId("horse-visit-prep-refusal")).toBeNull();
+  expect(screen.getByTestId("horse-visit-prep-answer-vp1-q1-open")).toBeInTheDocument();
+  expect(reads()).toBe(1);
+});
+
 test("an answer someone gave says it was them only for the reader who gave it", async () => {
   const answered = { key: "q1", label: "Any lameness this week?", answer: "unknown", note: null, recorded_by: "u9", recorded_at: "2026-12-11T10:00:00+00:00", history: [] };
   serveLists([list({ readiness: [answered] })]);
