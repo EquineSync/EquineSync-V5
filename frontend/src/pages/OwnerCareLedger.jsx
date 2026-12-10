@@ -485,6 +485,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
 
       {/* FD-2026-09-09-28 (A8): the owner sees every provider report on their horse */}
       <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
+      {/* FF-26-R006: documents a provider handed to this person for this horse (hidden while there are none). Here as
+          well as in the health view: a parent or a rider who owns the horse has this page and not that one. */}
+      <DocumentHandoffsReceived horseId={horseId} testid="owner-document-handoffs" />
 
       <AskTheBarnWords.Provider value={changeRequests.list === "on" ? ASK_THE_BARN_WORDS : null}>
         <RecentOwnerRequests requests={data.recent_owner_requests} />

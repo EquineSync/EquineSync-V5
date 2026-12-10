@@ -7,7 +7,8 @@ import { activeBarn, api } from "../lib/api";
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
 jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
-let mockUser = { id: "u1", role: "groom", barn_id: "b1" };
+// A manager of the horse's barn: one of the people the server lets record a task or answer (_still_connected).
+let mockUser = { id: "u1", role: "barn_manager", barn_id: "b1" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 
 const READ = "/horses/h1/visit-prep";
@@ -29,7 +30,7 @@ const HORSE = "/horses/h1";
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockUser = { id: "u1", role: "groom", barn_id: "b1" };
+  mockUser = { id: "u1", role: "barn_manager", barn_id: "b1" };
 });
 
 describe("where the switch is off, or the list cannot be read, nothing new shows", () => {

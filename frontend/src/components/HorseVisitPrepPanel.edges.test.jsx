@@ -9,15 +9,16 @@ import { api } from "../lib/api";
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
 const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
 jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
-let mockUser = { id: "u1", role: "groom", barn_id: "b1" };
+// A manager of the horse's barn: one of the people the server lets record a task (_still_connected).
+let mockUser = { id: "u1", role: "barn_manager", barn_id: "b1" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 
 const SEEN = "2026-12-14T07:05:00+00:00";
 const first = { key: "t1", label: "Bring him in from the field", assignee_user_id: "u1", outcome: "done", note: "In at 7",
-  recorded_by: "u1", recorded_at: SEEN, history: null };
+  recorded_by: "u1", recorded_at: SEEN, history: [] };
 const list = (task) => ({
   id: "vp1", template_name: "Farrier visit", horse_id: "h1", horse_name: "Comet", barn_id: "b1", day: "2026-12-14",
-  status: "active", created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep",
+  status: "open", created_at: "2026-12-10T09:00:00+00:00", label: "Visit prep",
   professional: { user_id: "p1", name: "Pat Farrier" },
   tasks: [task], readiness: [], reminders: [],
 });
@@ -25,7 +26,7 @@ const refused = (status, detail) => Object.assign(new Error(`status ${status}`),
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockUser = { id: "u1", role: "groom", barn_id: "b1" };
+  mockUser = { id: "u1", role: "barn_manager", barn_id: "b1" };
 });
 
 test("changing a task already recorded sends the time of that record, so the server takes the change", async () => {

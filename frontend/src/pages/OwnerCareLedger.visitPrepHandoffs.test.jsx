@@ -1,5 +1,7 @@
 // FF-26-R004 and FF-26-R006, the owner's side: a provider's visit prep shows on the horse's care page, and documents a
-// provider handed to this owner show with the horse's health documents.
+// provider handed to this owner show with the horse's documents, on the care page and in the health view. The care
+// page (/owner/horses/:horseId) is the one a parent or a rider who owns the horse has; the health view takes the
+// horse_owner role only (App.js).
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -36,9 +38,12 @@ test("while both are switched off (their routes answer 404) the owner's pages sh
   serve({ prep: OFF, handoffs: OFF });
   const care = show("/owner/horses/Juniper");
   await waitFor(() => expect(asked(PREP)).toBe(true));
+  await waitFor(() => expect(asked(HANDOFFS)).toBe(true));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByTestId("owner-visit-prep")).toBeNull();
+  expect(screen.queryByTestId("owner-document-handoffs")).toBeNull();
   care.unmount();
+  api.get.mockClear();
   show("/my-horses/health/Juniper", "health");
   await screen.findByTestId("owner-purpose-health");
   await waitFor(() => expect(asked(HANDOFFS)).toBe(true));
@@ -52,11 +57,15 @@ test("visit prep shows on the horse's care page", async () => {
   expect(await screen.findByTestId("owner-visit-prep")).toHaveTextContent("Any lameness?");
 });
 
-test("documents handed to the owner show with the horse's health documents, for this horse only", async () => {
+test.each([
+  ["on the horse's care page", "/owner/horses/Juniper"],
+  ["in the health view", "/my-horses/health/Juniper"],
+])("documents handed to the owner show with the horse's documents %s, for this horse only", async (_, address) => {
   serve({ prep: OFF, handoffs: () => Promise.resolve({ data: { items: [HANDOFF, { ...HANDOFF, id: "pdh2", horse_id: "Other", horse_name: "Other",
     documents: [{ ...HANDOFF.documents[0], id: "d2", title: "Someone else's exam" }] }] } }) });
-  show("/my-horses/health/Juniper", "health");
+  show(address);
   const card = await screen.findByTestId("owner-document-handoffs");
   expect(card).toHaveTextContent("Lameness exam");
   expect(card).not.toHaveTextContent("Someone else's exam");
+  expect(screen.getAllByTestId("owner-document-handoffs")).toHaveLength(1);
 });

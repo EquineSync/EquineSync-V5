@@ -1,6 +1,7 @@
 // FF-26-R004, the provider's side (routes/provider_visit_prep.py), two edges the other file leaves open:
-// - a save with no answer reads the card again; if that read is refused (the session ended, the plan or the switch
-//   went off), the card is taken away, as a refused first read leaves it away, and the old lists are not kept;
+// - a save with no answer reads the card again; if that read is refused (the session ended: 401; the plan no longer
+//   covers it: the coded 403 of core/provider_entitlements.py; the switch went off: 404), the card is taken away, as a
+//   refused first read leaves it away, and the old lists are not kept;
 // - with messaging granted, a template with no tasks needs nobody assigned, so the horse's people are not read.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -25,7 +26,9 @@ const applied = (over = {}) => ({ id: "pvpl1", template_name: "Farrier visit", h
   tasks: [{ key: "i1", label: "Bring him in", assignee_user_id: "o1", outcome: "not_needed", note: null, recorded_by: "o1", recorded_at: "2026-12-14T07:00:00+00:00" }],
   readiness: [{ key: "i2", label: "Any lameness?", answer: null, note: null, recorded_by: null, recorded_at: null }],
   reminders: [{ key: "i3", label: "No bute the day before" }], ...over });
-const PEOPLE_H2 = [{ user_id: "o2", name: "Owen Owner", role: "owner", relation: "owner" }];
+const PEOPLE_H2 = [{ user_id: "o2", name: "Owen Owner", role: "horse_owner", relation: "owner" }];
+const PLAN_REFUSAL = { code: "premium_required", capability: "client_notes", state: "locked", plan_code: "service_provider_free",
+  message: "This is a Service Provider Premium capability." };
 const refused = (status, detail) => Object.assign(new Error(`status ${status}`), { response: { status, data: { detail } } });
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 const readsOf = (path) => api.get.mock.calls.filter(([url]) => url === path).length;
@@ -35,7 +38,8 @@ beforeEach(() => { jest.clearAllMocks(); });
 
 test.each([
   ["the session ended (401)", refused(401, "Session ended")],
-  ["the plan or the switch is off (404)", refused(404, "Not found")],
+  ["the plan no longer covers it (403)", refused(403, PLAN_REFUSAL)],
+  ["the switch is off (404)", refused(404, "Not found")],
 ])("a template save with no answer reads the card again; when %s, the card is taken away", async (_, refusal) => {
   const answers = {
     [TEMPLATES]: [() => Promise.resolve({ data: { items: [template()] } }), () => Promise.reject(refusal)],
