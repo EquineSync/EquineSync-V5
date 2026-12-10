@@ -31,9 +31,10 @@ const EMERGENCY_ROUTE = "/admin/portal/emergency-access";
 // a super admin can hold one (OPERATOR_ROLE): a grant never opens anything for another person, or after signing in again.
 const GRANT_YOURS = "A grant opens one barn's horse and facility records for you alone, on the sign-in that opened it, until it expires or you close it.";
 // One open grant for each operator, whatever the barn: a second open is refused while one is open
-// (core/break_glass.open_grant). A grant changes the Horse and Facility reads only; the account view is cut to its
-// summary whenever the switch is on (routes/admin_portal/assist.py), grant or no grant.
-const GRANT_USE = "You can have one grant open at a time, whichever barn it is for. With it open, read that barn's records under Horse or Facility in Open a record; an account lookup stays brief either way.";
+// (core/break_glass.open_grant). A grant changes the Horse and Facility reads only. An account view's horses and
+// invoices are cut to summary fields whenever the switch is on (routes/admin_portal/assist.py,
+// core/break_glass.limit_account_view), grant or no grant; the rest of that view comes whole.
+const GRANT_USE = "You can have one grant open at a time, whichever barn it is for. With it open, read that barn's records under Horse or Facility in Open a record; an account lookup lists horses and invoices in brief either way.";
 // Shown where the refusal has the code and no sentence of its own. The server sends one today (core/break_glass.require_grant).
 const NEEDS_GRANT = "These records need an open emergency access grant.";
 // A grant is opened for a barn, and a refused horse read does not say which barn the horse is in. The account view does.

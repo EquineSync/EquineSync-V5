@@ -10,7 +10,7 @@ import { toast } from "sonner";
 // FF-42-R006 on the Assist screen. With IDENTITY_FEATURES=break_glass on, routes/admin_portal/assist.py refuses a horse's
 // or a facility's records without the reader's own open grant for that barn (403, detail { code, message }), and marks an
 // account view break_glass_limited. Off, neither answer exists, so the first block is the switched-off screen.
-// Every answer below is in the shape the server sends it.
+// Every answer below is in the shape the server sends it, except the three bodies in the group titled "not sent today".
 
 let mockUser;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -24,7 +24,7 @@ const SUPPORT = { id: "su", platform_role: "support_admin" };
 const NEEDS_GRANT = "This barn's records need an open emergency access grant for this barn.";
 const YOURS = "A grant opens one barn's horse and facility records for you alone, on the sign-in that opened it, until it expires or you close it. "
   + "You can have one grant open at a time, whichever barn it is for. With it open, read that barn's records under Horse or Facility in Open a record; "
-  + "an account lookup stays brief either way. Open a grant, or close the one you have, in Emergency access.";
+  + "an account lookup lists horses and invoices in brief either way. Open a grant, or close the one you have, in Emergency access.";
 const NEEDS_GRANT_UNWORDED = "These records need an open emergency access grant.";
 const NOT_YOURS = "Only a super admin can open emergency access, and a grant opens a barn's horse and facility records for that super admin alone.";
 const HORSE_BARN = "A grant is opened for the horse's barn. An account lookup lists each of that account's horses with its barn id.";
@@ -199,7 +199,7 @@ describe("after a refusal for want of a grant", () => {
     expect(screen.getByTestId("assist-emergency-needed")).toHaveTextContent("Not opened: Horse · h-1.");
   });
 
-  test("the refusal goes as soon as the next read starts, and a record that then opens shows none", async () => {
+  test("the refusal goes as soon as the next Open starts, and a record that then opens shows none", async () => {
     let answer;
     reads["horses/h-1"] = () => new Promise((resolve) => { answer = resolve; });
     fireEvent.click(screen.getByTestId("assist-open-submit"));
@@ -408,7 +408,7 @@ describe("a refusal while a limited account view is on the page", () => {
     expect(screen.getByTestId("assist-view")).toHaveTextContent('"barn_id": "barn-1"');
   });
 
-  test("once the next read clears the refusal, the account's line says who can open a grant again, once", async () => {
+  test("once the next Open clears the refusal, the account's line says who can open a grant again, once", async () => {
     await both();
     ask("accounts", "own-1");
     await waitFor(() => expect(asked("accounts/own-1")).toHaveLength(2));
@@ -419,9 +419,9 @@ describe("a refusal while a limited account view is on the page", () => {
     expect(screen.getByTestId("assist-account-limited")).toHaveTextContent(`${BRIEF} ${YOURS}`);
   });
 
-  // The next read here answers "not found", so no new account view lands: the line says it again because the refusal
-  // went when that read started, not because a fresh view arrived.
-  test("the account's line says it again when the next read fails another way, with the same account still on the page", async () => {
+  // The next Open here answers "not found", so no new account view lands: the line says it again because the refusal
+  // went when that Open started, not because a fresh view arrived.
+  test("the account's line says it again when the next Open fails another way, with the same account still on the page", async () => {
     await both();
     reads["horses/h-9"] = () => Promise.reject(refused(404, "Horse not found."));
     ask("horses", "h-9");
