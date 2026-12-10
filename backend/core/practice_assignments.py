@@ -203,11 +203,19 @@ def _report_view(row: Dict[str, Any], items: Dict[str, Dict[str, Any]], *, staff
     item = items.get(row["item_id"]) or {}
     response = row.get("response")
     shown = response if staff or (response and response.get("shared") is True) else None
+    changed = bool(item) and item.get("text_version") != row["item_version"]
     view = {"id": row["id"], "item_id": row["item_id"], "item_version": row["item_version"],
-            "item_changed_since": bool(item) and item.get("text_version") != row["item_version"],
+            "item_changed_since": changed,
             "practiced_on": row["practiced_on"], "note": row.get("note"), "kind": "self_report",
             "label": "Self-reported practice. Not a lesson or an assessment.", "reported_at": row["reported_at"],
             "response": {k: shown.get(k) for k in ("text", "shared", "responded_at")} if shown else None}
+    # The words the report was made against, where the list no longer shows them beside it: the
+    # item was reworded since, or is off the active list. A report's photo stays open after such
+    # a change, so its reader needs the words it belongs to. Sent only on a report this reader
+    # is already given.
+    reported = row.get("item_text_at_report")
+    if (changed or item.get("status") != "active") and isinstance(reported, str) and reported.strip():
+        view["item_text_at_report"] = reported
     if staff:
         view["reported_by_user_id"] = row.get("reported_by_user_id")
     return view

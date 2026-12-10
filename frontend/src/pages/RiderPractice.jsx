@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { PrivatePracticeFile } from "../components/PrivatePracticeFile";
+import { PracticeReportItemNote } from "../components/PracticeReportItemNote";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { Card, PageHeader } from "../components/Primitives";
@@ -230,8 +231,8 @@ function Report({ media, report, reload, setNotice, requestConfig, onForm }) {
   return <li className="mt-2 border-l-2 border-equine-graphite/60 pl-3 text-[13px]" data-testid={`practice-report-${report.id}`}>
     <p>Practised {dayLabel(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
     <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
+    <PracticeReportItemNote report={report} />
     {media && <PrivatePracticeFile reportId={report.id} />}
-    {report.item_changed_since && <p className="text-[12px] text-equine-inkMuted">The item has changed since this report.</p>}
     {answered && <p className="mt-1">Reply: {answered.text} <span className="text-[12px] text-equine-inkMuted">({answered.shared ? "the family can see this" : "the family can't see this"})</span></p>}
     {replying ? <div className="mt-2">
       <label className="text-[12px]">Reply<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>

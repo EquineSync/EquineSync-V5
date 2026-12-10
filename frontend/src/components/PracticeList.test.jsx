@@ -324,3 +324,27 @@ test("a photo report refused with 404 says where an outstanding photo consent ca
     else delete globalThis.crypto;
   }
 });
+
+test("a report shows the words it was made against where the server sends them, before its photo control", async () => {
+  const row = (extra) => ({ ...report, response: null, ...extra });
+  api.get.mockResolvedValue({ data: { ...practice, private_media_enabled: true, self_reports: [
+    row({ id: "reworded", item_text_at_report: " Two-point, 3 x 1 minute. " }),
+    row({ id: "archived", item_id: "gone", item_changed_since: false, item_text_at_report: "Walk on a long rein" }),
+    row({ id: "no-words" }),
+    row({ id: "same", item_changed_since: false }),
+    row({ id: "not-text", item_changed_since: false, item_text_at_report: { text: "Walk" } }),
+    row({ id: "blank", item_changed_since: false, item_text_at_report: "   " }),
+  ] } });
+  await open();
+  const note = (id) => screen.queryByTestId(`practice-report-item-note-${id}`);
+  expect(note("reworded").textContent).toBe("The item has changed since this report. When this was reported, the item read: “Two-point, 3 x 1 minute.”");
+  expect(note("archived").textContent).toBe("When this was reported, the item read: “Walk on a long rein”");
+  expect(note("no-words").textContent).toBe("The item has changed since this report.");
+  ["same", "not-text", "blank"].forEach((id) => expect(note(id)).toBeNull());
+  expect(note("reworded")).toHaveClass("text-equine-inkMuted");
+  // An archived item's report sits under the earlier heading, where no item text is shown at all.
+  expect(within(screen.getByTestId("practice-item-i1")).queryByTestId("practice-report-archived")).toBeNull();
+  // The words come before the photo control they give context to.
+  const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
+  expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});

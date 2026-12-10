@@ -290,3 +290,24 @@ test("a late answer for the rider left behind isn't shown for the rider chosen n
   await waitFor(() => expect(screen.queryByText("Two-point")).toBeNull());
   expect(screen.getByText("Tia's item")).toBeInTheDocument();
 });
+
+test("a report shows the words it was made against where the server sends them, before its photo control", async () => {
+  serve({ ...practice, private_media_enabled: true, self_reports: [
+    { ...report, id: "reworded", item_id: "i2", item_changed_since: true, item_text_at_report: " Old wording. " },
+    { ...report, id: "archived", item_id: "i3", item_text_at_report: "Old item" },
+    { ...report, id: "no-words", item_changed_since: true },
+    { ...report, id: "not-text", item_text_at_report: { text: "Two-point" } },
+    report,
+  ] });
+  await opened();
+  const note = (id) => screen.queryByTestId(`practice-report-item-note-${id}`);
+  expect(note("reworded").textContent).toBe("The item has changed since this report. When this was reported, the item read: “Old wording.”");
+  expect(note("archived").textContent).toBe("When this was reported, the item read: “Old item”");
+  expect(note("no-words").textContent).toBe("The item has changed since this report.");
+  ["not-text", "rep1"].forEach((id) => expect(note(id)).toBeNull());
+  expect(note("reworded")).toHaveClass("text-equine-inkMuted");
+  expect(within(screen.getByTestId("practice-item-i3")).getByTestId("practice-report-archived")).toContainElement(note("archived"));
+  // The words come before the photo control they give context to.
+  const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
+  expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
