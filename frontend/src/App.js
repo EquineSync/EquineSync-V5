@@ -133,6 +133,7 @@ import ProviderInvoices from "./pages/ProviderInvoices";
 import ProviderVisits from "./pages/ProviderVisits";
 import ProviderHorses from "./pages/ProviderHorses";
 import ProviderRecommendations from "./pages/ProviderRecommendations";
+import ProviderDirectory from "./features/directory/ProviderDirectory";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
@@ -433,6 +434,9 @@ function App() {
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/recommendations" element={permit(<ProviderRecommendations />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              {/* FF-27-R004/R005: the provider directory. GET /directory/providers takes any signed-in person, so the
+                  route is not role-gated; the page shows nothing until that route answers (404 while it is switched off). */}
+              <Route path="/directory" element={<ProviderDirectory />} />
               <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />

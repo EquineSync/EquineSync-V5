@@ -27,6 +27,7 @@ import { readFailure } from "../../lib/readFailure";
 import ReadProblem, { ReadRows } from "../../components/ReadProblem";
 import SignInAgain from "../../components/SignInAgain";
 import { CorrectionLabel } from "../../components/ClinicalCorrection";
+import ProviderDirectoryListingCard from "../directory/ProviderDirectoryListingCard";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -225,6 +226,7 @@ function ProviderWorkspace() {
               <Link to="/service-provider/invoices" className="btn-secondary text-[12px]" data-testid="provider-recurring-invoices-link">Open invoices</Link>
             </div>
           </Card>
+          <ProviderDirectoryListingCard />
           <ProviderMessagesCard state={messagingState} horses={data.shared_horses || []} />
 
           <Panel

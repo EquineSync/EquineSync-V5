@@ -9,6 +9,8 @@ import FinanceRecovery from "../components/FinanceRecovery";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../components/ProviderPlanOffer";
 import { statusTone } from "../lib/invoices";
+import useDisputes from "../features/disputes/useDisputes";
+import ProviderDisputesSection from "../features/disputes/ProviderDisputes";
 
 // Provider invoicing (routes/service_provider_payments.py) with the KYC-3
 // payee choice (FD-2026-09-09-10): a practice member bills either
@@ -41,6 +43,8 @@ export default function ProviderInvoices() {
   const [actionFor, setActionFor] = useState(null);
   const [actionReason, setActionReason] = useState("");
   const [refundCents, setRefundCents] = useState("");
+  // FF-27-R008: disputes about this provider's invoices, shown only once GET /disputes answers.
+  const disputes = useDisputes();
   // FD-2026-09-28-38 item 5: recurring invoices, a Provider plan capability.
   const [recurringState, setRecurringState] = useState("locked");
   // FD-2026-09-28-38 item 6: branded invoices, a Provider plan capability.
@@ -524,6 +528,7 @@ export default function ProviderInvoices() {
         </div>
       )}
       </fieldset>
+      <ProviderDisputesSection disputes={disputes} invoices={invoices} />
     </div>
     </ProviderCheckoutScope>
   );

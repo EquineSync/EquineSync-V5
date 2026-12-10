@@ -26,6 +26,7 @@ import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
 import WardAgeNotice from "../components/WardAgeNotice";
+import FindProviderLink from "../features/directory/FindProviderLink";
 
 const DURATION_OPTIONS = [
   { value: "30_min", label: "30 minutes" },
@@ -155,6 +156,9 @@ function OwnerPortalWorkspace() {
 
       {/* ───── Provider invoices (FD-2026-09-28-39): pay vets and farriers ── */}
       {isOwner && <OwnerProviderInvoicesCard className="mb-8" />}
+
+      {/* ───── Provider directory (FF-27-R004): shown only once GET /directory/providers answers ── */}
+      <FindProviderLink className="mb-8" />
 
       {/* ───── Lesson packages (G1 close-out A6): buy trainer lesson credits ── */}
       {isPayer && <TrainerPackagesShop className="mb-8" />}

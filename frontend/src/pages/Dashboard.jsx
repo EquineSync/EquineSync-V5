@@ -27,6 +27,7 @@ import { RESUMABLE_STATUSES, STATUS_LABEL } from "../lib/subscriptionBilling";
 import { isNativeShell } from "../lib/nativeShell";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
+import FindProviderLink from "../features/directory/FindProviderLink";
 
 /**
  * Stable Command — operational glance, not an analytics board.
@@ -363,6 +364,9 @@ function DashboardWorkspace({ actorId, barnId }) {
           </ul>
         </div>
       )}
+
+      {/* FF-27-R004: the provider directory, shown only once GET /directory/providers answers. */}
+      <FindProviderLink className="mt-8" />
 
       {/* Setup and readiness, after the day's work. */}
       <div className="mt-12">
