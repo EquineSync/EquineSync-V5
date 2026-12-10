@@ -1,0 +1,479 @@
+import React, { useState } from "react";
+import { api } from "../../lib/api";
+import { StatusPill } from "../../components/Primitives";
+import { ConfirmStep, FIELD, LinksEditor, TextStep, cleanLinks } from "./DisputeFields";
+import {
+  KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, linkLabel, nextWords,
+  UNRECORDED, refusal, stageOf, statusOf, stepWords, treatmentBlocked, when,
+} from "./disputeWords";
+
+// FF-27-R008: one dispute case, with the steps this reader may take at its status.
+// viewpoint: "payer" (acts for the payer side), "provider" (the respondent), or
+// "reader" (reads only: the horse owner of an invoice someone else pays, or a
+// co-owner's shared view). The server re-checks every step and fences it on its
+// own read; a 409 means the case moved, so it is read again and shown as it is.
+
+const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded. The case was read again; check it before trying again.";
+const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
+
+function Block({ title, children, testid }) {
+  return (
+    <div className="mt-3" data-testid={testid}>
+      <div className="label-eyebrow-muted mb-1">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function Links({ links }) {
+  if (!Array.isArray(links) || !links.length) return null;
+  return (
+    <ul className="text-[12.5px] text-equine-inkMuted space-y-0.5">
+      {links.map((link) => (
+        <li key={`${link.type}:${link.id}`} className="break-words">
+          {linkLabel(link.type)}: {link.id} {link.verified ? "(verified)" : "(stated by a party, not verified)"}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const outcomeLine = (outcome) => [RESOLUTION[outcome.resolution] || outcome.resolution,
+  TREATMENT[outcome.obligation_treatment] || outcome.obligation_treatment,
+  outcome.amount != null ? dollars(outcome.amount) : null].filter(Boolean).join(" · ");
+
+export function CaseDetails({ row }) {
+  const lines = Array.isArray(row.lines) ? row.lines : [];
+  const asked = Array.isArray(row.information_requests) ? row.information_requests : [];
+  const responses = Array.isArray(row.responses) ? row.responses : [];
+  const evidence = Array.isArray(row.evidence) ? row.evidence : [];
+  const history = Array.isArray(row.outcome_history) ? row.outcome_history : [];
+  const events = Array.isArray(row.events) ? row.events : [];
+  const treatment = row.treatment;
+  return (
+    <div data-testid={`dispute-details-${row.id}`}>
+      {row.details_withheld && (
+        <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`dispute-withheld-${row.id}`}>
+          Some details are withheld from this view: what was said, the evidence and the notes.
+        </p>
+      )}
+      {row.summary && <Block title="What is disputed"><p className="text-[13px] text-equine-ink whitespace-pre-wrap break-words">{row.summary}</p></Block>}
+      {lines.length > 0 && (
+        <Block title="Invoice lines named">
+          <ul className="text-[12.5px] text-equine-ink space-y-0.5">
+            {lines.map((line) => (
+              <li key={line.index}>{line.description || `Line ${Number(line.index) + 1}`}: {dollars(line.disputed_amount)} disputed of {dollars(line.line_amount)}</li>
+            ))}
+          </ul>
+          {row.protective_hold && (
+            <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`dispute-hold-${row.id}`}>
+              While this case is open, the provider&apos;s automatic payment reminders skip this invoice. It can still be paid.
+            </p>
+          )}
+        </Block>
+      )}
+      {Array.isArray(row.links) && row.links.length > 0 && <Block title="Linked records"><Links links={row.links} /></Block>}
+      {asked.length > 0 && (
+        <Block title="Questions from the provider">
+          <ul className="space-y-1 text-[12.5px]">
+            {asked.map((item, index) => (
+              <li key={index} className="break-words">
+                <div className="text-equine-ink">Q: {item.question}</div>
+                <div className="text-equine-inkMuted">{item.answer ? `A: ${item.answer}` : "Not answered yet."}</div>
+              </li>
+            ))}
+          </ul>
+        </Block>
+      )}
+      {responses.length > 0 && (
+        <Block title="Provider's responses">
+          <ul className="space-y-1 text-[12.5px] text-equine-ink">
+            {responses.map((item, index) => <li key={index} className="whitespace-pre-wrap break-words">{item.text} <span className="text-equine-inkMuted">({when(item.at)})</span></li>)}
+          </ul>
+        </Block>
+      )}
+      {evidence.length > 0 && (
+        <Block title="Evidence">
+          <ul className="space-y-1 text-[12.5px] text-equine-ink">
+            {evidence.map((item, index) => (
+              <li key={index} className="break-words">
+                <span className="text-equine-inkMuted">{item.party === "respondent" ? "Provider" : "Payer"}, {when(item.at)}: </span>
+                {item.note || ""}
+                <Links links={item.links} />
+              </li>
+            ))}
+          </ul>
+        </Block>
+      )}
+      {row.outcome && (
+        <Block title={`Outcome: ${OUTCOME_STATE[row.outcome.state] || row.outcome.state}`} testid={`dispute-outcome-${row.id}`}>
+          <p className="text-[12.5px] text-equine-ink">{outcomeLine(row.outcome)}</p>
+          {row.outcome.summary && <p className="text-[12.5px] text-equine-ink whitespace-pre-wrap break-words">{row.outcome.summary}</p>}
+        </Block>
+      )}
+      {history.length > 0 && (
+        <Block title="Earlier outcomes">
+          <ul className="space-y-1 text-[12.5px] text-equine-ink">
+            {history.map((item, index) => (
+              <li key={index} className="break-words">
+                {OUTCOME_STATE[item.state] || item.state}: {outcomeLine(item)}
+                {item.appeal && <div className="text-equine-inkMuted">Appeal: {item.appeal}</div>}
+                {item.reason && <div className="text-equine-inkMuted">Reason for reopening: {item.reason}</div>}
+              </li>
+            ))}
+          </ul>
+        </Block>
+      )}
+      {treatment && (
+        <Block title="Correction" testid={`dispute-treatment-${row.id}`}>
+          <p className="text-[12.5px] text-equine-ink">{TREATMENT[treatment.kind] || treatment.kind}: {TREATMENT_STATE[treatment.state] || treatment.state}</p>
+          {treatment.note && <p className="text-[12.5px] text-equine-ink whitespace-pre-wrap break-words">What was done: {treatment.note}</p>}
+          <Links links={treatment.links} />
+          {(treatment.history || []).map((round, index) => (
+            <p key={index} className="text-[12.5px] text-equine-inkMuted break-words">Earlier correction{round.note ? ` (${round.note})` : ""} was said not done: {round.reason}</p>
+          ))}
+        </Block>
+      )}
+      {events.length > 0 && (
+        <details className="mt-3">
+          <summary className="text-[12.5px] text-equine-inkMuted cursor-pointer">Steps recorded ({events.length})</summary>
+          <ol className="text-[12.5px] text-equine-inkMuted mt-1 space-y-0.5">
+            {events.map((event, index) => <li key={index}>{stepWords(event.step)}, {when(event.at)}</li>)}
+          </ol>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function EvidenceForm({ busy, onSubmit, onCancel, testid }) {
+  const [note, setNote] = useState("");
+  const [links, setLinks] = useState([]);
+  const sent = cleanLinks(links);
+  const ready = (note.trim() || sent.length) && !busy;
+  return (
+    <form className="grid gap-2 mt-2" data-testid={testid}
+      onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note.trim() || null, links: sent }); }}>
+      <label className="text-[12.5px] text-equine-inkMuted">A note
+        <textarea className={FIELD} rows={3} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
+      </label>
+      <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={`${testid}-links`} />
+      <p className="text-[12.5px] text-equine-inkMuted">Evidence is a note and links to records; there is no file upload. Linked records stay marked as not verified.</p>
+      <div className="flex gap-3 items-center">
+        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Add evidence"}</button>
+        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+// A refund or a void is left out: its correction links a billing action (core VERIFIED_TREATMENTS)
+// whose id no screen shows, so it could be accepted here but never recorded.
+const PROPOSABLE = ["credit", "rework", "other"];
+
+function OutcomeForm({ busy, onSubmit, onCancel, testid }) {
+  const [resolution, setResolution] = useState("partial");
+  const [treatment, setTreatment] = useState("credit");
+  const [amount, setAmount] = useState("");
+  const [summary, setSummary] = useState("");
+  const options = resolution === "no_change" ? ["no_change"] : PROPOSABLE;
+  const chosen = options.includes(treatment) ? treatment : options[0];
+  const needsAmount = chosen === "credit";
+  const amountOk = !needsAmount || (AMOUNT.test(amount.trim()) && Number(amount) > 0);
+  const ready = summary.trim() && amountOk && !busy;
+  const send = (event) => {
+    event.preventDefault();
+    if (!ready) return;
+    onSubmit({ resolution, obligation_treatment: chosen, summary: summary.trim(), ...(needsAmount ? { amount: Number(amount.trim()) } : {}) });
+  };
+  return (
+    <form className="grid gap-2 mt-2 sm:grid-cols-2" onSubmit={send} data-testid={testid}>
+      <label className="text-[12.5px] text-equine-inkMuted">Resolution
+        <select className={FIELD} value={resolution} disabled={busy} onChange={(event) => setResolution(event.target.value)} data-testid={`${testid}-resolution`}>
+          <option value="full">Resolved in full</option>
+          <option value="partial">Resolved in part</option>
+          <option value="no_change">No change</option>
+        </select>
+      </label>
+      <label className="text-[12.5px] text-equine-inkMuted">What changes on the invoice
+        <select className={FIELD} value={chosen} disabled={busy} onChange={(event) => setTreatment(event.target.value)} data-testid={`${testid}-treatment`}>
+          {options.map((kind) => <option key={kind} value={kind}>{TREATMENT[kind]}</option>)}
+        </select>
+      </label>
+      {needsAmount && (
+        <label className="text-[12.5px] text-equine-inkMuted">Amount in dollars
+          <input className={FIELD} inputMode="decimal" value={amount} disabled={busy} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" data-testid={`${testid}-amount`} />
+        </label>
+      )}
+      <label className="text-[12.5px] text-equine-inkMuted sm:col-span-2">Explain the outcome
+        <textarea className={FIELD} rows={3} maxLength={2000} value={summary} disabled={busy} onChange={(event) => setSummary(event.target.value)} data-testid={`${testid}-summary`} />
+      </label>
+      <p className="text-[12.5px] text-equine-inkMuted sm:col-span-2">
+        The payer accepts this outcome or appeals it, and an appeal comes back to you. A refund or a void is not offered here: recording either needs its billing-action id, which no screen shows yet.
+      </p>
+      <div className="flex gap-3 items-center sm:col-span-2">
+        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Propose this outcome"}</button>
+        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+// A refund or a void closes the case only by linking its billing action (core record_correction), and no
+// screen shows that id yet: the provider page's refund and void receipts drop it (finance_editor_commands).
+const CANNOT_RECORD = {
+  refund: "Recording a refund needs the refund's billing-action id, which no screen shows yet, so it can't be recorded here. The payer can reopen the accepted outcome or withdraw the case; you can reopen it only once the invoice can no longer take a refund.",
+  void: "Recording a void needs the void's billing-action id, which no screen shows yet, so it can't be recorded here. The payer can reopen the accepted outcome or withdraw the case; you can reopen it once the invoice can no longer be voided.",
+};
+
+function CorrectionForm({ busy, onSubmit, onCancel, testid }) {
+  const [note, setNote] = useState("");
+  const [links, setLinks] = useState([]);
+  const ready = note.trim() && !busy;
+  return (
+    <form className="grid gap-2 mt-2" data-testid={testid}
+      onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note.trim(), links: cleanLinks(links) }); }}>
+      <label className="text-[12.5px] text-equine-inkMuted">Say what was done
+        <textarea className={FIELD} rows={3} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
+      </label>
+      <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={`${testid}-links`} />
+      <p className="text-[12.5px] text-equine-inkMuted">The payer confirms it, or says it was not done and it comes back to you.</p>
+      <div className="flex gap-3 items-center">
+        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Record the correction"}</button>
+        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+const Opener = ({ label, onClick, busy, testid }) => (
+  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={onClick} data-testid={testid}>{label}</button>
+);
+
+function PayerSteps({ row, busy, form, setForm, run }) {
+  const id = row.id;
+  const status = row.status;
+  const proposed = status === "under_review" && row.outcome?.state === "proposed";
+  const treatment = status === "under_review" ? row.treatment?.state : null;
+  const open = OPEN.includes(status);
+  const t = (name) => `dispute-${name}-${id}`;
+  return (
+    <div className="grid gap-2">
+      {status === "draft" && (
+        <div className="flex flex-wrap gap-2 items-center">
+          <button type="button" className="btn-primary text-[12px]" disabled={busy} onClick={() => run("submit", undefined)} data-testid={t("submit")}>Send to the provider</button>
+          <span className="text-[12.5px] text-equine-inkMuted">The provider sees it when they open their disputes.</span>
+        </div>
+      )}
+      {status === "awaiting_information" && (form === "information"
+        ? <TextStep label="Your answer" maxLength={2000} button="Send the answer" busy={busy} testid={t("information")}
+            onSubmit={(text) => run("information", { text })} onCancel={() => setForm(null)} />
+        : <div><Opener label="Answer the question" busy={busy} onClick={() => setForm("information")} testid={t("information-open")} /></div>)}
+      {proposed && (
+        <div className="grid gap-2" data-testid={t("proposal")}>
+          <p className="text-[12.5px] text-equine-inkMuted">
+            Accepting takes the proposed outcome as it stands when you confirm. A no-change outcome closes the case; any other outcome waits for the provider&apos;s correction, and any hold stays on until then. An appeal sends it back to the same provider; EquineSync does not decide it.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <ConfirmStep label="Accept" question="Accept this outcome as it stands now?" confirm="Yes, accept it" busy={busy} primary
+              onConfirm={() => run("outcome/accept", undefined)} testid={t("accept")} />
+            {form !== "appeal" && <Opener label="Appeal" busy={busy} onClick={() => setForm("appeal")} testid={t("appeal-open")} />}
+          </div>
+          {form === "appeal" && <TextStep label="Why the proposed outcome is not accepted" maxLength={2000} button="Send the appeal" busy={busy}
+            testid={t("appeal")} onSubmit={(text) => run("outcome/appeal", { text })} onCancel={() => setForm(null)} />}
+        </div>
+      )}
+      {treatment === "awaiting_confirmation" && (
+        <div className="grid gap-2" data-testid={t("confirmation")}>
+          <p className="text-[12.5px] text-equine-inkMuted">The provider recorded the correction. Confirm it only if it was done; that closes the case. If it was not done, it goes back to the provider.</p>
+          <div className="flex flex-wrap gap-2">
+            <ConfirmStep label="Confirm it was done" question="Confirm the correction was done? This closes the case." confirm="Yes, confirm" busy={busy} primary
+              onConfirm={() => run("correction/confirm", undefined)} testid={t("confirm")} />
+            {form !== "reject" && <Opener label="It was not done" busy={busy} onClick={() => setForm("reject")} testid={t("reject-open")} />}
+          </div>
+          {form === "reject" && <TextStep label="What was not done" maxLength={2000} button="Send" busy={busy} testid={t("reject")}
+            onSubmit={(text) => run("correction/reject", { text })} onCancel={() => setForm(null)} />}
+        </div>
+      )}
+      {treatment === "awaiting_correction" && UNRECORDED.includes(row.treatment?.kind) && (
+        <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("correction-unrecorded")}>
+          The provider can&apos;t record this {row.treatment.kind} on these screens yet: it needs a billing-action id that no screen shows. You can reopen the accepted outcome, or withdraw the case.
+        </p>
+      )}
+      {treatment === "awaiting_correction" && (form === "reopen"
+        ? <TextStep label="Why the accepted outcome cannot be carried out" maxLength={2000} button="Reopen it" busy={busy} testid={t("reopen")}
+            hint="Reopening puts the accepted outcome back under review; any hold stays on." onSubmit={(text) => run("outcome/reopen", { text })} onCancel={() => setForm(null)} />
+        : <div><Opener label="Reopen the accepted outcome" busy={busy} onClick={() => setForm("reopen")} testid={t("reopen-open")} /></div>)}
+      {open && (form === "evidence"
+        ? <EvidenceForm busy={busy} testid={t("evidence")} onSubmit={(body) => run("evidence", body)} onCancel={() => setForm(null)} />
+        : <div><Opener label="Add evidence" busy={busy} onClick={() => setForm("evidence")} testid={t("evidence-open")} /></div>)}
+      {(status === "draft" || open) && (
+        <div>
+          <ConfirmStep label="Withdraw" question="Withdraw this case? It closes the case and releases any hold on the invoice." confirm="Yes, withdraw"
+            busy={busy} onConfirm={() => run("withdraw", undefined)} testid={t("withdraw")} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProviderSteps({ row, busy, form, setForm, run, invoiceStatus }) {
+  const id = row.id;
+  const status = row.status;
+  const outcome = row.outcome?.state;
+  const treatment = status === "under_review" ? row.treatment : null;
+  const pending = outcome === "proposed" || ["awaiting_correction", "awaiting_confirmation"].includes(treatment?.state);
+  const discussing = (status === "received" || status === "under_review") && !pending;
+  const complaint = row.kind === "service_complaint";
+  const responded = Array.isArray(row.responses) && row.responses.length > 0;
+  const t = (name) => `dispute-${name}-${id}`;
+  return (
+    <div className="grid gap-2">
+      {status === "submitted" && (
+        <div><button type="button" className="btn-primary text-[12px]" disabled={busy} onClick={() => run("acknowledge", undefined)} data-testid={t("acknowledge")}>Acknowledge</button></div>
+      )}
+      {status === "received" && (
+        <div><button type="button" className="btn-primary text-[12px]" disabled={busy} onClick={() => run("review", undefined)} data-testid={t("review")}>Start the review</button></div>
+      )}
+      {discussing && (
+        <div className="flex flex-wrap gap-2">
+          {form !== "response" && <Opener label="Respond" busy={busy} onClick={() => setForm("response")} testid={t("response-open")} />}
+          {form !== "request" && <Opener label="Ask for information" busy={busy} onClick={() => setForm("request")} testid={t("request-open")} />}
+          {status === "under_review" && !complaint && responded && form !== "outcome" && (
+            <Opener label="Propose an outcome" busy={busy} onClick={() => setForm("outcome")} testid={t("outcome-open")} />
+          )}
+        </div>
+      )}
+      {discussing && form === "response" && <TextStep label="Your response" maxLength={4000} button="Send the response" busy={busy} testid={t("response")}
+        onSubmit={(text) => run("response", { text })} onCancel={() => setForm(null)} />}
+      {discussing && form === "request" && <TextStep label="What information is needed" maxLength={1000} button="Ask" busy={busy} testid={t("request")}
+        hint="The case waits for their answer." onSubmit={(text) => run("request-information", { text })} onCancel={() => setForm(null)} />}
+      {discussing && status === "under_review" && !complaint && !responded && (
+        <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("needs-response")}>Record a response before proposing an outcome.</p>
+      )}
+      {discussing && complaint && (
+        <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("complaint")}>A service complaint is settled by remedies, each accepted separately. Remedies are not on this screen yet.</p>
+      )}
+      {discussing && form === "outcome" && !complaint && (
+        <OutcomeForm busy={busy} testid={t("outcome")} onSubmit={(body) => run("outcome", body)} onCancel={() => setForm(null)} />
+      )}
+      {status === "under_review" && outcome === "proposed" && (
+        <p className="text-[12.5px] text-equine-inkMuted">The payer is deciding on your proposed outcome.</p>
+      )}
+      {treatment?.state === "awaiting_correction" && (
+        <div className="grid gap-2" data-testid={t("correction-due")}>
+          {UNRECORDED.includes(treatment.kind)
+            ? <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("correction-unrecorded")}>{CANNOT_RECORD[treatment.kind]}</p>
+            : form === "correction"
+              ? <CorrectionForm busy={busy} testid={t("correction")} onSubmit={(body) => run("correction", body)} onCancel={() => setForm(null)} />
+              : <div><Opener label="Record the correction" busy={busy} onClick={() => setForm("correction")} testid={t("correction-open")} /></div>}
+          {treatmentBlocked(treatment.kind, invoiceStatus) && (form === "reopen"
+            ? <TextStep label="Why the accepted outcome cannot be carried out" maxLength={2000} button="Reopen it" busy={busy} testid={t("reopen")}
+                hint="The invoice can no longer take this outcome, so it goes back under review." onSubmit={(text) => run("outcome/reopen", { text })} onCancel={() => setForm(null)} />
+            : <div><Opener label="Reopen the accepted outcome" busy={busy} onClick={() => setForm("reopen")} testid={t("reopen-open")} /></div>)}
+        </div>
+      )}
+      {treatment?.state === "awaiting_confirmation" && (
+        <p className="text-[12.5px] text-equine-inkMuted">Your correction is recorded. The payer confirms it, or says it was not done and it comes back to you.</p>
+      )}
+      {OPEN.includes(status) && (form === "evidence"
+        ? <EvidenceForm busy={busy} testid={t("evidence")} onSubmit={(body) => run("evidence", body)} onCancel={() => setForm(null)} />
+        : <div><Opener label="Add evidence" busy={busy} onClick={() => setForm("evidence")} testid={t("evidence-open")} /></div>)}
+    </div>
+  );
+}
+
+const DONE = {
+  submit: () => "Sent. The provider sees it when they open their disputes.",
+  withdraw: () => "Withdrawn. The case is closed.",
+  information: () => "Your answer is recorded. The provider sees it when they open their disputes.",
+  evidence: () => "Evidence added.",
+  "outcome/accept": (row) => (row.closed_at ? "Accepted. The case is closed." : "Accepted. The provider records the correction next."),
+  "outcome/appeal": () => "Appealed. The case goes back to the provider.",
+  "correction/confirm": () => "Confirmed. The case is closed.",
+  "correction/reject": () => "Recorded. The correction goes back to the provider.",
+  "outcome/reopen": () => "Reopened. The case is back under review.",
+  acknowledge: () => "Acknowledged.",
+  review: () => "Review started.",
+  "request-information": () => "Your question is recorded. They see it when they open their disputes.",
+  response: () => "Response recorded.",
+  outcome: () => "Outcome proposed. The payer sees it when they open their disputes.",
+  correction: (row) => (row.closed_at ? "Correction recorded and checked. The case is closed." : "Correction recorded. The payer confirms it next."),
+};
+
+export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatus }) {
+  const [form, setForm] = useState(null);
+  // One step at a time per case. The step in flight and its answer are kept in useDisputes, not
+  // here, so closing and reopening this view while a step is out neither forgets nor repeats it.
+  const step = disputes.steps?.[row.id] || {};
+  const busy = Boolean(step.busy);
+  const notice = step.notice || null;
+
+  const run = async (path, body) => {
+    if (!disputes.claim(row.id)) return false;
+    const current = disputes.capture();
+    let said = null;
+    try {
+      const { data } = await api.post(`${ROUTE}/${row.id}/${path}`, body, disputes.requestConfig);
+      if (!current()) return false;
+      disputes.replace(data);
+      setForm(null);
+      said = { ok: true, text: (DONE[path] || (() => "Recorded."))(data || {}) };
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      const status = error?.response?.status;
+      if (status === 409 || !error?.response) {
+        // The case moved, or the answer was lost: the server's own read is what is true now.
+        const words = status === 409 ? `${refusal(error, "The case changed.")} The case was read again; this is where it stands now.` : UNKNOWN;
+        await disputes.refresh(row.id);
+        if (current()) { setForm(null); said = { ok: false, text: words }; }
+      } else {
+        said = { ok: false, text: refusal(error, "This step was refused. Nothing was changed.") };
+      }
+      return false;
+    } finally {
+      if (current()) disputes.settle(row.id, said);
+    }
+  };
+
+  return (
+    <div className="mt-2 border-t border-equine-hairline pt-2" data-testid={`dispute-case-${row.id}`}>
+      <CaseDetails row={row} />
+      {viewpoint === "reader" && (
+        <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid={`dispute-reader-${row.id}`}>You can read this case. The payer acts on it.</p>
+      )}
+      {(viewpoint === "payer" || viewpoint === "provider") && (
+        <div className="mt-3" data-testid={`dispute-steps-${row.id}`}>
+          {viewpoint === "payer"
+            ? <PayerSteps row={row} busy={busy} form={form} setForm={setForm} run={run} />
+            : <ProviderSteps row={row} busy={busy} form={form} setForm={setForm} run={run} invoiceStatus={invoiceStatus} />}
+        </div>
+      )}
+      {notice && (
+        <p role="status" className={`text-[12.5px] mt-2 ${notice.ok ? "text-equine-ink" : "text-equine-clay"}`} data-testid={`dispute-notice-${row.id}`}>{notice.text}</p>
+      )}
+    </div>
+  );
+}
+
+// One line per case for a list: kind, status in words, what it waits on, who acts next.
+export function CaseHeadline({ row, viewpoint, subject }) {
+  const [tone, words] = statusOf(row);
+  const stage = stageOf(row);
+  return (
+    <div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[13.5px] text-equine-ink">{KIND_LABEL[row.kind] || String(row.kind || "Dispute").replace(/_/g, " ")}</span>
+        {subject && <span className="text-[12.5px] text-equine-inkMuted">· {subject}</span>}
+        <StatusPill tone={tone}>{words}</StatusPill>
+      </div>
+      <div className="text-[12.5px] text-equine-inkMuted mt-0.5" data-testid={`dispute-next-${row.id}`}>
+        {stage ? `${stage}. ` : ""}{nextWords(row, viewpoint)}
+      </div>
+      <div className="text-[12px] text-equine-inkMuted">
+        Opened {when(row.created_at)}{Number(row.disputed_amount) > 0 ? ` · ${dollars(row.disputed_amount)} disputed` : ""}{row.closed_at ? ` · closed ${when(row.closed_at)}` : ""}
+      </div>
+    </div>
+  );
+}

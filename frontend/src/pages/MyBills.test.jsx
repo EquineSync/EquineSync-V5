@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import MyBills from "./MyBills";
 import { api } from "../lib/api";
@@ -37,6 +37,58 @@ beforeEach(() => {
     return Promise.resolve({ data: [] });
   });
   api.post.mockResolvedValue({ data: {} });
+});
+
+function facilityInvoice(id, state, status, collectionHold, rowFields = {}) {
+  return {
+    id, status, barn_id: "barn", total: 24, ...rowFields,
+    financial_projection: {
+      version: "invoice-financial-projection-v1", issuer_kind: "facility", issuer_id: "barn",
+      invoice_id: id, currency: "USD", state, collectable: false, collection_hold: collectionHold,
+      issued_amount_cents: 2400, remaining_service_amount_cents: state === "history" ? 0 : null,
+    },
+  };
+}
+
+test.each([
+  ["open", "A payment attempt needs confirmation before another payment."],
+  ["overdue", "Another payment or adjustment needs confirmation. Refresh this bill; do not submit another payment."],
+])("a held %s facility invoice shows a pending status and prevents a second checkout on reload", async (status, hold) => {
+  const invoice = facilityInvoice("pending", "pending_confirmation", status, hold);
+  api.get.mockImplementation(url => Promise.resolve({
+    data: url === "/billing/capabilities" ? { my_bills: true }
+      : url === "/billing/my-invoices" ? [invoice] : [],
+  }));
+
+  for (const visit of [1, 2]) {
+    const page = render(view());
+    const row = within(await screen.findByTestId("owner-invoice-pending"));
+    expect(within(row.getByRole("button", { expanded: false })).getByText("Confirmation pending")).toBeVisible();
+    expect(row.getByText(hold)).toBeVisible();
+    expect(row.queryByRole("button", { name: /^Pay$/i })).toBeNull();
+    expect(api.get.mock.calls.filter(([url]) => url === "/billing/my-invoices")).toHaveLength(visit);
+    expect(api.get.mock.calls.some(([url]) => url.endsWith("/fee-preview"))).toBe(false);
+    expect(api.post).not.toHaveBeenCalled();
+    page.unmount();
+  }
+});
+
+test("facility invoice rows distinguish a processing bank transfer from a confirmed paid invoice", async () => {
+  const processing = facilityInvoice("bank", "pending_settlement", "open",
+    "Payment confirmation is pending; do not pay again.", { payment_rail: "bank_transfer", settlement_status: "processing" });
+  const paid = facilityInvoice("paid", "history", "paid", null);
+  api.get.mockImplementation(url => Promise.resolve({
+    data: url === "/billing/capabilities" ? { my_bills: true }
+      : url === "/billing/my-invoices" ? [processing, paid] : [],
+  }));
+  render(view());
+  for (const [id, status] of [["bank", "awaiting bank transfer"], ["paid", "paid"]]) {
+    const row = within(await screen.findByTestId(`owner-invoice-${id}`));
+    expect(row.getByText(status, { exact: true })).toBeVisible();
+    expect(row.queryByText("Confirmation pending")).toBeNull();
+    expect(row.queryByRole("button", { name: /^Pay$/i })).toBeNull();
+  }
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("staff personal page fetches only scoped personal invoice/provider/package endpoints", async () => {

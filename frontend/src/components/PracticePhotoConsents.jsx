@@ -6,6 +6,10 @@ import { ROLE_PROFILE_ROLES, SERVICE_PROVIDER_ROLES } from "../lib/roleLanding";
 
 const recognizedRoles = new Set(["admin", ...Object.values(ROLE_PROFILE_ROLES).flat(), ...SERVICE_PROVIDER_ROLES]);
 
+// Counted in characters (code points), as the server counts them.
+const label = (value, limit) =>
+  typeof value === "string" && value.trim() !== "" && [...value].length <= limit ? value : undefined;
+
 async function readConsents(config) {
   const { data } = await api.get("/my-practice-photo-consents", config);
   if (!Array.isArray(data) || !data.every(row =>
@@ -13,7 +17,38 @@ async function readConsents(config) {
     typeof row.granted_at === "string" && Number.isFinite(Date.parse(row.granted_at)) &&
     (row.former_barn === undefined || typeof row.former_barn === "boolean")
   )) throw new Error("Invalid consent list");
-  return data;
+  // A label that fails its check is dropped: the row keeps its date and its Withdraw button.
+  return data.map(row => ({ consent_id: row.consent_id, granted_at: row.granted_at, former_barn: row.former_barn,
+    item_text: label(row.item_text, 60), rider_name: label(row.rider_name, 200),
+    reviewer_name: label(row.reviewer_name, 200) }));
+}
+
+// Each part is a sentence. An item quoted last in its part keeps its stop inside the quote, so no period
+// ever follows the item's closing quote.
+const STOP = /[.!?…]”?$/u;
+const sentence = text => (STOP.test(text) ? text : `${text.replace(/[,;:]+$/u, "")}.`);
+
+// The item, rider and reviewer the server could name from what this person already sees; the date always.
+function describe(row) {
+  if (!row.item_text) return [];  // the server names a rider or reviewer only with the item
+  const text = row.item_text.trim();
+  const parts = [row.rider_name ? sentence(`“${text}” for ${row.rider_name}`) : `“${sentence(text)}”`];
+  if (row.reviewer_name) parts.push(sentence(`Reviewer: ${row.reviewer_name}`));
+  return parts;
+}
+
+function ConsentRow({ row, busy, onWithdraw }) {
+  const granted = row.former_barn ? "Granted at a former barn" : "Granted";
+  const when = new Date(row.granted_at).toLocaleString();
+  const parts = describe(row);
+  const summary = [...parts, `${granted} ${when}`].join(" ");
+  return <li className="mt-2">
+    {parts.length > 0 && <span className="font-medium">{parts.join(" ")} </span>}
+    {granted} <time dateTime={row.granted_at}>{when}</time>{" "}
+    <button type="button" className="underline" disabled={busy} aria-label={`Withdraw photo consent: ${summary}`}
+      onClick={() => onWithdraw(row.consent_id)}>Withdraw</button>{" "}
+    <span className="text-[12px] text-equine-inkMuted">Reference ending {row.consent_id.slice(-8)}</span>
+  </li>;
 }
 
 function GrantorConsents() {
@@ -62,12 +97,9 @@ function GrantorConsents() {
       Refresh practice photo consents</button>
     {withdrawn && <p role="status">Photo consent withdrawn.</p>}
     {message && <p role="status">{message}</p>}
-    {rows && (rows.length ? <ul>{rows.map(row => <li className="mt-2" key={row.consent_id}>
-      {row.former_barn ? "Granted at a former barn" : "Granted"}{" "}
-      <time dateTime={row.granted_at}>{new Date(row.granted_at).toLocaleString()}</time>{" "}
-      <button type="button" className="underline" disabled={busy} onClick={() => load(row.consent_id)}>
-        Withdraw photo consent ending {row.consent_id.slice(-8)}</button>
-    </li>)}</ul> : <p>No outstanding practice photo consents to withdraw here.</p>)}
+    {rows && (rows.length ? <ul>{rows.map(row =>
+      <ConsentRow key={row.consent_id} row={row} busy={busy} onWithdraw={load} />)}</ul>
+      : <p>No outstanding practice photo consents to withdraw here.</p>)}
   </section>;
 }
 

@@ -1,0 +1,82 @@
+// The provider directory (FF-27-R001, R003, R004, R005, R011), routes/provider_directory.py. Every route answers
+// 404 {"detail": "Not found"} while PROVIDER_FEATURES omits `directory`, and the three review routes also need
+// `directory_reviews`; so each screen stays away until its own route has answered once.
+export const OWN_LISTING = "/service-provider/directory/listing";
+export const SEARCH = "/directory/providers";
+export const MY_REVIEWS = "/directory/reviews/mine";
+export const ADMIN = "/admin/provider-directory";
+
+// core/provider_directory.py CATEGORY_BY_ROLE: fixed from the provider's role when the listing is first saved.
+export const CATEGORY_LABEL = { vet: "Vet", farrier: "Farrier", other: "Other provider" };
+export const CATEGORIES = ["vet", "farrier", "other"];
+
+// Listing state (core: unlisted | listed | withdrawn | restricted). Search shows only `listed`.
+export const LISTING_STATE = {
+  unlisted: ["neutral", "Not in search"],
+  listed: ["success", "In search"],
+  withdrawn: ["neutral", "Withdrawn from search"],
+  restricted: ["critical", "Restricted: hidden from search"],
+};
+// Version status (core: draft | submitted | published | rejected | superseded | withdrawn).
+export const VERSION_STATUS = {
+  draft: ["neutral", "Private draft"],
+  submitted: ["warning", "Waiting for review"],
+  published: ["success", "Published"],
+  rejected: ["critical", "Not published"],
+  superseded: ["neutral", "Replaced by a later version"],
+  withdrawn: ["neutral", "Withdrawn"],
+};
+// Review status: the server only ever writes `held`; nothing publishes a review.
+export const REVIEW_STATUS = { held: ["neutral", "Held: not published"] };
+
+// The allowlisted listing fields (core _fields: TEXT_FIELDS and LIST_FIELDS), in the order they are shown.
+export const FIELDS = [
+  { name: "display_name", label: "Display name", limit: 120 },
+  { name: "bio", label: "About", limit: 1000, long: true },
+  { name: "services", label: "Services", list: true, most: 10 },
+  { name: "service_area_states", label: "Service area (states)", list: true, most: 60 },
+  { name: "phone", label: "Phone", limit: 40 },
+  { name: "email", label: "Email", limit: 200 },
+  { name: "website", label: "Website", limit: 300 },
+];
+export const FIELD_LABEL = Object.fromEntries(FIELDS.map((field) => [field.name, field.label]));
+
+export const labelOf = (map, key) => map[key] || ["neutral", key ? String(key).replace(/_/g, " ") : "Unknown"];
+
+// The server's own words when it gave any: a string detail, FastAPI's list-shaped 422 detail, or a {code, message}
+// object. Never a transport message.
+export const refusal = (error, fallback) => {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const words = detail.map((item) => (typeof item?.msg === "string" ? item.msg : null)).filter(Boolean).join(" ");
+    if (words) return words;
+  }
+  if (detail && typeof detail === "object" && typeof detail.message === "string" && detail.message.trim()) return detail.message;
+  return fallback;
+};
+
+// The switch's own answer: the route's 404 {"detail": "Not found"} (FastAPI's unknown-route 404 says "Not Found").
+export const switchedOff = (error) => error?.response?.status === 404
+  && ["Not found", "Not Found"].includes(error?.response?.data?.detail);
+
+// One identity for keying a screen: useOperationalContext (hooks/useOperationalRecovery.js) seals a screen for good once
+// the person, barn or role differs from the first one it saw, so each screen remounts, and reads afresh, on a change.
+export const identityKey = (user, barn) => JSON.stringify([
+  user?.id, barn || user?.barn_id || user?.primary_barn_id || null, user?.role, user?.platform_role,
+]);
+
+// A search result holds only the fields its provider made public (core/provider_directory.py public_view), so a
+// missing one was not shared in search: it is never shown as blank.
+export const sharedWords = (value) => {
+  if (Array.isArray(value)) return value.length ? value.join(", ") : "Not shared";
+  if (typeof value === "string" && value.trim()) return value;
+  return "Not shared";
+};
+
+// A listed value as words: a list is joined, a missing value is "Unknown", never blank.
+export const valueWords = (value) => {
+  if (Array.isArray(value)) return value.length ? value.join(", ") : "Unknown";
+  if (typeof value === "string" && value.trim()) return value;
+  return "Unknown";
+};
