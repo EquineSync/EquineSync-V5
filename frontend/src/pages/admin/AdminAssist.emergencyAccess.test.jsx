@@ -326,6 +326,20 @@ describe("a refusal while a limited account view is on the page", () => {
     expect(screen.getByTestId("assist-account-limited")).toHaveTextContent(`${BRIEF} ${YOURS}`);
   });
 
+  // The next read here answers "not found", so no new account view lands: the line says it again because the refusal
+  // went when that read started, not because a fresh view arrived.
+  test("the account's line says it again when the next read fails another way, with the same account still on the page", async () => {
+    await both();
+    reads["horses/h-9"] = () => Promise.reject(refused(404, "Horse not found."));
+    ask("horses", "h-9");
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Horse not found."));
+    expect(asked("accounts/own-1")).toHaveLength(1);
+    expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
+    expect(screen.getByTestId("assist-account-limited")).toContainElement(screen.getByTestId("assist-emergency-yours"));
+    expect(screen.getAllByTestId("assist-emergency-yours")).toHaveLength(1);
+    expect(screen.getAllByTestId("assist-emergency-link")).toHaveLength(1);
+  });
+
   test.each([["a platform admin", PLATFORM], ["a support admin", SUPPORT]])("%s is told once that only a super admin can", async (_, user) => {
     mockUser = user;
     const alert = await both();
