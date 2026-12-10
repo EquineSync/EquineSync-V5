@@ -1202,8 +1202,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _REVIEW_NOT_RECORDED = {"code": "care_plan_review_not_recorded", "message":
                             "The change is saved, but the review it asks of the horse's workers was not recorded. "
                             "Check the care-plan history before saving it again."}
+    # The saved editor's repair that still cannot queue the email. Shown through Check saved action, which says to check
+    # again later and not to submit again, so it gives no instruction of its own (the review of this successor, 7).
     _EMAIL_NOT_QUEUED = {"code": "owner_update_email_not_queued", "message":
-                         "The owner update is saved, but its email could not be queued yet. Send the same save again."}
+                         "The owner update is published, but its email is still not queued."}
     # The B12 recheck of 93696836, correction 1: the first answer to a saved editor's told save whose publication
     # committed but whose email event did not queue. Its command is left pending (its receipt reads completed, from the
     # publication), so the held attempt's identical command queues the email (``repair_plan_change``).
@@ -1222,13 +1224,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _told_outcome(update: Optional[Dict[str, Any]], readers: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
         """The owner outcome a save that told the owner answers with (items 3 and 5): whether the owner was told, and
-        who can read the update now (``readers``, read before the save's writes, or read here)."""
+        who can read the update now (``readers``, read before the save's writes, or read here). Read here, they are
+        named only for an update still published with its readers recorded, and only if they can be read: one archived
+        since is read by no one now, one from before readers were recorded is read by dated evidence, and readers that
+        cannot be read are not guessed (the review of this successor, findings 1, 3 and 5). The answer then names no
+        one and claims nothing about who reads it, as the owner-update replay answers."""
         from core import owner_update_publication as publication
         if not update:
             return {"owner_told": False}
+        told = {"owner_told": _told_someone(update)}
         if readers is None:
-            readers = await publication.readers_now(db, update, publication.recorded(update) or [])
-        return {"owner_told": _told_someone(update), "owner_readers": readers}
+            recorded = publication.recorded(update)
+            if update.get("status") != "published" or recorded is None:
+                return told
+            try:
+                readers = await publication.readers_now(db, update, recorded)
+            except Exception:  # noqa: BLE001 - the answer only; the save, its receipt and its repair stand
+                import logging
+                logging.getLogger(__name__).exception("owner update readers unreadable for update=%s", update.get("id"))
+                return told
+        return {**told, "owner_readers": readers}
     _UNFINISHED = {"code": "care_plan_change_unfinished", "message":
                    "Your earlier save of this change is still being recorded, or stopped before the owner was told. "
                    "Check the care-plan history and the owner updates before saving it again."}
@@ -1516,8 +1531,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if review_recorded is False and command:
             # #1888 item 1 (the review of the successor): the material-change review did not record (logged; the
             # change stands, and this route's own answer says so). Nothing durable covers it, so the saved editor's
-            # command is not completed: it stays pending, as its recovery reads it.
-            raise HTTPException(503, dict(_REVIEW_NOT_RECORDED))
+            # command is not completed: it stays pending, as its recovery reads it. If the email did not queue either,
+            # it says so too (the review of this successor, finding 4: correction 1 holds for every first answer).
+            detail = dict(_REVIEW_NOT_RECORDED)
+            if delivery_pending:
+                detail.update(publication="committed", delivery="pending", message=f"{detail['message']} The owner "
+                              "update is published, but its email is not queued yet.")
+            raise HTTPException(503, detail)
         if delivery_pending:
             # The B12 recheck, correction 1: the publication committed and its email is not queued. A saved editor's
             # first answer says so and leaves its command pending, for its held attempt to finish (one change, one

@@ -155,13 +155,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """#1888 item 3, the recheck's correction 3: a publication's answer (``answer``, else the stored update), with
         ``audience`` naming who of the readers it was published to can read it now
         (core/owner_update_publication.readers_now). The recorded readers stay on the update and its receipt as they
-        were. An update no longer published (archived since a retry raced it) is read by no one now; its answer then
-        names no one and claims nothing about who reads it."""
+        were. Its answer names no one, and claims nothing about who reads it, for an update no longer published
+        (archived since a retry raced it: read by no one now), one from before readers were recorded (read by dated
+        evidence), or when who reads it now cannot be read (the review of this successor, findings 1, 3 and 5)."""
         from core import owner_update_publication as publication
         answer = stored if answer is None else answer
-        if stored.get("status") != "published":
+        recorded = publication.recorded(stored)
+        if stored.get("status") != "published" or recorded is None:
             return answer
-        return {**answer, "audience": await publication.readers_now(db, stored, publication.recorded(stored) or [])}
+        try:
+            readers = await publication.readers_now(db, stored, recorded)
+        except Exception:  # noqa: BLE001 - the answer only; the publication stands
+            import logging
+            logging.getLogger(__name__).exception("owner update readers unreadable for update=%s", stored.get("id"))
+            return answer
+        return {**answer, "audience": readers}
 
     async def _replay(doc, user, action: str):
         """Replay authority (#1888): a retry of a publication already made answers with it, and queues its email in

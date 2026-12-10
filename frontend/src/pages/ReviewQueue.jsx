@@ -78,7 +78,9 @@ function ReviewQueueWorkspace({ user }) {
 
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "Horse";
   // #1888 item 4: the queue lists only the updates the server says this person may approve.
-  const rows = items === null ? null : items.filter((u) => u.may_publish === true);
+  // #1888 item 4: Approve follows the server's per-row may_publish. Sending an update back needs only the review
+  // capability, so every row stays listed with Request changes (the review of this successor, finding 6).
+  const rows = items;
   const ping = () => window.dispatchEvent(new Event("owner-updates-changed"));
 
   // FF-11-R005: Approve shows the exact copy and who will read it first; confirming publishes exactly that.
@@ -186,15 +188,23 @@ function ReviewQueueWorkspace({ user }) {
                   </div>
                 )}
 
+                {u.may_publish !== true && (
+                  <div className="mb-3 text-[12px] text-equine-inkMuted" data-testid={`review-approve-refused-${u.id}`}>
+                    Only the horse's own trainers and barn management approve this update.
+                  </div>
+                )}
+
                 <div className="flex gap-2 flex-wrap">
-                  <button
-                    data-testid={`review-approve-${u.id}`}
-                    onClick={() => approve(u)}
-                    disabled={busy || blocked}
-                    className="inline-flex items-center gap-1.5 btn-primary !py-1.5 !px-3 text-[12.5px] disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />} Approve
-                  </button>
+                  {u.may_publish === true && (
+                    <button
+                      data-testid={`review-approve-${u.id}`}
+                      onClick={() => approve(u)}
+                      disabled={busy || blocked}
+                      className="inline-flex items-center gap-1.5 btn-primary !py-1.5 !px-3 text-[12.5px] disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />} Approve
+                    </button>
+                  )}
                   <ReviewNoteEditor key={`${u.id}:${u.updated_at}`} update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { ping(); load(); }} />
                 </div>
                 {confirm[u.id] && confirm[u.id].reviewed_version === u.updated_at && (

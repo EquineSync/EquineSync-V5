@@ -35,7 +35,7 @@ export function changeNotice(ack, notify) {
   if (told) {
     if (!readers) return "Care plan changed; the owner has been told";
     return readers.length ? `Care plan changed; the owner update is published. Read by: ${readerNames(readers)}`
-      : "Care plan changed; the owner update is published, but no one can read it now, so no one was told";
+      : "Care plan changed; the owner update is published, but no one can read it now";
   }
   if (readers) return "Care plan changed; no one reads this horse's updates yet, so no one was told";
   return notify ? "Care plan changed; the owner was not told" : "Care plan changed";
