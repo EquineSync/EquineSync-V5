@@ -489,6 +489,19 @@ def test_a_name_that_answers_to_a_horse_here_reads_nothing_about_other_barns(cli
     assert edit(client, "health-reminders", "health-reminders-dasher", "bo_d", notes="changed").status_code == 200
 
 
+def test_a_change_between_two_names_that_answer_to_no_horse_here_reads_other_barns_once(client, db, reach, monkeypatch):
+    from core import health_module_fence
+    original, calls = health_module_fence._removed_from_by_grantors, []
+
+    async def counted(*args, **kwargs):
+        calls.append(args[1:])
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(health_module_fence, "_removed_from_by_grantors", counted)
+    delegate(db, "mgr_other", "bo_d")
+    response = edit(client, "health-reminders", "health-reminders-nobody", "bo_d", horse_name="Nobody Else")
+    assert response.status_code == 200, response.text
+    assert calls == [(BARN, "health:write")]
+
 def test_a_store_that_cannot_say_where_the_delegators_were_removed_refuses_with_503_and_writes_nothing(
         client, db, reach, monkeypatch):
     from core import delegation
