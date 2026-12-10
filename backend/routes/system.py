@@ -18,6 +18,7 @@ from core.config import (
     is_production,
     enforce_email_verification,
     rate_limit_enabled,
+    recovery_mail_paired,
     auto_seed_enabled,
     allow_seed_route,
 )
@@ -144,6 +145,11 @@ def build_router(db) -> APIRouter:
         A block that simply hasn't run yet does not degrade readiness."""
         body, status = await _build_health()
         ready_body = dict(body)  # copy before extending — /health stays clean
+        # Whether verification and password-reset mail would be sent from this service (core.config
+        # .recovery_mail_paired). Without a paired frontend both are withheld while register and forgot-password
+        # answer as usual, so the pairing is read back here before and after a deploy. A boolean only, beside
+        # rate_limiting_enabled; a new dict, so /health's own dependencies block is unchanged.
+        ready_body["dependencies"] = {**body["dependencies"], "recovery_mail_paired": recovery_mail_paired()}
         ready_body.update(runtime_state.snapshot())
         ready_body["stripe_account"] = _stripe_configuration()
         ready_body["release"] = _release_snapshot()

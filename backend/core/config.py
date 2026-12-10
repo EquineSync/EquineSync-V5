@@ -343,9 +343,8 @@ _RECOVERY_FRONTENDS = {
 _RECOVERY_ALIASES = {"equine-sync.com", "app.equine-sync.com", "app.equinesync.com", "equine-sync-v5.vercel.app"}
 
 
-def recovery_frontend_url(env: Optional[Mapping[str, str]] = None) -> str:
-    """Resolve a recovery-only origin. An explicit pair records a deployment owner's verified bundle/API binding."""
-    e = _env(env)
+def _paired_recovery_origin(e: Mapping[str, str]) -> str:
+    """The origin recovery links may use on this service, or "" when it has none. Decides only: nothing is logged."""
     service = e.get("RENDER_SERVICE_ID", "")
     attested_service = (e.get("RECOVERY_FRONTEND_SERVICE_ID") or "").strip()
     origin = (e.get("RECOVERY_FRONTEND_ORIGIN") or "").strip().rstrip("/")
@@ -371,8 +370,22 @@ def recovery_frontend_url(env: Optional[Mapping[str, str]] = None) -> str:
             if (host and not host.endswith(".") and host not in _RECOVERY_ALIASES and not other_service
                     and origin == https_origin + port):
                 return origin
-    logger.warning("Recovery email withheld: no paired HTTPS frontend configured")
     return ""
+
+
+def recovery_frontend_url(env: Optional[Mapping[str, str]] = None) -> str:
+    """Resolve a recovery-only origin. An explicit pair records a deployment owner's verified bundle/API binding."""
+    origin = _paired_recovery_origin(_env(env))
+    if not origin:
+        logger.warning("Recovery email withheld: no paired HTTPS frontend configured")
+    return origin
+
+
+def recovery_mail_paired(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether this service would send verification and password-reset mail: the decision ``recovery_frontend_url``
+    makes before every send, as a boolean for the readiness answer. It carries no origin, service ID or other value,
+    and reading it logs nothing (a probe withholds no mail)."""
+    return bool(_paired_recovery_origin(_env(env)))
 
 
 def enforce_email_verification(env: Optional[Mapping[str, str]] = None) -> bool:
