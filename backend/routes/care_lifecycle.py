@@ -76,6 +76,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         miss = await db.care_misses.find_one(barn_filter(user, {"id": miss_id, **await _unfenced("horse_ids", user)}), {"_id": 0})
         if not miss:
             raise HTTPException(404, "Missed-care record not found")
+        # #1780: the delegator's reach too, for every horse the miss names
+        await delegation.require_for_horse_ids(db, user, "care:acknowledge_miss", miss.get("horse_ids"))
         if miss.get("acknowledged_at"):
             raise HTTPException(409, "Already acknowledged")
         if not (body.reason or "").strip() or not (body.action_taken or "").strip():
