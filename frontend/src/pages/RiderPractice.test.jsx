@@ -152,8 +152,17 @@ test("the person's own save behind a lost answer isn't blamed on someone else, a
   expect(screen.queryByTestId("practice-moved-i1")).toBeNull();
   await waitFor(() => expect(first().getByRole("button", { name: "Save" })).toBeEnabled());
   fireEvent.click(first().getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("Saved. The family sees the new wording.")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. The family sees the new wording. Their earlier reports keep the words they were made against.")).toBeInTheDocument();
   expect(api.patch.mock.calls[1][1]).toEqual(api.patch.mock.calls[0][1]); // the same request, so the server replays it
+});
+
+test("an edit says nothing about earlier reports for an item that has none", async () => {
+  await opened();
+  const second = within(screen.getByTestId("practice-item-i2"));
+  fireEvent.click(second.getByRole("button", { name: "Edit" }));
+  fireEvent.change(second.getByLabelText("Item"), { target: { value: "Rising trot" } });
+  fireEvent.click(second.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Saved. The family sees the new wording.")).toBeInTheDocument();
 });
 
 test("a definite refusal starts a fresh request id", async () => {
@@ -175,7 +184,7 @@ test("editing an archived item doesn't claim the family sees it", async () => {
   fireEvent.click(archived.getByRole("button", { name: "Edit" }));
   fireEvent.change(archived.getByLabelText("Item"), { target: { value: "Reworded" } });
   fireEvent.click(archived.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("Saved. This item is archived, so the family doesn't see it.")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. This item is archived, so the family's list doesn't show it.")).toBeInTheDocument();
 });
 
 test("an open edit or reply holds back the actions that could move the item away", async () => {

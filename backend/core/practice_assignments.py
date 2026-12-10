@@ -309,7 +309,7 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     if "text" in sets:
         await _guard_minor_contact(db, user, rider)
     if sets.get("status", row.get("status")) == "active" and ("text" in sets or row.get("status") != "active"):
-        # new words on a listed item, or an archived item put back (the family never sees archived items)
+        # new words on a listed item, or an archived item put back (an archived item is off the family's list)
         await _guard_contact_block(db, user, rider)
     result = await db[ITEMS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
     if result.modified_count != 1:

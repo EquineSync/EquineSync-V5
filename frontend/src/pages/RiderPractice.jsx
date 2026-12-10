@@ -164,7 +164,9 @@ function Item({ media, item, reports, busy, change, reload, setNotice, requestCo
   // Its own save, landed behind a lost answer, isn't someone else's change: saving again replays it and closes the edit.
   const moved = editing && item.version !== read && item.text !== text.trim();
   const open = () => { setText(item.text); setRead(item.version); setEditing(true); };
-  const done = item.status === "active" ? "Saved. The family sees the new wording." : "Saved. This item is archived, so the family doesn't see it.";
+  // The reports listed under this item were made against the words it had then, and keep them.
+  const kept = reports.length > 0 ? " Their earlier reports keep the words they were made against." : "";
+  const done = item.status === "active" ? `Saved. The family sees the new wording.${kept}` : "Saved. This item is archived, so the family's list doesn't show it.";
   const save = async () => { if (await change(item, { text: text.trim(), version: read }, done)) setEditing(false); };
   return <>
     {editing ? <div>

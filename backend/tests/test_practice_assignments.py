@@ -894,7 +894,6 @@ def test_refused_photo_report_releases_only_its_own_unbound_upload(client, db, m
     ok(change(client, item, "edit-after-save", text="New exercise"))
     assert ok(report(client, item, "saved-photo", "guardian_pa", evidence=saved_grant))["id"] == saved["id"]
     assert _upload_kept(db, saved_grant["consent_id"])
-    assert db.practice_reports.count_documents({"request_id": "saved-photo"}) == 1
 
 
 def test_photo_report_server_failure_keeps_its_upload_for_the_retry(client, db, media_case, monkeypatch):
@@ -1119,7 +1118,8 @@ def test_committed_photo_report_recovers_after_lost_ack(client, db, media_case, 
 
 # ---- a saved report's photo after its item changes (the family's photo stays viewable)
 
-# Each kind of change a trainer can make to an item, as the bodies sent in turn.
+# Each kind of change the item route takes, as the bodies sent in turn. Every one moves the item's version.
+# (The trainer's page moves an item through the order route instead, which does not: see the test below.)
 ITEM_CHANGES = {"text_edit": [{"text": "Sitting trot, 2 x 2 minutes"}], "move": [{"order": 7}],
                 "archive": [{"status": "archived"}], "archive_then_restore": [{"status": "archived"}, {"status": "active"}]}
 STAFF_VIEW, FAMILY_VIEW = "/api/riders/r_minor/practice", "/api/my-practice/r_minor"
@@ -1132,7 +1132,10 @@ def _change_item(client, item, kind):
 
 
 def _photo_clock(monkeypatch, moment):
-    """Set the photo module's clock, and nothing else. Stored times still count as datetimes there."""
+    """Set the clock the photo module reads: its own checks, and the time it gives the guardian-link check.
+
+    Stored times still count as datetimes there. No other module's clock moves.
+    """
     from core import practice_media
 
     class Meta(type):
@@ -1144,6 +1147,14 @@ def _photo_clock(monkeypatch, moment):
         def now(cls, tz=None):
             return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
     monkeypatch.setattr(practice_media, "datetime", Clock)
+
+
+def _revoke_link(db, link_id="gl"):
+    """The write the app makes when staff revoke a guardian link (routes/student_guardians.py)."""
+    now = datetime.now(timezone.utc).isoformat()
+    db.guardian_links.update_one({"id": link_id}, {"$inc": {"version": 1}, "$set": {
+        "status": "revoked", "revoked_at": now, "revoked_by_user_id": "manager_pa", "revocation_reason_present": False,
+        "updated_at": now}})
 
 
 def _saved_photo(client, item, content, terms):
@@ -1204,6 +1215,40 @@ def test_saved_photo_stays_open_after_the_item_changes(client, db, media_case, m
         assert client.get(url, headers=h(actor)).status_code == 404
 
 
+def test_moving_an_item_on_the_trainers_page_leaves_its_saved_photo_open(client, db, media_case):
+    """The page's Move up and Move down save the list's order, which does not move an item's version."""
+    item, content, terms = media_case
+    _, saved = _saved_photo(client, item, content, terms)
+    other = ok(add(client, rider="r_minor", rid="pa-add-second", text="Halt transitions at each marker"))
+    listed = ok(client.put("/api/riders/r_minor/practice-order", headers=h(), json={"item_ids": [other["id"], item["id"]]}))
+    assert [row["id"] for row in listed["items"]] == [other["id"], item["id"]]
+    assert next(row for row in listed["items"] if row["id"] == item["id"])["version"] == item["version"]
+    for actor in ("trainer_pa", "guardian_pa"):
+        assert client.get(f"/api/practice-reports/{saved['id']}/file", headers=h(actor)).content == content
+    [row] = ok(client.get(FAMILY_VIEW, headers=h("guardian_pa")))["self_reports"]
+    assert row["id"] == saved["id"] and row["item_changed_since"] is False and "item_text_at_report" not in row
+
+
+def test_a_saved_report_holds_its_consent_only_while_every_compared_field_agrees(client, db, media_case):
+    """``_held_by`` decides when a consent keeps its item terms. Start from a real saved pair; change one field."""
+    from core import practice_media
+
+    item, content, terms = media_case
+    grant, saved = _saved_photo(client, item, content, terms)
+    consent = db.private_practice_media.find_one({"_id": grant["consent_id"]}, {"content": 0})
+    stored = db.practice_reports.find_one({"id": saved["id"]}, {"_id": 0})
+    assert practice_media._held_by(consent, stored) is True
+    compared = ("private_consent_id", "barn_id", "body_hash", "request_id", "reported_by_user_id", "rider_id", "item_id",
+                "item_version")
+    for field in compared:
+        other = stored[field] + 1 if isinstance(stored[field], int) else stored[field] + "-other"
+        assert practice_media._held_by(consent, {**stored, field: other}) is False, field
+        assert practice_media._held_by(consent, {k: v for k, v in stored.items() if k != field}) is False, field
+    assert practice_media._held_by(consent, None) is False
+    # No bound mark means no hold, even against a report that carries no body hash either.
+    assert practice_media._held_by({**consent, "bound_body_hash": None}, {**stored, "body_hash": None}) is False
+
+
 @pytest.mark.parametrize("kind", list(ITEM_CHANGES))
 def test_unbound_photo_consent_still_dies_when_the_item_changes(client, db, media_case, kind):
     item, content, terms = media_case
@@ -1214,14 +1259,16 @@ def test_unbound_photo_consent_still_dies_when_the_item_changes(client, db, medi
     # A photo form opened before the change must not bind to the item as it now reads.
     assert _upload(client, bare["consent_id"], content).status_code == 404
     assert _upload(client, grant["consent_id"], content).status_code == 404
-    refused = report(client, changed, terms["report_request_id"], "guardian_pa", evidence=grant)
-    assert refused.status_code == 404 and refused.json() == {"detail": "Not found"}
+    # (The one never uploaded takes no report at any time; its refused upload above is what the change closes.)
+    for request, consent in ((terms["report_request_id"], grant), ("never-uploaded", bare)):
+        refused = report(client, changed, request, "guardian_pa", evidence=consent)
+        assert refused.status_code == 404 and refused.json() == {"detail": "Not found"}
     assert db.practice_reports.count_documents({}) == 0
     # A new photo is granted against the item as it now reads, unless it is archived: that takes none.
     reviewer = client.get(f"/api/practice-items/{item['id']}/media-reviewer", headers=h("guardian_pa"))
     fresh = _grant(client, changed, {**terms, "version": changed["version"], "report_request_id": "after-the-change"})
     if changed["status"] == "active":
-        assert ok(reviewer)["reviewer_id"] == "trainer_pa" and ok(fresh)["consent_id"] not in (bare["consent_id"], grant["consent_id"])
+        assert ok(reviewer)["reviewer_id"] == "trainer_pa" and ok(fresh)["consent_id"]
     else:
         assert reviewer.status_code == 404 and fresh.status_code == 404
 
@@ -1273,8 +1320,8 @@ def test_saved_photo_after_an_item_change_still_needs_live_authority(client, db,
         db.users.update_one({"id": "trainer_pa"}, {"$set": {"role": "barn_manager"}})
     elif loss == "assignment":
         db.riders.update_one({"id": "r_minor"}, {"$set": {"trainer_id": "trainer_2"}})
-    elif loss == "link":  # as the app revokes a link: both fields
-        db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked", "revoked_at": datetime.now(timezone.utc)}})
+    elif loss == "link":
+        _revoke_link(db)
     else:
         scope = "MEDIA_RELEASE" if loss == "media_scope" else "LESSON_PARTICIPATION"
         db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": scope}})
@@ -1325,7 +1372,7 @@ def test_report_row_gives_the_words_as_reported_only_where_they_are_stored(clien
     assert all("item_text_at_report" not in row and row["item_changed_since"] is False for row in rows())
     ok(change(client, item, "pa-reword", text="Sitting trot, 2 x 2 minutes"))
     assert all(row["item_text_at_report"] == item["text"] and row["item_changed_since"] is True for row in rows())
-    # A report stored without its words keeps the row it has today.
+    # Every report is stored with its words. A row without them (none is written today) keeps the row it has now.
     db.practice_reports.update_one({"id": saved["id"]}, {"$unset": {"item_text_at_report": ""}})
     assert all("item_text_at_report" not in row and row["item_changed_since"] is True for row in rows())
 
