@@ -12,7 +12,8 @@ kept, and no view carries ``opened_by`` or ``record_open``.
 * Opens are kept in their own collection, never on the message. The participant inbox binds a reply to a hash of the
   whole message row and reads any change to it as "this conversation changed", so an open written there would move
   every other reader's saved reply.
-* ``opened_by`` shows where acknowledgments do: the staff message list and the staff conversation view. The
+* ``opened_by`` is for barn staff only: the staff conversation view (staff only) and ``GET /messages`` when a staff
+  member reads it, never a participant who calls that route directly. The
   participant inbox's conversation view (only it: not its list, and nothing else that projects a conversation) carries
   ``capabilities.record_open``, so it knows to post, and on each message ``opened``, whether this reader has opened
   the wording shown, read in one query, so a second visit posts nothing. It never carries anyone else's opens.

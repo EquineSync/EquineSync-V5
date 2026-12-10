@@ -299,7 +299,8 @@ def test_switched_off_even_an_anonymous_or_malformed_open_finds_no_route(client,
     assert client.post("/api/messages/m-1/opened", headers=owner, json={"expected_version": "x"}).status_code == 404
     assert client.post("/api/messages/m-1/opened", headers={**owner, "Content-Type": "application/json"},
                        content=b"{not json").status_code == 404
-    assert "message_opens" not in db.list_collection_names()
+    # The shared app database keeps its collections between tests, so count what's in it (CodeRabbit on #1913).
+    assert db.message_opens.count_documents({}) == 0
 
 
 def test_switched_on_a_malformed_open_is_refused_and_nothing_is_kept(opened):
@@ -431,3 +432,18 @@ def test_switched_off_the_answer_is_the_same_as_for_a_path_that_isnt_there(clien
         assert (dormant.status_code, dormant.json()) == (absent.status_code, absent.json())
         assert [name for name in dormant.headers if name not in ("date", "x-request-id")] == \
             [name for name in absent.headers if name not in ("date", "x-request-id")]
+
+
+def test_only_barn_staff_see_who_opened_in_the_message_list(opened):
+    """A participant may call GET /messages directly. Opens are recorded just by reading, so who opened what is for barn
+    staff, as the staff conversation view is, never for another reader (CodeRabbit on #1913)."""
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await open_(as_("mgr"), mid)).status_code == 200
+        assert [r["user_id"] for r in (await staff_list(as_("trainer-1")))[mid]["opened_by"]] == ["mgr"]
+        for reader in ("owner-1", "aunt-1"):
+            listed = await as_(reader).get("/api/messages")
+            assert listed.status_code == 200, listed.text
+            assert all("opened_by" not in row for row in listed.json()), reader
+        assert [r["id"] for r in (await as_("owner-1").get("/api/messages")).json()] == [mid]
+    opened(scenario)
