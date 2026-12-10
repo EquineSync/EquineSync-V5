@@ -1,7 +1,8 @@
 """FF-21-R003 follow-up: a move may say the role the task had when it was read (expected_assignee_role), beside the
 person (expected_assignee_user_id). A task held by a role has no person, so the person alone cannot show that another
 lead changed its role meanwhile; with the role stated, that move is refused as stale, in the same words and code.
-Through the real task router on a fake DB; no Mongo. Every state here is reached through the route itself.
+Through the real task router on a fake DB; no Mongo. Every state here is reached through the route itself, except the
+switched-off test's starting role, which is set on the row.
 """
 from __future__ import annotations
 
@@ -82,6 +83,19 @@ def test_either_stated_field_differing_is_stale_and_an_unstated_one_is_not_compa
         assert _held(db) == {"assignee_user_id": "groom-1", "assignee_role": "groom"}
     else:
         assert _held(db) == {"assignee_user_id": "trainer-1", "assignee_role": None}
+
+
+@pytest.mark.parametrize("start", [None, "groom-1"], ids=["nobody-holds-it", "a-person-holds-it"])
+def test_no_role_stated_as_none_lands_on_a_task_that_has_no_role(on, start):
+    # What the form sends for a row with no role: the person it saw (or none) and a role of None.
+    db = _seeded_db()
+    if start:
+        assert _move(db, assignee_user_id=start, assignee_role=None, reason="Sam has it").status_code == 200
+    assert _held(db) == {"assignee_user_id": start, "assignee_role": None}
+    ok = _move(db, assignee_user_id="trainer-1", assignee_role=None, reason="Covering",
+               expected_assignee_user_id=start, expected_assignee_role=None)
+    assert ok.status_code == 200, ok.text
+    assert _held(db) == {"assignee_user_id": "trainer-1", "assignee_role": None}
 
 
 def test_an_empty_role_means_no_role(on):

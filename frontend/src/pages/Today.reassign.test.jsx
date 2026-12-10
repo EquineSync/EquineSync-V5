@@ -201,7 +201,7 @@ describe('refusals: the server\'s words where it sends a string or {code, messag
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('Say why this task is moving.');
   });
-  // core/care_task_reassignment.py sends `current` with stale and conflict only (:180-182, :214-215).
+  // core/care_task_reassignment.py sends `current` with the stale and conflict refusals only.
   test.each([
     ['care_reassign_stale','This task was moved since you opened it; reload it.',true],
     ['care_reassign_conflict','This task was just moved by someone else; reload it.',true],
