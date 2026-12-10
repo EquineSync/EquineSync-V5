@@ -1606,6 +1606,10 @@ def test_a_repair_that_cannot_queue_the_email_again_says_so_and_a_later_retry_qu
             again = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
             assert again_failed and again.status_code == 503, again.text
             assert change["id"] not in again.text and update["id"] not in again.text, again.text
+            # The review's finding 7: shown through Check saved action, which says to check again and not to submit
+            # again, the answer does not also say to send the save again.
+            assert again.json()["detail"] == {"code": "owner_update_email_not_queued", "message":
+                                              "The owner update is published, but its email is still not queued."}, again.text
             assert await _effects(db) == ([change], [update], 0)
             later = await client.post(f"/editor-commands/{ADAPTER}/save", json=body)
         assert later.status_code == 200 and later.json()["state"] == "completed", later.text
@@ -1654,8 +1658,10 @@ def test_the_repair_queues_nothing_for_an_archived_update_or_a_manager_who_may_n
         if control == "archived_since":
             assert receipt.status_code == 200 and again.status_code == 200, (receipt.text, again.text)
             assert again.json() == receipt.json() and receipt.json()["state"] == "completed", again.text
-            assert receipt.json()["result"] == {"id": change["id"], "owner_told": True, "owner_update_id": update["id"],
-                                                "owner_readers": OWNER_READS}, receipt.text
+            # Told when it was published; archived since, no one reads it now, so the answer names no one (the
+            # independent review of this successor, finding 1, as the owner-update replay answers).
+            assert receipt.json()["result"] == {"id": change["id"], "owner_told": True,
+                                                "owner_update_id": update["id"]}, receipt.text
         else:
             for refused in (receipt, again):
                 assert refused.status_code == 403, refused.text

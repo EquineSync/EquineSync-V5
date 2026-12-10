@@ -481,3 +481,120 @@ def test_an_owner_through_an_owner_record_reads_no_billing_note_written_before_t
         assert await pub._single(as_, "own2", "billing-before") == 404
         assert await pub._single(as_, "own2", "billing-after") == 200
     pub._scenario(check)
+
+
+# ---------------- The independent review of this successor ----------------
+
+def _no_readers_named(change, update):
+    return {"id": change["id"], "owner_told": True, "owner_update_id": update["id"]}
+
+
+@pytest.mark.requires_mongo
+def test_an_update_with_no_recorded_readers_is_answered_without_naming_anyone(mongo, monkeypatch):
+    """Finding 3: an update published before readers were recorded is read by dated evidence, not by an empty list.
+    Answering from one, the care-plan receipt and the owner-update replay name no one and claim nothing about who reads
+    it, rather than saying no one can (the screens then say only that it is published)."""
+    async def check(db):
+        from core import owner_update_email as oue, owner_update_publication as publication
+        await care.seed(db)
+        await care._owner_chooses_email(db, monkeypatch)
+        care._fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        async with care._client(db) as client:
+            body = await care._editor_body(client, "care-tell-legacy", await care._tell(client))
+            first = await client.post(SAVE, json=body)
+            assert first.status_code == 503, first.text
+            [change], [update], _ = await care._effects(db)
+            await db.owner_updates.update_one({"id": update["id"]}, {"$unset": {publication.AUDIENCE: ""}})
+            receipt = await client.get(f"{SAVE}/care-tell-legacy")
+            again = await client.post(SAVE, json=body)
+        assert receipt.status_code == 200 and receipt.json()["result"] == _no_readers_named(change, update), receipt.text
+        assert again.status_code == 200 and again.json()["result"] == _no_readers_named(change, update), again.text
+    care.run_db(check)
+
+    async def replay(db, as_):
+        from core import owner_update_publication as publication
+        await pub._everyone_on_the_horse(db, as_)
+        draft = await pub._draft(as_, author="mgr")
+        shown = await pub._preview(as_, "tr_own", draft["id"])
+        url = f"/api/owner-updates/{draft['id']}/publish"
+        first = await as_("tr_own").post(url, json=pub._reviewed(shown, "pub-legacy"))
+        assert first.status_code == 200 and first.json()["audience"], first.text
+        await db.owner_updates.update_one({"id": draft["id"]}, {"$unset": {publication.AUDIENCE: ""}})
+        again = await as_("tr_own").post(url, json=pub._reviewed(shown, "pub-legacy"))
+        assert again.status_code == 200 and "audience" not in again.json(), again.text
+    pub._scenario(replay)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("email", ["fails", "queued"])
+def test_a_told_save_whose_review_did_not_record_says_whether_its_email_is_pending(mongo, monkeypatch, email):
+    """Finding 4: the material-change review does not record (CARE_INSTRUCTION_REVIEWS_ENABLED on). Its first answer
+    stays 503 care_plan_review_not_recorded, and, when the email event did not queue either, it also says the
+    publication is committed and its delivery pending, as correction 1 requires of every first answer. The control:
+    the email queued, so no delivery is said to be pending."""
+    monkeypatch.setenv("CARE_INSTRUCTION_REVIEWS_ENABLED", "true")
+
+    async def check(db):
+        from core import care_instruction_reviews as cir, owner_update_email as oue
+        await care.seed(db)
+        await care._owner_chooses_email(db, monkeypatch)
+        care._fails_once(monkeypatch, cir, "record_change")
+        if email == "fails":
+            care._fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        async with care._client(db) as client:
+            body = await care._editor_body(client, "care-tell-unreviewed", await care._tell(client))
+            first = await client.post(SAVE, json=body)
+        assert first.status_code == 503, first.text
+        detail = first.json()["detail"]
+        assert detail["code"] == "care_plan_review_not_recorded", detail
+        if email == "fails":
+            assert detail["publication"] == "committed" and detail["delivery"] == "pending", detail
+            assert "email is not queued yet" in detail["message"], detail
+        else:
+            assert "delivery" not in detail and "email" not in detail["message"], detail
+        assert (await care._stored_receipt(db, "care-tell-unreviewed"))["state"] == "pending"
+        assert (await care._effects(db))[2] == (0 if email == "fails" else 1)
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_receipt_and_the_replay_still_answer_when_who_reads_now_cannot_be_read(mongo, monkeypatch):
+    """Finding 5: who can read the update now is read for the answer only. If it cannot be read (a failing store or a
+    broken guardian record), the care-plan receipt, its repair and the owner-update replay still answer, naming no one,
+    and the repair still queues the one email event."""
+    from core import owner_update_publication as publication
+    real = publication.readers_now
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("guardian record unreadable")
+
+    async def check(db):
+        from core import owner_update_email as oue, owner_update_publication as publication
+        await care.seed(db)
+        await care._owner_chooses_email(db, monkeypatch)
+        care._fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        async with care._client(db) as client:
+            body = await care._editor_body(client, "care-tell-unread", await care._tell(client))
+            assert (await client.post(SAVE, json=body)).status_code == 503
+            [change], [update], _ = await care._effects(db)
+            monkeypatch.setattr(publication, "readers_now", broken)
+            receipt = await client.get(f"{SAVE}/care-tell-unread")
+            again = await client.post(SAVE, json=body)
+        assert receipt.status_code == 200 and receipt.json()["result"] == _no_readers_named(change, update), receipt.text
+        assert again.status_code == 200 and again.json()["result"] == _no_readers_named(change, update), again.text
+        assert await care._effects(db) == ([change], [update], 1)
+    care.run_db(check)
+    monkeypatch.setattr(publication, "readers_now", real)   # the replay's publication reads them as usual
+
+    async def replay(db, as_):
+        from core import owner_update_publication as publication
+        await pub._everyone_on_the_horse(db, as_)
+        draft = await pub._draft(as_, author="mgr")
+        shown = await pub._preview(as_, "tr_own", draft["id"])
+        url = f"/api/owner-updates/{draft['id']}/publish"
+        assert (await as_("tr_own").post(url, json=pub._reviewed(shown, "pub-unread"))).status_code == 200
+        monkeypatch.setattr(publication, "readers_now", broken)
+        again = await as_("tr_own").post(url, json=pub._reviewed(shown, "pub-unread"))
+        assert again.status_code == 200 and again.json()["status"] == "published", again.text
+        assert "audience" not in again.json(), again.text
+    pub._scenario(replay)

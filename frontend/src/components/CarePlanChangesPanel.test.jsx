@@ -122,7 +122,7 @@ test("saving with no readers says no one was told, and with readers names who ca
 // reactivated between the two), and an update no one can read now does not claim anyone was told.
 test.each([
   ["one reader suspended since the preview", [{ id: "own", name: "Olive Owner" }], "Care plan changed; the owner update is published. Read by: Olive Owner"],
-  ["every reader suspended since the preview", [], "Care plan changed; the owner update is published, but no one can read it now, so no one was told"],
+  ["every reader suspended since the preview", [], "Care plan changed; the owner update is published, but no one can read it now"],
 ])("the saved message follows the save's answer: %s", async (_label, readers, message) => {
   const { toast } = require("sonner");
   api.post.mockResolvedValue({ data: SHOWN });

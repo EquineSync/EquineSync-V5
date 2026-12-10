@@ -2795,6 +2795,8 @@ def test_a_care_plan_retry_queues_nothing_for_an_update_no_one_may_be_emailed(mo
         again = await as_("mgr").post("/api/horse-ledger/h1/care-plan-changes", json=body)
         assert again.status_code == 200, again.text
         assert again.json()["id"] == first.json()["id"] and again.json()["owner_update_id"] == update_id
+        if now == "archived":   # no one reads it now: the answer names no one (the review of this successor, finding 1)
+            assert "owner_readers" not in again.json() and again.json()["owner_told"] is True, again.text
         if now == "email_off":
             assert calls == [], calls   # the replay never asks the emitter either
         await as_.drain()
@@ -2821,7 +2823,10 @@ def test_an_identical_retry_after_the_update_was_archived_answers_with_the_publi
         assert archived.status_code == 200 and archived.json()["status"] == "archived", archived.text
         again = await as_("tr_own").post(url, json=_reviewed(shown, "pub-archived"))
         assert again.status_code == 200, again.text
-        assert again.json() == first.json()
+        # The publication as the first answer gave it, except who can read it now (#1888 item 3): archived, no one,
+        # so the retry names no one rather than the first answer's readers.
+        assert "audience" in first.json() and "audience" not in again.json(), again.text
+        assert again.json() == {k: v for k, v in first.json().items() if k != "audience"}
         stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
         assert stored["status"] == "archived" and stored["archived_by"] == "mgr", stored
         assert stored["publication"] == first.json()["publication"]

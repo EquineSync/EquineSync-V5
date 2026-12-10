@@ -11,7 +11,8 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mgr"
 jest.mock("../hooks/useOwnerUpdateRecoveryContexts", () => () => ({ items: [] }));
 jest.mock("./OwnerUpdateEditors", () => ({
   OwnerUpdateEditor: ({ update, onSuccess }) => (update ? <button data-testid={`mock-edit-save-${update.id}`} onClick={onSuccess}>Save edit</button> : null),
-  ReviewNoteEditor: () => null }));
+  // A stand-in with the real control's test id: the queue lists a row with its Request changes (finding 6).
+  ReviewNoteEditor: ({ update }) => <button data-testid={`review-request-changes-${update.id}`}>Request changes</button> }));
 jest.mock("./CitedSummary", () => ({ __esModule: true, default: () => null, useSummaryOffered: () => false }));
 jest.mock("../lib/recoveryLifecycle", () => ({ registerRecoveryLifecycle: () => () => {} }));
 jest.mock("../lib/ownerNeeded", () => ({ withMergedHorses: (config) => config }));
@@ -436,13 +437,18 @@ test("item 4: a draft this person may not publish offers no Publish, and one the
   expect(screen.queryByTestId("update-publish-u1")).not.toBeInTheDocument();
 });
 
-test("item 4: the review queue lists only the updates this person may approve", async () => {
+// The review of this successor, finding 6: sending an update back needs only the review capability, so a row this
+// person may not approve stays listed with Request changes, and only Approve follows the server's may_publish.
+test("item 4: the review queue offers Approve only on the updates this person may approve, and keeps Request changes", async () => {
   serve([{ ...DRAFT, status: "pending_review", author_user_id: "tr", may_publish: false },
     { ...OTHER, status: "pending_review", author_user_id: "tr", may_publish: true }]);
   render(<MemoryRouter><ReviewQueue /></MemoryRouter>);
-  expect(await screen.findByTestId("review-row-u2")).toBeInTheDocument();
-  expect(screen.queryByTestId("review-row-u1")).not.toBeInTheDocument();
+  expect(await screen.findByTestId("review-approve-u2")).toBeInTheDocument();
+  expect(screen.getByTestId("review-row-u1")).toBeInTheDocument();
   expect(screen.queryByTestId("review-approve-u1")).not.toBeInTheDocument();
+  expect(screen.getByTestId("review-approve-refused-u1")).toHaveTextContent("Only the horse's own trainers and barn management approve this update.");
+  expect(screen.getByTestId("review-request-changes-u1")).toBeInTheDocument();
+  expect(screen.getByTestId("review-request-changes-u2")).toBeInTheDocument();
 });
 
 // Item 6: a publish or approve whose answer is lost does not say it failed. It says the result is not known, checks

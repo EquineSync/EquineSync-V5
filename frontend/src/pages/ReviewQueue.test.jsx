@@ -14,7 +14,9 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser })
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, activeBarn: { get: () => "barn" } }));
 jest.mock("../hooks/useOwnerUpdateRecoveryContexts", () => () => ({ items: [] }));
-jest.mock("../components/OwnerUpdateEditors", () => ({ OwnerUpdateEditor: () => null, ReviewNoteEditor: () => null }));
+// A stand-in with the real control's test id: the queue lists a row with its Request changes (finding 6).
+jest.mock("../components/OwnerUpdateEditors", () => ({ OwnerUpdateEditor: () => null,
+  ReviewNoteEditor: ({ update }) => <button data-testid={`review-request-changes-${update.id}`}>Request changes</button> }));
 jest.mock("../lib/recoveryLifecycle", () => ({ ...jest.requireActual("../lib/recoveryLifecycle"), registerRecoveryLifecycle: () => () => {} }));
 jest.mock("../lib/ownerNeeded", () => ({ ...jest.requireActual("../lib/ownerNeeded"), withMergedHorses: (config) => config }));
 jest.mock("../components/ProfileMenu", () => () => <button>Profile</button>);
@@ -111,7 +113,9 @@ test.each(["groom", "horse_owner"])("B12 G: the menu asks no review count for %s
 
 // #1888, the lead's review of 93696836 (item 4): a trainer who is not this horse's trainer is refused its preview and its
 // approval by the server. The rows the server lists for them say they may not approve them, so the queue offers them
-// nothing to approve and the menu's badge counts nothing for them; it counts only the rows this person may approve.
+// no Approve and the menu's badge counts nothing for them; it counts only the rows this person may approve. They may
+// still send the update back (the review capability alone), so the rows stay listed (the review of this successor,
+// finding 6).
 test("item 4: a trainer the server refuses sees no row to approve and no badge, and their preview is never asked", async () => {
   as("trainer");
   api.get.mockImplementation((url) => {
@@ -120,8 +124,11 @@ test("item 4: a trainer the server refuses sees no row to approve and no badge, 
     return Promise.resolve({ data: [] });
   });
   render(<MemoryRouter initialEntries={["/review-queue"]}><Sidebar /><Routes><Route path="/review-queue" element={<ReviewQueue />} /></Routes></MemoryRouter>);
-  expect(await screen.findByTestId("review-empty")).toBeInTheDocument();
+  expect(await screen.findByTestId("review-row-u1")).toBeInTheDocument();
+  expect(screen.queryByTestId("review-empty")).not.toBeInTheDocument();
   expect(screen.queryByTestId("review-approve-u1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("review-approve-u2")).not.toBeInTheDocument();
+  expect(screen.getByTestId("review-request-changes-u1")).toBeInTheDocument();
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/owner-updates?status=pending_review").length).toBeGreaterThanOrEqual(2));
   expect(screen.queryByTestId("review-queue-badge")).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([url]) => url).filter((url) => url.includes("/publication-preview"))).toEqual([]);
