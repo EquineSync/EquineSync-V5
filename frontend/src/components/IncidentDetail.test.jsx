@@ -161,3 +161,13 @@ describe("FF-41-R002: the care an incident stopped", () => {
     }
   });
 });
+
+// FF-41-R005: where the server has specialist reports, the incident shows them; its own tests are beside the panel.
+test("the incident carries its specialist reports where the server has them", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/incidents/i1/specialist-reports" ? [] : detail() }));
+  render(<IncidentDetail incidentId="i1" />);
+  const panel = await screen.findByTestId("specialist-reports");
+  expect(screen.getByTestId("incident-detail-i1")).toContainElement(panel);
+  expect(panel).toHaveTextContent("No specialist report yet.");
+});

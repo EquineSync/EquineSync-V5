@@ -629,6 +629,15 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         # barn (a withheld guardian included). Safeguarding leads see the
         # refused attempt (ids only).
         await refuse_no_eligible(db, user, request, doc, message_submitted_to)
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a message that would reach someone who has blocked the
+    # sender in this barn is refused with the same words as above, before this writes anything for it, so no reason
+    # is stored and no audit row or notice says why. (A send command the caller recorded stays, marked rejected, as
+    # for the refusal above.)
+    from core import contact_blocks
+    from core.message_notices import addressees
+    from core.tenancy import resolve_barn_id
+    await contact_blocks.refuse_if_blocked(db, barn_id=barn_id or resolve_barn_id(user), sender_id=user.get("id"),
+                                           recipient_ids=addressees({**doc, "from_user_id": user.get("id")}))
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,
