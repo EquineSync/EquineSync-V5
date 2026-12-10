@@ -10,6 +10,8 @@ import { Stethoscope } from "lucide-react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import PaymentRailChooser from "./PaymentRailChooser";
+import useDisputes from "../features/disputes/useDisputes";
+import { InvoiceDisputeControl, PayerDisputesSection } from "../features/disputes/PayerDisputes";
 
 const TONE = { open: "warning", paid: "success", refunded: "neutral", void: "neutral", draft: "neutral" };
 
@@ -19,7 +21,7 @@ function label(inv) {
   return inv.status;
 }
 
-function Row({ inv, rails }) {
+function Row({ inv, rails, disputes }) {
   const [paying, setPaying] = useState(false);
   const [pricing, setPricing] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -72,6 +74,7 @@ function Row({ inv, rails }) {
         <PaymentRailChooser id={inv.id} pricing={pricing} rails={rails} sellerLabel={`${inv.provider_name || "Provider"} invoice`} busy={busy} onConfirm={confirm} onCancel={() => setPaying(false)} />
       )}
       {inv.financial_projection?.collection_hold && <p role="note">{inv.financial_projection.collection_hold}</p>}
+      <InvoiceDisputeControl invoice={inv} disputes={disputes} />
       {notice && <div className="text-[12.5px] text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
     </div>
   );
@@ -81,6 +84,8 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
   const [invoices, setInvoices] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
+  // FF-27-R008: disputes show only once GET /disputes answers (PROVIDER_FEATURES=disputes).
+  const disputes = useDisputes();
   const load = useCallback(() => {
     setLoadError(false);
     api.get(endpoint).then((r) => { if (!Array.isArray(r.data)) throw new Error("Invalid response"); setInvoices(r.data); }).catch(() => setLoadError(true));
@@ -90,7 +95,8 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
 
   if (loadError) return <div role="alert" className="my-4"><p>Provider bills are unavailable.</p><button className="btn-secondary" onClick={load}>Try again</button></div>;
   if (invoices === null) return <p role="status">Loading provider bills…</p>;
-  if (invoices.length === 0) return null;
+  const hasCases = disputes.available && disputes.items.some((row) => row.respondent_user_id !== disputes.uid);
+  if (invoices.length === 0 && !hasCases) return null;
   return (
     <Card className={className} data-testid="owner-provider-invoices-card">
       <div className="flex items-center gap-3 mb-4">
@@ -103,8 +109,9 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
         </div>
       </div>
       <div className="space-y-1">
-        {invoices.map((inv) => <Row key={inv.id} inv={inv} rails={rails} />)}
+        {invoices.map((inv) => <Row key={inv.id} inv={inv} rails={rails} disputes={disputes} />)}
       </div>
+      <PayerDisputesSection disputes={disputes} invoices={invoices} />
     </Card>
   );
 }

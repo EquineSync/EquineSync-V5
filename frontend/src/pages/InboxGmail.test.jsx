@@ -394,3 +394,116 @@ test("a refused open says nothing about the file and changes nothing", async () 
   expect(api.post.mock.calls.map((c) => c[0])).toEqual(["/inbox/gmail/search", "/inbox/gmail/import"]);
   expect(screen.getByRole("button", { name: "Create AI draft from invoice.pdf (Invoice 1)" })).toBeEnabled();
 });
+
+test.each(["receipt_review_required", "receipt_budget_exhausted"])("a newly imported receipt requires destination confirmation and reopens for %s", async errorCode => {
+  const choice = { barn_id: "barn-a", destination_id: "draft_extraction", candidate_type: "invoice",
+    manual_source_id: "manual-copy", version: "a".repeat(64) };
+  servePdf();
+  const get = api.get.getMockImplementation();
+  const path = "/ai/receipt-intake/ai_src_1";
+  api.get.mockImplementation((url, config) => url === path ? Promise.resolve({ data: {
+    choice, barn_name: "Synthetic Hay Barn", comparison: "exact_bytes",
+    sources: [{ id: "ai_src_1", origin: "gmail" }, { id: "manual-copy", origin: "manual" }],
+  } }) : get(url, config));
+  await importPdf();
+  api.post.mockImplementation(async url => {
+    if (url === "/inbox/gmail/import") return { data: { source: { id: "ai_src_1", source_type: "invoice", receipt_review_required: true } } };
+    if (url === path + "/confirm") return { data: { ...choice, source_id: "ai_src_1" } };
+    throw new Error("Unexpected downstream call");
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Import invoice.pdf (Invoice 1)" }));
+  fireEvent.click(await screen.findByText("Review receipt destination"));
+  expect(await screen.findByText(/identical content/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm receipt destination" }));
+  expect(await screen.findByRole("button", { name: /Create AI draft/ })).toBeEnabled();
+  expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/inbox/gmail/search", "/inbox/gmail/import", path + "/confirm"]);
+  api.post.mockRejectedValueOnce({ response: { data: { detail: { code: errorCode } } } });
+  fireEvent.click(screen.getByRole("button", { name: /Create AI draft/ }));
+  expect(await screen.findByText("Review receipt destination")).toBeVisible();
+  expect(api.post).toHaveBeenLastCalledWith("/ai/draft-jobs", expect.objectContaining({ receipt_review_version: choice.version }));
+  expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
+});
+
+test.each([
+  ["pre-feature job", null, "ready"],
+  ["superseded confirmation", "a".repeat(64), "ready"],
+  ["unrelated receipt", null, "unrelated"],
+  ["indeterminate outcome", null, "unknown"],
+  ["unavailable receipt", null, "missing"],
+  ["definite failure", null, "failed"],
+  ["removed output", null, "removed"],
+])("reload and reconfirmation recovers the earlier request safely: %s", async (_, oldVersion, outcome) => {
+  const sourceId = "ai_src_1";
+  const path = `/ai/receipt-intake/${sourceId}`;
+  const key = draftKey(sourceId, 0);
+  const read = `/ai/draft-jobs/create-receipts/${key}`;
+  const imported = { ...MESSAGE, parts: [{ ...MESSAGE.parts[0], imported_source_id: sourceId }] };
+  const conflict = { response: { status: 409, data: { detail: { code: "create_request_conflict" } } } };
+  let version = oldVersion;
+  let earlier;
+  let creations = 0;
+  const choice = () => ({ barn_id: "barn-a", candidate_type: "invoice", destination_id: "draft_extraction", version });
+  serve({ ...CAPS, connection: CONN });
+  const get = api.get.getMockImplementation();
+  api.get.mockImplementation(async url => {
+    if (url === path) return { data: { barn_name: "Synthetic Hay Barn", choice: choice(), sources: [{ id: sourceId, origin: "gmail" }], comparison: "no_match" } };
+    if (url === read) {
+      if (outcome === "missing") throw new Error("Receipt unavailable");
+      const status = { failed: "extraction_failed", unknown: "extraction_outcome_unknown" }[outcome] || "draft_ready";
+      return { data: { job: { ...earlier.job, status, output_removed: outcome === "removed",
+        source_id: outcome === "unrelated" ? "second-source" : sourceId } } };
+    }
+    return get(url);
+  });
+  api.post.mockImplementation(async (url, body) => {
+    if (url === "/inbox/gmail/search") return { data: { messages: [imported] } };
+    if (url === "/inbox/gmail/import") return { data: { already_imported: true, source: { id: sourceId, source_type: "invoice", receipt_review_required: Boolean(version) } } };
+    if (url === path + "/confirm") return { data: { ...choice(), source_id: sourceId } };
+    if (url !== "/ai/draft-jobs") throw new Error(url);
+    if (earlier) {
+      expect(body.idempotency_key).toBe(key);
+      expect(body.receipt_review_version).not.toBe(earlier.version);
+      throw conflict;
+    }
+    creations += 1;
+    earlier = { version: body.receipt_review_version, job: { id: "job-private-receipt", source_id: body.source_id,
+      source_type: body.source_type, requested_output: "draft_extraction", status: "draft_ready" } };
+    return { data: { job: earlier.job } };
+  });
+  async function openAndSubmit() {
+    const page = renderAt(<InboxGmail />);
+    fireEvent.change(await screen.findByLabelText(/Senders \(addresses/), { target: { value: "@hayco.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search Gmail" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Create AI draft/ }));
+    if (version) {
+      fireEvent.click(await screen.findByText("Review receipt destination"));
+      fireEvent.click(await screen.findByText("Confirm receipt destination"));
+      fireEvent.click(await screen.findByRole("button", { name: /Create AI draft/ }));
+    }
+    return page;
+  }
+  const page = await openAndSubmit();
+  await screen.findByText(/Draft started/);
+  page.unmount();
+  version = "b".repeat(64);
+  await openAndSubmit();
+  if (outcome === "ready") {
+    expect(await screen.findByText(/A draft for this file was already started/)).toBeVisible();
+  } else if (outcome === "failed") {
+    expect(await screen.findByText(/earlier draft attempt failed/)).toBeVisible();
+    expect(screen.getByRole("button", { name: /Create AI draft/ })).toBeEnabled();
+  } else if (outcome === "removed") {
+    expect(await screen.findByText("The earlier draft output was removed.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Review it in AI drafts/ })).toBeNull();
+  } else {
+    fireEvent.click(await screen.findByText("Check earlier draft receipt"));
+    expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === read)).toHaveLength(2));
+    expect(screen.queryByText(/A draft for this file was already started/)).toBeNull();
+  }
+  expect(api.get).toHaveBeenCalledWith(read);
+  expect(api.post.mock.calls.filter(([url]) => url === "/ai/draft-jobs")).toHaveLength(2);
+  expect(creations).toBe(1);
+});

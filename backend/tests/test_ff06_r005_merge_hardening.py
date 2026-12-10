@@ -103,7 +103,9 @@ def _owners(db, keep, dup):
         db.horses.update_one({"id": "h_dup"}, {"$set": dup})
 
 
-def test_c91_two_profiles_naming_different_owners_are_not_merged(client, isolated_app_database):
+@pytest.mark.parametrize("features", ["locations", ""])
+def test_c91_two_profiles_naming_different_owners_are_not_merged(client, isolated_app_database, monkeypatch, features):
+    monkeypatch.setenv("FACILITY_FEATURES", features)
     db = isolated_app_database
     _seed(db)
     _owners(db, {"owner_id": "person_a"}, {"owner_id": "person_b"})

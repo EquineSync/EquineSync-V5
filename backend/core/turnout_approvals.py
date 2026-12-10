@@ -134,6 +134,26 @@ async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, ti
 
 # --- standing care authority -----------------------------------------------------------
 
+async def ensure_authority_index(db):
+    await db[AUTHORITY].create_index([("barn_id", 1), ("horse_id", 1)], unique=True,
+                                     name="facility_care_authority_horse")
+
+
+async def lock_authority(db, barn_id, horse_id, session):
+    """Order this placement with the owner's choice, preserving an undecided version zero."""
+    from pymongo import ReturnDocument
+    key = {"barn_id": barn_id, "horse_id": horse_id}
+    previous = await db[AUTHORITY].find_one_and_update(
+        key, {"$inc": {"placement_fence": 1}}, upsert=True, session=session,
+        return_document=ReturnDocument.BEFORE, projection={"granted": 1})
+    if previous is not None:
+        return bool(previous.get("granted"))
+    # The unique key remains write-locked until commit. Leave no choice row:
+    # the C73 notice and horse merge both distinguish absence from an owner's answer.
+    await db[AUTHORITY].delete_one(key, session=session)
+    return EXISTING_HORSES_START_GRANTED
+
+
 async def has_authority(db, barn_id: str, horse_id: str) -> bool:
     row = await db[AUTHORITY].find_one({"barn_id": barn_id, "horse_id": horse_id}, {"_id": 0, "granted": 1})
     return EXISTING_HORSES_START_GRANTED if row is None else bool(row.get("granted"))
@@ -154,7 +174,7 @@ async def authority_view(db, barn_id: str, user: Dict[str, Any], horse_id: str) 
     if not (await _speaks(db, user, horse, barn_id) or barn_scope.is_barn_management(user)):
         raise HTTPException(403, "Only the horse's owner or barn management sees this.")
     row = await db[AUTHORITY].find_one({"barn_id": barn_id, "horse_id": horse["id"]}, {"_id": 0})
-    return {"horse_id": horse["id"], "granted": await has_authority(db, barn_id, horse["id"]),
+    return {"horse_id": horse["id"], "granted": EXISTING_HORSES_START_GRANTED if row is None else bool(row.get("granted")),
             "by_default": row is None, "version": (row or {}).get("version", 0),
             "set_at": (row or {}).get("set_at")}
 
@@ -171,7 +191,7 @@ async def set_authority(db, barn_id: str, user: Dict[str, Any], horse_id: str, b
         raise HTTPException(409, {"code": "authority_changed", "message": "This changed since you opened it. Reload and try again."})
     doc = {"barn_id": barn_id, "horse_id": horse["id"], "granted": granted, "version": row.get("version", 0) + 1,
            "set_by_user_id": user["id"], "set_at": _now()}
-    await db[AUTHORITY].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="facility_care_authority_horse")
+    await ensure_authority_index(db)
     from pymongo.errors import DuplicateKeyError
     try:
         if row:
@@ -265,7 +285,7 @@ async def check_new_horse(db, user: Dict[str, Any], barn_id: str, doc: Dict[str,
 async def record_new_horse_authority(db, barn_id: str, horse_id: str, user: Dict[str, Any], granted: bool) -> None:
     """The adding owner's answer, recorded as the horse's first standing care authority choice."""
     from pymongo.errors import DuplicateKeyError
-    await db[AUTHORITY].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="facility_care_authority_horse")
+    await ensure_authority_index(db)
     try:
         await db[AUTHORITY].insert_one({"barn_id": barn_id, "horse_id": horse_id, "granted": granted, "version": 1,
                                         "set_by_user_id": user["id"], "set_at": _now(), "set_when": "horse_added"})

@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import LessonPreparation from "../components/LessonPreparation";
+import PracticePhotoConsents from "../components/PracticePhotoConsents";
 import PracticeList from "../components/PracticeList";
 import LessonRequestsPanel from "../components/LessonRequestsPanel";
 import FamilyGroupLessons from "../components/FamilyGroupLessons";
@@ -74,6 +75,7 @@ function MyLessonsWorkspace() {
       <p className="mt-3 text-equine-inkMuted">Your linked riders, lesson schedule and recorded lesson allowances.</p>
       <button className="btn-secondary mt-4" type="button" onClick={refresh}>Refresh lessons</button>
     </header>
+    <PracticePhotoConsents />
     {offeredGroups && data.group_schedule_unavailable === true && <p role="alert" className="mb-4">
       Your booked group lessons could not be loaded. Use Refresh lessons to try again.
     </p>}
@@ -132,7 +134,10 @@ function MyLessonsWorkspace() {
                   {row.kind === "package_credits" ? <><p>Package credits: {row.remaining} remaining of {row.total}.</p>
                     {expiry(row) && <p className={expiry(row).expired ? "text-sm text-equine-clay" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{expiry(row).text}</p>}</>
                     : <><p>Contract allowance: {row.count} {row.unit} {row.period === "weekly" ? "per week" : row.period === "monthly" ? "per month" : "for the contract term"}.</p>
-                      <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p></>}
+                      {row.current_period ? <>
+                        <p>{row.current_period.used_quarters / 4} used · {row.current_period.remaining_quarters / 4} remaining of {row.current_period.total_quarters / 4} {row.unit}</p>
+                        <p className="text-sm text-equine-inkMuted">{row.current_period.start} through {row.current_period.end || "open end"} ({row.current_period.zone})</p>
+                      </> : <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p>}</>}
                 </li>)}
               </ul>}
             </section>;

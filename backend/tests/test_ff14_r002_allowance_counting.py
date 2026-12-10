@@ -1134,6 +1134,287 @@ def _family_cancel(c, lesson):
     return c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider")
 
 
+@pytest.mark.parametrize("quarters", [2, 1], ids=["half", "quarter"])
+def test_a_covered_group_late_cancel_uses_the_accepted_fraction(ctx, monkeypatch, quarters):
+    from core import lesson_openings
+
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, quarters)
+    late, early = lessons[:2]
+    package = ctx.package()
+    packages = ctx.db.trainer_package_purchases
+    package_before = packages.find_one({"id": package})
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+
+    assert ok(_family_cancel(ctx, early))["late"] is False
+    assert not ctx.uses(lesson_id=early)
+
+    path = f"/my-lessons/{late}/cancel"
+    request = {"request_id": f"{ctx.key}-group-late-cancel"}
+    assert ok(ctx.call("POST", path, request, role="rider"))["late"] is True
+    assert state(ctx, late) == "used"
+    use = one_use(ctx, late)
+    assert (use["agreement_id"], use["version"], use["kind"], use["unit_quarters"]) == (
+        agreement, 1, "late_cancel", quarters)
+    assert ok(ctx.call("POST", path, request, role="rider"))["late"] is True
+    assert ctx.uses(lesson_id=late) == [use]
+
+    return_path = f"/lessons/{late}/allowance-return"
+    return_request = {"request_id": f"{ctx.key}-group-late-return"}
+    assert ok(ctx.call("POST", return_path, return_request))["allowance_state"] == "returned"
+    returned, = ctx.uses(lesson_id=late)
+    assert (returned["id"], returned["state"], returned["unit_quarters"]) == (use["id"], "returned", quarters)
+    assert ok(ctx.call("POST", return_path, return_request))["allowance_state"] == "returned"
+    assert ctx.uses(lesson_id=late) == [returned]
+    assert packages.find_one({"id": package}) == package_before
+
+
+def test_family_balance_and_trainer_trace_follow_a_returned_group_allowance_use(ctx, monkeypatch):
+    from core import lesson_openings, own_lessons
+
+    current = datetime(2026, 3, 2, 1, tzinfo=timezone.utc)
+
+    class WorkspaceDate(date):
+        @classmethod
+        def today(cls):
+            return current.date()
+
+    class WorkspaceDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return current.replace(tzinfo=None)
+            return current.astimezone(tz)
+
+    monkeypatch.setattr(own_lessons, "date", WorkspaceDate)
+    monkeypatch.setattr(own_lessons, "datetime", WorkspaceDateTime)
+    agreement = ctx.agreement(
+        count=2, period="monthly", allowance_unit="lesson units", group_lesson_quarters=2,
+        reviewed_terms="Two monthly lesson units, with half a unit used per covered group lesson.",
+    )
+    lesson, = _join_group_lessons(ctx, monkeypatch, 1)
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: current)
+
+    def family_period():
+        workspace = ok(ctx.call("GET", "/my-lessons", role="rider"))
+        allowance, = [row for row in workspace["allowances"]
+                      if row["rider_id"] == ctx.rider and row["kind"] == "contract_allowance"]
+        period = allowance.get("current_period")
+        if period is None:
+            return None
+        fields = ("start", "end", "zone", "total_quarters", "used_quarters", "remaining_quarters")
+        return {field: period[field] for field in fields}
+
+    def trainer_uses():
+        lessons = ok(ctx.call("GET", "/lessons"))
+        row, = [row for row in lessons if row["id"] == lesson]
+        uses = row.get("allowance_uses")
+        if uses is None:
+            return None
+        fields = ("id", "lesson_id", "agreement_id", "version", "kind", "unit_quarters", "state")
+        return [{field: use[field] for field in fields} for use in uses]
+
+    periods = [family_period()]
+    current = datetime(2026, 3, 2, 14, tzinfo=timezone.utc)
+    path = f"/my-lessons/{lesson}/cancel"
+    cancel = {"request_id": f"{ctx.key}-readback-cancel"}
+    assert ok(ctx.call("POST", path, cancel, role="rider"))["late"] is True
+    use = one_use(ctx, lesson)
+    assert (use["agreement_id"], use["version"], use["unit_quarters"]) == (agreement, 1, 2)
+    periods.append(family_period())
+    used = trainer_uses()
+
+    assert ok(ctx.call("POST", path, cancel, role="rider"))["late"] is True
+    periods.append(family_period())
+    used_after_retry = trainer_uses()
+    assert ctx.uses(lesson_id=lesson) == [use]
+
+    return_path = f"/lessons/{lesson}/allowance-return"
+    command = {"request_id": f"{ctx.key}-readback-return"}
+    assert ok(ctx.call("POST", return_path, command))["allowance_state"] == "returned"
+    assert ok(ctx.call("POST", return_path, command))["allowance_state"] == "returned"
+    returned_use, = ctx.uses(lesson_id=lesson)
+    assert (returned_use["id"], returned_use["state"]) == (use["id"], "returned")
+    current = datetime(2026, 4, 1, 1, tzinfo=timezone.utc)  # Still March on the barn clock.
+    periods.append(family_period())
+    returned = trainer_uses()
+
+    expected_periods = [
+        {"start": "2026-03-01", "end": "2026-03-31", "zone": ZONE,
+         "total_quarters": 8, "used_quarters": used_quarters, "remaining_quarters": 8 - used_quarters}
+        for used_quarters in (0, 2, 2, 0)
+    ]
+    trace = {"id": use["id"], "lesson_id": lesson, "agreement_id": agreement,
+             "version": 1, "kind": "late_cancel", "unit_quarters": 2}
+    assert (periods, used, used_after_retry, returned) == (
+        expected_periods, [{**trace, "state": "used"}], [{**trace, "state": "used"}],
+        [{**trace, "state": "returned"}],
+    )
+
+
+@pytest.mark.parametrize("changed_field", ["substitute_rider_id", "substitute_trainer_id"])
+def test_trainer_allowance_trace_follows_current_assignment(ctx, changed_field):
+    agreement = ctx.agreement(count=2, period="monthly")
+    lesson = ctx.lesson("2026-03-02T10:00:00-06:00")
+    ok(ctx.complete(lesson))
+
+    def listed(role):
+        return next(row for row in ok(ctx.call("GET", "/lessons", role=role)) if row["id"] == lesson)
+
+    use, = listed("trainer")["allowance_uses"]
+    assert use["agreement_id"] == agreement
+    assert "allowance_uses" not in listed("rider")
+    ctx.db.lessons.update_one({"id": lesson}, {"$set": {changed_field: ctx.key + "-other"}})
+    assert not listed("trainer").get("allowance_uses")
+
+
+@pytest.mark.parametrize("field", ["substitute_rider_id", "substitute_trainer_id"])
+def test_trainer_history_rechecks_assignment_after_listing(ctx, monkeypatch, field):
+    from core import lesson_coverage_safety as coverage
+
+    ctx.agreement()
+    lesson = ctx.lesson("2026-03-02T10:00:00-06:00")
+    ok(ctx.complete(lesson))
+    original = coverage.status
+
+    async def reassign_during_status(db, user, row):
+        status = await original(db, user, row)
+        if row["id"] == lesson:
+            await db.lessons.update_one({"id": lesson}, {"$set": {field: ctx.key + "-replacement"}})
+        return status
+
+    monkeypatch.setattr(coverage, "status", reassign_during_status)
+    row, = [r for r in ok(ctx.call("GET", "/lessons")) if r["id"] == lesson]
+    assert not row.get("allowance_uses")
+
+
+def test_family_balance_withholds_period_when_barn_profile_read_fails(ctx, monkeypatch):
+    from pymongo.errors import AutoReconnect
+    from core import own_lessons, tenancy
+
+    class BoundaryClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 4, 1, 4, 30, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(own_lessons, "datetime", BoundaryClock)
+    ctx.agreement(count=2, period="monthly", through="2099-12-31")
+
+    def allowance():
+        workspace = ok(ctx.call("GET", "/my-lessons", role="rider"))
+        row, = [r for r in workspace["allowances"] if r["kind"] == "contract_allowance"]
+        return row
+
+    assert allowance()["current_period"]["end"] == "2026-03-31"
+    ctx.db.barns.update_one({"id": ctx.barn}, {"$unset": {"timezone": ""}})
+    assert allowance()["current_period"]["end"] == "2026-04-30"
+    ctx.db.barns.update_one({"id": ctx.barn}, {"$set": {"timezone": ZONE}})
+
+    async def unavailable(*args, **kwargs):
+        raise AutoReconnect("Synthetic profile read failure")
+
+    monkeypatch.setattr(tenancy, "find_barn_doc", unavailable)
+    assert "current_period" not in allowance()
+
+
+@pytest.mark.parametrize("after_winner", ["authorized", "withdrawn", "different_rider"])
+def test_group_late_cancel_replay_checks_current_family_authority(ctx, monkeypatch, after_winner):
+    from core import lesson_client_cancel, lesson_openings
+
+    _, lessons = _book_group_lessons(ctx, monkeypatch, 2)
+    lesson = lessons[0]
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+    original = lesson_client_cancel._counted_cancel
+    committed = []
+
+    async def interleaved_winner(db, user, row, op, request, *, group=False):
+        assert group is True
+        await original(db, user, row, op, request, group=group)
+        committed.extend(await db[USES].find({"lesson_id": lesson}, {"_id": 0}).to_list(length=2))
+        if after_winner == "withdrawn":
+            rider = await db.riders.find_one({"id": ctx.rider})
+            await db.riders.update_one({"id": ctx.rider}, {"$unset": {"account_user_id": ""}})
+            await db.student_profiles.update_one({"id": rider["student_profile_id"]}, {"$unset": {"linked_user_id": ""}})
+        elif after_winner == "different_rider":
+            await db.lessons.update_one({"id": lesson}, {"$set": {"rider_id": ctx.key + "-different-rider"}})
+        return await original(db, user, row, op, request, group=group)
+
+    monkeypatch.setattr(lesson_client_cancel, "_counted_cancel", interleaved_winner)
+    response = _family_cancel(ctx, lesson)
+    if after_winner == "authorized":
+        assert ok(response)["late"] is True
+    elif after_winner == "withdrawn":
+        assert response.status_code == 404, response.text
+    else:
+        refused(response, "lesson_changed")
+    use, = committed
+    assert (use["kind"], use["unit_quarters"]) == ("late_cancel", 2)
+    assert ctx.uses(lesson_id=lesson) == committed
+
+
+def test_reassignment_during_vacancy_reconciliation_refuses_cancel_receipt_and_retry(ctx, monkeypatch):
+    from core import lesson_group_vacancies, lesson_openings
+
+    agreement, lessons = _book_group_lessons(ctx, monkeypatch, 2)
+    lesson = lessons[0]
+    other = ctx.key + "-unrelated-rider"
+    ctx.db.riders.insert_one({"barn_id": ctx.barn, "id": other, "full_name": "Other synthetic rider",
+                              "status": "active", "minor_status": "adult"})
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+    reconcile = lesson_group_vacancies.reconcile_safely
+
+    async def reconcile_and_reassign(database, row, operations_router):
+        await reconcile(database, row, operations_router)
+        result = await database.lessons.update_one(
+            {"id": lesson, "barn_id": ctx.barn, "rider_id": ctx.rider, "status": "cancelled"},
+            {"$set": {"rider_id": other}},
+        )
+        assert result.modified_count == 1
+
+    monkeypatch.setattr(lesson_group_vacancies, "reconcile_safely", reconcile_and_reassign)
+    path = f"/my-lessons/{lesson}/cancel"
+    request = {"request_id": ctx.key + "-reassigned-cancel"}
+    event = {"barn_id": ctx.barn, "record_id": lesson, "event_type": "lesson.cancelled"}
+    for _ in range(2):
+        response = ctx.call("POST", path, request, role="rider")
+        assert response.status_code == 404
+        assert response.json() == {"detail": "Rider not found"}
+        saved = ctx.stored(lesson)
+        assert (saved["rider_id"], saved["status"], saved["cancelled_by_user_id"]) == (other, "cancelled", ctx.payer)
+        history, = saved["actuals_history"]
+        assert (history["request_id"], history["attendance"]) == (request["request_id"], "late_cancel")
+        assert ctx.db.lesson_training_events.count_documents(event) == 1
+        use, = ctx.uses(lesson_id=lesson)
+        assert (use["id"], use["rider_id"], use["agreement_id"], use["version"], use["state"], use["unit_quarters"]) == (
+            saved["allowance_use_id"], ctx.rider, agreement, 1, "used", 2,
+        )
+
+
+def test_a_group_late_cancel_uses_neither_private_allowance_nor_ordinary_package(ctx, monkeypatch):
+    from core import lesson_openings
+
+    agreement = ctx.agreement(count=1, period="monthly")
+    lesson, = _join_group_lessons(ctx, monkeypatch, 1)
+    package = ctx.package()
+    packages = ctx.db.trainer_package_purchases
+    package_before = packages.find_one({"id": package})
+    monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON + ",group_lessons")
+    monkeypatch.setattr(lesson_openings, "_now", lambda: datetime(2026, 3, 2, 14, tzinfo=timezone.utc))
+
+    assert ok(_family_cancel(ctx, lesson))["late"] is True
+    assert state(ctx, lesson) is None
+    assert not ctx.uses(lesson_id=lesson)
+    assert packages.find_one({"id": package}) == package_before
+    private = ctx.lesson("2026-03-03T10:00:00-06:00")
+    ok(ctx.complete(private))
+    use = one_use(ctx, private)
+    assert (use["agreement_id"], use["unit_quarters"]) == (agreement, 4)
+    assert packages.find_one({"id": package}) == package_before
+
+
 def test_a_late_cancel_uses_a_unit_and_the_trainer_can_return_it(ctx, monkeypatch):
     c = ctx
     monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
@@ -1349,19 +1630,25 @@ def test_a_retry_that_read_the_lesson_before_its_own_cancel_committed_is_a_repla
     monkeypatch.setenv("TRAINING_FEATURES", FAMILY_ON)
     c.agreement(count=2, period="contract_term", start="2026-01-01", through="2099-12-31")
     lesson = c.lesson(_soon(2))
-    original, reads = lesson_client_cancel._family_lesson, []
+    original = lesson_client_cancel._family_lesson
+    snapshot = c.stored(lesson)
+    stale_admission = False
 
     async def old_read_on_retry(db, user, lesson_id):
-        if reads:
-            return dict(reads[0])  # read before the first cancel committed
-        row = await original(db, user, lesson_id)
-        reads.append(dict(row))
-        return row
+        nonlocal stale_admission
+        current = await original(db, user, lesson_id)
+        if stale_admission:
+            stale_admission = False
+            return dict(snapshot)
+        return current
+
     monkeypatch.setattr(lesson_client_cancel, "_family_lesson", old_read_on_retry)
     request = {"request_id": "cancel-" + uuid4().hex}
     assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
+    stale_admission = True
     assert ok(c.call("POST", f"/my-lessons/{lesson}/cancel", request, role="rider"))["late"] is True
     assert len(c.uses(lesson_id=lesson)) == 1
+    stale_admission = True
     refused(c.call("POST", f"/my-lessons/{lesson}/cancel", {"request_id": "cancel-" + uuid4().hex}, role="rider"), "lesson_changed")
 
 

@@ -80,13 +80,44 @@ test('submitted input is frozen while a response is pending and while its outcom
 });
 
 
+test("the sheet is exposed as a dialog named by its visible heading", () => {
+  render(<QuickAddSheet {...props} />);
+  expect(screen.getByRole("dialog", { name: "Add owner" })).toBe(screen.getByTestId("owners-add-sheet"));
+});
+
+test("missing required input is announced inside the modal", async () => {
+  render(<QuickAddSheet {...props} />);
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  const dialog = screen.getByRole("dialog", { name: "Add owner" });
+  expect(await screen.findByText("Name is required")).toBeInTheDocument();
+  expect(dialog.querySelector('[role="alert"]')).toHaveTextContent("Name is required");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("Tab and Shift+Tab wrap within the open sheet", () => {
+  render(<QuickAddSheet {...props} />);
+  const close = screen.getByRole("button", { name: "Close" });
+  const submit = screen.getByRole("button", { name: "Add", exact: true });
+  close.focus();
+  fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+  expect(submit).toHaveFocus();
+  fireEvent.keyDown(submit, { key: "Tab" });
+  expect(close).toHaveFocus();
+});
+
 test.each(["0x10", "0b10", "0o10", "1_000"])("inventory raw %s is retained and blocked before numeric conversion", async value => {
   render(<QuickAddSheet {...props} endpoint="/inventory" fields={[{ key: "quantity", label: "On hand", type: "number", parseNumber: parseStockQuantityInput }]} />);
   fireEvent.change(screen.getByLabelText("On hand"), { target: { value } });
   fireEvent.click(screen.getByText("Add"));
   expect(await screen.findByText(/finite decimal number/)).toBeInTheDocument();
-  expect(screen.getByLabelText("On hand")).toHaveValue(value);
+  const quantity = screen.getByLabelText("On hand");
+  expect(quantity).toHaveValue(value);
+  expect(quantity).toHaveAttribute("aria-invalid", "true");
+  expect(quantity).toHaveAccessibleDescription("On hand must be a finite decimal number or left unknown.");
   expect(api.post).not.toHaveBeenCalled();
+  fireEvent.change(quantity, { target: { value: "10" } });
+  expect(quantity).not.toHaveAttribute("aria-invalid");
+  expect(quantity).not.toHaveAccessibleDescription();
 });
 
 test.each([["", null], ["0", 0], ["1e2", 100]])("inventory input %s keeps its explicit stock meaning in the submitted command", async (value, expected) => {
@@ -164,7 +195,8 @@ test("announces the existing refusal in one persistent alert and clears it on re
   view.rerender(sheet(false));
   alertAtCommit.length = 0;
   view.rerender(sheet(true));
-  expect(alertAtCommit[0]).toBe("");
+  expect(alertAtCommit.filter((text) => text !== null)).toEqual(expect.arrayContaining([""]));
+  expect(alertAtCommit).not.toContain(message);
   expect(screen.getByRole("alert")).toBeEmptyDOMElement();
   expect(screen.queryByText(message)).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);

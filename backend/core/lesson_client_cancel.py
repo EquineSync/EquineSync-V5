@@ -100,9 +100,8 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
     """``group``: the group-lesson checks and the family authority fence, on by default in a transaction (the group
     path). ``fenced``: the caller holds the trainer's coverage transaction (FF-14-R002), so a late cancel may use an
     agreement's allowance unit; the family authority fence binds there too, the start is read again before the write,
-    and the audit entry is returned for the caller to record once the transaction commits. ``early_only``: today's
-    ordinary path for a cancel that was early when asked; if it is late by now, nothing is written and _TurnedLate
-    hands it to the fenced path."""
+    and individual cancels return the audit entry for the caller to record after commit. ``early_only`` sends
+    a late cancel to the coverage fence before any cancellation write."""
     from core import audit, lesson_allowance as allowance, lesson_group_vacancies as vacancies, lesson_notices
     from core import lesson_group_bookings as groups, lesson_op_identity as op_identity, lesson_openings as lo
     from core.finance_editor_commands import assert_source_record, proven_update
@@ -172,7 +171,7 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
             sets["allowance_state"] = "review_required"
         else:
             sets.update(allowance.outcome(decision))
-    if fenced and _clock() >= start:
+    if fenced and (lo._now() if group else _clock()) >= start:
         # The allowance work ran after ``moment``: a cancel reaching its write after the start is refused, and the
         # transaction keeps nothing from this attempt.
         raise _refused("lesson_started", "This lesson has already started, so ask your trainer about it.")
@@ -189,7 +188,7 @@ async def _apply_cancel(db, row, user, op, request, *, session=None, group=None,
         "created_at": now, "created_by_user_id": user["id"]}, **txn)
     audit_fields = dict(action="lesson.cancelled_by_family", user=user, request=request, resource_type="lesson",
                        resource_id=lesson_id, outcome="success", status_code=200, metadata={"late": late})
-    if fenced:
+    if fenced and not group:
         return audit_fields
     if session is None:
         await audit.record(**audit_fields, _db=db)
@@ -201,11 +200,12 @@ def _trainer(row: Dict[str, Any]) -> Optional[str]:
     return row.get("trainer_id") or row.get("trainer_user_id")
 
 
-async def _counted_cancel(db, user, row, op, request) -> None:
+async def _counted_cancel(db, user, row, op, request, *, group=False) -> None:
     """FF-14-R002: with allowance_counting on, a cancel that may be late runs in the trainer's coverage transaction (the
     fence completion and every agreement writer increment), so a late cancel's use is counted against the uses already
     recorded."""
     from core import audit, lesson_allowance as allowance, lesson_coverage_safety as coverage
+    from core import lesson_group_bookings as groups, lesson_group_vacancies as vacancies
     from core import lesson_op_identity as op_identity
     trainer = _trainer(row)
     recorded: list = []
@@ -213,18 +213,24 @@ async def _counted_cancel(db, user, row, op, request) -> None:
     async def apply(session):
         recorded.clear()  # with_transaction may run this again
         fresh = await db.lessons.find_one({"barn_id": row["barn_id"], "id": row["id"]}, {"_id": 0}, session=session)
-        if not fresh or fresh.get("deleted_at"):
+        if not fresh or fresh.get("deleted_at") or fresh.get("rider_id") != row["rider_id"]:
             raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
         # This request's own cancel, committed after the family's read: answered as it stands, nothing written
         # (CodeRabbit on #1642). This id with other terms is refused there (request_id_reused); another id goes on below.
         if op_identity.replayed(fresh, "cancel", op, user, outcome_holds=_is_cancelled(fresh)):
+            if group:
+                # The group check in the first transaction rolled back at the late handoff.
+                await groups._family_authority(db, user, fresh["rider_id"], session)
             return
-        if (fresh.get("rider_id") != row["rider_id"] or _trainer(fresh) != trainer
+        if (_trainer(fresh) != trainer
                 # the lesson as the family read it, by the ordinary path's own fence fields
                 or any((key in fresh, fresh.get(key)) != (key in row, row.get(key)) for key in op_identity.CANCEL_FENCE)
-                or not allowance.counts(fresh)):
+                or not (allowance.on() if group else allowance.counts(fresh))):
             raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
-        fields = await _apply_cancel(db, fresh, user, op, request, session=session, group=False, fenced=True)
+        if group and (not vacancies.is_group(fresh) or not vacancies.available()
+                      or fresh["group_opening_id"] != row["group_opening_id"] or fresh["group_date"] != row["group_date"]):
+            raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
+        fields = await _apply_cancel(db, fresh, user, op, request, session=session, group=group, fenced=True)
         if fields:
             recorded.append(fields)
     # Families read these refusals: the coverage machinery's own wording (completion, undo) never reaches them.
@@ -248,12 +254,20 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operation
     row = await _family_lesson(db, user, lesson_id)
     op = op_identity.request_of("cancel", lesson_id, body)
     if vacancies.is_group(row) and vacancies.available():
+        can_count = allowance.on() and bool(_trainer(row))
+
         async def apply(session):
             fresh = await db.lessons.find_one({"barn_id": row["barn_id"], "id": lesson_id}, {"_id": 0}, session=session)
             if not fresh or fresh.get("deleted_at") or fresh.get("rider_id") != row["rider_id"] or not vacancies.is_group(fresh):
                 raise _refused("lesson_changed", "This lesson changed. Refresh it before cancelling.")
-            await _apply_cancel(db, fresh, user, op, request, session=session)
-        await vacancies.transaction(db, apply)
+            await _apply_cancel(db, fresh, user, op, request, session=session, early_only=can_count)
+
+        # Let the group rules classify the cancel. Repeat those checks under the coverage
+        # fence before writing a cancellation that can spend an allowance.
+        try:
+            await vacancies.transaction(db, apply)
+        except _TurnedLate:
+            await _counted_cancel(db, user, row, op, request, group=True)
     elif allowance.counts(row) and _trainer(row) and not op_identity.replayed(
             row, "cancel", op, user, outcome_holds=_is_cancelled(row)):
         # FF-14-R002: only a late cancel can use a unit. One early when asked, or with a start that can't be read or has
@@ -272,4 +286,7 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any, *, operation
     await _close_waiting_move(db, row["barn_id"], lesson_id)
     await lesson_notices.deliver_safely(db, lesson_id, row["barn_id"])
     await vacancies.reconcile_safely(db, row, operations_router)
-    return await _view(db, user, await db.lessons.find_one({"id": lesson_id, "barn_id": row["barn_id"]}, {"_id": 0}))
+    latest = await _family_lesson(db, user, lesson_id)
+    if latest["rider_id"] != row["rider_id"] or latest.get("substitute_rider_id") not in (None, "", row["rider_id"]):
+        raise HTTPException(404, "Lesson not found")
+    return await _view(db, user, latest)

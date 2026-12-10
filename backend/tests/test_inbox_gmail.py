@@ -93,7 +93,7 @@ class FakeGoogle:
         if path == "/messages":
             if self.network_down:
                 raise httpx.ConnectError("down", request=request)
-            self.queries.append(request.url.params["q"])
+            self.queries.append(request.url.params.get("q"))
             return httpx.Response(200, json={"messages": [{"id": m} for m in self.messages]})
         if path.startswith("/messages/") and "/attachments/" in path:
             return httpx.Response(200, json={"data": _b64(PDF), "size": len(PDF)})
@@ -109,6 +109,9 @@ class FakeStorage:
 
     def configured(self):
         return True
+
+    def presigned_put(self, *, key, mime_type):
+        return "https://storage.invalid/" + key
 
     def put_bytes(self, *, key, data, mime_type):
         if self.fail:
@@ -134,7 +137,7 @@ USERS = {
 }
 
 
-def _run(callback, monkeypatch, *, env=ENV):
+def _run(callback, monkeypatch, *, env=ENV, include_ai=False):
     url = os.getenv("HLC_TEST_MONGO_URL") or os.getenv("PAYER_TEST_MONGO_URL")
     if not url:
         pytest.skip("Set HLC_TEST_MONGO_URL to an isolated loopback Mongo")
@@ -168,6 +171,11 @@ def _run(callback, monkeypatch, *, env=ENV):
 
         app = FastAPI()
         app.include_router(routes.build_router(db=db, get_current_user=current, storage_client=storage), prefix="/api")
+        if include_ai:
+            from routes.ai_assistant import build_router as ai_router
+            from test_ai_draft_pipeline import FakeExtractor
+            app.include_router(ai_router(db=db, get_current_user=current, extractor=FakeExtractor(),
+                                         storage_client=storage, audit_record=AsyncMock()), prefix="/api")
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
                 def as_user(uid):
@@ -271,8 +279,10 @@ def test_search_builds_a_structured_query_and_returns_no_bodies(monkeypatch):
         await _connect(as_user)
         bad = await as_user("mgr").post("/api/inbox/gmail/search", json={"senders": ["x@y.example OR in:anywhere"]})
         assert bad.status_code == 422
-        none = await as_user("mgr").post("/api/inbox/gmail/search", json={})
-        assert none.status_code == 422
+        invalid = await as_user("mgr").post("/api/inbox/gmail/search", json={"subject_contains": "!!!"})
+        assert invalid.status_code == 422 and not google.queries
+        unknown = await as_user("mgr").post("/api/inbox/gmail/search", json={"q": "from:billing@hayco.example"})
+        assert unknown.status_code == 422 and not google.queries
         resp = await as_user("mgr").post("/api/inbox/gmail/search", json={
             "senders": ["Billing@HayCo.example", "@feedstore.example"], "after": "2026-10-01",
             "has_attachment": True, "subject_contains": 'invoice") OR (label:all'})
@@ -285,6 +295,66 @@ def test_search_builds_a_structured_query_and_returns_no_bodies(monkeypatch):
         parts = {p["part_id"]: p for p in body["messages"][0]["parts"]}
         assert parts["0"]["kind"] == "body" and parts["1"]["importable"] and not parts["2"]["importable"]
         assert BODY_TEXT.decode() not in resp.text and "rt-1" not in resp.text and "at-2" not in resp.text
+    _run(check, monkeypatch)
+
+
+def test_explicit_unfiltered_search_is_bounded_private_and_one_time(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        google.messages = [f"m{i}" for i in range(inbox.MAX_RESULTS + 2)]
+        path = "/api/inbox/gmail/search"
+        assert not google.queries
+        response = await as_user("mgr").post(path, json={})
+        assert response.status_code == 200, response.text
+        assert google.queries == [None] and len(google.message_params) == inbox.MAX_RESULTS
+        assert len(response.json()["messages"]) == response.json()["limit"] == inbox.MAX_RESULTS
+        assert all(params["fields"] == inbox._STRUCTURE for params in google.message_params)
+        assert BODY_TEXT.decode() not in response.text
+        assert (await as_user("other").post(path, json={})).status_code == 404
+        assert google.queries == [None]
+        assert (await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True})).status_code == 422
+        assert not (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["recurrence"]["enabled"]
+        for collection in (inbox.IMPORTS, inbox.CANDIDATES, inbox.SOURCES):
+            assert await db[collection].count_documents({}) == 0
+        assert (await as_user("mgr").delete("/api/inbox/gmail/connection")).status_code == 200
+        assert (await as_user("mgr").post(path, json={})).status_code == 404
+        assert google.queries == [None]
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("withdrawal", ["account", "barn", "scope", "provider"])
+def test_unfiltered_search_requires_current_authority_before_listing(monkeypatch, withdrawal):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        if withdrawal == "account":
+            await db.users.update_one({"id": "mgr"}, {"$set": {"disabled": True}})
+        elif withdrawal == "barn":
+            monkeypatch.setitem(USERS, "mgr", {**USERS["mgr"], "barn_id": "unrelated-barn"})
+        elif withdrawal == "scope":
+            await db[inbox.CONNECTIONS].update_one({"user_id": "mgr"}, {"$set": {"scope": ""}})
+        else:
+            google.refresh_ok = False
+        response = await as_user("mgr").post("/api/inbox/gmail/search", json={})
+        assert response.status_code == (403 if withdrawal in {"account", "barn"} else 409), response.text
+        assert "messages" not in response.json() and google.queries == [] and google.message_params == []
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("at", ["after_listing", "after_last_structure"])
+def test_unfiltered_search_withholds_results_after_consent_is_revoked(monkeypatch, at):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        google.messages = ["m1"]
+        provider = inbox._gmail
+        async def read_then_revoke(token, path, params=None):
+            data = await provider(token, path, params)
+            if path == ("/messages" if at == "after_listing" else "/messages/m1"):
+                await inbox.revoke_for_user(db, "mgr")
+            return data
+        monkeypatch.setattr(inbox, "_gmail", read_then_revoke)
+        response = await as_user("mgr").post("/api/inbox/gmail/search", json={})
+        assert response.status_code == 409 and "messages" not in response.json()
+        assert google.queries == [None] and len(google.message_params) == (0 if at == "after_listing" else 1)
     _run(check, monkeypatch)
 
 
