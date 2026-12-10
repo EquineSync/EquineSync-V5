@@ -5,8 +5,9 @@ With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving a re
 modules needs ``health:write`` for every horse each version of the record may be about. These records name their horse
 in free text, so the horses are read as the fence reads them for someone the owner removed from a horse
 (``health_module_fence``): a server-written horse id decides; otherwise every horse in the barn that answers to the name;
-a name that answers to no horse (or no name, or one that isn't text) could be any horse, so every horse here someone was
-removed from; a renamed record, the new name's horses too; and any horse a client named by id. The actor holds it for a
+a name that answers to no horse here (or no name, or one that isn't text) could be any horse, so every horse, here or in
+another barn, that someone who delegates health:write here was removed from, as a delegator's own fence closes such a
+name to them for a removal anywhere; a renamed record, the new name's horses too; and any horse a client named by id. The actor holds it for a
 horse by their own role, or by a live delegation whose delegator holds it for that horse now
 (``core.delegation.holds_for_horse``, the first family's check). So a delegate writes no record their delegator's own
 fence would keep from them.
