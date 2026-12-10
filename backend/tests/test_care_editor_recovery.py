@@ -321,6 +321,9 @@ def test_only_a_held_care_plan_save_keeps_its_exact_input_on_its_attempt(_requir
     async def check(db):
         await seed(db)
         user = {'id': 'manager', 'barn_id': 'barn', 'role': 'barn_manager'}
+        # The manager's own current account: a held Tell-the-owner input is kept only for someone who may tell the
+        # owner now (#1888, the B12 recheck of 93696836, correction 2).
+        await db.users.insert_one({**user, 'full_name': 'Synthetic manager', 'account_status': 'active', 'role_status': 'active'})
         descriptor = {'adapter': 'care_editor_' + name, 'subject_id': 'horse', 'record_id': None, 'source_version': registry.SOURCE_VERSION}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
             opened = await client.post('/recovery-drafts/open', json=descriptor)

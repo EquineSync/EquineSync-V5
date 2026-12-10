@@ -598,3 +598,122 @@ def test_the_receipt_and_the_replay_still_answer_when_who_reads_now_cannot_be_re
         assert again.status_code == 200 and again.json()["status"] == "published", again.text
         assert "audience" not in again.json(), again.text
     pub._scenario(replay)
+
+
+# ---------------- The fresh review of this successor's head ----------------
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("left", ["lease_ended", "sold_on"])
+def test_a_recorded_reader_no_longer_on_the_horse_is_not_named_as_reading_it_now(mongo, left):
+    """Fresh review, finding 1: an update published to h1's owner, co-owner and lessee. Then one of them stops reading
+    h1's updates while keeping a horse_owner account here: the lessee's lease ends, or the co-owner sells their share.
+    The identical retry's answer names only who reads it now (the app shows it only to whoever owns or leases h1 now);
+    the recorded audience stays as it was."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["own2"]}})
+        await pub._lease(db, "les")
+        draft = await pub._draft(as_, author="mgr")
+        shown = await pub._preview(as_, "tr_own", draft["id"])
+        url = f"/api/owner-updates/{draft['id']}/publish"
+        first = await as_("tr_own").post(url, json=pub._reviewed(shown, "pub-left"))
+        assert first.status_code == 200 and _names(first.json()["audience"]) == pub.READERS, first.text
+        gone = "les" if left == "lease_ended" else "own2"
+        if left == "lease_ended":
+            await pub._lease_runs_out(db, "les", pub._ago(days=1))
+        else:
+            await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": []}})
+        again = await as_("tr_own").post(url, json=pub._reviewed(shown, "pub-left"))
+        assert again.status_code == 200, again.text
+        assert _names(again.json()["audience"]) == [uid for uid in pub.READERS if uid != gone], again.text
+        stored = await db.owner_updates.find_one({"id": draft["id"]}, {"_id": 0})
+        assert stored["audience_user_ids"] == pub.READERS, stored
+    pub._scenario(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("through", ["directly", "owner_record"])
+def test_a_preview_names_no_owner_the_previous_owners_note_is_fenced_from(mongo, through):
+    """Fresh review, finding 1: a billing note written before own2 bought h1 (directly, or through an owner record
+    linked to them) is the previous owner's (FF-31-R009); the app does not show it to own2. Previewed for publishing
+    now, it is published to own2 (they own h1), but they are not named as reading it. The control: a billing note
+    written after they bought h1 names them."""
+    async def check(db, as_):
+        bought = pub._ago(days=5)
+        if through == "directly":
+            await pub._bought(db, "own2", bought)
+        else:
+            await pub._bought(db, "rec-own2", bought)
+            await db.owners.insert_one({"id": "rec-own2", "barn_id": pub.BARN, "name": "Own2 record", "user_ids": ["own2"]})
+        for uid, written in (("billing-before", pub._ago(days=9)), ("billing-after", pub._ago(days=2))):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": pub.BARN, "body": f"Billing {uid}", "kind": "billing",
+                "visibility": "owner_facing", "status": "draft", "sensitive": False, "author_user_id": "mgr",
+                "created_at": written, "updated_at": written, "archived_at": None})
+        before = await pub._preview(as_, "mgr", "billing-before")
+        after = await pub._preview(as_, "mgr", "billing-after")
+        assert "own2" in before["audience_user_ids"] and "own2" in after["audience_user_ids"], (before, after)
+        assert "own2" not in _names(before["audience"]), before
+        assert "own2" in _names(after["audience"]), after
+    pub._scenario(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_care_plan_receipt_names_no_one_who_no_longer_owns_the_horse(mongo, monkeypatch):
+    """Fresh review, finding 1, on the care-plan surface: the owner was told, then sold the horse while keeping their
+    horse_owner account here. The pending save's receipt names no one as reading the update now."""
+    async def check(db):
+        from core import owner_update_email as oue
+        await care.seed(db)
+        await care._owner_chooses_email(db, monkeypatch)
+        care._fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+        async with care._client(db) as client:
+            body = await care._editor_body(client, "care-tell-sold", await care._tell(client))
+            assert (await client.post(SAVE, json=body)).status_code == 503
+            [change], [update], _ = await care._effects(db)
+            await db.horses.update_one({"id": "horse"}, {"$set": {"owner_id": "someone-else"}})
+            receipt = await client.get(f"{SAVE}/care-tell-sold")
+        assert receipt.status_code == 200 and receipt.json()["result"] == _ack(change, update, readers=[]), receipt.text
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_told_save_completes_when_who_reads_now_cannot_be_read(mongo, monkeypatch):
+    """Fresh review, finding 3: who reads the update now is read for the answer only. If it cannot be read when the
+    save runs, the save still completes (one change, one publication, one event), its answer naming no one, and its
+    claim is not left pending with nothing behind it."""
+    async def check(db):
+        from core import owner_update_publication as publication
+        await care.seed(db)
+        await care._owner_chooses_email(db, monkeypatch)
+        async with care._client(db) as client:
+            told = await care._tell(client)
+
+            async def broken(*_args, **_kwargs):
+                raise RuntimeError("guardian record unreadable")
+            monkeypatch.setattr(publication, "readers_now", broken)
+            body = await care._editor_body(client, "care-tell-blind", told)
+            first = await client.post(SAVE, json=body)
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        [change], [update], events = await care._effects(db)
+        assert first.json()["result"] == _no_readers_named(change, update) and events == 1, first.text
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_history_and_the_receipt_agree_the_owner_was_told_when_the_link_was_lost(mongo, monkeypatch):
+    """Fresh review, finding 4: the save published the owner update, but recording it on the change failed. The
+    pending save's receipt finds the publication by the change it records, and says the owner was told; the history
+    gives the same answer for that change before any retry restores the link."""
+    async def check(db):
+        await care.seed(db)
+        await care._owner_chooses_email(db, monkeypatch)
+        async with care._client(db) as client:
+            body, first, change, update = await care._told_with_its_email_failing(
+                db, monkeypatch, client, "care-tell-unlinked", link_lost=True)
+            assert not change.get("owner_update_id"), change
+            receipt = await client.get(f"{SAVE}/care-tell-unlinked")
+            listed = await client.get("/horse-ledger/horse/care-plan-changes")
+        assert receipt.status_code == 200 and receipt.json()["result"]["owner_told"] is True, receipt.text
+        [row] = [row for row in listed.json()["changes"] if row["id"] == change["id"]]
+        assert row["owner_told"] is True, row
+    care.run_db(check)

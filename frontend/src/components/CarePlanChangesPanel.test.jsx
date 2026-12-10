@@ -148,6 +148,9 @@ test("a preview whose readers cannot read now says no one can read it now", asyn
   expect(line).toHaveTextContent("No one can read this update now.");
   expect(line).not.toHaveTextContent("Olive Owner");
   expect(line).not.toHaveTextContent("No one reads this horse's updates yet");
+  // The fresh review, finding 5: the heading says the same as the line under it.
+  expect(screen.getByTestId("care-plan-owner-step")).toHaveTextContent("No one can read this now");
+  expect(screen.getByTestId("care-plan-owner-step")).not.toHaveTextContent("The owner will read");
 });
 
 // Item 5: the history gives the server's one answer, so a change published to no one is not marked "owner told".
