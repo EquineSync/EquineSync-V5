@@ -1,0 +1,135 @@
+import React, { useRef, useState } from "react";
+import { api } from "../../lib/api";
+import { FIELD, LinksEditor, cleanLinks } from "./DisputeFields";
+import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, newOperationId, refusal } from "./disputeWords";
+
+// FF-27-R008: the payer raises a dispute about one invoice (POST /disputes), or
+// saves it as a draft. The operation_id is the attempt's idempotency key: a retry
+// of the same form sends the same key, whether it is sent or saved as a draft (the
+// server answers with the case that key already made, as it was made: core open_case,
+// _replay), and any change to the form makes a new attempt with a new key.
+const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
+// The server's own words for a bad line amount (core/dispute_cases.py _lines).
+const AMOUNT_WORDS = "A disputed amount is a number above zero and at most the line's amount.";
+const CHECKING = "The answer did not arrive. Reading your disputes again...";
+const LOST = "The answer did not arrive, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.";
+const LOST_UNREAD = "The answer did not arrive, so it is not known whether the case was saved, and your disputes could not be read again to check. Sending or saving this form again unchanged never makes a second case.";
+
+export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel }) {
+  const kinds = OPENABLE_KINDS.filter(([kind]) => !Array.isArray(disputes.kinds) || disputes.kinds.includes(kind));
+  const [kind, setKind] = useState(kinds[0]?.[0] || "invoice_dispute");
+  const [chosen, setChosen] = useState({});   // invoice line index -> amount typed ("" = the whole line)
+  const [summary, setSummary] = useState("");
+  const [links, setLinks] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
+  const gate = useRef(false);
+  const attempt = useRef({ key: null, id: null });
+
+  const items = Array.isArray(invoice.items) ? invoice.items : [];
+  const lineKind = LINE_KINDS.includes(kind);
+  const picked = lineKind ? Object.keys(chosen).map(Number).sort((a, b) => a - b) : [];
+  const ready = summary.trim().length > 0 && (kind !== "invoice_dispute" || picked.length > 0) && !busy;
+  const t = (name) => `dispute-intake-${name}-${invoice.id}`;
+
+  const toggle = (index) => setChosen((before) => {
+    const next = { ...before };
+    if (index in next) delete next[index]; else next[index] = "";
+    return next;
+  });
+
+  const send = async (draft) => {
+    if (gate.current || !ready) return;
+    const bad = picked.some((index) => {
+      const typed = String(chosen[index] || "").trim();
+      if (!typed) return false;
+      const lineAmount = Number(items[index]?.amount) || 0;
+      return !AMOUNT.test(typed) || !(Number(typed) > 0) || Number(typed) > lineAmount;
+    });
+    if (bad) { setNotice(AMOUNT_WORDS); return; }
+    const body = {
+      kind, invoice_id: invoice.id, summary: summary.trim(),
+      lines: picked.map((index) => (String(chosen[index] || "").trim() ? { index, amount: Number(String(chosen[index]).trim()) } : { index })),
+      links: cleanLinks(links),
+    };
+    const key = JSON.stringify(body);   // not `draft`: a lost draft followed by a send is the same attempt
+    if (attempt.current.key !== key) attempt.current = { key, id: newOperationId() };
+    gate.current = true;
+    const current = disputes.capture();
+    setBusy(true); setNotice(null);
+    try {
+      const { data } = await api.post(ROUTE, { ...body, draft, operation_id: attempt.current.id }, disputes.requestConfig);
+      if (!current()) return;
+      attempt.current = { key: null, id: null };
+      disputes.replace(data);
+      onDone(data);
+    } catch (error) {
+      if (!current()) return;
+      if (!error?.response) {
+        // The case may have been saved: read the list again before another send is offered, and say so.
+        setNotice(CHECKING);
+        const read = await disputes.load();
+        if (current()) setNotice(read ? LOST : LOST_UNREAD);
+        return;
+      }
+      setNotice(refusal(error, "The case could not be saved. Nothing was sent."));
+      if (error.response.status === 409) disputes.load();   // a case on these lines may already be open: show it
+    } finally {
+      if (current()) { gate.current = false; setBusy(false); }
+    }
+  };
+
+  return (
+    <form className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/45 p-4 grid gap-3" data-testid={t("form")}
+      onSubmit={(event) => { event.preventDefault(); send(false); }}>
+      <p className="text-[12.5px] text-equine-inkMuted">
+        EquineSync records the dispute and each step; it does not decide it. The provider answers and may propose an outcome; you accept it or appeal, and an appeal goes back to the same provider. No one is notified: the provider sees it when they open their disputes.
+      </p>
+      <fieldset className="grid gap-1.5" disabled={busy}>
+        <legend className="label-eyebrow-muted mb-1">What kind of dispute</legend>
+        {kinds.map(([value, label, help]) => (
+          <label key={value} className="flex items-start gap-2 text-[13px] text-equine-ink">
+            <input type="radio" name={`dispute-kind-${invoice.id}`} value={value} checked={kind === value} onChange={() => setKind(value)} data-testid={t(`kind-${value}`)} />
+            <span>{label}<span className="block text-[12px] text-equine-inkMuted">{help}</span></span>
+          </label>
+        ))}
+      </fieldset>
+      {lineKind && (
+        <fieldset className="grid gap-1.5" disabled={busy} data-testid={t("lines")}>
+          <legend className="label-eyebrow-muted mb-1">{kind === "invoice_dispute" ? "Which lines (at least one)" : "Which lines (optional)"}</legend>
+          {items.length === 0 && <p className="text-[12.5px] text-equine-inkMuted">This invoice lists no lines.</p>}
+          {items.map((item, index) => (
+            <div key={index} className="flex flex-wrap items-center gap-2 text-[13px] text-equine-ink">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={index in chosen} onChange={() => toggle(index)} data-testid={t(`line-${index}`)} />
+                {item?.description || `Line ${index + 1}`} · {dollars(item?.amount)}
+              </label>
+              {index in chosen && (
+                <input className={`${FIELD} !w-44`} inputMode="decimal" placeholder="Whole line" aria-label={`Disputed amount for line ${index + 1}`}
+                  value={chosen[index]} onChange={(event) => setChosen((before) => ({ ...before, [index]: event.target.value }))} data-testid={t(`amount-${index}`)} />
+              )}
+            </div>
+          ))}
+          <p className="text-[12.5px] text-equine-inkMuted">
+            Leave the amount blank to dispute the whole line. While the case is open, named lines pause the provider&apos;s automatic payment reminders for this invoice. A case does not stop payment: the invoice can still be paid.
+          </p>
+        </fieldset>
+      )}
+      <label className="text-[12.5px] text-equine-inkMuted">Describe what is disputed
+        <textarea className={FIELD} rows={3} maxLength={2000} value={summary} disabled={busy} onChange={(event) => setSummary(event.target.value)} data-testid={t("summary")} />
+      </label>
+      <div>
+        <div className="label-eyebrow-muted mb-1">Linked records (optional)</div>
+        <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={t("links")} />
+        <p className="text-[12px] text-equine-inkMuted mt-1">The invoice is linked for you. Records you link stay marked as not verified.</p>
+      </div>
+      {notice && <p role="alert" className="text-[12.5px] text-equine-clay" data-testid={t("notice")}>{notice}</p>}
+      <div className="flex flex-wrap gap-3 items-center">
+        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={t("send")}>{busy ? "Sending..." : "Send to the provider"}</button>
+        <button type="button" className="btn-secondary text-[12px]" disabled={!ready} onClick={() => send(true)} data-testid={t("draft")}>Save as draft</button>
+        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+      <p className="text-[12px] text-equine-inkMuted">A draft is yours alone and holds nothing until you send it.</p>
+    </form>
+  );
+}

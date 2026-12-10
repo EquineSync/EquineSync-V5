@@ -30,10 +30,19 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
   };
 } }));
 beforeEach(() => { mockAccessExecute.mockReset(); mockAccessExecute.mockResolvedValue({ data: { ok: true } }); });
+// The signed-in user, as AuthContext gives it: refreshMe reads /auth/me again (limit 13 of #1778). null: no provider.
+const mockAuth = { current: null };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => mockAuth.current }));
+beforeEach(() => { mockAuth.current = { user: { id: "me" }, refreshMe: jest.fn().mockResolvedValue(null) }; });
 
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+// The session and barn the client holds now (lib/api.js sessionIdentity and activeBarn), for the lead's B04 on #1870.
+const mockSession = { userId: "me", barn: null };
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s,
+  sessionIdentity: { get: () => (mockSession.userId ? { userId: mockSession.userId, barnId: "barn" } : null) },
+  activeBarn: { get: () => mockSession.barn } }));
+beforeEach(() => { mockSession.userId = "me"; mockSession.barn = null; });
 import { api } from "../lib/api";
 import { toast } from "sonner";
 import DelegationCard from "./DelegationCard";
@@ -1056,4 +1065,444 @@ test("once Check again confirms the list, an offer whose reload fails hides the 
   await waitFor(() => expect(reads.length).toBeGreaterThan(3));
   await failAll(reads, 3);
   expect(screen.queryByTestId("delegation-card")).not.toBeInTheDocument();
+});
+
+// Limit 13 of #1778: the server applies an accepted capability at once, but screens gated on the signed-in user's
+// delegated_capabilities (lib/permissions.js can()) read it from /auth/me. Once an accept is saved, or may have been,
+// the card has the signed-in user read again; nothing else it does changes what that user holds.
+const refreshMe = () => mockAuth.current.refreshMe;
+
+test("once an accept is saved, the signed-in user is read again, once, so what it hands over shows at once", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  const post = deferred(); api.post.mockReturnValue(post.promise);
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();  // not before the answer is saved
+  await act(async () => { post.resolve({ data: { id: "d2", status: "active" } }); });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(refreshMe()).toHaveBeenCalledWith();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("in its offers-only form, an accept that is saved reads the signed-in user again", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard offersOnly />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+});
+
+test.each([["its response is lost", () => new Error("Network Error")], ["the server fails (503)", () => ({ response: { status: 503 } })]])(
+  "an accept that may have been saved, as when %s, reads the signed-in user again, once", async (_name, failure) => {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+    api.post.mockRejectedValue(failure());
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not accept"));
+    expect(refreshMe()).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+test.each([[403], [404], [422], [408], [429]])("an accept the server answers %s, which saved nothing, leaves the signed-in user unread", async (status) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue({ response: { status, data: { detail: "This offer can no longer be accepted" } } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This offer can no longer be accepted"));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+// The independent review of this change: an offer already answered on another tab or device is refused here with 409
+// ("not awaiting an answer"), and the list read after it shows the capability held, so the signed-in user is read too.
+test("an accept answered 409, as when the offer was already accepted on another tab or device, reads the signed-in user again, once", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This delegation is not awaiting an answer"));
+  await act(async () => {});
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+// Its re-check: the respond route answers 409 for two more reasons, and the card cannot tell them apart from the status,
+// so it reads the signed-in user then too: one read more than needed, kept only for the same account.
+test.each([["This offer has lapsed"], ["This offer can no longer be accepted"]])(
+  "an accept answered 409 \"%s\" also reads the signed-in user again, once, as any 409 does", async (detail) => {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail));
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(1);
+  });
+
+test("a decline answered 409 leaves the signed-in user unread", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This delegation is not awaiting an answer"));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+test.each([["saved", () => Promise.resolve({ data: { id: "d2", status: "declined" } })], ["lost", () => Promise.reject(new Error("Network Error"))]])(
+  "a decline, %s, leaves the signed-in user unread: it hands nothing over", async (_name, answer) => {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+    api.post.mockImplementation(answer);
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+    fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "decline" }, mockScope));
+    await waitFor(() => expect(toast.success.mock.calls.length + toast.error.mock.calls.length).toBe(1));
+    await act(async () => {});
+    expect(refreshMe()).not.toHaveBeenCalled();
+  });
+
+test("with offers on, an offer made or withdrawn by the delegator leaves the signed-in user unread", async () => {
+  listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [offer({ can_withdraw: true })] });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-withdraw-d2"));
+  fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+  fireEvent.click(screen.getByText("Confirm withdraw"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Withdrawn"));
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-12-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Offered; it applies once they accept it"));
+  await act(async () => {});
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+test("with offers off, the card is as it was: a grant, a revoke and a leftover offer's withdrawal leave the signed-in user unread", async () => {
+  listing({ can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [
+    { id: "d1", from_name: "Ada", to_name: "Gus", capabilities: ["training:write"], starts_at: "2026-09-20", ends_at: "2026-09-27", reason: "Cover", status: "active", live: true },
+    offer({ can_withdraw: true, lapsed: undefined })] });
+  render(<DelegationCard />);
+  expect(await screen.findByText(INTRO_OFF)).toBeInTheDocument();
+  expect(screen.queryByTestId("delegation-accept-d2")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-10-01T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Delegated; it applies on their next request"));
+  fireEvent.click(screen.getByTestId("delegation-revoke-d1"));
+  fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Back early" } });
+  fireEvent.click(screen.getByText("Confirm revoke"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Revoked"));
+  fireEvent.click(screen.getByTestId("delegation-withdraw-d2"));
+  fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
+  fireEvent.click(screen.getByText("Confirm withdraw"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Withdrawn"));
+  await act(async () => {});
+  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["grant", "revoke", "revoke"]);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+test("a read of the signed-in user that fails changes nothing on the card, and the answer is not sent again", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  mockAuth.current.refreshMe.mockRejectedValue(new Error("Network Error"));
+  const before = listed();
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  await waitFor(() => expect(listed()).toBeGreaterThan(before + 1));
+  await act(async () => {});
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(screen.getByTestId("delegation-card")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("where no signed-in user is provided, an accept is still sent and saved, and nothing is read", async () => {
+  mockAuth.current = null;
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  const before = listed();
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Accepted"));
+  await waitFor(() => expect(listed()).toBeGreaterThan(before + 1));  // the list is read again after the answer
+  await act(async () => {});
+  expect(toast.error).not.toHaveBeenCalled();  // the saved accept is not reported as failed (the independent review)
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+// A read of the signed-in user moves the session's identity version, and the API client refuses the response to any
+// request sent before it moved. So the card's own reads after an accept (the list, and the record when the answer may
+// have been saved) are asked for only once that read is done, and until then no other offer can be answered: two
+// reads of the signed-in user never overlap, so a second accept is not lost to the first.
+test.each([
+  ["is saved", () => Promise.resolve({ data: { id: "d2", status: "active" } }), true],
+  ["is lost", () => Promise.reject(new Error("Network Error")), true],
+  ["fails (503)", () => Promise.reject({ response: { status: 503 } }), true],
+  ["is answered 409", () => Promise.reject({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } }), false],
+])("an accept that %s: the list is read again only once the signed-in user's read is done, and nothing else can be answered meanwhile", async (_name, answer, reviews) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true })] });
+  const me = deferred(); mockAuth.current.refreshMe.mockReturnValue(me.promise);
+  api.post.mockImplementation(answer);
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  const before = listed();
+  fireEvent.click(accept);
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(listed()).toBe(before);  // the list is not read again before, or while, the signed-in user is read
+  expect(mockReviewSource).not.toHaveBeenCalled();
+  expect(screen.getByTestId("delegation-accept-d3")).toBeDisabled();
+  expect(screen.getByTestId("delegation-decline-d3")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+  await act(async () => { me.resolve(null); });
+  await waitFor(() => expect(listed()).toBe(before + 1));
+  expect(mockReviewSource).toHaveBeenCalledTimes(reviews ? 1 : 0);
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+  expect(api.post).toHaveBeenCalledTimes(1);  // the click on d3 while the user was read sent nothing
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+});
+
+// The independent review of that order: the API client has no timeout, so a read of the signed-in user that never
+// answers would leave the answer in progress, the list unread and every answer off. The card waits for it five seconds
+// at most, then reads the list anyway.
+test.each([
+  ["is saved", () => Promise.resolve({ data: { id: "d2", status: "active" } })],
+  ["is lost", () => Promise.reject(new Error("Network Error"))],
+  ["is answered 409", () => Promise.reject({ response: { status: 409, data: { detail: "This delegation is not awaiting an answer" } } })],
+])("an accept that %s, whose read of the signed-in user never answers: after five seconds the list is read again anyway, and answers come back on", async (_name, answer) => {
+  jest.useFakeTimers();
+  try {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true })] });
+    mockAuth.current.refreshMe.mockReturnValue(new Promise(() => {}));  // never answers
+    api.post.mockImplementation(answer);
+    render(<DelegationCard />);
+    const accept = await screen.findByTestId("delegation-accept-d2");
+    const before = listed();
+    fireEvent.click(accept);
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(listed()).toBe(before);  // still waiting for the signed-in user's read
+    expect(screen.getByTestId("delegation-accept-d3")).toBeDisabled();
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(refreshMe()).toHaveBeenCalledTimes(1);
+  } finally { jest.useRealTimers(); }
+});
+
+// The lead's B04 on #1870 (known limit 3): a read of the signed-in user that answers after those five seconds, with a
+// second accept sent meanwhile. refreshMe keeps nothing read under an identity version that has since moved, so when
+// the first read landed first, the second accept's read was dropped, and its capability did not reach the gated
+// screens until some later read. Now, once the newest read is applied, the accepts go on at once (an older read landing
+// after it is dropped); otherwise, when a read was started while another was out, the card reads the signed-in user
+// once more when all of them are done, alone, so no read it had out can drop it. An accept reads the list only after
+// that, still five seconds at most after its own read began.
+const twoOffers = () => listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true })] });
+const respondedTo = () => api.post.mock.calls.map(([url]) => url);
+const savedAccepts = () => api.post.mockImplementation((url) => Promise.resolve({ data: { id: url.split("/")[2], status: "active" } }));
+// Accepts d2, whose read of the signed-in user stays out past five seconds, then d3 once its Accept is back on.
+const acceptBothPastTheWait = async () => {
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+  const before = listed();
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(2));  // sent at once, not held back for the first
+  return before;
+};
+
+// refreshMe returns the user when it applies a read, and null when it drops one (the session or its identity version
+// moved meanwhile) or the read fails.
+const applied = { id: "me" };
+// The first is applied and the second is not: dropped when it lands after the first, which moved the identity
+// version, or failed when it lands before.
+test.each([["in the order they were started", [0, 1]], ["the second first", [1, 0]]])(
+  "two accepts, the first read of the signed-in user still out after five seconds and the second not applied: once both are done, %s, the signed-in user is read once more, alone, and only then the list", async (_name, order) => {
+    jest.useFakeTimers();
+    try {
+      twoOffers(); savedAccepts();
+      const reads = [deferred(), deferred(), deferred()];
+      const outcome = [applied, null];
+      let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? new Promise(() => {}));  // a read more stays out
+      const before = await acceptBothPastTheWait();
+      await act(async () => { reads[order[0]].resolve(outcome[order[0]]); });
+      await act(async () => {});
+      expect(refreshMe()).toHaveBeenCalledTimes(2);  // not while a read is still out
+      await act(async () => { reads[order[1]].resolve(outcome[order[1]]); });
+      await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(3));
+      expect(listed()).toBe(before);  // the second accept's list read waits for that read too
+      await act(async () => { reads[2].resolve(null); });
+      await waitFor(() => expect(listed()).toBe(before + 1));
+      await act(async () => {});
+      expect(refreshMe()).toHaveBeenCalledTimes(3);
+      expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+    } finally { jest.useRealTimers(); }
+  });
+
+// The review of 99979bae: when the second read lands first and is applied, the first, landing later, is dropped (the
+// identity version has moved since it was sent), so it can refuse nothing. The card read the list only once the first
+// landed, five seconds at most, and then read the signed-in user once more, which could refuse that list read.
+test("two accepts, the first read of the signed-in user still out after five seconds and the second's applied first: the list is read at once, and the first, landing later, is followed by no read more", async () => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
+    const before = await acceptBothPastTheWait();
+    await act(async () => { reads[1].resolve(applied); });
+    await waitFor(() => expect(listed()).toBe(before + 1));  // without waiting for the first
+    await act(async () => { reads[0].resolve(null); });  // dropped
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(2);
+    expect(listed()).toBe(before + 1);
+    expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+  } finally { jest.useRealTimers(); }
+});
+
+// The re-check of 587038b8: once the second read is applied, the second accept goes on. A third accept, made while the
+// first read is still out, waits for its own read, not for the first, which lands dropped and releases nothing.
+test("three accepts, the first read of the signed-in user still out: once the second's is applied, the third's list read waits for its own read, and the first, landing dropped, releases nothing", async () => {
+  jest.useFakeTimers();
+  try {
+    listing({ acceptance_required: true, delegations: [offer({ can_respond: true }), offer({ id: "d3", can_respond: true }), offer({ id: "d4", can_respond: true })] });
+    savedAccepts();
+    const reads = [deferred(), deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
+    const before = await acceptBothPastTheWait();
+    await act(async () => { reads[1].resolve(applied); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d4")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("delegation-accept-d4"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(3));
+    await act(async () => { reads[0].resolve(null); });  // the first, dropped
+    await act(async () => {});
+    expect(listed()).toBe(before + 1);  // the third accept still waits for its own read
+    await act(async () => { reads[2].resolve(applied); });
+    await waitFor(() => expect(listed()).toBe(before + 2));
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(3);
+    expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond", "/delegations/d4/respond"]);
+  } finally { jest.useRealTimers(); }
+});
+
+test("two accepts whose reads of the signed-in user do not overlap read it twice, no more", async () => {
+  twoOffers(); savedAccepts();
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+  await waitFor(() => expect(respondedTo()).toHaveLength(2));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(refreshMe()).toHaveBeenCalledTimes(2);
+  expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+});
+
+test("two accepts, the first read of the signed-in user never answering and the second's not applied: the second's read is sent at once, and its list read waits five seconds at most for the first", async () => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => (n++ === 0 ? new Promise(() => {}) : Promise.resolve(null)));
+    const before = await acceptBothPastTheWait();
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(listed()).toBe(before);  // the first could still land, be applied, and refuse that read
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    expect(refreshMe()).toHaveBeenCalledTimes(2);  // no read more while the first is out
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+    expect(respondedTo()).toEqual(["/delegations/d2/respond", "/delegations/d3/respond"]);
+  } finally { jest.useRealTimers(); }
+});
+
+// Stale reads: refreshMe drops a read that lands after the session changed. The read once more is asked for only for
+// the account and barn the reads were started in, and only while the card is shown.
+test.each([
+  ["another account has signed in", () => { mockSession.userId = "other"; }],
+  ["the active barn has changed", () => { mockSession.barn = "barn-b"; }],
+  ["the session is being confirmed again", () => { mockSession.userId = null; }],
+])("two overlapping reads of the signed-in user that land after %s are not followed by another", async (_name, change) => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
+    const before = await acceptBothPastTheWait();
+    change();
+    await act(async () => { reads[0].resolve(null); });
+    await act(async () => { reads[1].resolve(null); });
+    await waitFor(() => expect(listed()).toBe(before + 1));  // the second accept waits no longer
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(2);
+  } finally { jest.useRealTimers(); }
+});
+
+test("two overlapping reads of the signed-in user, the second sent once the active barn has changed, are followed by one more, for the barn active now", async () => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+    mockSession.barn = "barn-b";
+    fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(2));
+    await act(async () => { reads[0].resolve(null); });
+    await act(async () => { reads[1].resolve(null); });
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(3));  // the newest read's barn, not the first's
+  } finally { jest.useRealTimers(); }
+});
+
+test("two overlapping reads of the signed-in user sent and landing while the session is being confirmed are not followed by another", async () => {
+  jest.useFakeTimers();
+  try {
+    mockSession.userId = null;  // no account confirmed throughout: refreshMe would keep nothing read
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
+    const before = await acceptBothPastTheWait();
+    await act(async () => { reads[0].resolve(null); });
+    await act(async () => { reads[1].resolve(null); });
+    await waitFor(() => expect(listed()).toBe(before + 1));
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(2);
+  } finally { jest.useRealTimers(); }
+});
+
+test("two overlapping reads of the signed-in user that land after the card has gone are not followed by another", async () => {
+  jest.useFakeTimers();
+  try {
+    twoOffers(); savedAccepts();
+    const reads = [deferred(), deferred()];
+    let n = 0; mockAuth.current.refreshMe.mockImplementation(() => reads[n++]?.promise ?? Promise.resolve(null));  // a read more answers at once
+    const { unmount } = render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    await waitFor(() => expect(screen.getByTestId("delegation-accept-d3")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("delegation-accept-d3"));
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(2));
+    unmount();
+    await act(async () => { reads[0].resolve(null); });
+    await act(async () => { reads[1].resolve(null); });
+    await act(async () => {});
+    expect(refreshMe()).toHaveBeenCalledTimes(2);
+  } finally { jest.useRealTimers(); }
 });

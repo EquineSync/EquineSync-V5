@@ -13,6 +13,7 @@ import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import StaffReviewsCard from "../../components/StaffReviewsCard";
 import TrainerConnectionsCard from "../../components/TrainerConnectionsCard";
 import TurnoutDesigneesCard from "../../components/TurnoutDesigneesCard";
+import FindProviderLink from "../directory/FindProviderLink";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -120,6 +121,8 @@ export default function TrainerDashboard() {
 
           <TrainerConnectionsCard quiet />
           <TurnoutDesigneesCard />
+          {/* FF-27-R004: the trainer's way in to the provider directory; it shows only while search answers. */}
+          <FindProviderLink className="mb-6" />
 
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-5 mb-10">
             <Stat label="Assigned Horses" value={counts.assigned_horses || 0} caption="Ready for lesson and plan context" icon={CircleDot} testid="trainer-stat-horses" />

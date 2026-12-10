@@ -178,9 +178,13 @@ test("a claim that changed is reloaded, shows why, and needs reviewing again", a
 });
 
 test("a slow reply for the previous filter never fills the list", async () => {
+  // Answers by URL and filter, not by call order: the page's provider directory section reads its own queue too.
   let slow;
-  api.get.mockReturnValueOnce(new Promise((resolve) => { slow = resolve; }));
-  api.get.mockResolvedValueOnce({ data: { items: [claim({ id: "cred-2", credential_label: "Verified one" })], count: 1 } });
+  api.get.mockImplementation((url, config) => {
+    if (url !== "/admin/provider-credentials") return Promise.reject({ response: { status: 404, data: { detail: "Not found" } } });
+    if (config?.params?.status === "verified") return Promise.resolve({ data: { items: [claim({ id: "cred-2", credential_label: "Verified one" })], count: 1 } });
+    return new Promise((resolve) => { slow = resolve; });
+  });
   render(<AdminCredentials />);
   fireEvent.change(screen.getByTestId("admin-credentials-filter"), { target: { value: "verified" } });
   await screen.findByTestId("admin-credential-row-cred-2");
