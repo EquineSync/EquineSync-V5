@@ -30,6 +30,12 @@ const EMERGENCY_ROUTE = "/admin/portal/emergency-access";
 // A grant matches its operator and the privileged session that opened it (core/break_glass.active_grant_for), and only
 // a super admin can hold one (OPERATOR_ROLE): a grant never opens anything for another person, or after signing in again.
 const GRANT_YOURS = "A grant opens one barn's horse and facility records for you alone, on the sign-in that opened it, until it expires or you close it.";
+// One open grant for each operator, whatever the barn: a second open is refused while one is open
+// (core/break_glass.open_grant). A grant changes the Horse and Facility reads only; the account view is cut to its
+// summary whenever the switch is on (routes/admin_portal/assist.py), grant or no grant.
+const GRANT_USE = "You can have one grant open at a time, whichever barn it is for. With it open, read that barn's records under Horse or Facility in Open a record; an account lookup stays brief either way.";
+// Shown where the refusal has the code and no sentence of its own. The server sends one today (core/break_glass.require_grant).
+const NEEDS_GRANT = "These records need an open emergency access grant.";
 // A grant is opened for a barn, and a refused horse read does not say which barn the horse is in. The account view does.
 const HORSE_BARN = "A grant is opened for the horse's barn. An account lookup lists each of that account's horses with its barn id.";
 const GRANT_NOT_YOURS = "Only a super admin can open emergency access, and a grant opens a barn's horse and facility records for that super admin alone.";
@@ -38,7 +44,7 @@ function EmergencyRule({ mayOpen }) {
   if (!mayOpen) return <span data-testid="assist-emergency-others">{GRANT_NOT_YOURS}</span>;
   return (
     <span data-testid="assist-emergency-yours">
-      {GRANT_YOURS} Open one in <Link to={EMERGENCY_ROUTE} className="underline" data-testid="assist-emergency-link">Emergency access</Link>.
+      {GRANT_YOURS} {GRANT_USE} Open a grant, or close the one you have, in <Link to={EMERGENCY_ROUTE} className="underline" data-testid="assist-emergency-link">Emergency access</Link>.
     </span>
   );
 }
@@ -112,7 +118,11 @@ export default function AdminAssist() {
       const detail = err?.response?.data?.detail;
       if (detail?.code === EMERGENCY_NEEDED) {
         // It stays on the page beside the form, with who can open a grant: a toast would be gone before that is read.
-        setNeeded({ kind, id: targetId.trim(), message: detail.message });
+        const said = typeof detail.message === "string" && detail.message.trim() ? detail.message : NEEDS_GRANT;
+        setNeeded({ kind, id: targetId.trim(), message: said });
+        // What an earlier read of this same record put on the page is not the reader's to see now, so it goes.
+        // A view of any other record, an account's among them, was read in its own right and stays.
+        setView((shown) => (shown && shown.kind === kind && shown.id === targetId.trim() ? null : shown));
         return;
       }
       toast.error((detail && detail.message) || detail || "Could not open that record.");

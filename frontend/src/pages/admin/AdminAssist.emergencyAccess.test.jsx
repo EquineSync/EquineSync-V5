@@ -22,7 +22,10 @@ const SUPER = { id: "sa", platform_role: "super_admin" };
 const PLATFORM = { id: "pa", platform_role: "platform_admin" };
 const SUPPORT = { id: "su", platform_role: "support_admin" };
 const NEEDS_GRANT = "This barn's records need an open emergency access grant for this barn.";
-const YOURS = "A grant opens one barn's horse and facility records for you alone, on the sign-in that opened it, until it expires or you close it. Open one in Emergency access.";
+const YOURS = "A grant opens one barn's horse and facility records for you alone, on the sign-in that opened it, until it expires or you close it. "
+  + "You can have one grant open at a time, whichever barn it is for. With it open, read that barn's records under Horse or Facility in Open a record; "
+  + "an account lookup stays brief either way. Open a grant, or close the one you have, in Emergency access.";
+const NEEDS_GRANT_UNWORDED = "These records need an open emergency access grant.";
 const NOT_YOURS = "Only a super admin can open emergency access, and a grant opens a barn's horse and facility records for that super admin alone.";
 const HORSE_BARN = "A grant is opened for the horse's barn. An account lookup lists each of that account's horses with its barn id.";
 const ASSIST = "/admin/portal/assist";
@@ -128,7 +131,7 @@ describe.each([
       expect(screen.getByTestId("assist-emergency-others")).toHaveTextContent(NOT_YOURS);
       expect(screen.queryByTestId("assist-emergency-yours")).toBeNull();
       expect(screen.queryByTestId("assist-emergency-link")).toBeNull();
-      expect(alert).not.toHaveTextContent(/open one/i);
+      expect(alert).not.toHaveTextContent(/open a grant|close the one you have|one grant open/i);
       expect(toast.error).not.toHaveBeenCalled();
     });
 });
@@ -214,6 +217,19 @@ describe("after a refusal for want of a grant", () => {
     expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
   });
 
+  test("a search leaves the refusal on the page: it is how the reader finds the account that lists the barn", async () => {
+    reads.search = () => Promise.resolve({ data: { decision: "FD-2026-09-09-31", count: 1, limit: 25, items: [
+      { id: "own-1", email: "owner@example.test", full_name: "Owner One", role: "horse_owner", role_status: "active", platform_role: null,
+        barn_id: null, profile_type: null, enrollment_path: null, created_at: "2026-11-01T00:00:00+00:00" }] } });
+    const before = screen.getByTestId("assist-emergency-needed").textContent;
+    fireEvent.change(screen.getByTestId("assist-search-input"), { target: { value: "owner" } });
+    fireEvent.click(screen.getByTestId("assist-search-submit"));
+    expect(await screen.findByTestId("assist-pick-own-1")).toBeInTheDocument();
+    expect(asked("search")).toHaveLength(1);
+    expect(screen.getByTestId("assist-emergency-needed").textContent).toBe(before);
+    expect(before).toContain("Not opened: Horse · h-1.");
+  });
+
   test("it does not stay on the page for the next sign-in", async () => {
     mockUser = SUPPORT;
     fireEvent.change(screen.getByTestId("assist-search-input"), { target: { value: "x" } });   // any render reads the sign-in again
@@ -234,6 +250,83 @@ test("a refusal that arrives after the sign-in changed says nothing", async () =
   await flush();
   expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
   expect(toast.error).not.toHaveBeenCalled();
+});
+
+describe("a record on the page whose next read is refused for want of a grant", () => {
+  // The reader opened it under a grant; the grant then expired or was closed, and they press Open again.
+  test.each([
+    ["horses", "h-1", horseView, "assist-horse", "Horse"],
+    ["facilities", "barn-1", facilityView, "assist-facility", "Facility"],
+  ])("%s: what the earlier read showed goes, and only the refusal names the record", async (kind, id, view, section, label) => {
+    reads[`${kind}/${id}`] = () => Promise.resolve({ data: view });
+    show();
+    ask(kind, id);
+    expect(await screen.findByTestId(section)).toBeInTheDocument();
+    reads[`${kind}/${id}`] = () => Promise.reject(needsGrant());
+    fireEvent.click(screen.getByTestId("assist-open-submit"));
+    expect(await screen.findByTestId("assist-emergency-needed")).toHaveTextContent(`Not opened: ${label} · ${id}. ${NEEDS_GRANT}`);
+    expect(screen.queryByTestId(section)).toBeNull();
+    expect(screen.queryByTestId("assist-view")).toBeNull();
+    expect(asked(`${kind}/${id}`)).toHaveLength(2);
+  });
+
+  test("another horse refused leaves the horse that did open on the page, under its own id", async () => {
+    reads["horses/h-1"] = () => Promise.resolve({ data: horseView });
+    reads["horses/h-2"] = () => Promise.reject(needsGrant());   // a horse in a barn the reader's grant is not for
+    show();
+    ask("horses", "h-1");
+    expect(await screen.findByTestId("assist-horse")).toBeInTheDocument();
+    ask("horses", "h-2");
+    expect(await screen.findByTestId("assist-emergency-needed")).toHaveTextContent("Not opened: Horse · h-2.");
+    expect(screen.getByTestId("assist-horse")).toBeInTheDocument();
+    expect(screen.getByTestId("assist-view")).toHaveTextContent("Horse · h-1");
+  });
+
+  test("an account stays when its id is then asked for as a facility and refused: the view goes only for the same kind of record", async () => {
+    // The facility read asks for a grant for whatever id it is given, before it looks the facility up (routes/admin_portal/assist.py).
+    reads["accounts/own-1"] = () => Promise.resolve({ data: limitedAccountView });
+    reads["facilities/own-1"] = () => Promise.reject(needsGrant());
+    show();
+    ask("accounts", "own-1");
+    expect(await screen.findByTestId("assist-account")).toBeInTheDocument();
+    ask("facilities", "own-1");
+    expect(await screen.findByTestId("assist-emergency-needed")).toHaveTextContent("Not opened: Facility · own-1.");
+    expect(screen.getByTestId("assist-account")).toBeInTheDocument();
+    expect(screen.getByTestId("assist-view")).toHaveTextContent("Account · own-1");
+  });
+
+  test("a horse that opens again after its refusal is shown again, with no refusal", async () => {
+    reads["horses/h-1"] = () => Promise.resolve({ data: horseView });
+    show();
+    ask("horses", "h-1");
+    expect(await screen.findByTestId("assist-horse")).toBeInTheDocument();
+    reads["horses/h-1"] = () => Promise.reject(needsGrant());
+    fireEvent.click(screen.getByTestId("assist-open-submit"));
+    await screen.findByTestId("assist-emergency-needed");
+    reads["horses/h-1"] = () => Promise.resolve({ data: horseView });
+    fireEvent.click(screen.getByTestId("assist-open-submit"));
+    expect(await screen.findByTestId("assist-horse")).toBeInTheDocument();
+    expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
+  });
+});
+
+// The server sends a sentence with the code today (core/break_glass.require_grant). These three bodies are not sent by
+// it: they pin only that the page puts nothing but text on the screen, and are no evidence of a state it can reach.
+describe("a refusal with the emergency-access code and no sentence (not sent today)", () => {
+  test.each([
+    ["no message", { code: "break_glass_required" }],
+    ["a message of spaces", { code: "break_glass_required", message: "   " }],
+    ["a message that is not text", { code: "break_glass_required", message: { text: "Open a grant.", barn_id: "barn-1" } }],
+  ])("%s: the page says in its own words that a grant is needed", async (_, detail) => {
+    reads["horses/h-1"] = () => Promise.reject(refused(403, detail));
+    show();
+    ask("horses", "h-1");
+    const alert = await screen.findByTestId("assist-emergency-needed");
+    expect(alert).toHaveTextContent(`Not opened: Horse · h-1. ${NEEDS_GRANT_UNWORDED}`);
+    expect(alert).not.toHaveTextContent("barn-1");
+    expect(screen.getByTestId("assist-emergency-yours")).toHaveTextContent(YOURS);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
 });
 
 describe("a refusal that is not about emergency access stays a toast in the server's words", () => {
