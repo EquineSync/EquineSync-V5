@@ -15,7 +15,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from fastapi import HTTPException
 
 from core import delegation
-from core.horse_ledger_grants import REMOVED_FIELD
 from core.horse_scope import HORSE_NOT_FOUND, fenced_horse_ids
 from core.permissions import CAPABILITIES, user_role
 
@@ -164,21 +163,21 @@ async def _barn_horses(db, barn_id: str):
 
 
 async def _removed_from_by_grantors(db, barn_id: str, capability: str) -> Set[str]:
-    """The horses, in this barn or any other, whose owner removed someone who delegates ``capability`` here.
+    """The horses, in this barn or any other, that the fence keeps from someone who delegates ``capability`` here.
 
     A delegate holds a capability only through such people (``core.delegation.holds_for_horse`` reads only the
     delegations at the actor's barn, and the routes write only in the actor's barn), and each one's own fence keeps from
-    them every name that answers to no horse here once they were removed from a horse anywhere (``fenced_horse_ids``): a
-    horse that moved away leaves its name behind. So these are the horses such a name could be, for the delegate. Every
-    active delegation of it counts, inside its window or not, so this is never narrower than the search it stands for;
-    a horse that fences none of the delegate's own delegators passes the per-horse check anyway."""
+    them every name that answers to no horse here once they were removed from a horse anywhere: a horse that moved away
+    leaves its name behind. So these are the horses such a name could be, for the delegate, read as each one's own fence
+    reads them (``fenced_horse_ids``: any barn, never a horse they own). Every active delegation of it counts, inside its
+    window or not, so this is never narrower than the search it stands for; a horse that fences none of the delegate's
+    own delegators passes the per-horse check anyway."""
     found = await db[delegation.COLLECTION].distinct(
         "from_user_id", {"barn_id": barn_id, "status": "active", "capabilities": capability})
-    grantors = sorted({grantor for grantor in found if isinstance(grantor, str) and grantor})
-    if not grantors:
-        return set()
-    rows = await db.horses.find({REMOVED_FIELD: {"$in": grantors}}, {"_id": 0, "id": 1}).to_list(None)
-    return {row["id"] for row in rows if isinstance(row.get("id"), str) and row["id"]}
+    horses: Set[str] = set()
+    for grantor in sorted({grantor for grantor in found if isinstance(grantor, str) and grantor}):
+        horses.update(await fenced_horse_ids(db, {"id": grantor}))
+    return horses
 
 
 async def require_reach(db, user: Dict[str, Any], collection: str, barn_id: str, record: Dict[str, Any], *,
