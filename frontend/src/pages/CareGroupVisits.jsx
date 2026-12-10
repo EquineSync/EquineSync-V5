@@ -39,6 +39,22 @@ const localIn = (days) => {
   return d.toISOString().slice(0, 16);
 };
 
+// A stored instant as a datetime-local value on the reader's own clock (the inverse of toInstant).
+const fromInstant = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+};
+// Two timings are the same visit time when they read the same in the form (instants on the reader's clock).
+const sameTiming = (a, b) => JSON.stringify(timingBody(timingForm(a))) === JSON.stringify(timingBody(timingForm(b)));
+const timingForm = (timing) => ({ mode: timing?.mode || "day", day: timing?.day || "",
+  window_start: fromInstant(timing?.window_start), window_end: fromInstant(timing?.window_end), at: fromInstant(timing?.at) });
+// Providers' timing shapes (provider_visits.normalize_timing): a day, a window or an exact time.
+const timingBody = (form) => (form.mode === "day" ? { mode: "day", day: form.day }
+  : form.mode === "window" ? { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) }
+    : { mode: "exact", at: toInstant(form.at) });
+
 export function timingText(timing) {
   if (!timing) return "—";
   if (timing.mode === "day") return `${fmtDate(timing.day)} (any time that day)`;
@@ -77,6 +93,28 @@ function useLoad(url) {
   return [state, load];
 }
 
+// The "When" inputs, shared by the create form and the reschedule form; prefix keeps each form's test ids its own.
+function TimingFields({ form, set, prefix }) {
+  return (
+    <>
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">When
+        <select className={input} value={form.mode} onChange={set("mode")} data-testid={`${prefix}-mode`}>
+          <option value="day">A day</option><option value="window">A window</option><option value="exact">An exact time</option>
+        </select>
+      </label>
+      {form.mode === "day" ? <input type="date" className={input} value={form.day} onChange={set("day")} required
+        aria-label="Day" data-testid={`${prefix}-day`} /> : null}
+      {form.mode === "window" ? (
+        <div className="grid sm:grid-cols-2 gap-2">
+          <input type="datetime-local" className={input} value={form.window_start} onChange={set("window_start")} required aria-label="From" />
+          <input type="datetime-local" className={input} value={form.window_end} onChange={set("window_end")} required aria-label="To" />
+        </div>
+      ) : null}
+      {form.mode === "exact" ? <input type="datetime-local" className={input} value={form.at} onChange={set("at")} required aria-label="At" /> : null}
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- the list (management and owner side)
 
 function CreateForm({ onMade }) {
@@ -95,11 +133,8 @@ function CreateForm({ onMade }) {
     e.preventDefault();
     setSaving(true); setError(null);
     try {
-      const timing = form.mode === "day" ? { mode: "day", day: form.day }
-        : form.mode === "window" ? { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) }
-          : { mode: "exact", at: toInstant(form.at) };
       const r = await api.post(HOME, { request_id: rid, provider_user_id: form.provider_user_id, category: form.category,
-        service: form.service, timing, location: form.location || null,
+        service: form.service, timing: timingBody(form), location: form.location || null,
         signup_deadline: toInstant(form.signup_deadline), note: form.note || null });
       onMade(r.data.group_visit);
     } catch (err) {
@@ -132,20 +167,7 @@ function CreateForm({ onMade }) {
         <input className={input} value={form.service} onChange={set("service")} required maxLength={200}
           data-testid="group-visit-service" />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">When
-        <select className={input} value={form.mode} onChange={set("mode")} data-testid="group-visit-mode">
-          <option value="day">A day</option><option value="window">A window</option><option value="exact">An exact time</option>
-        </select>
-      </label>
-      {form.mode === "day" ? <input type="date" className={input} value={form.day} onChange={set("day")} required
-        aria-label="Day" data-testid="group-visit-day" /> : null}
-      {form.mode === "window" ? (
-        <div className="grid sm:grid-cols-2 gap-2">
-          <input type="datetime-local" className={input} value={form.window_start} onChange={set("window_start")} required aria-label="From" />
-          <input type="datetime-local" className={input} value={form.window_end} onChange={set("window_end")} required aria-label="To" />
-        </div>
-      ) : null}
-      {form.mode === "exact" ? <input type="datetime-local" className={input} value={form.at} onChange={set("at")} required aria-label="At" /> : null}
+      <TimingFields form={form} set={set} prefix="group-visit" />
       <label className="grid gap-1 text-[12px] text-equine-inkMuted">Where at the barn (optional)
         <input className={input} value={form.location} onChange={set("location")} maxLength={200} />
       </label>
@@ -286,6 +308,31 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
   );
 }
 
+// FF-10-R006: management moves the group visit to another day or time. It is saved against the version this page
+// read (a change made meanwhile is refused, not overwritten) and kept on the group visit with its before and after.
+// Only before the provider plans the visit: from then on moving it is the provider's (care_group_visits._changeable).
+function RescheduleForm({ timing, busy, onSave, onClose }) {
+  const [form, setForm] = useState(() => timingForm(timing));
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const submit = async (e) => {
+    e.preventDefault();
+    // Saved: the form closes. Refused because the visit changed meanwhile: it closes too, so it is never saved again
+    // over a time this page has not shown; opening it again starts from the time just read. Any other refusal keeps
+    // what was chosen, to be corrected.
+    const outcome = await onSave(timingBody(form));
+    if (outcome === true || outcome === "changed") onClose();
+  };
+  return (
+    <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-reschedule" aria-label="Move the visit to another day or time">
+      <TimingFields form={form} set={set} prefix="group-visit-reschedule" />
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className={button} disabled={busy} data-testid="group-visit-reschedule-save">{form.mode === "day" ? "Save the new day" : "Save the new time"}</button>
+        <button type="button" className={button} onClick={onClose}>Keep the current time</button>
+      </div>
+    </form>
+  );
+}
+
 // One page per group visit: moving to another group (a notice link) starts it afresh, never with this one's state.
 export function GroupVisitDetail() {
   const { gid } = useParams();
@@ -302,6 +349,10 @@ function GroupVisitPage({ gid }) {
   const [respondBy, setRespondBy] = useState(() => localIn(3));
   const [reason, setReason] = useState("");
   const [adding, setAdding] = useState("");
+  // The move being chosen: the version and time the form opened on. A save is checked against that version, never a
+  // later one, so it can't replace a time the form has not shown.
+  const [moving, setMoving] = useState(null);
+  const [movedNote, setMovedNote] = useState(null);   // its own line: never replaces another action's result
   useEffect(() => {
     api.get("/horses", withMergedHorses()).then((r) => setHorses(Array.isArray(r.data) ? r.data : r.data?.items || [])).catch(() => setHorses([]));
   }, []);
@@ -323,12 +374,39 @@ function GroupVisitPage({ gid }) {
     return ok;
   };
   const g = state.data;
+  // A reload while the form is open (after this page's own roster change, say) brings a newer version. The same time
+  // as the form started from: the move is checked against the newer version. A different time: the form closes, and
+  // opening it again starts from that time.
+  useEffect(() => {
+    if (!moving || !g || g.version === moving.version) return;
+    if (sameTiming(g.timing, moving.timing)) setMoving((m) => m && { ...m, version: g.version });
+    else {
+      setMoving(null);
+      setMovedNote("The visit's time is no longer the one the form opened on. Open the form again to start from its current time.");
+    }
+  }, [g, moving]);
   if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
   if (!g) return <p role="alert" className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">{state.error}</p>;
   const planned = Boolean(g.request?.visit_id);
   const closed = g.status === "cancelled" || planned;
   const onRoster = new Set((g.roster || []).map((r) => r.horse_id));
   const setRow = (hid, body) => act(() => api.put(`${HOME}/${gid}/roster/${hid}`, body));
+  // A change while the request is open reaches the provider only when it is sent again (the server marks it).
+  // Answers true when saved, "changed" when refused because the visit changed since this page read it, else false.
+  const reschedule = async (timing) => {
+    let changedMeanwhile = false;
+    const saved = await act(async () => {
+      try {
+        return await api.patch(`${HOME}/${gid}`, { timing, expected_version: moving.version });
+      } catch (e) {
+        changedMeanwhile = e?.response?.data?.detail?.code === "group_visit_changed";
+        throw e;
+      }
+    }, (d) => (!d.changed ? "That is already the visit's time."
+      : d.group_visit?.resend_needed ? "Saved. The provider gets the new time when you send it again." : "Saved."));
+    if (changedMeanwhile) setError("The visit was changed meanwhile. The page now shows its latest time; choose the new time again.");
+    return saved || (changedMeanwhile ? "changed" : false);
+  };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
       <Link to={HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
@@ -339,6 +417,19 @@ function GroupVisitPage({ gid }) {
         <div>Sign-up: {g.signup_deadline ? `closes ${fmtDateTime(g.signup_deadline)}` : "no deadline"}{g.signup_opened_at ? " (owners told)" : ""}</div>
         <div data-testid="group-visit-status">{STATUS[g.status] || g.status}{g.request ? ` · ${REQUEST_STATUS[g.request.status] || g.request.status}` : ""}</div>
       </div>
+      {!closed ? (
+        moving ? <RescheduleForm timing={moving.timing} busy={busy} onSave={reschedule} onClose={() => setMoving(null)} />
+          : <div><button type="button" className={button} disabled={busy} onClick={() => { setMovedNote(null); setMoving({ version: g.version, timing: g.timing }); }}
+            data-testid="group-visit-reschedule-open">Change the day or time</button></div>
+      ) : null}
+      {movedNote ? <p role="status" className="text-equine-inkMuted" data-testid="group-visit-moved-note">{movedNote}</p> : null}
+      {/* Planned by the provider and not cancelled since: from here every change is theirs (Providers refuses a move once
+          the visit is cancelled or has a result recorded, so nothing here says a move is still possible). */}
+      {planned && g.status !== "cancelled" && ["planned", "missed"].includes(g.visit?.state) ? (
+        <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has planned this visit. Any change to it is now the provider&apos;s to make.</p>
+      ) : planned && g.status !== "cancelled" && ["unresolved", "completed"].includes(g.visit?.state) ? (
+        <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has recorded results for this visit.</p>
+      ) : null}
       {g.resend_needed ? <p className="text-equine-inkMuted" data-testid="group-visit-resend">Changes since it was sent wait for you to send it again.</p> : null}
       {g.held_changes_not_sent ? <p className="text-equine-inkMuted" data-testid="group-visit-held">The provider planned the visit before your later changes were sent; those changes did not reach them.</p> : null}
       {(g.unsettled_sends || []).length ? (

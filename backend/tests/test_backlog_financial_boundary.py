@@ -162,3 +162,11 @@ def test_expense_module_exposes_canonical_positions_with_currencies_without_chan
 def test_expense_module_invalid_duplicate_or_incomplete_totals_stay_unavailable(records):
  r,_=call('/feature-modules/expenses',rows={'expenses':records});assert r.status_code==200
  assert r.json()['expense_report']['status']=='review_required' and r.json()['expense_report']['groups']==[]
+def test_dashboard_occupancy_leaves_out_ended_stall_assignments():
+ # FF-37-R003: ending an assignment sets archived_at (routes/backlog.py archive); an ended stay is history, not occupancy.
+ rows={'stall_assignments':[{'id':'live','barn_id':'barn-a','data':{'status':'occupied'}},
+  {'id':'ended','barn_id':'barn-a','archived_at':'2026-11-01T00:00:00+00:00','ended_reason':'moved','data':{'status':'occupied'}},
+  {'id':'vacant','barn_id':'barn-a','data':{'status':'vacant'}},
+  {'id':'other-barn','barn_id':'barn-b','data':{'status':'occupied'}}]}
+ r,_=call('/reports/backlog-dashboard',rows=rows)
+ assert r.status_code==200;assert r.json()['occupancy']=={'occupied':1,'total_stalls':2}

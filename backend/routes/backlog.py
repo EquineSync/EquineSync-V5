@@ -3875,7 +3875,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             financial = _financial_report_summary(await invoice_report_rows(db, user, raw[:_REPORT_LIMIT]),
                 _expense_report_rows(expenses[:_REPORT_LIMIT]), as_of=as_of,
                 truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT)
-        stall_rows = await db.stall_assignments.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+        # FF-37-R003: an ended assignment (archived_at set when it is ended) is history, not occupancy.
+        stall_rows = await db.stall_assignments.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(500)
         health_due = await db.health_reminders.count_documents(await health_fence.scoped(
             db, user, "health_reminders", {"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}}, barn_id))
         occupied = sum(1 for s in stall_rows if (s.get("data") or {}).get("status") == "occupied")

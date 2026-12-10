@@ -4,8 +4,12 @@ authority reaches no further than the delegator's own, checked per horse when it
 With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving a record needs the module's write capability
 for every horse each version of the record may be about, each judged on its own
 (``core.delegation.require_for_horse_ids``). The actor holds it for a horse by their own role, or by a live delegation
-whose delegator holds it for that horse now (``core.delegation.holds_for_horse``). So a delegate writes no record about
-a horse their delegator was removed from, and a delegator demoted to a role without the capability passes on nothing.
+whose delegator holds it for that horse now (``core.delegation.holds_for_horse``). So a delegate writes no record stamped
+with, or naming, a horse here their delegator was removed from, and a delegator demoted to a role without the capability
+passes on nothing. Only this barn's horses are read. These modules have no fence, so the delegator writes their records
+by role whatever horse they name, and a name left here by a horse now in another barn is open to the delegate as it is
+to the delegator: the delegate does not exceed the delegator. The health modules differ, as their fence closes such a
+name to the delegator in any barn.
 
 The six health modules keep their own reading (``core.health_module_fence.require_reach``), which mirrors their fence.
 This module adds the six that are written under ``operations:write`` or ``training:write`` and name a horse: stall map,

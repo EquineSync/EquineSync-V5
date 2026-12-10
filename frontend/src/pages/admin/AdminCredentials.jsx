@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
+import AdminDirectoryReview from "../../features/directory/AdminDirectoryReview";
 
 const ROUTE = "/admin/provider-credentials";
 const FILTERS = [
@@ -382,6 +383,9 @@ export default function AdminCredentials() {
           </div>
         </>
       )}
+      {/* FF-27-R003/R005/R011: the provider directory's platform review, for the same reader roles as this queue. It
+          stays away while its own queue route answers 404 (the `directory` switch), whatever the credentials switch is. */}
+      <AdminDirectoryReview />
     </div>
   );
 }

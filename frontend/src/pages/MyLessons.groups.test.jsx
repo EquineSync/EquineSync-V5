@@ -27,6 +27,7 @@ beforeEach(() => {
   dates = [first, second]; waits = [];
   participants = () => reply({ opening_id: first.opening_id, date: first.date, rider_id: "r-a", show_names: true, booked_count: 2, booked: ["Cal C."] });
   api.get.mockImplementation((url, config) => {
+    if (url === "/my-practice-photo-consents") return reply([]);
     if (url === "/my-lessons") return reply({ ...home });
     if (url === "/my-lessons/find-a-time") return reply({ times: [] });
     if (url === "/my-lessons/booking-requests") return reply({ requests: [] });
