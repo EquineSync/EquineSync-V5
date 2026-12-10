@@ -7,6 +7,7 @@ turn monitoring on through environment variables only.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
@@ -173,15 +174,50 @@ def _scrub_google_http(data: Any) -> None:
             data[key] = "[Filtered]"
 
 
+# A verification or reset link carries its proof as the ``token`` query parameter (routes/auth.py builds
+# ``<origin>/verify-email?token=...`` and ``<origin>/reset-password?token=...``). Frame variables and bodies are
+# dropped for these operations, but a mail provider or HTTP client can quote the message it was handed in the error
+# it raises, and a breadcrumb can record a URL. So the parameter's value is taken out of an event's text: exception
+# messages, a logged message and its arguments, and breadcrumbs. Only this marked form can be recognised: a proof
+# quoted with nothing naming it is not.
+_TOKEN_QUERY_RE = re.compile(r"(?i)((?:^|[?&])(?:amp;)?token=)[^&#\s\"'<>]+")
+
+
+def _mask_link_proofs(value: Any) -> Any:
+    """``value`` with every ``token`` query value replaced, through lists and dicts; anything not text is kept."""
+    if isinstance(value, str):
+        return _TOKEN_QUERY_RE.sub(r"\1[Filtered]", value)
+    if isinstance(value, list):
+        return [_mask_link_proofs(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _mask_link_proofs(item) for key, item in value.items()}
+    return value
+
+
+def _mask_event_text(event: dict[str, Any]) -> None:
+    """A link's proof never leaves in an exception message or in the logged message that carries one."""
+    for value in (event.get("exception") or {}).get("values") or []:
+        if isinstance(value, dict) and isinstance(value.get("value"), str):
+            value["value"] = _mask_link_proofs(value["value"])
+    logentry = event.get("logentry")
+    if isinstance(logentry, dict):
+        for key in ("message", "formatted", "params"):
+            if key in logentry:
+                logentry[key] = _mask_link_proofs(logentry[key])
+    if isinstance(event.get("message"), str):
+        event["message"] = _mask_link_proofs(event["message"])
+
+
 def _mask_crumb(crumb: dict[str, Any]) -> None:
-    """A share-link token never leaves in a breadcrumb: its message, or any text in its data (FF-31-R006)."""
+    """A share-link token never leaves in a breadcrumb: its message, or any text in its data (FF-31-R006). Nor does
+    a verification or reset link's proof (``_mask_link_proofs``)."""
     if isinstance(crumb.get("message"), str):
-        crumb["message"] = mask_token_paths(crumb["message"])
+        crumb["message"] = _mask_link_proofs(mask_token_paths(crumb["message"]))
     data = crumb.get("data")
     if isinstance(data, dict):
         for key, value in data.items():
             if isinstance(value, str):
-                data[key] = mask_token_paths(value)
+                data[key] = _mask_link_proofs(mask_token_paths(value))
 
 
 def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
@@ -225,6 +261,7 @@ def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] 
     if _private_oauth_request(event):
         return None
     _scrub_sensitive_data(event)
+    _mask_event_text(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
         _scrub_google_http(crumb.get("data"))
         _mask_crumb(crumb)

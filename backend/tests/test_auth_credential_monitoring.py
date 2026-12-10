@@ -61,3 +61,43 @@ def test_unrelated_request_keeps_ordinary_diagnostic_data():
     result = monitoring._before_send(event, {})
     assert result["request"]["data"] == {"action": "check"}
     assert result["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"]
+
+
+PROOF = "c3ludGhldGljLXJlY292ZXJ5LXByb29m_-0123456789"   # the shape secrets.token_urlsafe gives a real proof
+
+
+@pytest.mark.parametrize("path", ["/reset-password", "/verify-email"])
+def test_a_recovery_link_proof_leaves_in_no_exception_message_or_breadcrumb(path):
+    """One event as the SDK hands it to before_send. The link is the one routes/auth.py mails; here an error and a
+    breadcrumb quote it, as a mail provider or HTTP client can quote the message it was given."""
+    link = f"https://inbox.example.test{path}?token={PROOF}"
+    event = {
+        "level": "error",
+        "exception": _stack(("mailer", "send")),
+        "logentry": {"message": "delivery failed: %s", "params": [f"provider said: {link}"]},
+        "breadcrumbs": {"values": [
+            {"type": "http", "category": "httplib", "message": f"POST {link}",
+             "data": {"url": link, "http.query": f"token={PROOF}", "status_code": 422}},
+            {"type": "log", "category": "synthetic.delivery", "message": f'<a href="{link}">Reset</a>'},
+        ]},
+    }
+    event["exception"]["values"][0].update(type="RuntimeError", value=f'provider refused: <a href="{link}">')
+    result = monitoring._before_send(event, {})
+    assert PROOF not in json.dumps(result)
+    # What happened is still readable: the type, the words around the link, and where the link pointed.
+    masked = f"https://inbox.example.test{path}?token=[Filtered]"
+    raised = result["exception"]["values"][0]
+    assert (raised["type"], raised["value"]) == ("RuntimeError", f'provider refused: <a href="{masked}">')
+    assert result["logentry"] == {"message": "delivery failed: %s", "params": [f"provider said: {masked}"]}
+    crumb = result["breadcrumbs"]["values"][0]
+    assert crumb["message"] == f"POST {masked}"
+    assert crumb["data"] == {"url": masked, "http.query": "token=[Filtered]", "status_code": 422}
+
+
+def test_a_breadcrumb_loses_a_recovery_link_proof_when_it_is_recorded():
+    link = f"https://inbox.example.test/reset-password?token={PROOF}"
+    crumb = monitoring._before_breadcrumb({"category": "synthetic.delivery", "message": f"sending {link}",
+                                           "data": {"url": link}}, {})
+    assert PROOF not in json.dumps(crumb)
+    assert crumb["message"] == "sending https://inbox.example.test/reset-password?token=[Filtered]"
+
