@@ -5,9 +5,12 @@ training plans, competitions and ride GPS (``training:write``).
 
 With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving one of their records needs the module's
 capability for every horse each version of the record may be about, each judged on its own
-(``core.delegation.require_for_horse_ids``). So a delegate writes no record about a horse their delegator was removed
-from, and a delegator demoted to a role without the capability passes on nothing. The stall-map and pasture setup
-commands ask it before they claim a receipt. Someone who holds the capability by role is not asked.
+(``core.delegation.require_for_horse_ids``). So a delegate writes no record stamped with, or naming, a horse here
+their delegator was removed from, and a delegator demoted to a role without the capability passes on nothing. Only
+this barn's horses are read: these modules have no fence, so the delegator writes their records by role whatever
+horse they name, and a name left here by a horse now in another barn is open to the delegate as it is to the
+delegator. The stall-map and pasture setup commands ask it before they claim a receipt. Someone who holds the
+capability by role is not asked.
 
 Real app and MongoDB, with synthetic people, horses and records."""
 from __future__ import annotations
@@ -409,6 +412,34 @@ def test_a_training_plan_naming_no_horse_here_could_be_any_horse(client, db, rea
         assert refused(response), response.text
 
 
+BARN2 = "barn_ops_reach_2"
+AWAY_KEYS = [key for key in MODULE_KEYS if key != "waitlist"]   # the waitlist reads such a name as no horse anyway
+
+
+@pytest.mark.parametrize("key", AWAY_KEYS)
+def test_a_horse_in_another_barn_is_not_read_so_its_name_left_here_is_open_as_it_is_to_the_delegator(client, db, reach, key):
+    """The lead's review of 831d74c2 on #1906 (wording 1, and #1895's any-barn question). These modules have no fence,
+    so their records are written by role whatever horse they name, and only this barn's horses are read. Blaze moved to
+    another barn, where the delegator was removed from it, and left its name behind here. That name answers to no horse
+    here, so it counts as every horse here someone was removed from (Comet), which this delegator reaches, and as no
+    horse elsewhere. So the delegate writes it, as the delegator does by role: the delegate does not exceed the
+    delegator. The health modules differ: their fence closes such a name to the delegator, so the reach closes it to the
+    delegate (#1895, test_a_removed_horse_that_moved_barns_leaves_its_name_only_records_closed_to_the_delegate)."""
+    db.horses.insert_one({"id": "h_away", "barn_id": BARN2, "name": "Blaze", "status": "active",
+                          "owner_user_id": "owner_f", "removed_custodian_user_ids": ["mgr_other", "tr_other"]})
+    _, other, _, actor = CAST[cap(key)]
+    extra = dict(MODULES[key][2])
+    if key == "training-plans":
+        extra.update({"trainer_user_id": "tr_other", "trainer_name": "Tr_Other"})   # the plan's trainer may archive it
+    add_record(db, MODULES[key][0], f"{key}-blaze", {**extra, name_field(key): "Blaze"})
+    delegate(db, other, actor, (cap(key),))
+    responses = [edit(client, key, f"{key}-blaze", actor, status="cancelled"), archive(client, key, f"{key}-blaze", actor)]
+    if key != "training-plans":   # a plan is created for a verified horse (see the plan tests above)
+        responses = [create(client, key, other, "Blaze"), create(client, key, actor, "Blaze")] + responses
+    for response in responses:
+        assert response.status_code == 200, response.text
+
+
 def test_a_record_naming_no_horse_at_all_is_about_none(client, db, reach):
     delegate(db, "tr_removed", "groom_d", (TRAINING,))
     response = client.post("/api/feature-modules/competitions/records", headers=h("groom_d"),
@@ -461,7 +492,9 @@ def test_the_reach_refusal_comes_before_the_turnout_plan_authority(client, db, r
     assert response.status_code == 403 and response.json()["detail"]["code"] == "plan_authority_required", response.text
 
 
-def test_the_modules_that_name_no_horse_are_unchanged(client, db, reach):
+def test_the_modules_with_no_horse_field_are_unchanged(client, db, reach):
+    # Equipment's free-text "Assigned to" can hold a horse's name, as here, but it is not read as a horse: equipment is
+    # written under operations:write with no horse asked about, as before.
     delegate(db, "mgr_removed", "ws_d", (OPS,))
     response = client.post("/api/feature-modules/equipment/records", headers=h("ws_d"),
                            json={"data": {"name": "Comet's saddle", "assigned_to": "Comet"}})
