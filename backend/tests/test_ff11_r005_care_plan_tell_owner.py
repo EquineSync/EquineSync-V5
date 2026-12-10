@@ -1561,7 +1561,7 @@ def test_a_tell_the_owner_command_whose_email_failed_to_queue_is_repaired_by_its
         url = f"/editor-commands/{ADAPTER}/save/care-tell-queue"
         async with _client(db) as client:
             body, first, change, update = await _told_with_its_email_failing(
-                db, monkeypatch, client, "care-tell-queue", link_lost=state != "completed")
+                db, monkeypatch, client, "care-tell-queue", link_lost=state == "pending_after_a_lost_link")
             expected = {"id": change["id"], "owner_told": True, "owner_update_id": update["id"],
                         "owner_readers": OWNER_READS}
             if state == "pending_after_a_lost_link":

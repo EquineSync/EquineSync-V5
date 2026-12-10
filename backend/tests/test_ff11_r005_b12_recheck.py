@@ -242,7 +242,8 @@ def test_the_preview_and_the_publication_name_only_who_can_read_the_update_now(m
             assert draft["id"] in await pub._listed(as_, "own")
         if case == "role_reads_no_updates":
             assert draft["id"] in await pub._listed(as_, "own")
-            assert (await as_("les").get("/api/owner-updates")).status_code == 403
+            # Signed in as the rider they now are (the harness signs in from its own table, not the users row).
+            assert (await as_("les", role="rider").get("/api/owner-updates")).status_code == 403
     pub._scenario(check)
 
 
