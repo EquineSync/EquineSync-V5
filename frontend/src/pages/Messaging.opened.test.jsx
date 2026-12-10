@@ -204,3 +204,12 @@ test("an id no request can carry is skipped, and the rest of the conversation st
   await screen.findByTestId(`conversation-message-row-${MID}`);
   expect(opens()).toEqual([[`/messages/${encodeURIComponent(MID)}/opened`, { expected_version: 2 }, expect.anything()]]);
 });
+
+test("an open that throws as it is sent still leaves the conversation shown", async () => {
+  serve();
+  api.post.mockImplementation(path => { if (path.endsWith("/opened")) throw new Error("could not send"); return Promise.resolve({ data: {} }); });
+  await open(`/messaging?conversation=${MID}`);
+  expect(await screen.findByTestId(`conversation-message-row-${MID}`)).toBeInTheDocument();
+  expect(screen.queryByTestId("message-conversation-unavailable")).not.toBeInTheDocument();
+  expect(opens()).toHaveLength(1);
+});
