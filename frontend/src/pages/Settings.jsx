@@ -21,6 +21,7 @@ import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
 import RiderHealthCard from "../components/RiderHealthCard";
+import TestimonialConsentsCard from "../components/TestimonialConsentsCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 import { canSetBarnClock } from "../lib/barnZones";
 
@@ -134,6 +135,8 @@ export default function Settings() {
           <Link to="/settings/your-data" className="underline" data-testid="settings-delete-account">Delete account</Link>
         </div>
       </Card>
+      {/* FF-45-R005: the reader's own testimonial consents (and a guardian's for a minor); shows nothing while the switch is off */}
+      <TestimonialConsentsCard className="mt-6" />
 
       <Card className="mt-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
