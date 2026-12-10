@@ -1233,8 +1233,8 @@ def test_saved_photo_after_an_item_change_still_needs_live_authority(client, db,
         db.users.update_one({"id": "trainer_pa"}, {"$set": {"role": "barn_manager"}})
     elif loss == "assignment":
         db.riders.update_one({"id": "r_minor"}, {"$set": {"trainer_id": "trainer_2"}})
-    elif loss == "link":
-        db.guardian_links.update_one({"id": "gl"}, {"$set": {"revoked_at": datetime.now(timezone.utc)}})
+    elif loss == "link":  # as the app revokes a link: both fields
+        db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked", "revoked_at": datetime.now(timezone.utc)}})
     else:
         scope = "MEDIA_RELEASE" if loss == "media_scope" else "LESSON_PARTICIPATION"
         db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": scope}})
