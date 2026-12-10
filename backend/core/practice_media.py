@@ -7,6 +7,7 @@ concurrent submissions. Bytes stay in this collection, outside public storage.
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
+import logging
 import re
 import struct
 import zlib
@@ -27,6 +28,7 @@ POLICY = "practice-media-v1"
 PURPOSE = "private_practice_review"
 MIME = "image/png"
 MAX_BYTES = 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 def enabled():
@@ -310,13 +312,87 @@ async def _withdrawal_scope(db, user):
     return {**scope, "barn_id": {"$type": "string", "$nin": ["", *other]}}
 
 
+LABEL_CHARS = 60   # item text, in characters (code points), as the screen counts them
+NAME_CHARS = 200
+
+
+def _shortened(text):
+    text = " ".join(text.split())
+    if len(text) <= LABEL_CHARS:
+        return text
+    cut = text[:LABEL_CHARS - 1]
+    if " " in cut and len(cut.rsplit(" ", 1)[0]) >= LABEL_CHARS - 20:
+        cut = cut.rsplit(" ", 1)[0]   # end at a word unless that drops most of the text
+    return cut.rstrip(" ,;:.") + "…"
+
+
+def _name(value):
+    # A label the screen would refuse is not sent: the row then keeps only its date.
+    name = " ".join(value.split()) if isinstance(value, str) else ""
+    return name if 0 < len(name) <= NAME_CHARS else None
+
+
+async def _labels(db, user, rows):
+    """Labels from what the grantor can already see here, and nothing else.
+
+    A consent made in this barn is labelled from its item only while the family
+    practice view would show that item: the practice switch is on, the item is
+    active, and its rider is one whose practice list the grantor keeps here. The
+    consent's reviewer is named only while still a current trainer in this barn
+    (the membership check the photo form applies to its reviewer); the rider's own
+    profile names their trainer under the same switch. A former barn's consent,
+    or any other, keeps only its date.
+    """
+    here = resolve_barn_id(user)
+    wanted = [row for row in rows if row.get("barn_id") == here]
+    if not wanted or not training_features.enabled(training_features.PRACTICE):
+        return {}
+    try:
+        seen = await own_lessons.visible_riders(db, user)
+    except HTTPException:
+        return {}
+    riders = {r["id"]: r for r in seen if isinstance(r.get("id"), str) and not await pa.minor_without_guardian(db, user, r)}
+    wanted = [row for row in wanted if isinstance(row.get("item_id"), str) and isinstance(row.get("rider_id"), str)]
+    item_ids = sorted({row["item_id"] for row in wanted})
+    items = {i["id"]: i async for i in db[pa.ITEMS].find({"barn_id": here, "id": {"$in": item_ids}, "status": "active"},
+                                                         {"_id": 0, "id": 1, "rider_id": 1, "text": 1})}
+    reviewers, labels = {}, {}
+    for row in wanted:
+        item, rider = items.get(row["item_id"]), riders.get(row["rider_id"])
+        if (not item or not rider or item.get("rider_id") != rider["id"] or not isinstance(item.get("text"), str)
+                or not item["text"].strip()):
+            continue
+        label = {"item_text": _shortened(item["text"])}
+        if len(riders) > 1:
+            label["rider_name"] = _name(rider.get("full_name")) or "Rider"
+        reviewer = row.get("reviewer_id")
+        if isinstance(reviewer, str) and reviewer not in reviewers:
+            try:
+                reviewers[reviewer] = (await _photo_member(db, user, reviewer, {"trainer"})).get("full_name")
+            except HTTPException:
+                reviewers[reviewer] = None
+        name = _name(reviewers.get(reviewer))
+        if name:
+            label["reviewer_name"] = name
+        labels[row["_id"]] = label
+    return labels
+
+
 async def outstanding(db, user):
-    # This personal withdrawal surface serves no rider, reviewer or file details.
+    # This personal withdrawal surface serves no file details. Its labels come only from
+    # what the grantor can already see (_labels), never from a former barn.
     query = {**await _withdrawal_scope(db, user), "revoked_at": None, "expires_at": {"$gt": datetime.now(timezone.utc)}}
-    rows = db[COLLECTION].find(query, {"effective_at": 1, "barn_id": 1}).sort([("effective_at", -1), ("_id", 1)])
+    fields = {"effective_at": 1, "barn_id": 1, "item_id": 1, "rider_id": 1, "reviewer_id": 1}
+    rows = await db[COLLECTION].find(query, fields).sort([("effective_at", -1), ("_id", 1)]).to_list(None)
+    try:
+        labels = await _labels(db, user, rows)
+    except Exception:  # the list is the grantor's way to withdraw: a label failure must not hide it
+        logger.exception("photo consent labels unavailable; listing dates only")
+        labels = {}
     return [{"consent_id": row["_id"], "granted_at": row["effective_at"].replace(tzinfo=timezone.utc),
+             **labels.get(row["_id"], {}),
              **({"former_barn": True} if row["barn_id"] != resolve_barn_id(user) else {})}
-            async for row in rows]
+            for row in rows]
 
 
 async def _withdraw(db, query):
