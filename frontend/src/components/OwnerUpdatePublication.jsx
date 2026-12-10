@@ -26,25 +26,53 @@ const internalNote = (shown) => Boolean(shown?.visibility) && shown.visibility !
 
 // An owner-facing update no one reads yet is not headed, or reported, as read by the owner (#1888, review of the successor).
 const noReaders = (shown) => !internalNote(shown) && !shown?.audience?.length;
+// #1888, the lead's review of 93696836 (item 3) and the B12 recheck (correction 3): `audience` names only who can read
+// the update now; `audience_user_ids` are who it is published to. Readers recorded but none able to read it now (a
+// suspended account, a role that reads no owner updates) are not "no one reads this horse's updates yet".
+const noneNow = (shown) => noReaders(shown) && shown?.audience_user_ids?.length > 0;
+const names = (people) => people.map((person) => person.name).join(", ");
 
 export function audienceLine(shown) {
   if (internalNote(shown)) return "An internal note: no owner reads it.";
-  return shown?.audience?.length ? `Read by: ${shown.audience.map((person) => person.name).join(", ")}`
-    : "No one reads this horse's updates yet.";
+  if (shown?.audience?.length) return `Read by: ${names(shown.audience)}`;
+  return noneNow(shown) ? "No one can read this update now." : "No one reads this horse's updates yet.";
 }
 
-export function publishedNotice(shown, verb) {
+// The notice after publishing names who can read the update now, as the publication's answer gives them (item 3; a
+// reader suspended or reactivated since the preview), and never says "to the owner" by itself (CodeRabbit r4866141608).
+// An answer that names no one says only what was done.
+export function publishedNotice(shown, verb, answer) {
   if (internalNote(shown)) return `${verb === "approve" ? "Approved" : "Published"} as an internal note. No owner reads it.`;
-  if (noReaders(shown)) {
-    return `${verb === "approve" ? "Approved & published" : "Published"}. No one reads this horse's updates yet, so no one was told.`;
+  const head = verb === "approve" ? "Approved & published" : "Published";
+  const readers = Array.isArray(answer?.audience) ? answer.audience : null;
+  if (!readers) return `${head}.`;
+  if (readers.length) return `${head}. Read by: ${names(readers)}.`;
+  const recorded = Array.isArray(answer?.audience_user_ids) ? answer.audience_user_ids : shown?.audience_user_ids;
+  return recorded?.length ? `${head}. No one can read it now, so no one was told.`
+    : `${head}. No one reads this horse's updates yet, so no one was told.`;
+}
+
+// Item 6: a publish or approve whose answer never came (no response, or a server error) has an unknown result. The
+// update is read to find out; while it is not published, confirming again sends the same request (its request id),
+// which the server answers with the publication it already made rather than publishing twice.
+export const answerLost = (error) => !error?.response || error.response.status >= 500;
+const AGAIN = "Confirm again to send the same request; it cannot be published twice.";
+export async function checkLostAnswer(api, updateId, requestContext, verb) {
+  try {
+    const { data } = await api.get(`/owner-updates/${updateId}`, requestContext);
+    if (data?.status === "published") {
+      return { published: true, message: `${verb === "approve" ? "Approved & published" : "Published"}. The answer was lost; the update shows it is published.` };
+    }
+    return { published: false, message: `The answer was lost and the update is not published. ${AGAIN}` };
+  } catch {
+    return { published: false, message: `The answer was lost and the update could not be checked, so whether it was published is not known. ${AGAIN}` };
   }
-  return verb === "approve" ? "Approved & published to the owner." : "Published to the owner.";
 }
 
 export function PublicationConfirm({ shown, verb, busy, onConfirm, onCancel, testid }) {
   return (
     <div className="mt-3 rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid={testid}>
-      <div className="label-eyebrow mb-1">{internalNote(shown) ? "Internal note" : noReaders(shown) ? "No owner reads this yet" : "The owner will read"}</div>
+      <div className="label-eyebrow mb-1">{internalNote(shown) ? "Internal note" : noneNow(shown) ? "No one can read this now" : noReaders(shown) ? "No owner reads this yet" : "The owner will read"}</div>
       <p className="text-equine-ink whitespace-pre-line" data-testid={`${testid}-copy`}>{shown.body}</p>
       <p className="text-equine-inkMuted mt-1" data-testid={`${testid}-audience`}>{audienceLine(shown)}</p>
       <div className="flex gap-2 mt-2">

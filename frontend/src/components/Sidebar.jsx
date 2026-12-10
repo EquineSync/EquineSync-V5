@@ -180,7 +180,8 @@ function SidebarView({ navigation, onNavigate }) {
     if (!canReview) return;
     api
       .get("/owner-updates?status=pending_review")
-      .then((r) => setPendingCount(Array.isArray(r.data) ? r.data.length : 0))
+      // #1888 item 4: only the waiting updates the server says this person may approve.
+      .then((r) => setPendingCount(Array.isArray(r.data) ? r.data.filter((u) => u?.may_publish === true).length : 0))
       .catch(() => {});
   }, [canReview]);
 

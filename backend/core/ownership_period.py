@@ -234,17 +234,20 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
 
 async def owner_updates_readable(db, rows: List[Dict[str, Any]], *, reader_ids: Iterable[str],
                                  guarded: Optional[Dict[str, List[Tuple[str, str]]]] = None,
-                                 cache: Optional[Cache] = None) -> List[Dict[str, Any]]:
+                                 cache: Optional[Cache] = None, owner_links: Iterable[str] = ()) -> List[Dict[str, Any]]:
     """``rows`` (owner updates this reader may otherwise read) without the previous owner's fenced-kind rows. A row
     on a horse in ``guarded`` (C47 row 13: horse id -> [(minor id, first name)]) is a guardian's copy, judged as the
-    minors it is for, never as the guardian."""
-    readers = list(reader_ids)
+    minors it is for, never as the guardian. ``owner_links``: the owner records linked to the reader now (#1888,
+    r4866141555): as for legacy media, they make the reader an owner now, judged as one, and exempt no one."""
+    readers, links = list(reader_ids), list(owner_links)
     cache = {} if cache is None else cache
     out = []
     for row in rows:
         hid = row.get("horse_id")
-        who = [uid for uid, _name in guarded[hid]] if guarded and hid in guarded else readers
-        if fenced_kind(row) and written_before(row, await cut_for(db, who, hid, cache)):
+        ward_copy = bool(guarded and hid in guarded)
+        who = [uid for uid, _name in guarded[hid]] if ward_copy else readers
+        if fenced_kind(row) and written_before(row, await cut_for(db, who, hid, cache,
+                                                                   owner_links=() if ward_copy else links)):
             continue
         out.append(row)
     return out
@@ -252,8 +255,9 @@ async def owner_updates_readable(db, rows: List[Dict[str, Any]], *, reader_ids: 
 
 async def owner_update_readable(db, row: Dict[str, Any], *, reader_ids: Iterable[str],
                                 guarded: Optional[Dict[str, List[Tuple[str, str]]]] = None,
-                                cache: Optional[Cache] = None) -> bool:
-    return bool(await owner_updates_readable(db, [row], reader_ids=reader_ids, guarded=guarded, cache=cache))
+                                cache: Optional[Cache] = None, owner_links: Iterable[str] = ()) -> bool:
+    return bool(await owner_updates_readable(db, [row], reader_ids=reader_ids, guarded=guarded, cache=cache,
+                                             owner_links=owner_links))
 
 
 def _named_horses(row: Dict[str, Any]) -> List[str]:

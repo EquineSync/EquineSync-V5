@@ -21,9 +21,13 @@ Per barn, adapter and action, each receipt counts in exactly one of:
 - ``released``: rejected by #1213/#1222 as nothing saved (``module_action_not_applied``);
 - ``rejected_other``: rejected with another proof; ``rejected_codes`` names the known codes, anything else as "other";
 - ``completed``; ``other_state``.
-``can_recover`` says whether the adapter settles a pending receipt on check. ``held_for_good`` in the totals adds up the
-pending receipts of adapters that can't, except those under five minutes old (which may still be running): so it
-includes a future start, which clock skew could make a live one, and no readable time. ``by_page`` repeats the pending
+``can_recover`` classifies the adapter, never a receipt: it says the adapter has a recovery path, not that a given
+pending receipt will settle. A care-plan save's receipt read only reports what its change shows, and even its identical
+command leaves it pending while a step it needs is missing (its material-change review not recorded, or its owner
+update's email not queued yet), so some of its pending receipts may not settle (#1888, r4866141567). ``held_for_good``
+in the totals adds up the pending receipts of adapters with no recovery path at all, except those under five minutes
+old (which may still be running): so it includes a future start, which clock skew could make a live one, and no
+readable time. It counts none of the care-plan save's pending receipts, including any that cannot settle. ``by_page`` repeats the pending
 counts for ``workspace_module``. ``NO_RECOVERY`` restates the app's registrations without importing them;
 backend/tests/test_held_editor_receipt_count.py fails if it drifts from the routes the app mounts.
 """

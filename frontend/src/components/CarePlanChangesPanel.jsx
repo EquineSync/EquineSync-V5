@@ -25,6 +25,22 @@ const humanize = (v) => FIELD_NAMES[v] || String(v || "").replace(/_/g, " ");
 const show = (v) => (v == null || v === "" ? "—" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
 
+// #1888, the lead's review of 93696836 (items 3, 5 and 7): what a completed save says about the owner, from its answer
+// (the direct answer or, after Check saved action, its receipt): told only when its update was published to someone, and
+// then who can read it now. A receipt from before readers were recorded says only that the owner was told.
+const readerNames = (people) => people.map((person) => person.name).join(", ");
+export function changeNotice(ack, notify) {
+  const told = typeof ack?.owner_told === "boolean" ? ack.owner_told : notify;
+  const readers = Array.isArray(ack?.owner_readers) ? ack.owner_readers : null;
+  if (told) {
+    if (!readers) return "Care plan changed; the owner has been told";
+    return readers.length ? `Care plan changed; the owner update is published. Read by: ${readerNames(readers)}`
+      : "Care plan changed; the owner update is published, but no one can read it now, so no one was told";
+  }
+  if (readers) return "Care plan changed; no one reads this horse's updates yet, so no one was told";
+  return notify ? "Care plan changed; the owner was not told" : "Care plan changed";
+}
+
 // Visits already landed on #care-plan-changes, kept outside the component so a remount remembers (one entry per link).
 const LANDED_VISITS = new Set();
 
@@ -54,7 +70,11 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   const editor = useCareEditor({ name: "plan_change", subjectId: horseId,
     form: { section, field, value, reason, effective, notify },
     setForm: saved => { revise(); setSection(saved.section || "feeding"); setField(saved.field || "grain_feed_type"); setValue(saved.value || ""); setReason(saved.reason || ""); setEffective(saved.effective || ""); setNotify(false); },
-    enabled: canEdit && !ownerView, label: "Care-plan change", onSuccess: () => load(), onLock: () => { historyRequest.current += 1; setHistory(null); revise(); },
+    enabled: canEdit && !ownerView, label: "Care-plan change",
+    // Item 7: a save completed directly or through Check saved action reports what happened to the owner update and
+    // clears the form, once, here (the editor calls this on both paths).
+    onSuccess: (ack) => { toast.success(changeNotice(ack, notify)); revise(); setValue(""); setReason(""); setNotify(false); load(); },
+    onLock: () => { historyRequest.current += 1; setHistory(null); revise(); },
     // #1888, Question 1 (approved 9 Dec 2026): a held save is sent again, identically and once, after its receipt read
     // finds the claim, so a lost link or an owner email that failed to queue is repaired from here.
     resendOnRecovery: true });
@@ -129,17 +149,9 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
         owner_audience_user_ids: shownCopy.audience_user_ids } : {};
       const result = await editor.execute("save", { sections: { [section]: { [field]: value } }, reason: reason.trim(), effective_date: effective || null, notify_owner: notify, ...told });
       // Not saved: the editor shows why (a refusal, or a held save to check). The owner's copy may have changed since it
-      // was shown, so it is shown again before another save tells the owner.
-      if (!result) { if (notify) revise(); return; }
-      // The receipt says whether the owner was told (#1888): a held earlier save's receipt can answer this one, and telling
-      // the owner may have been refused when it was committed. Without that word, the form's choice stands.
-      const ack = result.data || {};
-      const ownerTold = typeof ack.owner_told === "boolean" ? ack.owner_told : notify;
-      toast.success(!notify && !ownerTold ? "Care plan changed"
-        : !ownerTold ? "Care plan changed; the owner was not told"
-        : told.owner_audience_user_ids?.length === 0 ? "Care plan changed; no one reads this horse's updates yet, so no one was told"
-        : "Care plan changed; the owner has been told");
-      revise(); setValue(""); setReason(""); setNotify(false); load();
+      // was shown, so it is shown again before another save tells the owner. Saved, the editor's onSuccess has reported
+      // it (above): the receipt says whether the owner was told (#1888), whichever save it answers.
+      if (!result && notify) revise();
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(detail?.message || detail || "Could not record the change");
@@ -181,19 +193,20 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
                   <div className="label-eyebrow mb-1">The owner will read</div>
                   <p className="text-equine-ink" data-testid="care-plan-owner-copy">{shownCopy.body}</p>
                   <p className="text-equine-inkMuted mt-1" data-testid="care-plan-owner-audience">
-                    {shownCopy.audience?.length ? `Read by: ${shownCopy.audience.map((person) => person.name).join(", ")}` : "No one reads this horse's updates yet."}
+                    {shownCopy.audience?.length ? `Read by: ${readerNames(shownCopy.audience)}`
+                      : shownCopy.audience_user_ids?.length ? "No one can read this update now." : "No one reads this horse's updates yet."}
                   </p>
                 </>
               ) : (
                 <button type="button" onClick={showOwnerCopy} disabled={!reason.trim() || editor.busy || editor.pending || editor.locked}
-                  className="text-equine-lilac disabled:opacity-40" data-testid="care-plan-owner-preview">Show what the owner will read</button>
+                  className="text-equine-ink underline disabled:opacity-40" data-testid="care-plan-owner-preview">Show what the owner will read</button>
               )}
             </div>
           )}
         </form>
       )}
       {historyMessage && <div role="status" className="text-[13px] text-equine-inkMuted" data-testid="care-plan-history-state">{historyMessage}</div>}
-      <button type="button" onClick={load} disabled={contextUnavailable || phase === "loading"} className="text-[13px] text-equine-lilac disabled:opacity-40 mb-3" data-testid="care-plan-history-retry">{phase === "unavailable" ? "Retry history" : "Refresh history"}</button>
+      <button type="button" onClick={load} disabled={contextUnavailable || phase === "loading"} className="text-[13px] text-equine-ink underline disabled:opacity-40 mb-3" data-testid="care-plan-history-retry">{phase === "unavailable" ? "Retry history" : "Refresh history"}</button>
       {data && changes.length === 0 && <div className="text-[13px] text-equine-inkMuted" data-testid={phase === "ready" ? "care-plan-changes-empty" : "care-plan-changes-previous-empty"}>{phase === "ready" ? "No care-plan changes recorded." : "No changes were recorded in the last successfully loaded history."}</div>}
       {changes.map((c) => (
         <div key={c.id} className="py-3 hairline" data-testid={`care-plan-change-${c.id}`}>
@@ -202,7 +215,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
           ) : Object.entries(c.sections || {}).map(([s, body]) => Object.entries(body).map(([k, v]) => (
             <div key={`${s}.${k}`} className="text-equine-ivory text-[13.5px]"><span className="text-equine-inkMuted">{SECTIONS[s] || humanize(s)} · {humanize(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[s]?.[k])}</span> → {show(v)}</div>
           )))}
-          <div className="text-[12.5px] text-equine-inkMuted mt-0.5">From {fmtDate(c.effective_date)}{c.reason ? ` · ${c.reason}` : ""}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{!ownerView && c.owner_update_id ? " · owner told" : ""}</div>
+          <div className="text-[12.5px] text-equine-inkMuted mt-0.5">From {fmtDate(c.effective_date)}{c.reason ? ` · ${c.reason}` : ""}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{!ownerView && c.owner_told ? " · owner told" : ""}</div>
         </div>
       ))}
     </Card>

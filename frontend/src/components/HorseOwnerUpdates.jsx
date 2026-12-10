@@ -8,7 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { OwnerUpdateEditor } from "./OwnerUpdateEditors";
 import CitedSummary, { useSummaryOffered } from "./CitedSummary";
-import { PublicationConfirm, asReviewed, loadPublication, publishedNotice } from "./OwnerUpdatePublication";
+import { PublicationConfirm, answerLost, asReviewed, checkLostAnswer, loadPublication, publishedNotice } from "./OwnerUpdatePublication";
 
 /**
  * Phase 7C-2 — staff composer for Owner Updates, scoped to one horse.
@@ -35,6 +35,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
   const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const requestContext = useMemo(() => ({ _expectedUser: user?.id, _expectedBarn: barnId }), [user?.id, barnId]);
   const [items, setItems] = useState(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);   // CodeRabbit r4866141600: the last reload failed
   const generation = useRef(0);
   const loads = useRef(0);   // #1888 review: only the latest list reload's answer is applied
   useEffect(() => {
@@ -60,8 +61,9 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
     const latest = () => version === generation.current && mine === loads.current;
     return api
       .get(`/owner-updates?horse_id=${horseId}`, requestContext)
-      .then((r) => { if (latest()) setItems(Array.isArray(r.data) ? r.data : []); })
-      .catch(() => { if (latest()) setItems([]); });
+      .then((r) => { if (latest()) { setItems(Array.isArray(r.data) ? r.data : []); setRefreshFailed(false); } })
+      // A reload that fails keeps the last list shown (a draft and its Publish stay), and says so with a retry.
+      .catch(() => { if (latest()) setRefreshFailed(true); });
   }, [horseId, requestContext]);
   useEffect(() => { load(); }, [load]);
 
@@ -78,6 +80,9 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
       if (version === generation.current) setConfirm((open) => ({ ...open, [u.id]: shown }));
     } catch (err) {
       if (version !== generation.current) return;
+      // #1888 item 6: a refused preview (archived, published or moved since this list loaded, or no longer this
+      // person's to publish) brings the list up to date, so the row shows what the server has now.
+      if (err?.response && err.response.status < 500) load();
       toast.error(err?.response?.data?.detail || "Could not show what the owner will read.");
     } finally {
       if (version === generation.current) end(u.id, request);
@@ -89,18 +94,25 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
     if (!shown) return;
     const request = begin(id);
     try {
-      await api.post(`/owner-updates/${id}/publish`, asReviewed(shown), requestContext);
+      const { data } = await api.post(`/owner-updates/${id}/publish`, asReviewed(shown), requestContext);
       if (version !== generation.current) return;
-      toast.success(publishedNotice(shown, "publish"));
+      toast.success(publishedNotice(shown, "publish", data));
       close(id, shown);
       load();
     } catch (err) {
       if (version !== generation.current) return;
+      if (answerLost(err)) {   // #1888 item 6: the result is not known; the update says what happened
+        const checked = await checkLostAnswer(api, id, requestContext, "publish");
+        if (version !== generation.current) return;
+        if (checked.published) { toast.success(checked.message); close(id, shown); load(); }
+        else toast.error(checked.message);   // still open: confirming again sends the same request
+        return;
+      }
       if (err?.response?.status === 409) {   // changed since the preview: reload it, to be reviewed again
         close(id, shown);
         load();
       }
-      toast.error(err?.response?.data?.detail || "Action failed.");
+      toast.error(err?.response?.data?.detail || "Could not publish this update.");
     } finally {
       if (version === generation.current) end(id, request);
     }
@@ -113,6 +125,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
       await api.post(`/owner-updates/${id}/${verb}`, undefined, requestContext);
       if (version !== generation.current) return;
       toast.success(label);
+      window.dispatchEvent(new Event("owner-updates-changed"));   // CodeRabbit r4866141616: the menu's badge
       load();
     } catch (err) {
       if (version !== generation.current) return;
@@ -150,7 +163,13 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
       {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished update confirmation</h3><OwnerUpdateEditor horseId={horseId} update={u} openInitially onSuccess={() => { retained.remove(u.id); load(); }} /></Card>)}
       {/* ───── List ───── */}
-      {items === null && (
+      {refreshFailed && (
+        <div role="alert" className="mb-3 text-[13px] text-equine-ink" data-testid="owner-updates-refresh-failed">
+          {items === null ? "Could not load the updates." : "Could not refresh the updates. Showing the last loaded list; it may be out of date."}{" "}
+          <button type="button" onClick={load} className="underline" data-testid="owner-updates-refresh-retry">Retry</button>
+        </div>
+      )}
+      {items === null && !refreshFailed && (
         <div className="py-8 text-center text-equine-inkMuted text-[13px]">Loading updates…</div>
       )}
       {items !== null && items.length === 0 && (
@@ -180,7 +199,8 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
                 {u.status === "draft" && !editing[u.id] && !retained.items.some(old => old.id === u.id) && (
                   <div className="flex gap-2 mt-3 flex-wrap">
                     <RowBtn testid={`update-submit-${u.id}`} onClick={() => act(u.id, "submit", "Submitted for review.")} icon={Send} label="Submit for review" busy={busy} />
-                    {!u.sensitive && (
+                    {/* #1888 item 4: offered only where the server says this person may publish it. */}
+                    {!u.sensitive && u.may_publish && (
                       <RowBtn testid={`update-publish-${u.id}`} onClick={() => review(u)} icon={Upload} label="Publish" busy={busy} primary />
                     )}
                   </div>

@@ -151,6 +151,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return {**doc, "status": "published", "archived_at": None, "archived_by": None,
                 "updated_at": receipt.get("published_at")}
 
+    async def _with_readers(stored, answer=None):
+        """#1888 item 3, the recheck's correction 3: a publication's answer (``answer``, else the stored update), with
+        ``audience`` naming who of the readers it was published to can read it now
+        (core/owner_update_publication.readers_now). The recorded readers stay on the update and its receipt as they
+        were. An update no longer published (archived since a retry raced it) is read by no one now; its answer then
+        names no one and claims nothing about who reads it."""
+        from core import owner_update_publication as publication
+        answer = stored if answer is None else answer
+        if stored.get("status") != "published":
+            return answer
+        return {**answer, "audience": await publication.readers_now(db, stored, publication.recorded(stored) or [])}
+
     async def _replay(doc, user, action: str):
         """Replay authority (#1888): a retry of a publication already made answers with it, and queues its email in
         case the first request's never was, only while the person retrying may still publish (or approve) it now:
@@ -163,7 +175,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             db, user, doc["horse_id"], may=publication.may_publish,
             capability="owner_update:publish" if action == "publish" else "owner_update:review")
         await _email_readers(doc, user)
-        return _as_published(doc)
+        return await _with_readers(doc, _as_published(doc))
 
     async def _require_horse(user, horse_id: str, *, fenced: bool = True) -> None:
         # Reuses the Phase 6A contract: a foreign/absent horse id returns the
@@ -289,7 +301,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         published = await db.owner_updates.find_one(scope, {"_id": 0})
         await _email_readers(published, user)
-        return published
+        return await _with_readers(published)
 
     async def _owner_horse_ids(user, only: Optional[str] = None) -> list[str]:
         """The horses of this barn the reader owns now, directly, through an owner record linked to them or through a
@@ -357,6 +369,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return clean(existing)
         return clean(doc)
 
+    async def _owner_links(user, cache: dict) -> list:
+        """#1888, r4866141555: the owner records of this barn linked to the reader now (core/leasee_grants
+        RECORD_PEOPLE_FIELDS), read once per request (``cache``). The previous owner's fence counts them towards the
+        reader being an owner now, judged as one, and towards nothing else (core/ownership_period.cut_for)."""
+        key = ("owner_links", user["id"])
+        if key not in cache:
+            rows = await db.owners.find(
+                barn_filter(user, {"$or": [{field: user["id"]} for field in fd08.RECORD_PEOPLE_FIELDS]}),
+                {"_id": 0, "id": 1}).to_list(None)
+            cache[key] = sorted({row["id"] for row in rows if isinstance(row.get("id"), str) and row["id"]})
+        return cache[key]
+
     async def _owner_copy(doc, user, direct: bool, guarded, proof: dict, cuts: dict):
         """FF-11-R005, FF11-1: what an owner-side reader gets of a published update, or None. ``direct``: the horse is
         theirs and the minor-sender rule lets them read it (C47). Their own copy if it was published to them; failing
@@ -367,7 +391,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import owner_update_readers as readers
         from core import ownership_period
         hid = doc.get("horse_id")
-        if direct and await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], cache=cuts) \
+        if direct and await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], cache=cuts,
+                                                                   owner_links=await _owner_links(user, cuts)) \
                 and await publication.reaches(db, doc, [user["id"]], proof):
             return readers.owner_view(doc)
         if hid in guarded:
@@ -430,6 +455,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 break
         return out, hidden, shown
 
+    async def _mark_may_publish(user, rows: list) -> None:
+        """#1888, the lead's review of 93696836, item 4: each staff row says whether the person reading it may publish
+        it (a draft) or approve it (one pending review), by the authority the server checks: the action's capability
+        (by role or a delegation on this request) and the horse's own rule (its own trainers and barn management,
+        core/owner_update_publication.may_publish). Authority only: the four-eyes rule on a sensitive update stays with
+        its author, which the row already gives. Every other row says False. The rows are fenced already (FD-27)."""
+        from core import owner_update_publication as publication
+        needed = {"draft": "owner_update:publish", "pending_review": "owner_update:review"}
+        ids = sorted({r.get("horse_id") for r in rows if r.get("status") in needed and isinstance(r.get("horse_id"), str)})
+        horses = {h["id"]: h for h in await db.horses.find(
+            barn_filter(user, {"id": {"$in": ids}}), {"_id": 0, "id": 1, **{f: 1 for f in fd08.TRAINER_FIELDS}}
+        ).to_list(None)} if ids else {}
+        def may(row) -> bool:
+            capability, horse = needed.get(row.get("status")), horses.get(row.get("horse_id"))
+            if capability is None or horse is None or not has_capability(user, capability):
+                return False
+            try:
+                publication.may_publish(user, horse)
+            except HTTPException:
+                return False
+            return True
+        for row in rows:
+            row["may_publish"] = may(row)
+
     # ---------------- List ----------------
 
     @router.get("/owner-updates")
@@ -486,6 +535,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         staff = await list_collection(
             "owner_updates", barn_filter(user, extra), sort_field="created_at",
         )
+        # A guardian's copy of a published update keeps its own fixed projection; with no ``may_publish`` the screens
+        # offer it no publishing, as for any row that does not say True.
+        await _mark_may_publish(user, staff)
         if not copies:
             return staff
         return sorted([*staff, *copies], key=lambda r: str(r.get("created_at") or ""), reverse=True)[:_LIST_LIMIT]
@@ -512,6 +564,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """What publishing or approving this update would send: the exact owner-facing copy, the version it is, and
         the people who would read it (FF11-1). Shown before publishing, and sent back with it. Approvers hold the
         review capability by role, and every role that does also publishes."""
+        from core import owner_update_publication as publication
         require(user, "owner_update:publish")
         doc = await db.owner_updates.find_one(barn_filter(user, {"id": update_id}), {"_id": 0})
         if not doc:
@@ -521,12 +574,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if doc["status"] not in ("draft", "pending_review"):
             raise HTTPException(409, "Only an update that is not yet published has a publication preview")
         audience = await _audience_now(user, doc, None)
-        names = {u["id"]: u.get("full_name") for u in await db.users.find(
-            {"id": {"$in": audience}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(audience) or 1)}
+        # #1888 item 3, the recheck's correction 3: ``audience_user_ids`` are who it would be published to (bound by the
+        # publication); ``audience`` names only those who can read it today. The draft carries no sender stamp yet, so
+        # whether a minor reads it is decided now, as the stamp it would be given decides it.
         return JSONResponse({"update_id": doc["id"], "horse_id": doc["horse_id"], "body": doc["body"],
                              "reviewed_version": doc.get("updated_at"), "visibility": doc.get("visibility"),
                              "audience_user_ids": audience,
-                             "audience": [{"id": uid, "name": names.get(uid) or "Owner"} for uid in audience]},
+                             "audience": await publication.readers_now(db, doc, audience)},
                             headers={"Cache-Control": "no-store, private"})
 
     # ---------------- Read one ----------------

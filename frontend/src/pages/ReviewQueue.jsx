@@ -9,7 +9,7 @@ import { Check, Loader2, ShieldAlert, ClipboardCheck } from "lucide-react";
 import { toast } from "sonner";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { ReviewNoteEditor } from "../components/OwnerUpdateEditors";
-import { PublicationConfirm, asReviewed, loadPublication, publishedNotice } from "../components/OwnerUpdatePublication";
+import { PublicationConfirm, answerLost, asReviewed, checkLostAnswer, loadPublication, publishedNotice } from "../components/OwnerUpdatePublication";
 import { ROLE_GROUPS } from "../lib/permissions";
 
 const REVIEW_ROLES = ROLE_GROUPS.ownerUpdates;
@@ -35,6 +35,7 @@ function ReviewQueueWorkspace({ user }) {
   const canReview = REVIEW_ROLES.includes(user?.role);
 
   const [items, setItems] = useState(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);   // CodeRabbit r4866141600: the last reload failed
   const generation = useRef(0);
   const loads = useRef(0);   // #1888 review: only the latest list reload's answer is applied
   useEffect(() => {
@@ -58,8 +59,9 @@ function ReviewQueueWorkspace({ user }) {
     const latest = () => version === generation.current && mine === loads.current;
     return api
       .get("/owner-updates?status=pending_review", requestContext)
-      .then((r) => { if (latest()) setItems(Array.isArray(r.data) ? r.data : []); })
-      .catch(() => { if (latest()) setItems([]); });
+      .then((r) => { if (latest()) { setItems(Array.isArray(r.data) ? r.data : []); setRefreshFailed(false); } })
+      // A reload that fails keeps the last queue shown, and says so with a retry.
+      .catch(() => { if (latest()) setRefreshFailed(true); });
   }, [requestContext]);
 
   useEffect(() => {
@@ -75,6 +77,8 @@ function ReviewQueueWorkspace({ user }) {
   if (!canReview) return <Navigate to="/" replace />;
 
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "Horse";
+  // #1888 item 4: the queue lists only the updates the server says this person may approve.
+  const rows = items === null ? null : items.filter((u) => u.may_publish === true);
   const ping = () => window.dispatchEvent(new Event("owner-updates-changed"));
 
   // FF-11-R005: Approve shows the exact copy and who will read it first; confirming publishes exactly that.
@@ -91,6 +95,9 @@ function ReviewQueueWorkspace({ user }) {
       if (version === generation.current) setConfirm((open) => ({ ...open, [u.id]: shown }));
     } catch (e) {
       if (version !== generation.current) return;
+      // #1888 item 6: a refused preview (approved, sent back or moved since this queue loaded, or no longer this
+      // person's to approve) brings the queue up to date.
+      if (e?.response && e.response.status < 500) load();
       toast.error(e?.response?.data?.detail || "Could not show what the owner will read.");
     } finally {
       if (version === generation.current) end(u.id, request);
@@ -102,14 +109,21 @@ function ReviewQueueWorkspace({ user }) {
     if (!shown) return;
     const request = begin(id);
     try {
-      await api.post(`/owner-updates/${id}/approve`, asReviewed(shown), requestContext);
+      const { data } = await api.post(`/owner-updates/${id}/approve`, asReviewed(shown), requestContext);
       if (version !== generation.current) return;
-      toast.success(publishedNotice(shown, "approve"));
+      toast.success(publishedNotice(shown, "approve", data));
       close(id, shown);
       ping();
       load();
     } catch (e) {
       if (version !== generation.current) return;
+      if (answerLost(e)) {   // #1888 item 6: the result is not known; the update says what happened
+        const checked = await checkLostAnswer(api, id, requestContext, "approve");
+        if (version !== generation.current) return;
+        if (checked.published) { toast.success(checked.message); close(id, shown); ping(); load(); }
+        else toast.error(checked.message);   // still open: confirming again sends the same request
+        return;
+      }
       if (e?.response?.status === 409) {   // changed since the preview: reload it, to be reviewed again
         close(id, shown);
         load();
@@ -130,11 +144,17 @@ function ReviewQueueWorkspace({ user }) {
 
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
       {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished review confirmation</h3><ReviewNoteEditor update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { retained.remove(u.id); ping(); load(); }} /></Card>)}
-      {items === null && (
+      {refreshFailed && (
+        <div role="alert" className="mb-3 text-[13px] text-equine-ink" data-testid="owner-updates-refresh-failed">
+          {items === null ? "Could not load the queue." : "Could not refresh the queue. Showing the last loaded queue; it may be out of date."}{" "}
+          <button type="button" onClick={load} className="underline" data-testid="owner-updates-refresh-retry">Retry</button>
+        </div>
+      )}
+      {items === null && !refreshFailed && (
         <div className="py-12 text-center text-equine-inkMuted text-[13px]">Loading the queue…</div>
       )}
 
-      {items !== null && items.length === 0 && (
+      {rows !== null && rows.length === 0 && (
         <Card className="text-center py-12" data-testid="review-empty">
           <ClipboardCheck className="w-7 h-7 text-equine-lilac/70 mx-auto mb-3" strokeWidth={1.5} />
           <div className="text-[14px] text-equine-ivory">Nothing is waiting for review.</div>
@@ -142,9 +162,9 @@ function ReviewQueueWorkspace({ user }) {
         </Card>
       )}
 
-      {items !== null && items.length > 0 && (
+      {rows !== null && rows.length > 0 && (
         <div className="space-y-3">
-          {items.map((u) => {
+          {rows.map((u) => {
             const busy = Boolean(busyRows[u.id]);
             const blocked = u.sensitive && u.author_user_id === user.id;
             return (

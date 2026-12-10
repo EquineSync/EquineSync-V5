@@ -597,6 +597,17 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
         if not horse or is_removed_custodian(user, horse):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
+    if adapter == "care_editor_plan_change":
+        # The B12 recheck of 93696836, correction 2: a held care-plan save that tells the owner keeps the owner's copy,
+        # its reviewed version and its readers in its exact input. Its snapshot, its key and its export are released
+        # only to someone who may tell the owner now, read as the save and its recovery read them (a manager demoted
+        # to plan-only authority on the same account is refused, plan_fields_only); a plain draft, as before.
+        held = payload.get("pendingCreate") if isinstance(payload.get("pendingCreate"), dict) else {}
+        data = held.get("data") if isinstance(held.get("data"), dict) else {}
+        if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data):
+            from core import owner_update_publication as publication
+            await publication.confirm_publisher(db, user, row.get("subject_id"), may=publication.may_tell_the_owner,
+                                                hold=False)
     if adapter == "participant_reply":
         from core.participant_replies import validate_recovery_fields
         await validate_recovery_fields(db, user, row, payload)

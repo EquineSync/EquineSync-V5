@@ -1136,10 +1136,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 out.add(section.replace("_", " "))
         return out
 
-    async def _owner_copy(horse: Dict[str, Any], body: Dict[str, Any], effective: Optional[str] = None) -> Dict[str, Any]:
+    async def _owner_copy(horse: Dict[str, Any], body: Dict[str, Any], effective: Optional[str] = None,
+                          author: Optional[str] = None, *, named: bool = True) -> Dict[str, Any]:
         """FF-11-R005: what telling the owner about this care-plan change would publish. The exact owner-facing text
         (built from the owner-visible sections, the effective date and the reason, as before), the version of the
-        horse's care profile it was built against, and the horse's owners and lessees now (FF11-1), named.
+        horse's care profile it was built against, and the horse's owners and lessees now (FF11-1), the update's
+        readers (``audience_user_ids``, bound by the save). ``audience`` names only those of them who can read it today
+        (#1888, item 3 and the recheck's correction 3: a current account whose role reads owner updates, or the guardian
+        reading for a minor it is hidden from, written by ``author``); ``named=False`` (the save's own check) skips it.
         ``effective``: the day a save with no effective date takes effect, read once by the save (#1888); the preview,
         which saves nothing, reads today."""
         from core import care_ledger_turnout  # read when used: harnesses stub core modules
@@ -1151,11 +1155,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         labels = ", ".join(sorted(_owner_visible_change_labels(updates)))
         existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, "updated_at": 1}) or {}
         audience = await publication.audience_at_publish(db, horse)
-        names = {u["id"]: u.get("full_name") for u in await db.users.find(
-            {"id": {"$in": audience}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(audience) or 1)}
+        readers = await publication.readers_now(
+            db, {"barn_id": horse.get("barn_id"), "horse_id": horse["id"], "author_user_id": author}, audience) \
+            if named else []
         return {"body": f"Care plan updated ({labels or 'care routine'}) from {effective}: {reason[:400]}",
                 "reviewed_version": existing.get("updated_at") or "", "audience_user_ids": audience,
-                "audience": [{"id": uid, "name": names.get(uid) or "Owner"} for uid in audience]}
+                "audience": readers}
 
     async def _check_owner_copy(horse: Dict[str, Any], body: Dict[str, Any],
                                 effective: Optional[str] = None) -> Dict[str, Any]:
@@ -1165,7 +1170,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             (body or {}).get("owner_audience_user_ids")
         if not isinstance(copy, str) or not isinstance(version, str) or not isinstance(shown, list):
             raise HTTPException(422, "Review the owner's copy and who will read it before telling the owner.")
-        now = await _owner_copy(horse, body, effective)
+        now = await _owner_copy(horse, body, effective, named=False)
         if copy != now["body"] or version != now["reviewed_version"]:
             raise HTTPException(409, "The owner's copy changed since you reviewed it. Review it again before saving.")
         if sorted(set(str(uid) for uid in shown)) != now["audience_user_ids"]:
@@ -1199,6 +1204,31 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             "Check the care-plan history before saving it again."}
     _EMAIL_NOT_QUEUED = {"code": "owner_update_email_not_queued", "message":
                          "The owner update is saved, but its email could not be queued yet. Send the same save again."}
+    # The B12 recheck of 93696836, correction 1: the first answer to a saved editor's told save whose publication
+    # committed but whose email event did not queue. Its command is left pending (its receipt reads completed, from the
+    # publication), so the held attempt's identical command queues the email (``repair_plan_change``).
+    _DELIVERY_PENDING = {"code": "owner_update_email_not_queued", "publication": "committed", "delivery": "pending",
+                         "message": "The change is saved and the owner update is published, but its email is not "
+                                    "queued yet. Use Check saved action to finish it. Do not save the change again."}
+
+    def _told_someone(update: Optional[Dict[str, Any]]) -> bool:
+        """#1888, the lead's review of 93696836, item 5: one answer, for the save's acknowledgment and the history,
+        to whether the owner was told. An owner update published to someone told them; one published to no one (the
+        horse had no owner or lessee then) told no one. One from before readers were recorded was answered as told,
+        and still is, as is a link whose update cannot be found."""
+        from core import owner_update_publication as publication
+        audience = publication.recorded(update) if update else None
+        return bool(audience) if audience is not None else True
+
+    async def _told_outcome(update: Optional[Dict[str, Any]], readers: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
+        """The owner outcome a save that told the owner answers with (items 3 and 5): whether the owner was told, and
+        who can read the update now (``readers``, read before the save's writes, or read here)."""
+        from core import owner_update_publication as publication
+        if not update:
+            return {"owner_told": False}
+        if readers is None:
+            readers = await publication.readers_now(db, update, publication.recorded(update) or [])
+        return {"owner_told": _told_someone(update), "owner_readers": readers}
     _UNFINISHED = {"code": "care_plan_change_unfinished", "message":
                    "Your earlier save of this change is still being recorded, or stopped before the owner was told. "
                    "Check the care-plan history and the owner updates before saving it again."}
@@ -1215,23 +1245,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
         be queued is answered (503, send the same command again), not only logged."""
         from core import owner_update_publication as publication
         await publication.confirm_publisher(db, user, horse["id"], may=publication.may_tell_the_owner)
-        query = {"id": change["id"], "horse_id": horse["id"]}
+        query = {"id": change["id"], "horse_id": horse["id"], "barn_id": horse["barn_id"]}   # r4866141507
         if change.get("owner_update_id") != update["id"]:
             await db.care_plan_changes.update_one({**query, "owner_update_id": None},
                                                   {"$set": {"owner_update_id": update["id"]}})
         fresh = await db.care_plan_changes.find_one(query, {"_id": 0, **STAFF_HIDDEN})
         if not fresh or fresh.get("owner_update_id") != update["id"]:
             raise HTTPException(409, dict(_UNFINISHED))
+        # r4866141498: the update as it is stored after the authority check, so one archived meanwhile queues nothing.
+        stored = await db.owner_updates.find_one({"id": update["id"], "horse_id": horse["id"], "barn_id": horse["barn_id"]},
+                                                 {"_id": 0})
         from core import owner_update_email as oue
-        if oue.enabled():
+        if oue.enabled() and stored and stored.get("status") == "published":
             try:
-                await oue.emit_care_update(db, update, user.get("id"))
+                await oue.emit_care_update(db, stored, user.get("id"))
             except Exception as error:
                 import logging
                 logging.getLogger(__name__).exception("owner update email event failed for update=%s", update["id"])
                 if strict:
                     raise HTTPException(503, dict(_EMAIL_NOT_QUEUED)) from error
-        return fresh
+                fresh["owner_update_delivery"] = "pending"   # correction 1, the direct route's retry
+        return {**fresh, **await _told_outcome(stored or update)}
 
     async def _told_already(horse: Dict[str, Any], body: Dict[str, Any], user) -> Optional[Dict[str, Any]]:
         """FF-11-R005: the save route carries no request id. A save sent again after its answer was lost names a care
@@ -1260,12 +1294,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if mark.get("reviewed_version") != version or mark.get("by") != user.get("id") \
                 or mark.get("request_sha256") != _told_fingerprint(body):
             return None
+        # r4866141507: the change and the update of this horse's own barn only, as every other read of them.
         change = await db.care_plan_changes.find_one(
-            {"id": mark.get("care_plan_change_id"), "horse_id": horse["id"]}, {"_id": 0})
+            {"id": mark.get("care_plan_change_id"), "horse_id": horse["id"], "barn_id": horse["barn_id"]}, {"_id": 0})
         update = await db.owner_updates.find_one(
-            {"id": mark.get("owner_update_id"), "horse_id": horse["id"],
+            {"id": mark.get("owner_update_id"), "horse_id": horse["id"], "barn_id": horse["barn_id"],
              "publication.care_plan_change_id": mark.get("care_plan_change_id")}, {"_id": 0})
         if change and update:
+            if care_editor_commands.current_command() \
+                    and (change.get(FOLLOWED_UP) or {}).get("instruction_review_recorded") is False:
+                # r4866141517: another saved command answered by a change whose material-change review did not record
+                # is not completed by it, as that change's own command is not (it stays pending).
+                raise HTTPException(503, dict(_REVIEW_NOT_RECORDED))
             return await _finish_told(horse, change, update, user)
         raise HTTPException(409, dict(_UNFINISHED))
 
@@ -1280,7 +1320,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _refuse_merged(horse, user)
         if not str((body or {}).get("reason") or "").strip():
             raise HTTPException(422, "A care-plan change needs its reason.")
-        return JSONResponse(await _owner_copy(horse, body), headers={"Cache-Control": "no-store, private"})
+        return JSONResponse(await _owner_copy(horse, body, author=user.get("id")),
+                            headers={"Cache-Control": "no-store, private"})
 
     @router.post("/horse-ledger/{horse_id}/ledger-had/dismiss")
     async def dismiss_ledger_had(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
@@ -1343,7 +1384,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                             cir.profile_after(existing, _field_sets(updates, existing)), horse_changes)
         from core import owner_update_publication as publication
         now_iso = datetime.now(timezone.utc).isoformat()
-        audience = None
+        audience, readers = None, None
         if (body or {}).get("notify_owner"):
             # FF-11-R005, FF11-1: the update's readers are the horse's as it is at its publication time, taken first,
             # read again after the checks and before anything is written: a change of hands while the save was checked
@@ -1360,6 +1401,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if audience != told["audience_user_ids"]:   # FF-11-R005 B: only to the readers the preview showed
                 raise HTTPException(409, "Who reads this update changed since you reviewed it. Review it again before "
                                          "saving.")
+            # #1888 item 3, correction 3: who of them can read it now, read with them, before anything is written.
+            readers = await publication.readers_now(
+                db, {"barn_id": horse["barn_id"], "horse_id": horse_id, "author_user_id": user.get("id")}, audience)
+        delivery_pending = False
         import uuid as _uuid
         change_id, update_id = f"cpc_{_uuid.uuid4().hex[:24]}", f"ou_{_uuid.uuid4().hex[:24]}"
         profile_query: Dict[str, Any] = {"horse_id": horse_id}
@@ -1456,6 +1501,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                       {"$set": {OWNER_UPDATE_REFUSED: datetime.now(timezone.utc).isoformat()}})
                 raise
             change["owner_update_id"] = update_doc["id"]
+            change.update(await _told_outcome(update_doc, readers))
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
             # an email for each update are told. Never blocks the change.
             from core import owner_update_email as oue
@@ -1465,12 +1511,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 except Exception:
                     import logging
                     logging.getLogger(__name__).exception("owner update email event failed for update=%s", update_doc["id"])
+                    delivery_pending = True
             await care_editor_commands.update_one(db, "care_plan_changes", {"id": change["id"]}, {"$set": {"owner_update_id": update_doc["id"]}})
         if review_recorded is False and command:
             # #1888 item 1 (the review of the successor): the material-change review did not record (logged; the
             # change stands, and this route's own answer says so). Nothing durable covers it, so the saved editor's
             # command is not completed: it stays pending, as its recovery reads it.
             raise HTTPException(503, dict(_REVIEW_NOT_RECORDED))
+        if delivery_pending:
+            # The B12 recheck, correction 1: the publication committed and its email is not queued. A saved editor's
+            # first answer says so and leaves its command pending, for its held attempt to finish (one change, one
+            # publication, one event); the direct route says so in its answer, and its identical retry queues it.
+            if command:
+                raise HTTPException(503, dict(_DELIVERY_PENDING))
+            change["owner_update_delivery"] = "pending"
         change.pop("_id", None)
         for field in STAFF_HIDDEN:
             change.pop(field, None)
@@ -1490,6 +1544,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")  # audit finding 18: full rows are the staff's
         rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0, **STAFF_HIDDEN}).sort("created_at", -1).to_list(200)
         if not owner_view:
+            # #1888 item 5: each change gives the acknowledgment's one answer to whether the owner was told.
+            from core import owner_update_publication as publication
+            linked = sorted({r["owner_update_id"] for r in rows if isinstance(r.get("owner_update_id"), str)})
+            updates = {u["id"]: u for u in await db.owner_updates.find(
+                {"id": {"$in": linked}, "horse_id": horse_id, "barn_id": horse["barn_id"]},
+                {"_id": 0, "id": 1, publication.AUDIENCE: 1}).to_list(None)} if linked else {}
+            for row in rows:
+                row["owner_told"] = bool(row.get("owner_update_id")) and _told_someone(updates.get(row["owner_update_id"]))
             return {"owner_view": False, "changes": rows}
         # Founder, 31 Oct 2026 15:21Z: the owner sees every care-plan change and every field it touched.
         # The values (and what they replaced) wait for the reviewed notes release.
@@ -3600,9 +3662,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _validate_policy_sections(body.get("sections"))
     def _plan_change_ack(change):
         """The saved editor's acknowledgment: the change, and whether the owner was told (#1888, carried: a saved change
-        can rightly have no owner update)."""
-        told = change.get("owner_update_id")
-        return {"id": change["id"], "owner_told": bool(told), **({"owner_update_id": told} if told else {})}
+        can rightly have no owner update). For a save that published an owner update (#1888, the lead's review of
+        93696836, items 3 and 5): told only when it was published to someone, and who can read it now, as the save or
+        its recovery read them (``_told_outcome``)."""
+        linked = change.get("owner_update_id")
+        told = change.get("owner_told")
+        ack = {"id": change["id"], "owner_told": told if isinstance(told, bool) else bool(linked),
+               **({"owner_update_id": linked} if linked else {})}
+        if isinstance(change.get("owner_readers"), list):
+            ack["owner_readers"] = [{"id": person["id"], "name": person["name"]} for person in change["owner_readers"]]
+        return ack
 
     async def _claimed_change(row):
         """The horse and the change a claimed save made (found by its command, or for an older completed claim by the
@@ -3637,7 +3706,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if change.get("notify_owner"):
             update = await _published_for(horse, change)
             if update:
-                change = {**change, "owner_update_id": update["id"]}
+                change = {**change, "owner_update_id": update["id"], **await _told_outcome(update)}
             elif not change.get(OWNER_UPDATE_REFUSED):
                 return None
         elif not change.get(FOLLOWED_UP):

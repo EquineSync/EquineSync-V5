@@ -76,6 +76,34 @@ async def audience_at_publish(db, horse: Dict[str, Any], published_at: Optional[
     return sorted(named)
 
 
+async def readers_now(db, doc: Dict[str, Any], audience: Iterable[str]) -> List[Dict[str, str]]:
+    """#1888 (the lead's review of 93696836, item 3; the B12 recheck of it, correction 3): who of an update's readers
+    can read it today, named, for the screens that publish it (its preview and the publication's answer, on both
+    surfaces). ``audience`` is the update's recorded readers (or, before it is published, those it would be published
+    to); they stay its audience and its historical evidence. Named here are only the people the app shows it to now:
+    an account of this barn, current (not suspended, closed or pending), whose role reads owner updates (horse_owner;
+    a lessee whose role is rider or parent reads none); and, for a minor it is hidden from, the current guardians who
+    read it in their place, as every delivery decides (core/owner_update_readers.email_audience). It never widens the
+    audience: no one is named who is not a recorded reader or a guardian standing in for one. ``doc`` gives the barn,
+    the horse and the author (its sender stamp, when it has one). Each is named by their account's full name."""
+    from core import barn_members, owner_update_readers
+    ids = sorted({uid for uid in (audience or []) if isinstance(uid, str) and uid})
+    barn_id = doc.get("barn_id")
+    if not ids or not isinstance(barn_id, str) or not barn_id:
+        return []
+    reading = await barn_members.members(db, barn_id, {"horse_owner"}, only=ids)
+    told = await owner_update_readers.email_audience(db, doc, sorted(reading), author_field="author_user_id", care=True)
+    if not told:
+        return []
+    rows = await db.users.find({"id": {"$in": sorted(set(told))}},
+                               {**barn_members.PERSON_PROJECTION, "_id": 0, "id": 1, "full_name": 1}).to_list(None)
+    people = {row["id"]: row for row in rows if isinstance(row.get("id"), str)}
+    # A recorded reader was found current above; a guardian standing in for a minor is checked here.
+    current = [uid for uid in sorted(set(told)) if uid in people
+               and (uid in reading or barn_members.person_is_current(people[uid]))]
+    return [{"id": uid, "name": str(people[uid].get("full_name") or "").strip() or "Owner"} for uid in current]
+
+
 def may_publish(user: Dict[str, Any], horse: Dict[str, Any]) -> None:
     """FF-11-R005, FF11-2 (founder, 15 Nov 2026: "The horse's own trainers and barn management"): only they publish an
     update about the horse. Raises 403 for anyone else; the horse itself is read through the FD-27 fence by the caller."""
