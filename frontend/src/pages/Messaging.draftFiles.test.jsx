@@ -4,14 +4,16 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-let mockRestore = null;
+let mockRestore = null, mockPending = null;
+const mockSaved = {};
 const mockFiles = { initial: [], ready: true, error: "", calls: [] };
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "today" }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me", role: "barn_manager" } }) }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => {
   const React = require("react");
-  React.useEffect(() => { if (mockRestore) options.onRestore({ form: mockRestore, pendingCreate: null }); }, []);
+  mockSaved.value = options.value;   // what the draft would preserve
+  React.useEffect(() => { if (mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); }, []);
   return { ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
 } }));
 jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => {
@@ -36,7 +38,7 @@ const sendButton = () => screen.getByTestId("message-send");
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockRestore = null;
+  mockRestore = null; mockPending = null; mockSaved.value = undefined;
   Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [] });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
@@ -84,6 +86,16 @@ test("a file chosen and then missing on this page is named", async () => {
   expect(await screen.findByTestId("message-attachments-unavailable")).toHaveTextContent(`xray.png ${UNAVAILABLE}`);
 });
 
+test("while the draft's files are still being checked, Send holds and says so quietly", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  Object.assign(mockFiles, { ready: false, error: "" });
+  await open();
+  const held = await screen.findByTestId("message-attachments-unavailable");
+  expect(within(held).getByRole("status")).toHaveTextContent("Checking the files chosen for this message…");
+  expect(within(held).queryByRole("alert")).not.toBeInTheDocument();
+  expect(sendButton()).toBeDisabled();
+});
+
 test("when the draft's files can't be checked, Send holds and says so", async () => {
   mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
   Object.assign(mockFiles, { ready: false, error: "Private file access has changed. Reopen after current access is confirmed." });
@@ -102,9 +114,11 @@ test("adding a file records it in the draft, and removing it drops it", async ()
   await act(async () => { fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: [new File(["%PDF"], "a.pdf", { type: "application/pdf" })] } }); });
   await act(async () => { fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: [new File(["%PDF"], "b.pdf", { type: "application/pdf" })] } }); });
   await screen.findByText(/b\.pdf/);
+  expect(mockSaved.value.form.draft_attachment_ids).toEqual(["id-a.pdf", "id-b.pdf"]);
   // Removing a.pdf through the list drops it from what the draft says it chose: nothing is held afterwards.
   await act(async () => { fireEvent.click(within(screen.getByTestId("message-attachment-names")).getAllByRole("button", { name: "Remove file" })[0]); });
   expect(mockFiles.calls).toEqual([["remove", "id-a.pdf"]]);
+  expect(mockSaved.value.form.draft_attachment_ids).toEqual(["id-b.pdf"]);
   expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
   fireEvent.click(sendButton());
   await waitFor(() => expect(sends()).toHaveLength(1));
@@ -139,4 +153,47 @@ test("a message keeps at most 20 files in its draft, and says so", async () => {
   await act(async () => { fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: [new File(["%PDF"], "extra.pdf", { type: "application/pdf" })] } }); });
   expect(toast.error).toHaveBeenCalledWith("A message can carry at most 20 files.");
   expect(screen.queryByText(/extra\.pdf/)).not.toBeInTheDocument();
+});
+
+test("picking several files at once never takes the draft past 20", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: Array.from({ length: 19 }, (_, i) => `f${i}`) };
+  mockFiles.initial = Array.from({ length: 19 }, (_, i) => row(`f${i}`, `f${i}.pdf`));
+  const { toast } = require("sonner");
+  await open();
+  const picked = ["x.pdf", "y.pdf", "z.pdf"].map((name) => new File(["%PDF"], name, { type: "application/pdf" }));
+  await act(async () => { fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: picked } }); });
+  expect(toast.error).toHaveBeenCalledWith("A message can carry at most 20 files.");
+  expect(mockSaved.value.form.draft_attachment_ids).toHaveLength(20);
+  expect(mockSaved.value.form.draft_attachment_ids).toContain("id-x.pdf");
+  expect(screen.queryByText(/y\.pdf/)).not.toBeInTheDocument();
+});
+
+test("a file removed from the message that comes back is not sent, and says so", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f2"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  fireEvent.click(within(await screen.findByTestId("message-attachments-unavailable")).getByRole("button", { name: "Remove the unavailable file from this message" }));
+  await act(async () => { mockFiles.setFiles([row("f1", "report.pdf"), row("f2", "xray.png")]); });   // back online, say
+  expect(screen.getByTestId("message-attachment-names")).toHaveTextContent("xray.png · Not part of this message");
+  fireEvent.click(sendButton());
+  await waitFor(() => expect(sends()).toHaveLength(1));
+  expect(mockFiles.calls).toEqual([["messageAttachment", "f1"]]);
+});
+
+test("while a sent message is being checked, files it used up don't hold Check message", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockPending = { request_id: "msg-request-1" };
+  mockFiles.initial = [];   // the created message consumed f1
+  await open();
+  expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
+  expect(sendButton()).toHaveTextContent("Check message");
+  expect(sendButton()).not.toBeDisabled();
+});
+
+test("several unavailable files without names each have their own Remove button", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f2"] };
+  await open();
+  const held = await screen.findByTestId("message-attachments-unavailable");
+  expect(within(held).getByRole("button", { name: "Remove unavailable file 1 from this message" })).toBeInTheDocument();
+  expect(within(held).getByRole("button", { name: "Remove unavailable file 2 from this message" })).toBeInTheDocument();
 });
