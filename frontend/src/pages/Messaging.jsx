@@ -141,13 +141,22 @@ function MessagingWorkspace({ user }) {
   const recoveryStatus = draft.recovery?.status;
   const recoveryReady = Boolean(draft.recovery?.ready);
   listReadsNow.current = attachments.reads || 0;
+  // Review retained copies -> Continue with this copy: the hook reports ready while it writes the chosen copy, a moment
+  // before that copy's form reaches the page. Until it does, nothing is judged and nothing can be sent, so the form it
+  // replaces can't go.
+  const [choosingCopy, setChoosingCopy] = useState(false);
+  const chooseConflict = draft.recovery?.chooseConflict;
+  const statusDraft = draft.recovery ? { ...draft, recovery: { ...draft.recovery, chooseConflict: async (id) => {
+    setChoosingCopy(true);
+    try { return await chooseConflict(id); } finally { setChoosingCopy(false); }
+  } } } : draft;
   const draftOpened = useRef(false);
   if (recoveryReady) draftOpened.current = true;
   else if (["inactive", "preparing", "unavailable", "conflict", "locked", "completed"].includes(recoveryStatus)) draftOpened.current = false;
   const listCurrent = listReadsNow.current > restoreMark.current && !relist.current;
   const listOffline = Boolean(attachments.offline) || files.some((f) => f.offline);
   const listUnreadable = Boolean(attachments.error) || listOffline;
-  const filesSettled = attachments.ready && draftOpened.current && listCurrent && !listOffline;
+  const filesSettled = !choosingCopy && attachments.ready && draftOpened.current && listCurrent && !listOffline;
   const filesUncheckable = listUnreadable || (!draftOpened.current && ["conflict", "error", "unavailable"].includes(recoveryStatus));
   // A restored draft waits for its file list even with nothing chosen: one saved before this change chose nothing yet.
   const checkingFiles = !filesSettled && (chosenFiles.length > 0 || files.length > 0 || (Boolean(draft.recovery?.restored) && draftOpened.current));
@@ -174,9 +183,15 @@ function MessagingWorkspace({ user }) {
     chosenNow.current = chosenNow.current.filter((x) => x !== id);
     setForm((current) => ({ ...current, draft_attachment_ids: (current.draft_attachment_ids || []).filter((x) => x !== id) }));
   };
+  // The cap is checked again here: a copy restored while the file was being preserved may already hold 20.
   const chooseFile = (id) => {
+    if (!chosenNow.current.includes(id) && chosenNow.current.length >= MAX_DRAFT_FILES) { toast.error("A message can carry at most 20 files."); return; }
     chosenNow.current = [...chosenNow.current.filter((x) => x !== id), id];
-    setForm((current) => ({ ...current, draft_attachment_ids: [...(current.draft_attachment_ids || []).filter((x) => x !== id), id] }));
+    setForm((current) => {
+      const list = current.draft_attachment_ids || [];
+      if (!list.includes(id) && list.length >= MAX_DRAFT_FILES) return current;
+      return { ...current, draft_attachment_ids: [...list.filter((x) => x !== id), id] };
+    });
   };
   // The Add and Remove buttons go once used, so focus moves to the files panel instead of falling to the page.
   const filesPanel = useRef(null);
@@ -230,7 +245,7 @@ function MessagingWorkspace({ user }) {
     if (sending) return;
     if (draft.pending) return draft.check();
     if (!form.subject.trim() || !form.body.trim()) { toast.error("Add a subject and message before sending."); return false; }
-    if (filesHeld) return false;   // the notice by the files says why
+    if (filesHeld || choosingCopy) return false;   // the notice by the files says why
     setBlocked(null); setUploading(true);
     const version = generation.current;
     const current = () => version === generation.current;
@@ -332,7 +347,7 @@ function MessagingWorkspace({ user }) {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1 min-w-0">
           <h2 className="font-display text-2xl mb-4">New message</h2>
-          <CommunicationDraftStatus draft={draft} />
+          <CommunicationDraftStatus draft={statusDraft} />
           {attachments.error && <p role="alert">{attachments.error}</p>}
           <form onSubmit={send} className="space-y-3" data-testid="message-form">
             <fieldset disabled={sending || draft.pending} className="space-y-3">
@@ -384,15 +399,16 @@ function MessagingWorkspace({ user }) {
                   const label = name ? `Remove ${name} from this message`
                     : unnamed > 1 ? `Remove unavailable file ${unavailableFiles.filter((x) => !fileNames.current.get(x)).indexOf(id) + 1} from this message`
                     : "Remove the unavailable file from this message";
-                  return <div key={id} className="break-words">{name || "A chosen file"} is no longer available. It may have been removed, already sent, or your access changed.{" "}
+                  return <div key={id} className="break-words">{name || "A chosen file"} isn't available here. It may have been removed or already sent, your access may have changed, or it may still be saving from another device.{" "}
                     <button type="button" className="underline" onClick={() => { forgetChosenFile(id); keepFocus(); }}>{label}</button></div>;
                 })}
+                {filesSettled && unavailableFiles.length > 0 && <button type="button" className="underline" disabled={attachments.busy} onClick={() => { keepFocus(); attachments.refresh().catch(() => {}); }}>Check again</button>}
               </div>
             )}
             </div>
             </fieldset>
             <p className="text-[12px]">Message text and selected file bytes are privately recoverable. Restoring them does not send the message.</p>
-            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || filesHeld} aria-describedby={filesHeld ? `${fieldId}-files-held` : undefined} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
+            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || filesHeld || choosingCopy} aria-describedby={filesHeld ? `${fieldId}-files-held` : undefined} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
           </form>
           {blocked && (
             <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-[13px] space-y-1.5">
