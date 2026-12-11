@@ -5,7 +5,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 let mockRestore = null, mockPending = null;
-const mockSaved = {};
+const mockSaved = {}, mockRecovery = { deferred: false };
 const mockFiles = { initial: [], ready: true, error: "", calls: [] };
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "today" }));
@@ -13,8 +13,10 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "me",
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => {
   const React = require("react");
   mockSaved.value = options.value;   // what the draft would preserve
-  React.useEffect(() => { if (mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); }, []);
-  return { ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
+  const [ready, setReady] = React.useState(!mockRecovery.deferred);
+  mockRecovery.finish = () => { if (mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); setReady(true); };
+  React.useEffect(() => { if (!mockRecovery.deferred && mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); }, []);
+  return { ready, status: ready ? "ready" : "preparing", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
 } }));
 jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => {
   const React = require("react");
@@ -38,7 +40,7 @@ const sendButton = () => screen.getByTestId("message-send");
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockRestore = null; mockPending = null; mockSaved.value = undefined;
+  mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false;
   Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [] });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
@@ -262,4 +264,37 @@ test("a held Send says why to assistive technology", async () => {
   const reason = screen.getByTestId("message-attachments-unavailable");
   expect(sendButton()).toHaveAttribute("aria-describedby", reason.id);
   expect(reason.id).toBeTruthy();
+});
+
+test("until the saved draft has restored, its files are only being checked: no Add or Remove, Send held", async () => {
+  mockRecovery.deferred = true;
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  expect(screen.getByTestId("message-attachment-names")).not.toHaveTextContent("Not part of this message");
+  expect(screen.queryByRole("button", { name: "Add report.pdf to this message" })).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("message-attachments-unavailable")).getByRole("status")).toHaveTextContent("Checking the files chosen for this message…");
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { mockRecovery.finish(); });
+  expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
+  expect(sendButton()).not.toBeDisabled();
+});
+
+test("after Remove file, focus stays with the files", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Remove file" })); });
+  expect(screen.getByTestId("message-files")).toHaveFocus();
+  expect(screen.getByRole("group", { name: "Files for this message" })).toBe(screen.getByTestId("message-files"));
+});
+
+test("Add keeps to the cap too, when another device has left the draft holding more", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: Array.from({ length: 20 }, (_, i) => `f${i}`) };
+  mockFiles.initial = [...Array.from({ length: 20 }, (_, i) => row(`f${i}`, `f${i}.pdf`)), row("extra", "extra.pdf")];
+  const { toast } = require("sonner");
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Add extra.pdf to this message" }));
+  expect(toast.error).toHaveBeenCalledWith("A message can carry at most 20 files.");
+  expect(mockSaved.value.form.draft_attachment_ids).toHaveLength(20);
 });
