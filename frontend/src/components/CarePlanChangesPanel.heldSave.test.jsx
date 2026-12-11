@@ -11,7 +11,8 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { api } from "../lib/api";
 import CarePlanChangesPanel from "./CarePlanChangesPanel";
 
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "planner", role: "trainer", barn_id: "barn" } }) }));
+let mockUser = { id: "planner", role: "trainer", barn_id: "barn" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
 jest.mock("../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
@@ -35,6 +36,7 @@ const held = () => api.post.mock.calls.filter(([path]) => path === HELD);
 beforeAll(() => { Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true }); });
 beforeEach(() => {
   jest.clearAllMocks();
+  mockUser = { id: "planner", role: "trainer", barn_id: "barn" };
   api.get.mockImplementation((path) => {
     if (path.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-1" } });
     if (path === "/horse-ledger/h1/care-plan-changes") return Promise.resolve({ data: { owner_view: false, changes: [] } });
@@ -146,17 +148,52 @@ test("item 2: a plan-only holder is asked for, offered the exit, learns, clears,
   api.post.mockImplementation((path, body) => (path === HELD
     ? Promise.resolve({ data: { change_saved: false, cleared: body.clear } }) : Promise.reject(new Error("unexpected"))));
   render(<CarePlanChangesPanel horseId="h1" planOnly />);
-  await screen.findByTestId("care-plan-held-save");
+  const exit = await screen.findByTestId("care-plan-held-save");
   expect(held()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);
+  // The fresh review of 4cb684ee (finding 4): they have no care-plan form here, so the exit sends them to none.
+  expect(exit).toHaveTextContent("The care plan holds a save of yours that tells the owner, and you can no longer tell the owner. Check whether your change was saved, then clear the held save. The plan changes you may make are under Edit on the Care Ledger.");
+  expect(exit).not.toHaveTextContent("form");
   await userEvent.click(screen.getByText("Check held save"));
   await waitFor(() => expect(screen.getByTestId("care-plan-held-save-outcome")).toHaveTextContent("Not saved: your change is not on the care plan."));
   await userEvent.click(screen.getByText("Clear held save"));
   await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
   expect(held()[2]).toEqual([HELD, { ...CONTEXT, clear: true }, expect.anything()]);
   const { toast } = require("sonner");
-  expect(toast.success).toHaveBeenCalledWith("Held save cleared. That change was not saved; you can record a plain change.");
+  expect(toast.success).toHaveBeenCalledWith("Held save cleared. That change was not saved.");
   expect(screen.queryByTestId("care-plan-change-form")).not.toBeInTheDocument();
   expect(screen.getByTestId("care-plan-changes-heading")).toHaveFocus();
+});
+
+// The fresh review of 4cb684ee (finding 4): a refusal that ends a plan-only holder's exit says why in their terms, not
+// the server's "Open the form", since they have no form here.
+test.each([
+  ["held_save_still_yours", 409, "You may tell the owner again. Reload the page to use the care-plan form."],
+  ["held_save_not_told", 409, "No held save that tells the owner is left to check."],
+  ["recovery_not_found", 404, "No held save that tells the owner is left to check."],
+])("item 2: a refusal that ends a plan-only holder's exit (%s) says why without a form", async (code, status, message) => {
+  drafts();
+  api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
+    : body.clear ? Promise.reject({ response: { status, data: { detail: { code, message: "Open the form to continue." } } } })
+      : Promise.resolve({ data: { change_saved: false, cleared: false } })));
+  render(<CarePlanChangesPanel horseId="h1" planOnly />);
+  await userEvent.click(await screen.findByText("Check held save"));
+  await userEvent.click(await screen.findByText("Clear held save"));
+  await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
+  const { toast } = require("sonner");
+  expect(toast.error).toHaveBeenCalledWith(message);
+});
+
+// The fresh review of 4cb684ee (finding 5): when the panel's context changes under it (here the signed-in role), its
+// editor locks, and an exit offered before is withdrawn rather than left with buttons whose answers are dropped.
+test("item 2: a plan-only holder's exit is withdrawn when the editor locks", async () => {
+  drafts();
+  api.post.mockImplementation((path) => (path === HELD ? Promise.resolve({ data: { change_saved: true, cleared: false } })
+    : Promise.reject(new Error("unexpected"))));
+  const { rerender } = render(<CarePlanChangesPanel horseId="h1" planOnly />);
+  await screen.findByTestId("care-plan-held-save");
+  mockUser = { ...mockUser, role: "groom" };
+  rerender(<CarePlanChangesPanel horseId="h1" planOnly />);
+  await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
 });
 
 // Finding 7: an answer that arrives after the horse changed belongs to the other horse's form. It is dropped: no toast,

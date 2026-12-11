@@ -426,21 +426,66 @@ def test_a_told_save_cannot_be_held_without_its_request_id_so_the_form_and_the_e
 
 
 def test_a_failing_recovery_frame_sends_sentry_none_of_its_variables():
-    """The fresh review of 21ec116f (finding 2). The exit's frames hold the decrypted held input (the owner's copy, its
-    reviewed version, its readers) and the recovery keyring, as the other private-draft frames hold drafts and keys. An
-    error there (a database failure becomes a 503) is reported to Sentry, which sends frame variables by default: from
-    these modules it sends none. Another module's frame keeps its variables (the control)."""
+    """The fresh reviews of 21ec116f (finding 2) and of 4cb684ee (finding 2). Private input recovery's frames hold
+    decrypted drafts (a held save's owner copy, reviewed version and readers) and the recovery keys. An error there (a
+    database failure becomes a 503; a malformed draft once answered 500) is reported to Sentry, which sends frame
+    variables by default. From these modules it sends none, wherever they run; and on a recovery request (the drafts,
+    the account's private export and closure export) no frame sends any, FastAPI's own (which hold the parsed body and
+    an open's key) included. Another module's frame, on another request, keeps its variables (the control)."""
     from core import monitoring
     copy, key = "Synthetic owner copy 7f3e", "c3ludGhldGljLWtleQ=="
-    modules = ("core.input_recovery", "core.recovery_custody", "core.recovery_custody_operations", "routes.input_recovery")
-    frames = [{"module": m, "vars": {"held": {"data": {"owner_copy": copy}}, "keys": {"k1": key}}} for m in modules]
-    frames.append({"module": "core.other", "vars": {"kept": "yes"}})
-    event = {"request": {"url": "https://api.example/api/recovery-drafts/held-save", "data": {"clear": True}},
-             "exception": {"values": [{"stacktrace": {"frames": frames}}]}}
-    out = monitoring._before_send(event, {})
-    kept = [frame["module"] for frame in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in frame]
-    assert kept == ["core.other"], kept
-    assert copy not in repr(out) and key not in repr(out)
+    secret = {"held": {"data": {"owner_copy": copy}}, "keys": {"k1": key}}
+    modules = ("core.input_recovery", "core.recovery_custody", "core.recovery_custody_operations", "routes.input_recovery",
+               "core.recovery_care_editors", "core.recovery_disposition", "core.recovery_attachments")
+
+    def kept(url, *frame_modules):
+        frames = [{"module": m, "vars": dict(secret)} for m in frame_modules]
+        out = monitoring._before_send({"request": {"url": url, "data": {"clear": True}},
+                                       "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
+        return [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f], repr(out)
+
+    names, text = kept("https://api.example/api/horses/h1", *modules, "core.other")
+    assert names == ["core.other"], names
+    for path in ("/api/recovery-drafts/held-save", "/api/recovery-drafts/0b7c5a1e-0000-4000-8000-000000000001",
+                 "/api/account/private-export", "/api/account/private-closure-export/download"):
+        names, text = kept("https://api.example" + path, "fastapi.routing", "starlette.routing", "core.other")
+        assert names == [] and copy not in text and key not in text, (path, names)
+    assert kept("https://api.example/api/horses/h1", "fastapi.routing")[0] == ["fastapi.routing"]   # the control
+
+
+def test_a_malformed_held_state_is_refused_not_a_server_error():
+    """The fresh review of 4cb684ee (finding 2): a held save's state that is not a string (a list) raised TypeError in
+    the draft's check and answered 500, sending the frame to Sentry. It is refused like any invalid state (422)."""
+    from fastapi import HTTPException
+    from core.recovery_care_editors import validate_payload
+    for state in ([], {}, ["unknown"]):
+        with pytest.raises(HTTPException) as refused:
+            validate_payload(ADAPTER, {"pendingCreate": {"request_id": "care-held", "state": state}})
+        assert refused.value.status_code == 422, state
+    validate_payload(ADAPTER, {"pendingCreate": {"request_id": "care-held", "state": "unknown"}})   # the control
+
+
+@pytest.mark.requires_mongo
+def test_the_exits_lookup_of_a_cleared_save_reads_an_index(mongo, monkeypatch):
+    """The fresh review of 4cb684ee (finding 6): every plan-only Care Ledger asks the exit, and with no held save the exit
+    looks for the context's newest discard. That lookup reads an index (the context, the state, newest first), not the
+    whole private-draft collection."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from core.input_recovery import COLLECTION as DRAFTS
+        await care.seed(db)
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            asked = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            assert asked.status_code == 404, asked.text
+        keys = [list(index["key"]) for index in (await db[DRAFTS].index_information()).values()]
+        assert [("scope_key", 1), ("state", 1), ("discarded_at", -1)] in keys, keys
+        plan = await db[DRAFTS].find({"scope_key": "s", "user_id": "u", "barn_id": "b", "state": "discarded"}).sort(
+            [("discarded_at", -1)]).limit(1).explain()
+        assert "IXSCAN" in repr(plan["queryPlanner"]["winningPlan"]), plan["queryPlanner"]["winningPlan"]
+    care.run_db(check)
 
 
 # ---------------- Correction 3 and review item 3: who can read the update now ----------------
