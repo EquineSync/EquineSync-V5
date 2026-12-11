@@ -3,6 +3,7 @@ import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
 import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "../lib/instructionReviews";
+import { HELP_HOME, STAFF_ROLES as CARE_HELP_STAFF_ROLES, useCareHelpAvailable } from "../lib/careHelp";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
@@ -110,6 +111,18 @@ export function withMaintenance(sections, available) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, MAINTENANCE_ITEM] } : section));
 }
 
+// FF-09-R006: Need help, shown to barn staff only where the server has it (lib/careHelp.js).
+export const CARE_HELP_ITEM = { to: HELP_HOME, label: "Need help", icon: "alert" };   // "support" is the Support page's
+
+export function withCareHelp(sections, available, role) {
+  if (!available || !sections.length || !CARE_HELP_STAFF_ROLES.includes(role)) return sections;
+  if (sections.some((section) => section.items.some((item) => item.to === CARE_HELP_ITEM.to))) return sections;
+  const found = ["Daily Work", "Operations", "Trainer"].map((label) => sections.findIndex((section) => section.label === label))
+    .find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, CARE_HELP_ITEM] } : section));
+}
+
 export const ESTIMATE_REVIEWS_ITEM = { to: "/estimate-reviews", label: "Estimate reviews", end: true };
 
 export function useSidebarNavigation(user, pathname) {
@@ -124,10 +137,11 @@ export function useSidebarNavigation(user, pathname) {
   const practiceAvailable = useRiderPracticeAvailable(directoryAllowed);
   const riderPractice = practiceAvailable && RIDER_PRACTICE_ROLES.includes(user?.role);
   const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
+  const careHelp = useCareHelpAvailable(CARE_HELP_STAFF_ROLES.includes(user?.role));
   const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
-  const sections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
+  const sections = withCareHelp(withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
     withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
-    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse);
+    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse), careHelp, user?.role);
   const shownSections = practiceAvailable && directoryAllowed
     ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
       { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)
