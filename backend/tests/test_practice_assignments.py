@@ -889,12 +889,11 @@ def test_refused_photo_report_releases_only_its_own_unbound_upload(client, db, m
     assert report(client, item, "first-try", "guardian_pa", evidence=later).status_code == 404
     assert _upload_kept(db, later["consent_id"])
     ok(report(client, item, "later-photo", "guardian_pa", evidence=later))
-    # A saved report's file stays when a retry is refused after an item edit.
+    # A saved report's exact retry after an item edit answers with that report, and its file stays.
     saved = ok(report(client, item, "saved-photo", "guardian_pa", evidence=saved_grant))
     ok(change(client, item, "edit-after-save", text="New exercise"))
-    assert report(client, item, "saved-photo", "guardian_pa", evidence=saved_grant).status_code == 404
+    assert ok(report(client, item, "saved-photo", "guardian_pa", evidence=saved_grant))["id"] == saved["id"]
     assert _upload_kept(db, saved_grant["consent_id"])
-    assert db.practice_reports.count_documents({"id": saved["id"]}) == 1
 
 
 def test_photo_report_server_failure_keeps_its_upload_for_the_retry(client, db, media_case, monkeypatch):
@@ -1115,6 +1114,292 @@ def test_committed_photo_report_recovers_after_lost_ack(client, db, media_case, 
     recovered = ok(send())
     assert committed == [recovered] and db.practice_reports.count_documents({}) == 1
     assert client.get(f"/api/practice-reports/{recovered['id']}/file", headers=h("trainer_pa")).content == content
+
+
+# ---- a saved report's photo after its item changes (the family's photo stays viewable)
+
+# Each kind of change the item route takes, as the bodies sent in turn. Every one moves the item's version.
+# (The trainer's page moves an item through the order route instead, which does not: see the test below.)
+ITEM_CHANGES = {"text_edit": [{"text": "Sitting trot, 2 x 2 minutes"}], "move": [{"order": 7}],
+                "archive": [{"status": "archived"}], "archive_then_restore": [{"status": "archived"}, {"status": "active"}]}
+STAFF_VIEW, FAMILY_VIEW = "/api/riders/r_minor/practice", "/api/my-practice/r_minor"
+
+
+def _change_item(client, item, kind):
+    for index, body in enumerate(ITEM_CHANGES[kind]):
+        item = ok(change(client, item, f"o1-{kind}-{index}", **body))
+    return item
+
+
+def _photo_clock(monkeypatch, moment):
+    """Set the clock the photo module reads: its own checks, and the time it gives the guardian-link check.
+
+    Stored times still count as datetimes there. No other module's clock moves.
+    """
+    from core import practice_media
+
+    class Meta(type):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Clock(datetime, metaclass=Meta):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+    monkeypatch.setattr(practice_media, "datetime", Clock)
+
+
+def _revoke_link(db, link_id="gl"):
+    """The write the app makes when staff revoke a guardian link (routes/student_guardians.py)."""
+    now = datetime.now(timezone.utc).isoformat()
+    db.guardian_links.update_one({"id": link_id}, {"$inc": {"version": 1}, "$set": {
+        "status": "revoked", "revoked_at": now, "revoked_by_user_id": "manager_pa", "revocation_reason_present": False,
+        "updated_at": now}})
+
+
+def _saved_photo(client, item, content, terms):
+    """A photo granted, uploaded and bound to a saved report, all through the API."""
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    return grant, ok(report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant))
+
+
+@pytest.mark.parametrize("kind", list(ITEM_CHANGES))
+def test_saved_photo_stays_open_after_the_item_changes(client, db, media_case, monkeypatch, kind):
+    item, content, terms = media_case
+    grant, saved = _saved_photo(client, item, content, terms)
+    assert "item_text_at_report" not in saved  # the item still reads as reported
+    changed = _change_item(client, item, kind)
+    assert changed["version"] == item["version"] + len(ITEM_CHANGES[kind])
+    url = f"/api/practice-reports/{saved['id']}/file"
+    # The reviewer the family chose, and the family, still open it. Nobody else does.
+    for actor in ("trainer_pa", "guardian_pa"):
+        opened = client.get(url, headers=h(actor))
+        assert opened.status_code == 200 and opened.content == content and "no-store" in opened.headers["cache-control"]
+    for actor in ("minor_pa", "stranger_pa", "manager_pa", "trainer_2", "other_bm"):
+        denied = client.get(url, headers=h(actor))
+        assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+    # Both views give the words the report was made against wherever the list no longer shows them beside it.
+    reworded, off_list = changed["text"] != item["text"], changed["status"] != "active"
+    assert (reworded, off_list) == (kind == "text_edit", kind == "archive")
+    for path, actor in ((STAFF_VIEW, "trainer_pa"), (FAMILY_VIEW, "guardian_pa")):
+        [row] = ok(client.get(path, headers=h(actor)))["self_reports"]
+        assert row["id"] == saved["id"] and row["item_changed_since"] is reworded
+        assert row.get("item_text_at_report") == (item["text"] if reworded or off_list else None)
+    # The exact retry of the saved report (its reply was lost) answers with that report, not a refusal.
+    again = ok(report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant))
+    assert again["id"] == saved["id"] and db.practice_reports.count_documents({}) == 1
+    # That answer is the report's row, so it carries the words under the same rule as the views.
+    assert again.get("item_text_at_report") == (item["text"] if reworded or off_list else None)
+    # The same request with other words is still a reused request id, and the file is untouched.
+    reused = report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant, note="Other words")
+    assert reused.status_code == 409 and code(reused) == "request_id_reused"
+    assert client.get(url, headers=h("trainer_pa")).content == content
+    # The answer to the trainer's reply is the same row, under the same rule.
+    replied = ok(client.put(f"/api/practice-reports/{saved['id']}/response", headers=h(),
+                            json={"request_id": f"o1-reply-{kind}", "text": "Seen, thank you", "shared": False}))
+    assert replied["id"] == saved["id"] and replied["response"]["text"] == "Seen, thank you"
+    assert replied.get("item_text_at_report") == (item["text"] if reworded or off_list else None)
+    # The item's own version still gates everything new: no second upload, no new grant on the old version.
+    assert _upload(client, grant["consent_id"], content).status_code == 404
+    assert _grant(client, item, {**terms, "report_request_id": "after-the-change"}).status_code == 404
+    # With the photo switch off the photo is closed and its retry is refused like any photo report.
+    # The words stay with the report: the practice switch alone decides those.
+    monkeypatch.setenv("TRAINING_FEATURES", "practice")
+    for actor in ("trainer_pa", "guardian_pa"):
+        assert client.get(url, headers=h(actor)).status_code == 404
+    assert report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant).status_code == 422
+    [row] = ok(client.get(FAMILY_VIEW, headers=h("guardian_pa")))["self_reports"]
+    assert row.get("item_text_at_report") == (item["text"] if reworded or off_list else None)
+    monkeypatch.setenv("TRAINING_FEATURES", "practice_media")
+    assert client.get(url, headers=h("trainer_pa")).status_code == 404
+    assert client.get(FAMILY_VIEW, headers=h("guardian_pa")).status_code == 404
+    monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
+    assert client.get(url, headers=h("guardian_pa")).content == content
+    # The family can still withdraw it, and then nobody opens it.
+    assert client.delete(url, headers=h("guardian_pa")).status_code == 204
+    for actor in ("trainer_pa", "guardian_pa"):
+        assert client.get(url, headers=h(actor)).status_code == 404
+
+
+def test_a_saved_photo_reports_retry_is_for_its_own_item_only(client, db, media_case):
+    """A saved report holds its consent for its own item. The same request sent to another item's address is refused
+    as before, whether or not the item has changed since."""
+    item, content, terms = media_case
+    grant, saved = _saved_photo(client, item, content, terms)
+    other = ok(add(client, rider="r_minor", rid="pa-add-other", text="Halt transitions at each marker"))
+
+    def sent_elsewhere():
+        refused = report(client, other, terms["report_request_id"], "guardian_pa", evidence=grant)
+        assert refused.status_code == 404 and refused.json() == {"detail": "Not found"}
+    sent_elsewhere()
+    _change_item(client, item, "text_edit")
+    sent_elsewhere()
+    # The refusals saved nothing and left the photo as it was.
+    assert db.practice_reports.count_documents({}) == 1
+    assert client.get(f"/api/practice-reports/{saved['id']}/file", headers=h("guardian_pa")).content == content
+
+
+def test_moving_an_item_on_the_trainers_page_leaves_its_saved_photo_open(client, db, media_case):
+    """The page's Move up and Move down save the list's order, which does not move an item's version."""
+    item, content, terms = media_case
+    _, saved = _saved_photo(client, item, content, terms)
+    other = ok(add(client, rider="r_minor", rid="pa-add-second", text="Halt transitions at each marker"))
+    listed = ok(client.put("/api/riders/r_minor/practice-order", headers=h(), json={"item_ids": [other["id"], item["id"]]}))
+    assert [row["id"] for row in listed["items"]] == [other["id"], item["id"]]
+    assert next(row for row in listed["items"] if row["id"] == item["id"])["version"] == item["version"]
+    for actor in ("trainer_pa", "guardian_pa"):
+        assert client.get(f"/api/practice-reports/{saved['id']}/file", headers=h(actor)).content == content
+    [row] = ok(client.get(FAMILY_VIEW, headers=h("guardian_pa")))["self_reports"]
+    assert row["id"] == saved["id"] and row["item_changed_since"] is False and "item_text_at_report" not in row
+
+
+def test_a_saved_report_holds_its_consent_only_while_every_compared_field_agrees(client, db, media_case):
+    """``_held_by`` decides when a consent keeps its item terms. Start from a real saved pair; change one field."""
+    from core import practice_media
+
+    item, content, terms = media_case
+    grant, saved = _saved_photo(client, item, content, terms)
+    consent = db.private_practice_media.find_one({"_id": grant["consent_id"]}, {"content": 0})
+    stored = db.practice_reports.find_one({"id": saved["id"]}, {"_id": 0})
+    assert practice_media._held_by(consent, stored) is True
+    compared = ("private_consent_id", "barn_id", "body_hash", "request_id", "reported_by_user_id", "rider_id", "item_id",
+                "item_version")
+    for field in compared:
+        other = stored[field] + 1 if isinstance(stored[field], int) else stored[field] + "-other"
+        assert practice_media._held_by(consent, {**stored, field: other}) is False, field
+        assert practice_media._held_by(consent, {k: v for k, v in stored.items() if k != field}) is False, field
+    assert practice_media._held_by(consent, None) is False
+    # No bound mark means no hold, even against a report that carries no body hash either.
+    assert practice_media._held_by({**consent, "bound_body_hash": None}, {**stored, "body_hash": None}) is False
+
+
+@pytest.mark.parametrize("kind", list(ITEM_CHANGES))
+def test_unbound_photo_consent_still_dies_when_the_item_changes(client, db, media_case, kind):
+    item, content, terms = media_case
+    bare = ok(_grant(client, item, {**terms, "report_request_id": "never-uploaded"}))
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    changed = _change_item(client, item, kind)
+    # A photo form opened before the change must not bind to the item as it now reads.
+    assert _upload(client, bare["consent_id"], content).status_code == 404
+    assert _upload(client, grant["consent_id"], content).status_code == 404
+    # (The one never uploaded takes no report at any time; its refused upload above is what the change closes.)
+    for request, consent in ((terms["report_request_id"], grant), ("never-uploaded", bare)):
+        refused = report(client, changed, request, "guardian_pa", evidence=consent)
+        assert refused.status_code == 404 and refused.json() == {"detail": "Not found"}
+    assert db.practice_reports.count_documents({}) == 0
+    # A new photo is granted against the item as it now reads, unless it is archived: that takes none.
+    reviewer = client.get(f"/api/practice-items/{item['id']}/media-reviewer", headers=h("guardian_pa"))
+    fresh = _grant(client, changed, {**terms, "version": changed["version"], "report_request_id": "after-the-change"})
+    if changed["status"] == "active":
+        assert ok(reviewer)["reviewer_id"] == "trainer_pa" and ok(fresh)["consent_id"]
+    else:
+        assert reviewer.status_code == 404 and fresh.status_code == 404
+
+
+def test_photo_bound_by_a_report_that_never_saved_is_not_held(client, db, media_case, monkeypatch):
+    from fastapi import HTTPException
+    from core import practice_media
+
+    item, content, terms = media_case
+    grant = ok(_grant(client, item, terms))
+    assert _upload(client, grant["consent_id"], content).status_code == 204
+    bind = practice_media.bind_report
+
+    async def bind_then_fail(*args):
+        await bind(*args)
+        raise HTTPException(503, "Synthetic failure between the bind and the report's insert")
+
+    def send():
+        return report(client, item, terms["report_request_id"], "guardian_pa", evidence=grant)
+    with monkeypatch.context() as patch:
+        patch.setattr(practice_media, "bind_report", bind_then_fail)
+        assert send().status_code == 503
+    assert db.private_practice_media.find_one({"_id": grant["consent_id"]})["bound_body_hash"]
+    assert db.practice_reports.count_documents({}) == 0
+    ok(change(client, item, "move-after-bind", order=7))
+    # Bound, but no saved report holds it: the item's version still decides.
+    assert send().status_code == 404
+    assert _upload(client, grant["consent_id"], content).status_code == 404
+    assert db.practice_reports.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("kind", ["text_edit", "archive"])
+@pytest.mark.parametrize("loss", ["revoked", "expired", "role", "assignment", "media_scope", "lesson_scope", "link"])
+def test_saved_photo_after_an_item_change_still_needs_live_authority(client, db, media_case, monkeypatch, loss, kind):
+    item, content, terms = media_case
+    grant, saved = _saved_photo(client, item, content, terms)
+    _change_item(client, item, kind)
+    url = f"/api/practice-reports/{saved['id']}/file"
+    assert client.get(url, headers=h("trainer_pa")).content == content
+    if loss == "revoked":
+        assert client.delete(f"/api/practice-media/{grant['consent_id']}", headers=h("guardian_pa")).status_code == 204
+    elif loss == "expired":
+        # Time passes to the end the family chose. A second before it, the photo still opens.
+        expiry = db.private_practice_media.find_one({"_id": grant["consent_id"]})["expires_at"].replace(tzinfo=timezone.utc)
+        _photo_clock(monkeypatch, expiry - timedelta(seconds=1))
+        assert client.get(url, headers=h("trainer_pa")).content == content
+        _photo_clock(monkeypatch, expiry + timedelta(seconds=1))
+    elif loss == "role":
+        db.users.update_one({"id": "trainer_pa"}, {"$set": {"role": "barn_manager"}})
+    elif loss == "assignment":
+        db.riders.update_one({"id": "r_minor"}, {"$set": {"trainer_id": "trainer_2"}})
+    elif loss == "link":
+        _revoke_link(db)
+    else:
+        scope = "MEDIA_RELEASE" if loss == "media_scope" else "LESSON_PARTICIPATION"
+        db.guardian_links.update_one({"id": "gl"}, {"$pull": {"authority_scopes": scope}})
+    for actor in ("guardian_pa", "trainer_pa", "trainer_2"):
+        denied = client.get(url, headers=h(actor))
+        assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+
+
+def test_each_familys_saved_photo_stays_its_own_after_item_changes(client, db, media_case):
+    item, content, terms = media_case
+    _, saved = _saved_photo(client, item, content, terms)
+    # Another family in the same barn, with the same trainer as its reviewer.
+    _guarded_minor(db, "r_cal", "Cal", "stranger_pa")
+    cal_item = ok(add(client, rider="r_cal", rid="pa-add-cal", text="Halt transitions at each marker"))
+    cal_grant = ok(client.post(f"/api/practice-items/{cal_item['id']}/media-consents", headers=h("stranger_pa"),
+                               json={**terms, "version": cal_item["version"], "report_request_id": "cal-report"}))
+    assert client.put(f"/api/practice-media/{cal_grant['consent_id']}/file", content=content,
+                      headers={**h("stranger_pa"), "Content-Type": "image/png"}).status_code == 204
+    cal_saved = ok(report(client, cal_item, "cal-report", "stranger_pa", evidence=cal_grant))
+    ok(change(client, item, "tia-edit", text="Sitting trot, 2 x 2 minutes"))
+    ok(change(client, cal_item, "cal-archive", status="archived"))
+    mine, theirs = (f"/api/practice-reports/{row['id']}/file" for row in (saved, cal_saved))
+    assert client.get(mine, headers=h("guardian_pa")).content == content
+    assert client.get(theirs, headers=h("stranger_pa")).content == content
+    for url in (mine, theirs):
+        assert client.get(url, headers=h("trainer_pa")).content == content
+    for url, other in ((mine, "stranger_pa"), (theirs, "guardian_pa")):
+        denied = client.get(url, headers=h(other))
+        assert denied.status_code == 404 and denied.json() == {"detail": "Not found"}
+        assert client.delete(url, headers=h(other)).status_code == 404
+    # Each family's view carries the words of its own report only.
+    [own] = ok(client.get(FAMILY_VIEW, headers=h("guardian_pa")))["self_reports"]
+    [cal] = ok(client.get("/api/my-practice/r_cal", headers=h("stranger_pa")))["self_reports"]
+    assert own["item_text_at_report"] == item["text"] and cal["item_text_at_report"] == cal_item["text"]
+    assert client.get("/api/my-practice/r_cal", headers=h("guardian_pa")).status_code == 404
+    assert client.get(FAMILY_VIEW, headers=h("stranger_pa")).status_code == 404
+
+
+def test_report_row_gives_the_words_as_reported_only_where_they_are_stored(client, db):
+    item = ok(add(client))
+    saved = ok(report(client, item))
+    views = (("/api/riders/r_adult/practice", "trainer_pa"), ("/api/my-practice/r_adult", "rider_pa"))
+
+    def rows():
+        found = [ok(client.get(path, headers=h(actor)))["self_reports"] for path, actor in views]
+        assert all(len(listed) == 1 and listed[0]["id"] == saved["id"] for listed in found)
+        return [listed[0] for listed in found]
+    assert all("item_text_at_report" not in row and row["item_changed_since"] is False for row in rows())
+    ok(change(client, item, "pa-reword", text="Sitting trot, 2 x 2 minutes"))
+    assert all(row["item_text_at_report"] == item["text"] and row["item_changed_since"] is True for row in rows())
+    # Every report is stored with its words. A row without them (none is written today) keeps the row it has now.
+    db.practice_reports.update_one({"id": saved["id"]}, {"$unset": {"item_text_at_report": ""}})
+    assert all("item_text_at_report" not in row and row["item_changed_since"] is True for row in rows())
 
 
 @pytest.fixture

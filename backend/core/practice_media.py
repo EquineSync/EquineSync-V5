@@ -93,15 +93,23 @@ async def _photo_member(db, actor, user_id, roles):
     return person
 
 
-async def _parties(db, actor, item, guardian_id):
-    """Rebuild both current principals in this barn, even on the reviewer's read."""
+async def _parties(db, actor, item, guardian_id, *, held=None):
+    """Rebuild both current principals in this barn, even on the reviewer's read.
+
+    ``held`` is a consent that a saved report holds (``_held_by``). Its item terms were fixed
+    when the family reported, so they are read from the consent: editing, moving, archiving or
+    restoring the item afterwards does not close the photo. Every check on the people is still
+    made, as for any other read.
+    """
     barn = resolve_barn_id(actor)
+    terms = held if held is not None else {"version": item["version"], "item_version": item["text_version"]}
     try:
         guardian = await _photo_member(db, actor, guardian_id, own_lessons.ROLES)
         rider = await pa._family_rider(db, guardian, item["rider_id"])
         student_id = rider.get("student_profile_id")
         reviewer = rider.get("trainer_id")
-        if not reviewer or reviewer == guardian_id or item["barn_id"] != barn or item["status"] != "active":
+        if (not reviewer or reviewer == guardian_id or item["barn_id"] != barn
+                or (held is None and item["status"] != "active")):
             deny()
         trainer = await _photo_member(db, actor, reviewer, {"trainer"})
         await pa._require_author(db, trainer, rider)
@@ -118,7 +126,7 @@ async def _parties(db, actor, item, guardian_id):
                     and ms.guardian_link_stands(link, student=student, required_scope=ms.AUTHORITY_SCOPE_MEDIA_RELEASE)
                     and ms.guardian_link_stands(link, student=student, required_scope=ms.AUTHORITY_SCOPE_LESSON_PARTICIPATION)):
                 return ({"barn_id": barn, "rider_id": rider["id"], "student_id": student_id, "item_id": item["id"],
-                         "version": item["version"], "item_version": item["text_version"], "guardian_id": guardian_id,
+                         "version": terms["version"], "item_version": terms["item_version"], "guardian_id": guardian_id,
                          "guardian_link_id": link["id"], "reviewer_id": reviewer}, trainer.get("full_name"))
     except HTTPException:
         pass
@@ -186,15 +194,39 @@ async def grant(db, user, item_id, body):
     return {"consent_id": consent}
 
 
-async def _authorized(db, user, consent, *, reviewer=False):
+def _consent_key(consent):
     if not isinstance(consent, str) or not re.fullmatch("[0-9a-f]{64}", consent):
         invalid()
-    query = {"_id": consent, "barn_id": resolve_barn_id(user), **_live()}
+    return consent
+
+
+# What a saved report is compared with its consent on.
+_REPORT_TERMS = {"_id": 0, "barn_id": 1, "private_consent_id": 1, "body_hash": 1, "request_id": 1,
+                 "rider_id": 1, "item_id": 1, "item_version": 1, "reported_by_user_id": 1}
+
+
+def _held_by(row, report):
+    """Whether this saved report holds the consent: it names it and agrees with it on the body,
+    the request, the reporter, the rider and the item text.
+
+    ``bound_body_hash`` alone does not say so. A report binds its consent before its own insert,
+    so a failed insert leaves a bound consent that no report holds.
+    """
+    return bool(report and row.get("bound_body_hash")
+                and report.get("private_consent_id") == row["_id"] and report.get("barn_id") == row["barn_id"]
+                and report.get("body_hash") == row["bound_body_hash"]
+                and report.get("request_id") == row["report_request_id"]
+                and report.get("reported_by_user_id") == row["guardian_id"]
+                and all(report.get(key) == row[key] for key in ("rider_id", "item_id", "item_version")))
+
+
+async def _authorized(db, user, consent, *, reviewer=False, report=None):
+    query = {"_id": _consent_key(consent), "barn_id": resolve_barn_id(user), **_live()}
     row = await db[COLLECTION].find_one(query, {"content": 0})
     if not row or (user["id"] != row["guardian_id"] and not (reviewer and user["id"] == row["reviewer_id"])):
         deny()
     item = await pa._item(db, user, row["item_id"])
-    scope, _ = await _parties(db, user, item, row["guardian_id"])
+    scope, _ = await _parties(db, user, item, row["guardian_id"], held=row if _held_by(row, report) else None)
     current = await db[COLLECTION].find_one({"_id": consent, **scope, **_live()}, {"content": 0})
     if not current or _consent_id(current) != consent:
         deny()
@@ -256,9 +288,16 @@ async def for_report(db, user, item, evidence, request_id):
         raise HTTPException(422, "Photos and files cannot be attached yet; describe the practice in the note.")
     if not isinstance(evidence, dict) or set(evidence) != {"consent_id"}:
         invalid()
-    row = await _authorized(db, user, evidence["consent_id"])
-    if (row.get("uploaded") is not True or row["report_request_id"] != request_id
-            or row["item_id"] != item["id"] or row["version"] != item["version"]):
+    consent = _consent_key(evidence["consent_id"])
+    # An exact retry of a report that was saved finds that report here. It holds its consent, so
+    # an item changed since then does not refuse the retry. Any other report needs a consent
+    # granted on the item's current version.
+    saved = await db[pa.REPORTS].find_one(
+        {"barn_id": item["barn_id"], "request_id": request_id, "private_consent_id": consent,
+         "reported_by_user_id": user["id"]}, _REPORT_TERMS)
+    row = await _authorized(db, user, consent, report=saved)
+    if (row.get("uploaded") is not True or row["report_request_id"] != request_id or row["item_id"] != item["id"]
+            or (row["version"] != item["version"] and not _held_by(row, saved))):
         deny()
     return row["_id"]
 
@@ -275,15 +314,11 @@ async def bind_report(db, user, item, consent, request_id, body_hash):
 
 
 async def report_consent(db, user, report_id):
-    report = await db[pa.REPORTS].find_one({"id": report_id, "barn_id": resolve_barn_id(user)},
-                                           {"private_consent_id": 1, "body_hash": 1, "request_id": 1, "rider_id": 1, "item_id": 1,
-                                            "item_version": 1, "reported_by_user_id": 1})
+    report = await db[pa.REPORTS].find_one({"id": report_id, "barn_id": resolve_barn_id(user)}, _REPORT_TERMS)
     if not report or not report.get("private_consent_id"):
         deny()
-    row = await _authorized(db, user, report["private_consent_id"], reviewer=True)
-    if (not row.get("bound_body_hash") or row["bound_body_hash"] != report.get("body_hash")
-            or report["request_id"] != row["report_request_id"] or report["reported_by_user_id"] != row["guardian_id"]
-            or any(report[k] != row[k] for k in ("rider_id", "item_id", "item_version"))):
+    row = await _authorized(db, user, report["private_consent_id"], reviewer=True, report=report)
+    if not _held_by(row, report):
         deny()
     return row
 
