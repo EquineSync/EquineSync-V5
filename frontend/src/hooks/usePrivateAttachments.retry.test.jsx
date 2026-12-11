@@ -12,7 +12,7 @@ jest.mock("../lib/privateAttachments", () => ({ PrivateAttachmentSession: class 
   open() { this.listedOffline = mockOpens.offline; return mockOpens.results.shift()(); }
   lock() { this.locked = true; }
   preserve() { return new Promise((resolve) => { mockOpens.preserving = resolve; }); }
-  list() { this.listedOffline = mockOpens.offline; return Promise.resolve([]); }
+  list() { this.listedOffline = mockOpens.offline; return Promise.resolve(mockOpens.listed || []); }
 } }));
 
 import usePrivateAttachments from "./usePrivateAttachments";
@@ -23,7 +23,7 @@ function Probe() {
   return <p data-testid="probe">{latest.ready ? `ready ${latest.files.map((f) => f.name).join(",")}${latest.offline ? " offline" : ""}${latest.busy ? " busy" : ""}` : latest.error || "opening"}</p>;
 }
 
-beforeEach(() => { Object.assign(mockOpens, { results: [], sessions: [], offline: false, preserving: null }); latest = null; });
+beforeEach(() => { Object.assign(mockOpens, { results: [], sessions: [], offline: false, preserving: null, listed: null }); latest = null; });
 
 test("retry opens the file list again after it couldn't be opened", async () => {
   mockOpens.results.push(() => Promise.reject(new Error("The private files couldn't be opened.")));
@@ -75,4 +75,26 @@ test("after an action, the hook says whether the list was read without the serve
   mockOpens.offline = true;   // the connection drops before the action's list is read
   await act(async () => { const kept = latest.preserve(new File(["%PDF"], "a.pdf")); mockOpens.preserving({ attachment_id: "a" }); await kept; });
   expect(screen.getByTestId("probe")).toHaveTextContent(/^ready offline$/);
+});
+
+test("refresh reads the list again in the same session, and counts the read", async () => {
+  mockOpens.results.push(() => Promise.resolve([]));
+  await act(async () => { render(<Probe />); });
+  const reads = latest.reads;
+  expect(reads).toBe(1);   // the open's own read counts
+  mockOpens.listed = [{ attachment_id: "f9", name: "xray.png", state: "ready" }];
+  await act(async () => { await latest.refresh(); });
+  expect(screen.getByTestId("probe")).toHaveTextContent(/^ready xray\.png$/);
+  expect(latest.reads).toBe(reads + 1);
+  expect(mockOpens.sessions).toHaveLength(1);
+});
+
+test("a later list read with the server clears offline", async () => {
+  mockOpens.offline = true;
+  mockOpens.results.push(() => Promise.resolve([]));
+  await act(async () => { render(<Probe />); });
+  expect(screen.getByTestId("probe")).toHaveTextContent("ready offline");
+  mockOpens.offline = false;
+  await act(async () => { await latest.refresh(); });
+  expect(screen.getByTestId("probe")).toHaveTextContent(/^ready$/);
 });

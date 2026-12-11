@@ -107,7 +107,11 @@ function MessagingWorkspace({ user }) {
   const uploaded = useRef([]);
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
+  // FF-28-R010 PR 1: restores and file list reads, so files are judged only against a list read after the last restore.
+  const listReadsNow = useRef(0), restoreMark = useRef(-1), relist = useRef(false), awaitingRestore = useRef(false);
   const draft = useCommunicationDraft({ adapter: "message_composer", form, setForm, emptyForm: EMPTY_FORM, label: "Message",
+    // A restore before the first list read needs no second one: that first read comes after it.
+    onRestored: () => { awaitingRestore.current = false; relist.current = listReadsNow.current > 0; },
     validate: () => !form.subject.trim() || !form.body.trim() ? "Add a subject and message before sending." : !form.horse_id && !BARN_NOTICE_POSTERS.includes(user?.role) ? BARN_NOTICE_REFUSED : (form.horse_id || form.selected_recipient_ids?.length) && !recipientsReady ? "Review current care recipients before sending. Your draft remains held." : null,
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => {
@@ -127,20 +131,26 @@ function MessagingWorkspace({ user }) {
   const chosenFiles = Array.isArray(form.draft_attachment_ids) ? form.draft_attachment_ids : [];
   const chosenSet = new Set(chosenFiles);
   const listedFiles = new Set(files.map((f) => f.attachment_id));
-  // Files are judged once the file list is in and the private draft has opened: its saved form has restored, or there
-  // was none. Until then the form's list is the empty one it starts with, and its files would look as if they weren't
-  // part of the message. A failed write after the open leaves the form as the author's, and Send preserves it again, so
-  // its files can still be judged. A draft reopening, locked or done, stuck at open, or in conflict (until a copy is
-  // chosen nothing can be saved) has no form to judge them against. A list read offline holds only this device's
-  // copies, if any: it can't say a file is gone.
+  // Files are judged once the private draft has opened and the file list has been read since the form was last
+  // restored. Until the draft opens, the form's list is the empty one it starts with, and its files would look as if
+  // they weren't part of the message. A failed write after the open leaves the form as the author's, and Send preserves
+  // it again, so its files can still be judged. A draft reopening, locked or done, or stuck at open has no form to judge
+  // them against; after a conflict nothing is judged until a copy is chosen, which restores it (the hook reports ready
+  // while it writes that copy, a moment before the restore). Every restore may bring files another tab added, so the
+  // list is read again first, once nothing is being preserved. A list read offline holds only this device's copies, if
+  // any: it can't say a file is gone.
   const recoveryStatus = draft.recovery?.status;
   const recoveryReady = Boolean(draft.recovery?.ready);
+  listReadsNow.current = attachments.reads || 0;
+  if (recoveryStatus === "conflict") awaitingRestore.current = true;
+  else if (["inactive", "preparing"].includes(recoveryStatus)) awaitingRestore.current = false;
   const draftOpened = useRef(false);
-  if (recoveryReady) draftOpened.current = true;
+  if (recoveryReady && !awaitingRestore.current) draftOpened.current = true;
   else if (["inactive", "preparing", "unavailable", "conflict", "locked", "completed"].includes(recoveryStatus)) draftOpened.current = false;
+  const listCurrent = listReadsNow.current > restoreMark.current && !relist.current;
   const listOffline = Boolean(attachments.offline) || files.some((f) => f.offline);
   const listUnreadable = Boolean(attachments.error) || listOffline;
-  const filesSettled = attachments.ready && draftOpened.current && !listOffline;
+  const filesSettled = attachments.ready && draftOpened.current && listCurrent && !listOffline;
   const filesUncheckable = listUnreadable || (!draftOpened.current && ["conflict", "error", "unavailable"].includes(recoveryStatus));
   // A restored draft waits for its file list even with nothing chosen: one saved before this change chose nothing yet.
   const checkingFiles = !filesSettled && (chosenFiles.length > 0 || files.length > 0 || (Boolean(draft.recovery?.restored) && draftOpened.current));
@@ -149,13 +159,14 @@ function MessagingWorkspace({ user }) {
   // While a sent message is being checked, files it used up are no longer listed; that holds nothing.
   const filesHeld = !draft.pending && (checkingFiles || unavailableFiles.length > 0 || notPartFiles.length > 0);
   const outgoingFiles = files.filter((f) => chosenSet.has(f.attachment_id));
-  // A copy chosen after a conflict may carry files another tab added, which this page hasn't listed: read the list again.
-  const afterConflict = useRef(false);
-  const retryFiles = attachments.retry;
+  // After a restore, read the list again once nothing is being preserved; only a read after this one counts.
+  const refreshFiles = attachments.refresh;
+  const filesReady = attachments.ready, filesBusy = attachments.busy;
   useEffect(() => {
-    if (recoveryStatus === "conflict") afterConflict.current = true;
-    else if (recoveryReady && afterConflict.current) { afterConflict.current = false; retryFiles(); }
-  }, [recoveryStatus, recoveryReady, retryFiles]);
+    if (!relist.current || !filesReady || filesBusy) return;
+    relist.current = false; restoreMark.current = listReadsNow.current;
+    refreshFiles().catch(() => {});   // a failure shows as the list's error, with Try again
+  });
   // What the draft carries now, kept in step synchronously, so several files picked at once can't pass the cap. The cap
   // counts every file the draft holds, chosen or listed, as the server counts its active files.
   const chosenNow = useRef(null), listedNow = useRef([]);
@@ -352,6 +363,12 @@ function MessagingWorkspace({ user }) {
                     chooseFile(f.attachment_id); keepFocus(); }}>Add {f.name} to this message</button>
                   <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove {f.name}</button></div>
               : <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}{filesSettled && <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove file</button>}</div>)}</div>}
+            {!filesHeld && listUnreadable && !filesSettled && (
+              <div className="text-[12px] text-equine-ink space-y-1" data-testid="message-files-unreadable">
+                <p role="status">The file list can't be read right now, so files can't be added yet.</p>
+                <button type="button" className="underline" disabled={attachments.busy} onClick={() => { keepFocus(); attachments.retry(); }}>Try again</button>
+              </div>
+            )}
             {filesHeld && (
               <div className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
                 {!filesSettled && !filesUncheckable
