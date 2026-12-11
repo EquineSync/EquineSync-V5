@@ -72,6 +72,10 @@ const PUBLISHED_HIDDEN = {
   restricted: "Not shown in search while the listing is restricted.",
 };
 
+// After a 409 the listing is read again, and that read's own answer decides which of these follows the server's words.
+const READ_AGAIN = "Your listing was read again; this is where it stands now.";
+const NOT_READ_AGAIN = "Your listing could not be read again, so what is shown may be out of date.";
+
 function FieldValues({ values, testid }) {
   const shown = FIELDS.filter((field) => values && values[field.name] !== undefined);
   if (!shown.length) return null;
@@ -114,26 +118,36 @@ export default function ProviderDirectoryListingCard() {
   const [notice, setNotice] = useState(null);
   const loaded = useRef(false);   // the card shows only after the server has answered once
   const busy = useRef(false);     // one write at a time, even between two taps in the same frame
+  // The listing's reads, counted as they are sent. A notice that waits for the listing to be read again keeps the
+  // count from when it was set (since), so only a read sent after it makes it say the listing was read again.
+  const reads = useRef(0);
   const { capture, requestConfig } = useOperationalContext(() => {
     setOwn(null); setAvailable(false); loaded.current = false; busy.current = false; setWorking(null);
   });
 
+  // Answers true when the listing was read and false when the read failed. It answers nothing when no card is left
+  // to say either on: the card went, or the sign-in changed meanwhile.
   const load = useCallback(async (reseed = false) => {
     const current = capture();
+    reads.current += 1;
+    const sent = reads.current;
     try {
       const { data } = await api.get(OWN_LISTING, requestConfig);
-      if (!current()) return;
-      if (!validShape(data)) { if (loaded.current) setFailed(true); return; }   // not this route's answer
+      if (!current()) return undefined;
+      if (!validShape(data)) { if (loaded.current) setFailed(true); return false; }   // not this route's answer
       const first = !loaded.current;
       loaded.current = true;
       setOwn(data); setAvailable(true); setFailed(false);
+      setNotice((before) => (before?.words && before.since < sent ? `${before.words} ${READ_AGAIN}` : before));
       if (first || reseed) setForm(seedOf(data));
+      return true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return undefined;
       const status = error?.response?.status;
       // Switched off, or not a provider: the card goes. A failed first load says nothing about the switch.
-      if (switchedOff(error) || status === 403) { loaded.current = false; setAvailable(false); return; }
+      if (switchedOff(error) || status === 403) { loaded.current = false; setAvailable(false); return undefined; }
       if (loaded.current) setFailed(true);
+      return false;
     }
   }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
@@ -143,8 +157,9 @@ export default function ProviderDirectoryListingCard() {
     if (switchedOff(error)) { loaded.current = false; setAvailable(false); return; }
     const words = refusal(error, fallback);
     if (error?.response?.status === 409) {
-      setNotice(`${words} Your listing was read again; this is where it stands now.`);
-      await load(false);
+      const read = await load(false);
+      if (read === true) setNotice(`${words} ${READ_AGAIN}`);
+      else if (read === false) setNotice({ words, since: reads.current });   // says so once a later read has it
       return;
     }
     setNotice(words);
@@ -316,7 +331,11 @@ export default function ProviderDirectoryListingCard() {
             )}
           </div>
         ))}
-        {notice && <p className="text-sm text-equine-clay" role="status" data-testid="provider-directory-notice">{notice}</p>}
+        {notice && (
+          <p className="text-sm text-equine-clay" role="status" data-testid="provider-directory-notice">
+            {notice.words ? `${notice.words} ${NOT_READ_AGAIN}` : notice}
+          </p>
+        )}
         <div className="flex gap-3 flex-wrap items-center">
           <button type="submit" className="btn-primary" disabled={!fields.display_name || Boolean(working)} data-testid="provider-directory-save">
             {working === "save" ? "Saving..." : "Save draft"}
