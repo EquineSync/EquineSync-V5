@@ -135,7 +135,8 @@ async def _held(client, data, request_id="care-held"):
     """The editor's protected draft holding an attempt sent once and not yet answered, with its exact input."""
     opened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
     assert opened.status_code == 200, opened.text
-    pending = {"request_id": request_id, "action": "save", "state": "unknown", "data": data}
+    pending = {**({"request_id": request_id} if request_id is not None else {}), "action": "save", "state": "unknown",
+               "data": data}
     payload = {"form": {}, "baseVersion": "source-1", "pendingCreate": pending, "acknowledged": None,
                "submittedAction": None}
     saved = await client.put("/recovery-drafts/" + opened.json()["draft_id"], json=encrypted(opened.json(), payload))
@@ -362,6 +363,82 @@ def test_a_cleared_held_save_restored_in_its_window_is_held_again_and_is_not_ans
         tombstone = await db[DRAFTS].find_one({"draft_id": draft_id})
         assert tombstone["state"] == "discarded" and await _disposal(db, tombstone) == ("soft_delete_window", False)
     care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_two_clears_at_once_are_both_answered_cleared(mongo, monkeypatch):
+    """The fresh review of 21ec116f (finding 4). Two clears of the same held save arrive together (two tabs, or a retry
+    sent while the first is still running): both read the held draft before either clears it. One clears it; the other
+    finds it already cleared and is answered as the clear was, not told that the draft changed."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        import asyncio
+        from core.input_recovery import RecoveryStore
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")))
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        arrived, both = [], asyncio.Event()
+        original = RecoveryStore._held_change_saved
+
+        async def together(self, *args):
+            arrived.append(1)
+            if len(arrived) == 2:
+                both.set()
+            await asyncio.wait_for(both.wait(), 10)   # each has read the held draft before either clears it
+            return await original(self, *args)
+        monkeypatch.setattr(RecoveryStore, "_held_change_saved", together)
+        async with _drafts_client(db, planner) as client:
+            answers = await asyncio.gather(*(client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True}) for _ in range(2)))
+        for answer in answers:
+            assert answer.status_code == 200 and answer.json() == {"change_saved": False, "cleared": True}, answer.text
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_told_save_without_its_request_id_is_not_saved_and_can_be_cleared(mongo, monkeypatch):
+    """The fresh review of 21ec116f (finding 6). A held save that tells the owner but carries no request id (only a
+    malformed snapshot does) is refused to the demoted holder when the form opens (plan_fields_only), as any told save
+    is. The exit treats it the same way: no command can have saved it, so it answers not saved, and it clears, so the
+    form opens. Before, the exit answered that the draft held no told save while the form still refused to open."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")), request_id=None)
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            refused = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
+            assert refused.status_code == 403 and refused.json()["detail"] == PLAN_ONLY, refused.text
+            learned = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            assert learned.status_code == 200 and learned.json() == {"change_saved": False, "cleared": False}, learned.text
+            cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+            assert cleared.status_code == 200 and cleared.json() == {"change_saved": False, "cleared": True}, cleared.text
+            opened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
+            assert opened.status_code == 200 and opened.json()["snapshot"] is None, opened.text
+    care.run_db(check)
+
+
+def test_a_failing_recovery_frame_sends_sentry_none_of_its_variables():
+    """The fresh review of 21ec116f (finding 2). The exit's frames hold the decrypted held input (the owner's copy, its
+    reviewed version, its readers) and the recovery keyring, as the other private-draft frames hold drafts and keys. An
+    error there (a database failure becomes a 503) is reported to Sentry, which sends frame variables by default: from
+    these modules it sends none. Another module's frame keeps its variables (the control)."""
+    from core import monitoring
+    copy, key = "Synthetic owner copy 7f3e", "c3ludGhldGljLWtleQ=="
+    modules = ("core.input_recovery", "core.recovery_custody", "core.recovery_custody_operations", "routes.input_recovery")
+    frames = [{"module": m, "vars": {"held": {"data": {"owner_copy": copy}}, "keys": {"k1": key}}} for m in modules]
+    frames.append({"module": "core.other", "vars": {"kept": "yes"}})
+    event = {"request": {"url": "https://api.example/api/recovery-drafts/held-save", "data": {"clear": True}},
+             "exception": {"values": [{"stacktrace": {"frames": frames}}]}}
+    out = monitoring._before_send(event, {})
+    kept = [frame["module"] for frame in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in frame]
+    assert kept == ["core.other"], kept
+    assert copy not in repr(out) and key not in repr(out)
 
 
 # ---------------- Correction 3 and review item 3: who can read the update now ----------------
