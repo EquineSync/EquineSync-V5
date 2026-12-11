@@ -1,8 +1,9 @@
 """FF-21-R003 follow-up: a move may say the role the task had when it was read (expected_assignee_role), beside the
 person (expected_assignee_user_id). A task held by a role has no person, so the person alone cannot show that another
 lead changed its role meanwhile; with the role stated, that move is refused as stale, in the same words and code.
-Through the real task router on a fake DB; no Mongo. Every state here is reached through the route itself, except the
-switched-off test's starting role, which is set on the row.
+Through the real task router on a fake DB; no Mongo. Every state here is the fixture's seeded task (nobody holds it and
+it has no role) or is reached from it through the route itself, except the switched-off test's starting role, which is
+set on the row.
 """
 from __future__ import annotations
 
