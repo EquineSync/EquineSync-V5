@@ -2,6 +2,7 @@
 // says. Only a read that put the listing in place is called "read again". A read that failed says the listing could
 // not be read again, beside the card's own "could not be loaded" line and its Try again, until a later read has it.
 // Refusal texts are the server's own (core/provider_directory.py).
+// The card sends one request at a time, and Try again's read takes that turn like a save or a send does.
 import React from "react";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import ProviderDirectoryListingCard from "./ProviderDirectoryListingCard";
@@ -104,8 +105,9 @@ describe("a save refused with 409", () => {
     expect(reads()).toBe(3);
   });
 
-  test("after a failed re-read, Try again that fails too leaves the notice as it was", async () => {
-    laterReads = [() => Promise.reject(new Error("Network Error")), () => Promise.reject({ response: { status: 500, data: "Internal Server Error" } })];
+  test("after a failed re-read, Try again that fails too leaves the notice and the banner, and a further Try again is sent", async () => {
+    laterReads = [() => Promise.reject(new Error("Network Error")), () => Promise.reject({ response: { status: 500, data: "Internal Server Error" } }),
+      () => Promise.resolve(SENT)];
     await refusedSave();
     expect(await screen.findByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
     fireEvent.click(screen.getByText("Try again"));
@@ -113,6 +115,12 @@ describe("a save refused with 409", () => {
     await settle();
     expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
     expect(screen.getByTestId("provider-directory-listing-failed")).toBeInTheDocument();
+    // Its turn was handed back: the next Try again goes out, and this one brings the listing.
+    expect(screen.getByText("Try again")).toBeEnabled();
+    fireEvent.click(screen.getByText("Try again"));
+    await waitFor(() => expect(reads()).toBe(4));
+    await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
+    expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(READ);
   });
 
   test.each([
@@ -145,33 +153,165 @@ test("a send refused because the draft was already sent from another tab says re
   expect(reads()).toBe(2);
 });
 
-// Try again is a read, so it can be out while a save is sent. The listing's reads then answer in any order.
-test("a read that was already out when the save was refused does not make the notice say the listing was read again", async () => {
-  let earlier;
-  // Read 2 fails (the reload after a good save), so Try again shows. Read 3 is Try again's, held. Read 4 is the
-  // refused save's re-read, which fails.
-  laterReads = [
-    () => Promise.reject({ response: { status: 500, data: "Internal Server Error" } }),
-    () => new Promise((resolve) => { earlier = resolve; }),
-    () => Promise.reject(new Error("Network Error")),
-  ];
-  api.put.mockResolvedValueOnce({ data: draft });
-  render(<ProviderDirectoryListingCard />);
-  await screen.findByTestId("provider-directory-draft-form");
-  fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "555-0111" } });
-  fireEvent.click(screen.getByTestId("provider-directory-save"));
-  await screen.findByTestId("provider-directory-listing-failed");
-  await waitFor(() => expect(screen.getByTestId("provider-directory-save")).toBeEnabled());
-  fireEvent.click(screen.getByText("Try again"));
-  await waitFor(() => expect(reads()).toBe(3));
-  await refusedSave();
-  expect(await screen.findByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
-  expect(reads()).toBe(4);
-  // What the earlier read brings is the listing as it was before the refusal: the draft as the good save left it.
-  const saved = { ...draft, fields: { ...draft.fields, phone: { value: "555-0111", public: false } }, updated_at: "2026-12-01T10:05:00+00:00" };
-  await act(async () => { earlier({ data: { listing, versions: [saved] } }); });
-  await settle();
-  const notice = screen.getByTestId("provider-directory-notice");
-  expect(notice).toHaveTextContent(NOT_READ);
-  expect(notice).not.toHaveTextContent("was read again");
+// One request at a time: Try again takes the same turn a save or a send takes. So no two of the listing's reads are
+// out together, and no answer can arrive after a later one's.
+describe("Try again and the writes take turns", () => {
+  const savedDraft = { ...draft, fields: { ...draft.fields, phone: { value: "555-0111", public: false } }, updated_at: "2026-12-01T10:05:00+00:00" };
+  const SAVED = { data: { listing, versions: [savedDraft] } };
+  const SEND_409 = "There is no draft to submit.";
+  const heldAnswer = () => {
+    const held = {};
+    held.answer = () => new Promise((resolve, reject) => { held.resolve = resolve; held.reject = reject; });
+    return held;
+  };
+  const tryAgain = () => screen.getByText("Try again");
+  const save = () => screen.getByTestId("provider-directory-save");
+  const send = () => screen.getByTestId("provider-directory-submit");
+  // A good save whose reload fails (read 2): the card shows Try again, with the saved phone number in the form.
+  const afterSave = async (...later) => {
+    laterReads = [() => Promise.reject({ response: { status: 500, data: "Internal Server Error" } }), ...later];
+    api.put.mockResolvedValueOnce({ data: savedDraft });
+    render(<ProviderDirectoryListingCard />);
+    await screen.findByTestId("provider-directory-draft-form");
+    fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "555-0111" } });
+    fireEvent.click(save());
+    await screen.findByTestId("provider-directory-listing-failed");
+    await waitFor(() => expect(save()).toBeEnabled());
+  };
+  // A send the server refuses because the draft was already sent from another tab, whose re-read fails (read 2): the
+  // card shows Try again and still shows the draft, so Send for review can be tapped again.
+  const afterSend = async (...later) => {
+    laterReads = [() => Promise.reject(new Error("Network Error")), ...later];
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: SEND_409 } } });
+    render(<ProviderDirectoryListingCard />);
+    await screen.findByTestId("provider-directory-draft-form");
+    fireEvent.click(send());
+    await screen.findByTestId("provider-directory-listing-failed");
+    await waitFor(() => expect(send()).toBeEnabled());
+  };
+
+  test("two taps on Try again send one read", async () => {
+    const read = heldAnswer();
+    await afterSave(read.answer);
+    const again = tryAgain();
+    act(() => { again.click(); again.click(); });   // both before the card has drawn again
+    await waitFor(() => expect(reads()).toBe(3));
+    expect(again).toBeDisabled();
+    act(() => { again.click(); });
+    await settle();
+    expect(reads()).toBe(3);
+    await act(async () => { read.resolve(SAVED); });
+    await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
+  });
+
+  test("a save while Try again's read is out sends nothing; the typing stays, and the save goes out once the read has answered", async () => {
+    const read = heldAnswer();
+    await afterSave(read.answer, () => Promise.resolve(SAVED));
+    fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "555-0133" } });   // typed, not saved
+    fireEvent.click(tryAgain());
+    await waitFor(() => expect(reads()).toBe(3));
+    expect(save()).toBeDisabled();
+    expect(screen.getByLabelText("Phone")).toBeDisabled();
+    expect(screen.getByLabelText("Phone")).toHaveValue("555-0133");
+    fireEvent.submit(screen.getByTestId("provider-directory-draft-form"));   // the form's own submit, past the button
+    await settle();
+    expect(api.put).toHaveBeenCalledTimes(1);
+    await act(async () => { read.resolve(SAVED); });
+    await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
+    expect(screen.getByLabelText("Phone")).toHaveValue("555-0133");   // the read did not put the saved number back
+    expect(screen.getByLabelText("Phone")).toBeEnabled();
+    api.put.mockResolvedValueOnce({ data: savedDraft });
+    fireEvent.click(save());
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(reads()).toBe(4));
+  });
+
+  test("a send while Try again's read is out sends nothing", async () => {
+    const read = heldAnswer();
+    await afterSend(read.answer);
+    const again = tryAgain();
+    const button = send();
+    act(() => { again.click(); button.click(); });   // both before the card has drawn again
+    await waitFor(() => expect(reads()).toBe(3));
+    expect(button).toBeDisabled();
+    await settle();
+    expect(api.post).toHaveBeenCalledTimes(1);
+    await act(async () => { read.resolve(SENT); });
+    await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
+    expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(`${SEND_409} Your listing was read again; this is where it stands now.`);
+    expect(screen.getByTestId("provider-directory-submitted")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("Try again while a save is in flight sends no read; the save's own reload is the next one", async () => {
+    const write = heldAnswer();
+    await afterSave(() => Promise.resolve(SAVED));
+    api.put.mockImplementationOnce(write.answer);
+    fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "555-0122" } });
+    const again = tryAgain();
+    const button = save();
+    act(() => { button.click(); again.click(); });   // both before the card has drawn again
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
+    expect(again).toBeDisabled();
+    await settle();
+    expect(reads()).toBe(2);
+    await act(async () => { write.resolve({ data: savedDraft }); });
+    await waitFor(() => expect(reads()).toBe(3));
+    await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
+  });
+
+  test("Try again while a send is in flight sends no read; the refused send's re-read is the next one", async () => {
+    const write = heldAnswer();
+    await afterSend(() => Promise.resolve(SENT));
+    api.post.mockImplementationOnce(write.answer);
+    const again = tryAgain();
+    const button = send();
+    act(() => { button.click(); again.click(); });   // both before the card has drawn again
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(again).toBeDisabled();
+    await settle();
+    expect(reads()).toBe(2);
+    await act(async () => { write.reject({ response: { status: 409, data: { detail: SEND_409 } } }); });
+    await waitFor(() => expect(reads()).toBe(3));
+    expect(await screen.findByTestId("provider-directory-submitted")).toBeInTheDocument();
+    expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(`${SEND_409} Your listing was read again; this is where it stands now.`);
+  });
+
+  test("a refused save's re-read keeps the turn until it answers, so Try again cannot be sent beside it", async () => {
+    const reread = heldAnswer();
+    await afterSave(reread.answer, () => Promise.resolve(SENT));
+    await refusedSave();
+    await waitFor(() => expect(reads()).toBe(3));
+    const again = tryAgain();
+    expect(again).toBeDisabled();
+    act(() => { again.click(); });
+    await settle();
+    expect(reads()).toBe(3);
+    expect(screen.queryByTestId("provider-directory-notice")).toBeNull();   // nothing is said before the re-read answers
+    await act(async () => { reread.reject(new Error("Network Error")); });
+    expect(await screen.findByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
+    await waitFor(() => expect(tryAgain()).toBeEnabled());
+    fireEvent.click(tryAgain());
+    await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
+    expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(READ);
+    expect(reads()).toBe(4);
+  });
+
+  test.each([
+    ["brings the listing", (read) => read.resolve(SENT)],
+    ["fails", (read) => read.reject(new Error("Network Error"))],
+  ])("Try again's read that %s after the sign-in changed changes nothing it finds, and does not hand its turn back", async (_, answer) => {
+    const read = heldAnswer();
+    await afterSave(read.answer);
+    fireEvent.click(tryAgain());
+    await waitFor(() => expect(reads()).toBe(3));
+    mockCurrent = false;
+    await act(async () => { answer(read); });
+    await settle();
+    expect(screen.getByTestId("provider-directory-listing-failed")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-directory-submitted")).toBeNull();
+    expect(screen.queryByTestId("provider-directory-notice")).toBeNull();
+    expect(save()).toBeDisabled();
+    expect(tryAgain()).toBeDisabled();
+  });
 });

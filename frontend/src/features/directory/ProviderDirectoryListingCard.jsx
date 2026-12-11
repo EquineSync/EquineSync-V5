@@ -117,10 +117,11 @@ export default function ProviderDirectoryListingCard() {
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const [notice, setNotice] = useState(null);
   const loaded = useRef(false);   // the card shows only after the server has answered once
-  const busy = useRef(false);     // one write at a time, even between two taps in the same frame
-  // The listing's reads, counted as they are sent. A notice that waits for the listing to be read again keeps the
-  // count from when it was set (since), so only a read sent after it makes it say the listing was read again.
-  const reads = useRef(0);
+  // One request at a time, even between two taps in the same frame: a save, a send, a withdrawal (each with the read
+  // that follows it) or Try again's read. Every read after the first is sent inside that turn, and the first is alone
+  // because the card shows nothing until it answers. So no two of the listing's reads are out together, and none can
+  // answer after a later one. A new caller of load() must hold the turn too.
+  const busy = useRef(false);
   const { capture, requestConfig } = useOperationalContext(() => {
     setOwn(null); setAvailable(false); loaded.current = false; busy.current = false; setWorking(null);
   });
@@ -129,8 +130,6 @@ export default function ProviderDirectoryListingCard() {
   // to say either on: the card went, or the sign-in changed meanwhile.
   const load = useCallback(async (reseed = false) => {
     const current = capture();
-    reads.current += 1;
-    const sent = reads.current;
     try {
       const { data } = await api.get(OWN_LISTING, requestConfig);
       if (!current()) return undefined;
@@ -138,7 +137,7 @@ export default function ProviderDirectoryListingCard() {
       const first = !loaded.current;
       loaded.current = true;
       setOwn(data); setAvailable(true); setFailed(false);
-      setNotice((before) => (before?.words && before.since < sent ? `${before.words} ${READ_AGAIN}` : before));
+      setNotice((before) => (before?.words ? `${before.words} ${READ_AGAIN}` : before));   // a notice that waited for this
       if (first || reseed) setForm(seedOf(data));
       return true;
     } catch (error) {
@@ -159,7 +158,7 @@ export default function ProviderDirectoryListingCard() {
     if (error?.response?.status === 409) {
       const read = await load(false);
       if (read === true) setNotice(`${words} ${READ_AGAIN}`);
-      else if (read === false) setNotice({ words, since: reads.current });   // says so once a later read has it
+      else if (read === false) setNotice({ words });   // waits: the next read that brings the listing says so
       return;
     }
     setNotice(words);
@@ -176,6 +175,18 @@ export default function ProviderDirectoryListingCard() {
       await load(true);
     } catch (error) {
       if (current()) await refused(error, fallback);
+    } finally {
+      if (current()) { busy.current = false; setWorking(null); }
+    }
+  };
+
+  // Try again takes the same turn a write takes. It keeps the notice: a refusal may be waiting for this read.
+  const again = async () => {
+    if (busy.current) return;
+    const current = capture();
+    busy.current = true; setWorking("read");
+    try {
+      await load(false);
     } finally {
       if (current()) { busy.current = false; setWorking(null); }
     }
@@ -227,7 +238,7 @@ export default function ProviderDirectoryListingCard() {
       </p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="provider-directory-listing-failed">
-          Your listing could not be loaded. <button type="button" className="underline" onClick={() => load(false)}>Try again</button>
+          Your listing could not be loaded. <button type="button" className="underline" disabled={Boolean(working)} onClick={again}>Try again</button>
         </p>
       )}
 
