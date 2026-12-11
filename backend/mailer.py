@@ -94,7 +94,11 @@ async def send(
     api_key = os.environ.get("RESEND_API_KEY", "").strip()
     sender = os.environ.get("RESEND_FROM", "EquineSync <hello@equine-sync.com>")
 
+    recovery_message = template in ("verify_email", "password_reset")
     if not api_key:
+        if recovery_message:
+            logger.warning("[mailer] recovery message undelivered: provider unconfigured")
+            return {"status": "dev_logged", "dev": True}
         logger.warning(
             "[mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=%s subject=%s preview=%s",
             to, subject, (html or "")[:160].replace("\n", " ") + "…",
@@ -135,5 +139,8 @@ async def send(
             logger.warning('[mailer] send outcome=%s to=%s subject=%s error_type=%s',
                            status, masked_to, subject, type(e).__name__)
             return {'status': status, 'dev': bool(rejected and sandbox)}
+        if recovery_message:
+            logger.warning("[mailer] recovery message failed error_type=%s", type(e).__name__)
+            return {"status": "sandbox" if sandbox else "error", "dev": sandbox}
         logger.warning("[mailer] send failed to=%s subject=%s error=%s", masked_to, subject, msg)
         return {"status": "sandbox" if sandbox else "error", "error": msg, "dev": sandbox}

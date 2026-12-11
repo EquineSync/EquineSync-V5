@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useInRouterContext, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../lib/api";
@@ -11,12 +11,17 @@ import OwnerMessageDraft from "../components/OwnerMessageDraft";
 import { CommunicationDraftStatus } from "../components/OwnerUpdateEditors";
 import { CorrectionLineage, MessageCorrectionEditor } from "../components/MessageCorrection";
 import MessageOutcomes from "../components/MessageOutcomes";
+import { OPENS_NOTE } from "../lib/messageOpens";
 // FF-28-R009: the barn's management read every message's recipient outcomes (they read the barn's whole inbox).
 const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
 // Only barn management posts a message with no person addressed (it reaches every member).
 const BARN_NOTICE_POSTERS = ["admin", "barn_owner", "barn_manager"];
 const BARN_NOTICE_REFUSED = "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach.";
 const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
+// FF-28-R012 PR 1: the inbox says in words whether it is loading, couldn't load, or has nothing, so a failed read never
+// reads as "no messages".
+const LIST_FAILED = "Messages couldn't be loaded. Nothing has been changed. Try again.";
+const LIST_STALE = "Messages couldn't be refreshed. What's shown may be out of date. Try again.";
 
 export default function Messaging() {
   const { user } = useAuth();
@@ -27,20 +32,31 @@ export default function Messaging() {
 // inbox's own rule (GET /messages/{id}/conversation). Shown only where the
 // page runs in the router, which the app always does. A locked session
 // (protected-draft onLock) clears it with the inbox and reads nothing more.
-function OpenConversation({ requestContext, refresh, sealed, renderMessage }) {
+// FF-28-R009 PR 1 (dormant): once it shows, onShown records the reader's opens. A lock bumps `generation` at once, so
+// an answer that lands after it, even before the sealed page is drawn, shows nothing and records nothing.
+function OpenConversation({ requestContext, refresh, sealed, renderMessage, onShown, generation }) {
   const [params] = useSearchParams();
   const id = params.get("conversation");
   const [state, setState] = useState({ id: null, status: "idle", messages: [] });
   const heading = useRef(null);
+  const shown = useRef(onShown);
+  shown.current = onShown;
   useEffect(() => {
     if (!id || sealed) { setState({ id: null, status: "idle", messages: [] }); return undefined; }
     let live = true;
+    const version = generation.current;
+    const current = () => live && version === generation.current;
     setState(current => current.id === id ? current : { id, status: "loading", messages: [] });
     api.get(`/messages/${encodeURIComponent(id)}/conversation`, requestContext)
-      .then(r => { if (live) setState({ id, status: "ready", messages: Array.isArray(r.data?.messages) ? r.data.messages : [] }); })
-      .catch(() => { if (live) setState({ id, status: "unavailable", messages: [] }); });
+      .then(r => {
+        if (!current()) return;
+        const messages = Array.isArray(r.data?.messages) ? r.data.messages : [];
+        setState({ id, status: "ready", messages });
+        try { shown.current?.(messages); } catch { /* recording an open never hides what is shown */ }
+      })
+      .catch(() => { if (current()) setState({ id, status: "unavailable", messages: [] }); });
     return () => { live = false; };
-  }, [id, requestContext, refresh, sealed]);
+  }, [id, requestContext, refresh, sealed, generation]);
   useEffect(() => { if (state.status === "ready" || state.status === "unavailable") heading.current?.focus(); }, [state.id, state.status]);
   if (!id || sealed) return null;
   return (
@@ -51,6 +67,7 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage }) {
       </div>
       {state.status === "loading" && <p className="text-[13px] text-equine-inkMuted" data-testid="message-conversation-loading">Opening the conversation…</p>}
       {state.status === "unavailable" && <p role="status" className="text-[13px]" data-testid="message-conversation-unavailable">This conversation is not available here. It may be in another barn, or no longer shared with you.</p>}
+      {state.status === "ready" && state.messages.some(m => Array.isArray(m.opened_by)) && <p className="text-[12px] text-equine-inkMuted" data-testid="message-conversation-opens-note">{OPENS_NOTE}</p>}
       {state.status === "ready" && state.messages.map(m => renderMessage(m, "conversation-"))}
     </Card>
   );
@@ -61,6 +78,15 @@ function MessagingWorkspace({ user }) {
   const [refresh, setRefresh] = useState(0);
   const [sealed, setSealed] = useState(0);
   const [messages, setMessages] = useState([]);
+  // loading → ready; a failed read is "error" before any list and "stale" after one (the list stays, said to be out of
+  // date); Retry reads again as "loading" or "refreshing"; "locked" once the session locks, when the list is hidden.
+  const [listState, setListState] = useState("loading");
+  const latestRead = useRef(0);   // only the newest read may say what the inbox holds
+  const locked = useRef(false);   // once the session locks, nothing reads the inbox again (a correction saved late included)
+  const retryFocused = useRef(false);
+  const inboxHeading = useRef(null);
+  const subjectField = useRef(null);
+  const fieldId = useId();
   const [form, setForm] = useState(EMPTY_FORM);
   const [recipientsReady, setRecipientsReady] = useState(true);
   const [recipientRefresh, setRecipientRefresh] = useState(0);
@@ -80,7 +106,7 @@ function MessagingWorkspace({ user }) {
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
-    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); setSealed(n => n + 1); },
+    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); locked.current = true; setListState("locked"); setSealed(n => n + 1); },
     onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : [detail?.message || "The message could not be sent.", detail?.hint].filter(Boolean).join(" ")); },
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
@@ -100,9 +126,26 @@ function MessagingWorkspace({ user }) {
   const requestContext = draft.requestContext;
   const load = useCallback(() => {
     const version = generation.current;
-    return api.get("/messages", requestContext).then(r => { if (version === generation.current) setMessages(Array.isArray(r.data) ? r.data : []); });
+    if (locked.current) return Promise.resolve();
+    const read = ++latestRead.current;
+    const current = () => version === generation.current && read === latestRead.current;
+    const failed = () => setListState(state => ["ready", "stale", "refreshing"].includes(state) ? "stale" : "error");
+    return api.get("/messages", requestContext).then(r => {
+      if (!current()) return;
+      if (!Array.isArray(r.data)) { failed(); return; }   // an answer that isn't a list is no proof the inbox is empty
+      setMessages(r.data);
+      setListState("ready");
+    }, () => { if (current()) failed(); });
   }, [requestContext]);
   useEffect(() => { load(); }, [load]);
+  // Focus moves to the inbox heading here too: a click doesn't always focus the button (Safari, iOS, voice control).
+  const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); inboxHeading.current?.focus(); load(); };
+  // Retry's button goes once a read starts or another read clears the failure; if it had focus, focus moves to the inbox
+  // heading instead of falling to the page.
+  useEffect(() => {
+    if (retryFocused.current && listState !== "error" && listState !== "stale") { retryFocused.current = false; inboxHeading.current?.focus(); }
+  }, [listState]);
+  const listStatus = { loading: "Loading messages…", refreshing: "Refreshing messages…", locked: "Messages are hidden while this session is locked." }[listState] || "";
   // After an acknowledgment or a correction, the open conversation reads again too.
   const reload = useCallback(() => { setRefresh(n => n + 1); return load(); }, [load]);
 
@@ -154,12 +197,28 @@ function MessagingWorkspace({ user }) {
   const ackedVersion = (r) => r.version || 1;
   const ackedByMe = (m) => (m.read_by || []).some((r) => r.user_id === user?.id && ackedVersion(r) >= (m.correction_version || 1));
   const readLabel = (m, r) => ackedVersion(r) < (m.correction_version || 1) ? `${r.name} (an earlier version)` : r.name;
+  // FF-28-R009 PR 1 (dormant): the server sends opened_by only while opens are recorded. The conversation view posts
+  // the reader's first open of each wording on screen, once per page. A refusal (4xx) isn't tried again on this page;
+  // an open that failed otherwise is, on the next read.
+  const openedHere = useRef(new Set());
+  const recordOpens = (shown) => {
+    for (const m of shown) {
+      const wording = m.correction_version || 1, key = `${m.id}:${wording}`;
+      if (!Array.isArray(m.opened_by) || mine(m) || openedHere.current.has(key)) continue;
+      if (m.opened_by.some((r) => r.user_id === user?.id && ackedVersion(r) >= wording)) continue;
+      let path;
+      try { path = `/messages/${encodeURIComponent(m.id)}/opened`; } catch { continue; }   // an id that can't be sent
+      openedHere.current.add(key);
+      api.post(path, { expected_version: wording }, requestContext)
+        .catch((err) => { const status = err?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); });
+    }
+  };
 
   const renderMessage = (m, scope = "") => (
-    <div key={`${scope}${m.id}`} className="py-4 hairline" data-testid={`${scope}message-row-${m.id}`}>
-      <div className="flex items-center justify-between mb-1">
-        <div className="text-equine-ivory">{m.subject}</div>
-        <StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill>
+    <div key={`${scope}${m.id}`} className="py-4 hairline min-w-0 break-words" data-testid={`${scope}message-row-${m.id}`}>
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <div className="text-equine-ivory min-w-0">{m.subject}</div>
+        <span className="shrink-0"><StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill></span>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
       <div className="text-equine-ink text-[14px] mt-2">{m.body}</div>
@@ -168,12 +227,17 @@ function MessagingWorkspace({ user }) {
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
       {(m.attachments || []).length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
-          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+        </div>
+      )}
+      {Array.isArray(m.opened_by) && (
+        <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`${scope}message-opened-by-${m.id}`}>
+          {m.opened_by.length > 0 ? `Opened by ${m.opened_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet opened" : ""}
         </div>
       )}
       <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
-        <div className="text-[12px] text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
-          {(m.read_by || []).length > 0 ? `Read by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
+        <div className="min-w-0 max-w-full break-words text-[12px] text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
+          {(m.read_by || []).length > 0 ? `Acknowledged by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
         </div>
         {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`${scope}message-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Acknowledge</button>}
         {!mine(m) && ackedByMe(m) && <span className="text-[12px] text-equine-ink" data-testid={`${scope}message-acked-${m.id}`}>Acknowledged</span>}
@@ -186,10 +250,10 @@ function MessagingWorkspace({ user }) {
   return (
     <div data-testid="messaging-page">
       <PageHeader eyebrow="Communication" title="Messaging" subtitle="Internal messages and announcements with role-based visibility." />
-      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} />}
+      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} generation={generation} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <Card className="lg:col-span-1">
+        <Card className="lg:col-span-1 min-w-0">
           <h2 className="font-display text-2xl mb-4">New message</h2>
           <CommunicationDraftStatus draft={draft} />
           {attachments.error && <p role="alert">{attachments.error}</p>}
@@ -197,9 +261,12 @@ function MessagingWorkspace({ user }) {
             <fieldset disabled={sending || draft.pending} className="space-y-3">
             <MessageCareRecipients form={form} onChange={change => setForm(current => ({ ...current, ...change }))} requestContext={draft.requestContext} disabled={sending || draft.pending} enabled={draft.recovery.ready} refreshKey={recipientRefresh} onReady={setRecipientsReady} />
             <OwnerMessageDraft horseId={form.horse_id} fill={fillFromDraft} />
-            <input required value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
-            <textarea required value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} placeholder="Message…" rows={5} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
-            <select value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none">
+            <label htmlFor={`${fieldId}-subject`} className="block text-[12px] text-equine-inkMuted">Subject</label>
+            <input id={`${fieldId}-subject`} ref={subjectField} required value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
+            <label htmlFor={`${fieldId}-body`} className="block text-[12px] text-equine-inkMuted">Message</label>
+            <textarea id={`${fieldId}-body`} required value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} placeholder="Message…" rows={5} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
+            <label htmlFor={`${fieldId}-visibility`} className="block text-[12px] text-equine-inkMuted">Visibility</label>
+            <select id={`${fieldId}-visibility`} value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none">
               <option value="staff_only">Staff Only</option>
               <option value="owner_visible">Owner Visible</option>
               <option value="parent_visible">Parent Visible</option>
@@ -229,8 +296,22 @@ function MessagingWorkspace({ user }) {
           )}
         </Card>
 
-        <Card className="lg:col-span-2">
-          <h2 className="font-display text-2xl mb-4">Inbox</h2>
+        <Card className="lg:col-span-2 min-w-0" data-testid="messaging-inbox">
+          <h2 ref={inboxHeading} tabIndex={-1} className="font-display text-2xl mb-4 focus:outline-none">Inbox</h2>
+          {/* Always on the page, so what is written into it is announced. */}
+          <p role="status" className="text-[13px] text-equine-inkMuted mb-3 empty:mb-0">{listStatus}</p>
+          {(listState === "error" || listState === "stale") && (
+            <div role="alert" className="text-[13px] text-equine-ink mb-3 flex flex-wrap items-center gap-3">
+              <span>{listState === "error" ? LIST_FAILED : LIST_STALE}</span>
+              <button type="button" onClick={retry} onFocus={() => { retryFocused.current = true; }} onBlur={() => { retryFocused.current = false; }} className="btn-secondary text-[12px] !py-1.5 !px-3">Retry</button>
+            </div>
+          )}
+          {["ready", "stale", "refreshing"].includes(listState) && messages.length === 0 && (
+            <div className="text-[13px] text-equine-ink flex flex-wrap items-center gap-3">
+              <span>No messages yet.</span>
+              <button type="button" onClick={() => subjectField.current?.focus()} disabled={sending || draft.pending} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-50 disabled:cursor-not-allowed">Write a message</button>
+            </div>
+          )}
           {messages.map((m) => renderMessage(m))}
         </Card>
       </div>

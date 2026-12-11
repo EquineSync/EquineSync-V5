@@ -44,4 +44,6 @@ def register_routes(router, db, get_current_user) -> None:
         from core import attachment_scan
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         items = message_corrections.annotate(user, rows, [message_response_projection(r, viewer_id=user.get('id')) for r in rows])
+        from core import message_opens
+        items = await message_opens.annotate(db, rows, items)   # FF-28-R009 PR 1 (dormant): who opened each
         return JSONResponse({"conversation_id": root_id, "messages": items}, headers=PRIVATE)
