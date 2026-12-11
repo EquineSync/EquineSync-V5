@@ -241,6 +241,11 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
             cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
             assert cleared.status_code == 200, cleared.text
             assert cleared.json() == {"change_saved": outcome == "saved", "cleared": True}, cleared.text
+            # The fresh review of ed8b7a82 (finding 1): the answer to the clear can be lost. Asked again, by Check or
+            # by Clear, before the form opens again, the exit answers as it did: cleared, and whether it was saved.
+            for clear in (True, False):
+                again = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
+                assert again.status_code == 200 and again.json() == cleared.json(), (clear, again.text)
             reopened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
             assert reopened.status_code == 200, reopened.text
             assert reopened.json()["snapshot"] is None and reopened.json()["draft_id"] != draft_id
@@ -248,7 +253,7 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
             after = {**PLAIN, "sections": {"turnout": {"pasture_paddock_assignment": "South paddock"}}}
             plain = await client.post(SAVE, json=await care._editor_body(client, "care-plain-after", after))
             assert plain.status_code == 200 and plain.json()["state"] == "completed", plain.text
-        for answer in (learned, cleared):
+        for answer in (learned, cleared, again):
             for private in (data["owner_copy"], data["owner_reviewed_version"] or "never", "owner_audience_user_ids",
                             "owner_told", "owner_update", "owner_readers", "pendingCreate", "key_b64", "ciphertext_b64",
                             "care-held"):
@@ -968,4 +973,30 @@ def test_in_a_second_barn_both_checks_read_the_role_the_membership_there_gives(m
                 db, user, "h1", may=publication.may_publish, hold=False)),
         }
         assert seen == dict.fromkeys(seen, expected), seen
+    pub._scenario(check)
+
+
+
+# The fresh review of ed8b7a82 (finding 4): the evidence that an update with no recorded readers reached an owner
+# (core/owner_update_publication._owner_since) reads the previous owner's fence for its date. Counting an owner-record
+# link there would newly show such an update to someone who owns only through a record; it is evidence for an owner
+# named on the horse only, as before this change.
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("through", ["directly", "owner_record"])
+def test_an_update_with_no_recorded_readers_is_proven_to_reach_only_an_owner_named_on_the_horse(mongo, through):
+    """h1 changed hands five days ago in a change naming own2 as its new owner. h1 now names own2 on its owner fields,
+    or an owner record of the barn linked to own2. An update with no recorded readers, published two days ago, is
+    proven to have reached own2 when h1 names them (the change in effect then names them, ``_new_owner_then``), and not
+    when they own it only through the record: unchanged by this round."""
+    from core import owner_update_publication as publication
+
+    async def check(db, as_):
+        await pub._bought(db, "own2", pub._ago(days=5))
+        if through == "owner_record":
+            await db.owners.insert_one({"id": "rec-own2", "barn_id": pub.BARN, "name": "Own2 record", "user_ids": ["own2"]})
+            await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec-own2"}})
+        doc = {"id": "older", "horse_id": "h1", "barn_id": pub.BARN, "kind": "routine", "status": "published",
+               "published_at": pub._ago(days=2)}
+        assert await publication.reaches(db, doc, ["own2"]) is (through == "directly")
     pub._scenario(check)

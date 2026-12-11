@@ -70,16 +70,51 @@ test.each([[true, "Saved: your change is on the care plan. Clearing the held sav
     expect(screen.getByTestId("care-plan-notify")).not.toBeChecked();
   });
 
-test("item 2: a refusal from the exit is shown and nothing is cleared", async () => {
+// The fresh review of ed8b7a82 (finding 6): a refusal that ends the exit (they may tell the owner again, the draft
+// holds no told save, or there is none) says why and opens the form again, so the form is not left stuck.
+test.each([
+  ["held_save_still_yours", 409, "You may still tell the owner. Open the form and use Check saved action."],
+  ["held_save_not_told", 409, "This form holds no save that tells the owner. Open the form to continue."],
+  ["recovery_not_found", 404, "This private recovery draft is unavailable."],
+])("item 2: a refusal that ends the exit (%s) says why and opens the form again", async (code, status, message) => {
   drafts();
-  api.post.mockImplementation((path) => (path === HELD ? Promise.reject({ response: { status: 409, data: { detail: {
-    code: "held_save_still_yours", message: "You may still tell the owner. Open the form and use Check saved action." } } } })
+  api.post.mockImplementation((path) => (path === HELD ? Promise.reject({ response: { status, data: { detail: { code, message } } } })
     : Promise.reject(new Error("unexpected"))));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
   await userEvent.click(await screen.findByText("Check held save"));
-  expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("You may still tell the owner.");
+  await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
+  const { toast } = require("sonner");
+  expect(toast.error).toHaveBeenCalledWith(message);
+  expect(useProtectedDraft).toHaveBeenLastCalledWith(expect.objectContaining({ resetToken: 1 }));
+  expect(held()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);   // nothing cleared
+});
+
+// Control: a failure that is no answer keeps the exit, says so and opens nothing.
+test("item 2: an exit that could not be reached stays, says so and clears nothing", async () => {
+  drafts();
+  api.post.mockImplementation(() => Promise.reject(new Error("Network Error")));
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await userEvent.click(await screen.findByText("Check held save"));
+  expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("The held save could not be checked. Try again.");
   expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
+});
+
+// Findings 7 and 8: the outcome is announced, and a later Check that fails leaves no earlier outcome or Clear beside it.
+test("item 2: the outcome is announced, and a failed second Check removes it and the Clear", async () => {
+  drafts();
+  let calls = 0;
+  api.post.mockImplementation((path) => (path === HELD && ++calls === 1
+    ? Promise.resolve({ data: { change_saved: true, cleared: false } }) : Promise.reject(new Error("Network Error"))));
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await userEvent.click(await screen.findByText("Check held save"));
+  const outcome = await screen.findByTestId("care-plan-held-save-outcome");   // the page has other status regions
+  expect(outcome).toHaveAttribute("role", "status");
+  expect(outcome).toHaveTextContent("Saved: your change is on the care plan.");
+  await userEvent.click(screen.getByText("Check held save"));
+  expect(await screen.findByTestId("care-plan-held-save-failure")).toBeInTheDocument();
+  expect(screen.queryByTestId("care-plan-held-save-outcome")).not.toBeInTheDocument();
+  expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
 });
 
 // Controls: the exit is offered only for that refusal, and not on the owner's view.

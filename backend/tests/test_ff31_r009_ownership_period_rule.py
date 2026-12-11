@@ -427,3 +427,16 @@ def test_a_ward_who_owns_through_a_record_is_judged_as_themselves():
         db.seed("owners", [{"id": "rec-k", "barn_id": "barn", "linked_user_id": "kid"}])
         out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
         assert [r["id"] for r in out] == expected, listed
+
+
+
+def test_a_horse_never_sold_is_unfenced_before_any_owner_record_is_read():
+    """The fresh review of ed8b7a82 (finding 2): with no change of hands recorded nobody is fenced, so cut_for answers
+    that before it reads owner records. An owner record it could not read then hides nothing on a horse never sold.
+    The control: once the horse has changed hands, the same unreadable record fails closed."""
+    def unreadable(*_args, **_kwargs):
+        raise RuntimeError("owner records unreadable")
+    for stamp, expected in ((None, None), (STAMP, period.EVERY_ROW)):
+        db = _db(owner="rec-1", stamp=stamp, barn_id="barn", transfer=("horse_transfers", {"from_owner_id": "seller"}) if stamp else None)
+        db["owners"].find = unreadable
+        assert asyncio.run(period.cut_for(db, ["les"], "h")) == expected, stamp
