@@ -127,12 +127,21 @@ function MessagingWorkspace({ user }) {
   const chosenFiles = Array.isArray(form.draft_attachment_ids) ? form.draft_attachment_ids : [];
   const chosenSet = new Set(chosenFiles);
   const listedFiles = new Set(files.map((f) => f.attachment_id));
-  // Files are judged only once both the file list and the saved draft have arrived. The private draft is ready only after
-  // its restore (or when there was none); before that, or in conflict, error or unavailable, where it never restores, the
-  // form's list is the empty one it starts with, and its files would look as if they weren't part of the message.
-  const filesSettled = attachments.ready && Boolean(draft.recovery?.ready);
-  const filesUncheckable = Boolean(attachments.error) || ["conflict", "error", "unavailable"].includes(draft.recovery?.status);
-  const checkingFiles = !filesSettled && (chosenFiles.length > 0 || files.length > 0);
+  // Files are judged once the file list is in and the private draft has opened: its saved form has restored, or there
+  // was none. Until then the form's list is the empty one it starts with, and its files would look as if they weren't
+  // part of the message. A failed write or another tab's copy after the open leaves the form as the author's, so its
+  // files can still be judged; a draft reopening, locked or done, or stuck at open in conflict, unavailable or error,
+  // has no form to judge them against. A list read offline holds only this device's copies: it can't say a file is gone.
+  const recoveryStatus = draft.recovery?.status;
+  const draftOpened = useRef(false);
+  if (draft.recovery?.ready) draftOpened.current = true;
+  else if (["inactive", "preparing", "unavailable", "locked", "completed"].includes(recoveryStatus)) draftOpened.current = false;
+  const listOffline = files.some((f) => f.offline);
+  const listUnreadable = Boolean(attachments.error) || listOffline;
+  const filesSettled = attachments.ready && draftOpened.current && !listOffline;
+  const filesUncheckable = listUnreadable || (!draftOpened.current && ["conflict", "error", "unavailable"].includes(recoveryStatus));
+  // A restored draft waits for its file list even with nothing chosen: one saved before this change chose nothing yet.
+  const checkingFiles = !filesSettled && (chosenFiles.length > 0 || files.length > 0 || (Boolean(draft.recovery?.restored) && draftOpened.current));
   const unavailableFiles = filesSettled ? chosenFiles.filter((id) => !listedFiles.has(id)) : [];
   const notPartFiles = filesSettled ? files.filter((f) => !chosenSet.has(f.attachment_id)) : [];
   // While a sent message is being checked, files it used up are no longer listed; that holds nothing.
@@ -345,6 +354,7 @@ function MessagingWorkspace({ user }) {
                          ? "1 file in this draft isn't part of the message. Add it to the message or remove it before sending."
                          : `${notPartFiles.length} files in this draft aren't part of the message. Add them to the message or remove them before sending.`)]
                       .filter(Boolean).join(" ")}</p>}
+                {!filesSettled && listUnreadable && <button type="button" className="underline" onClick={() => { keepFocus(); attachments.retry(); }}>Try again</button>}
                 {filesSettled && unavailableFiles.map((id) => {
                   const name = fileNames.current.get(id);
                   const unnamed = unavailableFiles.filter((x) => !fileNames.current.get(x)).length;
