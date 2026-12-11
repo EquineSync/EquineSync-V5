@@ -17,18 +17,20 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (opt
   const [later, setLater] = React.useState(null);   // a state the draft moves to after it opened
   mockRecovery.finish = () => { if (mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); setReady(true); };
   mockRecovery.become = setLater;
+  // Review retained copies -> Continue with this copy: the chosen copy's form is restored and the draft is ready again.
+  mockRecovery.choose = (form) => { options.onRestore({ form, pendingCreate: null }); setLater(null); };
   // As the real hook: a draft stuck in conflict, unavailable or error at open never restores its saved form.
   React.useEffect(() => { if (!mockRecovery.deferred && !mockRecovery.stuck && mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); }, []);
   if (mockRecovery.stuck) return { ready: false, restored: false, status: mockRecovery.stuck, preserve: jest.fn().mockRejectedValue(new Error("unavailable")), complete: jest.fn() };
   const restored = ready && Boolean(mockRestore);
-  if (later) return { ready: false, restored, status: later, preserve: mockRecovery.preserve, complete: jest.fn().mockResolvedValue(true) };
+  if (later) return { ready: false, restored, status: later, preserve: later === "conflict" ? jest.fn().mockRejectedValue(new Error("Private recovery is unavailable.")) : mockRecovery.preserve, complete: jest.fn().mockResolvedValue(true) };
   return { ready, restored, status: ready ? "ready" : "preparing", preserve: mockRecovery.preserve, complete: jest.fn().mockResolvedValue(true) };
 } }));
 jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => {
   const React = require("react");
   const [files, setFiles] = React.useState(mockFiles.initial);
   mockFiles.setFiles = setFiles;
-  return { files, ready: mockFiles.ready, error: mockFiles.error, busy: false, clearDisplay: () => setFiles([]),
+  return { files, ready: mockFiles.ready, error: mockFiles.error, offline: mockFiles.offline, busy: mockFiles.busy, clearDisplay: () => setFiles([]),
     // listLater: the file list hasn't re-rendered with a new file yet when the next one is checked.
     preserve: async (file) => { const row = { attachment_id: `id-${file.name}`, name: file.name, state: "ready" }; if (!mockFiles.listLater) setFiles((old) => [...old, row]); return row; },
     retry: () => { mockFiles.calls.push(["retry"]); },
@@ -50,7 +52,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false; mockRecovery.stuck = null;
   mockRecovery.preserve = jest.fn().mockResolvedValue(true);
-  Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false });
+  Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false, offline: false, busy: false });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
 });
@@ -270,9 +272,14 @@ test("after Add or Remove, focus stays with the files instead of falling to the 
 
 test("a held Send says why to assistive technology", async () => {
   await leftOut();
-  const reason = screen.getByTestId("message-attachments-unavailable");
-  expect(sendButton()).toHaveAttribute("aria-describedby", reason.id);
-  expect(reason.id).toBeTruthy();
+  expect(sendButton()).toHaveAccessibleDescription("1 file in this draft isn't part of the message. Add it to the message or remove it before sending.");
+});
+
+test("a held Send's description is the reason, without the names of the buttons beside it", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f2"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  expect(sendButton()).toHaveAccessibleDescription("1 file chosen for this message isn't available, so it can't be sent yet.");
 });
 
 test("until the saved draft has restored, its files are only being checked: no Add or Remove, Send held", async () => {
@@ -336,8 +343,8 @@ test("picking several files at once never takes the draft past 20, even before t
   expect(mockSaved.value.form.draft_attachment_ids).toHaveLength(20);
 });
 
-test.each(["error", "conflict"])("a later %s state, after the draft opened, leaves its files judged, so Send isn't trapped", async (status) => {
-  // A failed write, or another tab's copy, after the restore: the form on this page is still the author's.
+test.each(["error"])("a later %s state, after the draft opened, leaves its files judged, so Send isn't trapped", async (status) => {
+  // A failed write after the restore: the form on this page is still the author's, and Send preserves it again.
   mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
   mockFiles.initial = [row("f1", "report.pdf")];
   await open();
@@ -436,4 +443,45 @@ test("once the draft is done, a restored draft with no files holds nothing", asy
   await open();
   await act(async () => { mockRecovery.become("completed"); });
   expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
+});
+
+test("a conflict after the draft opened holds Send until a copy is chosen, then reads the file list again", async () => {
+  // Another tab's copy may have chosen files this page hasn't listed; until a copy is chosen nothing can be saved.
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  await act(async () => { mockRecovery.become("conflict"); });
+  const held = screen.getByTestId("message-attachments-unavailable");
+  expect(within(held).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
+  expect(screen.queryByRole("button", { name: /Remove|Add|Try again/ })).not.toBeInTheDocument();
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { mockRecovery.choose({ subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f9"] }); });
+  expect(mockFiles.calls).toEqual([["retry"]]);
+});
+
+test("a file list read offline with no copies on this device can't say a chosen file is gone", async () => {
+  // The files were kept on another device; this one holds none, so the offline list is empty.
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f2"] };
+  Object.assign(mockFiles, { initial: [], offline: true });
+  await open();
+  const held = screen.getByTestId("message-attachments-unavailable");
+  expect(held).not.toHaveTextContent(UNAVAILABLE);
+  expect(within(held).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
+  expect(within(held).queryByRole("button", { name: /Remove/ })).not.toBeInTheDocument();
+  expect(within(held).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+});
+
+test("Try again waits while a file is still being preserved", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  Object.assign(mockFiles, { initial: [{ ...row("f1", "report.pdf"), offline: true }], busy: true });
+  await open();
+  expect(within(screen.getByTestId("message-attachments-unavailable")).getByRole("button", { name: "Try again" })).toBeDisabled();
+});
+
+test("a saved copy that chose no files says nothing about files", () => {
+  const { RecoveryStatus } = require("../context/InputRecoveryContext");
+  render(<RecoveryStatus recovery={{ status: "conflict", loadConflicts: jest.fn(), chooseConflict: jest.fn(),
+    conflicts: [{ id: "c1", label: "Saved copy", value: { form: { subject: "Vet report", draft_attachment_ids: [] } } }] }} />);
+  expect(screen.getByText("form · subject: Vet report")).toBeInTheDocument();
+  expect(screen.queryByText(/files chosen/)).not.toBeInTheDocument();
 });

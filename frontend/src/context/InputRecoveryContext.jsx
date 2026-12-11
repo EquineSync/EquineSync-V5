@@ -9,7 +9,7 @@ export const useInputRecovery = () => useContext(InputRecoveryContext);
 const previewFields = (value, prefix = "") => Object.entries(value || {}).flatMap(([key, item]) => {
   const name = `${prefix}${key}`.replace(/_/g, " ");
   // A message draft's chosen files are private ids that mean nothing to the author; the count does (FF-28-R010 PR 1).
-  if (key === "draft_attachment_ids" && Array.isArray(item)) return [`${prefix}files chosen: ${item.length}`];
+  if (key === "draft_attachment_ids" && Array.isArray(item)) return item.length ? [`${prefix}files chosen: ${item.length}`] : [];
   if (item && typeof item === "object") return previewFields(item, `${name} · `);
   return item === null || item === "" ? [] : [`${name}: ${String(item)}`];
 });

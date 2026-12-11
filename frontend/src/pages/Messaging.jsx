@@ -129,14 +129,16 @@ function MessagingWorkspace({ user }) {
   const listedFiles = new Set(files.map((f) => f.attachment_id));
   // Files are judged once the file list is in and the private draft has opened: its saved form has restored, or there
   // was none. Until then the form's list is the empty one it starts with, and its files would look as if they weren't
-  // part of the message. A failed write or another tab's copy after the open leaves the form as the author's, so its
-  // files can still be judged; a draft reopening, locked or done, or stuck at open in conflict, unavailable or error,
-  // has no form to judge them against. A list read offline holds only this device's copies: it can't say a file is gone.
+  // part of the message. A failed write after the open leaves the form as the author's, and Send preserves it again, so
+  // its files can still be judged. A draft reopening, locked or done, stuck at open, or in conflict (until a copy is
+  // chosen nothing can be saved) has no form to judge them against. A list read offline holds only this device's
+  // copies, if any: it can't say a file is gone.
   const recoveryStatus = draft.recovery?.status;
+  const recoveryReady = Boolean(draft.recovery?.ready);
   const draftOpened = useRef(false);
-  if (draft.recovery?.ready) draftOpened.current = true;
-  else if (["inactive", "preparing", "unavailable", "locked", "completed"].includes(recoveryStatus)) draftOpened.current = false;
-  const listOffline = files.some((f) => f.offline);
+  if (recoveryReady) draftOpened.current = true;
+  else if (["inactive", "preparing", "unavailable", "conflict", "locked", "completed"].includes(recoveryStatus)) draftOpened.current = false;
+  const listOffline = Boolean(attachments.offline) || files.some((f) => f.offline);
   const listUnreadable = Boolean(attachments.error) || listOffline;
   const filesSettled = attachments.ready && draftOpened.current && !listOffline;
   const filesUncheckable = listUnreadable || (!draftOpened.current && ["conflict", "error", "unavailable"].includes(recoveryStatus));
@@ -147,6 +149,13 @@ function MessagingWorkspace({ user }) {
   // While a sent message is being checked, files it used up are no longer listed; that holds nothing.
   const filesHeld = !draft.pending && (checkingFiles || unavailableFiles.length > 0 || notPartFiles.length > 0);
   const outgoingFiles = files.filter((f) => chosenSet.has(f.attachment_id));
+  // A copy chosen after a conflict may carry files another tab added, which this page hasn't listed: read the list again.
+  const afterConflict = useRef(false);
+  const retryFiles = attachments.retry;
+  useEffect(() => {
+    if (recoveryStatus === "conflict") afterConflict.current = true;
+    else if (recoveryReady && afterConflict.current) { afterConflict.current = false; retryFiles(); }
+  }, [recoveryStatus, recoveryReady, retryFiles]);
   // What the draft carries now, kept in step synchronously, so several files picked at once can't pass the cap. The cap
   // counts every file the draft holds, chosen or listed, as the server counts its active files.
   const chosenNow = useRef(null), listedNow = useRef([]);
@@ -344,17 +353,17 @@ function MessagingWorkspace({ user }) {
                   <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove {f.name}</button></div>
               : <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}{filesSettled && <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove file</button>}</div>)}</div>}
             {filesHeld && (
-              <div id={`${fieldId}-files-held`} className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
+              <div className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
                 {!filesSettled && !filesUncheckable
-                  ? <p role="status">Checking the files chosen for this message…</p>
-                  : <p role="alert">{!filesSettled
+                  ? <p id={`${fieldId}-files-held`} role="status">Checking the files chosen for this message…</p>
+                  : <p id={`${fieldId}-files-held`} role="alert">{!filesSettled
                     ? "The files chosen for this message can't be checked right now, so it can't be sent yet."
                     : [unavailableFiles.length > 0 && `${unavailableFiles.length} ${unavailableFiles.length === 1 ? "file" : "files"} chosen for this message ${unavailableFiles.length === 1 ? "isn't" : "aren't"} available, so it can't be sent yet.`,
                        notPartFiles.length > 0 && (notPartFiles.length === 1
                          ? "1 file in this draft isn't part of the message. Add it to the message or remove it before sending."
                          : `${notPartFiles.length} files in this draft aren't part of the message. Add them to the message or remove them before sending.`)]
                       .filter(Boolean).join(" ")}</p>}
-                {!filesSettled && listUnreadable && <button type="button" className="underline" onClick={() => { keepFocus(); attachments.retry(); }}>Try again</button>}
+                {!filesSettled && listUnreadable && <button type="button" className="underline" disabled={attachments.busy} onClick={() => { keepFocus(); attachments.retry(); }}>Try again</button>}
                 {filesSettled && unavailableFiles.map((id) => {
                   const name = fileNames.current.get(id);
                   const unnamed = unavailableFiles.filter((x) => !fileNames.current.get(x)).length;
