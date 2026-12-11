@@ -1,0 +1,44 @@
+......                                                                   [100%]
+=============================== warnings summary ===============================
+../../../../../Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+tests/conftest.py:254
+  /private/tmp/equinesync-pr487-e56053a/source/backend/tests/conftest.py:254: PytestUnknownMarkWarning: Unknown pytest.mark.requires_mongo - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, MARKER_REQUIRES_MONGO))
+
+tests/conftest.py:258
+  /private/tmp/equinesync-pr487-e56053a/source/backend/tests/conftest.py:258: PytestUnknownMarkWarning: Unknown pytest.mark.behavioral - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    item.add_marker(getattr(pytest.mark, marker))
+
+evidence/root/test_remaining.py::test_canonical_whole_http_response_loss_without_presubmission_key
+  /private/tmp/equinesync-pr487-e56053a/source/backend/core/lifespan.py:163: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+evidence/root/test_remaining.py::test_canonical_whole_http_response_loss_without_presubmission_key
+evidence/root/test_remaining.py::test_canonical_whole_http_response_loss_without_presubmission_key
+  /Users/rianray/EquineSync-V5/.venv/lib/python3.11/site-packages/fastapi/applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+evidence/root/test_remaining.py::test_canonical_whole_http_response_loss_without_presubmission_key
+  /private/tmp/equinesync-pr487-e56053a/source/backend/core/lifespan.py:841: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+6 passed, 7 warnings in 3.30s

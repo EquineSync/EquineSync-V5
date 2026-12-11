@@ -1,0 +1,12 @@
+{
+  "statuses": [
+    409,
+    409
+  ],
+  "destructive_calls": [],
+  "horses_remaining": 2,
+  "claims": 0,
+  "intent_and_outcome_rows": 0,
+  "attempt_rows": 2,
+  "denial_persistence_confirmed": true
+}

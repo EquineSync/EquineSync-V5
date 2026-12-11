@@ -1,0 +1,746 @@
+diff --git a/backend/core/admin_action_claims.py b/backend/core/admin_action_claims.py
+index a41cd380..118ab632 100644
+--- a/backend/core/admin_action_claims.py
++++ b/backend/core/admin_action_claims.py
+@@ -52,8 +52,9 @@ Re-derivations (R-487-D06)
+     Payout backfill, Stripe resync, recovery rewrap and the starter reset have
+     no single-record proof. An uncertain one is held (409
+     ``admin_action_unresolved``), never run again automatically; the operator
+-    checks the result and sends a new key to run it again. The reset removes
+-    only records whose own age proves they predate it (``core.seed_data``).
++    checks the result and sends a new key to run it again. The starter reset
++    route is refused before any effect until a maintenance boundary that stops
++    other writers exists (R-487-D06), so it never reaches this runner today.
+ 
+ Siblings (R-487-D05)
+     Before a new identity acts on a record it reads every unsettled claim on
+diff --git a/backend/routes/admin.py b/backend/routes/admin.py
+index 93df916c..4c4090da 100644
+--- a/backend/routes/admin.py
++++ b/backend/routes/admin.py
+@@ -20,7 +20,6 @@ from pydantic import BaseModel
+ from core.config import is_production, allow_seed_route, evaluate_seed_access
+ from core.permissions import require, require_capability, require_platform_role
+ from core.tenancy import resolve_barn_id
+-from core import admin_action_claims as claims
+ from core import audit
+ from core import privileged_session
+ from core.audit_route import AuditedRoute, remember_user
+@@ -86,6 +85,19 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+                 privileged_session.enforce_step_up(user)
+             except HTTPException as exc:
+                 allowed, code, detail, headers = False, exc.status_code, exc.detail, exc.headers
++        # R-487-D06 (P01-E2): the destructive reset is refused until a writer-
++        # enforced maintenance boundary exists. Nothing the server can read today
++        # proves which records existed before a reset began (client-generated ids
++        # and caller timestamps can predate a delayed insert, and a standalone
++        # server offers no snapshot), so a delete could remove data created after
++        # it started. Every request that passes the gates above is refused here,
++        # before any claim, intent or effect, and the attempt row records it.
++        if allowed:
++            allowed, code, detail = False, 409, {
++                "code": "starter_reset_unavailable",
++                "message": "The starter reset is disabled until a maintenance boundary that stops other writers "
++                           "exists. Nothing was changed.",
++            }
+         await audit.record(
+             action="admin.seed.attempt", request=request, user=user, actor_role=role,
+             resource_type="system", resource_id="seed",
+@@ -94,32 +106,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
+             metadata={"is_production": is_production(), "role": role,
+                       "confirm_ok": confirm_ok, "code": code},
+         )
+-        if not allowed:
+-            raise HTTPException(status_code=code, detail=detail, headers=headers)
+-        # P01-E2 (D-08a): destructive maintenance, fail-closed: the intent row is
+-        # acknowledged before the reset runs; the linked outcome follows it.
+-        # R-487-02: the reset never clears the audit trail (core.seed_data keeps
+-        # audit_log out of its collections), so the attempt row above, this intent
+-        # and the outcome all survive it. R-487-D06: the reset is bounded to the
+-        # records that existed when it started (core.seed_data captures the
+-        # generation first), so a late delete never removes data created after
+-        # it; an uncertain reset is held, never re-run automatically.
+-        async def prepare() -> Dict[str, Any]:
+-            return {"intent": {"is_production": is_production()}}
+-
+-        async def effect(attempt) -> Optional[bool]:
+-            result = await run_seed(db)
+-            attempt.evidence["result"] = {k: v for k, v in (result or {}).items()
+-                                          if isinstance(v, (bool, int, str))} if isinstance(result, dict) else {}
+-            return True
+-
+-        async def receipt(attempt) -> Dict[str, Any]:
+-            return dict(attempt.evidence.get("result") or {"ok": True})
+-
+-        return await claims.run(
+-            db, request=request, user=user, action="admin.seed", resource_type="system", resource_id="seed",
+-            payload={"confirm": body.confirm if body else None},
+-            prepare=prepare, effect=effect, complete=receipt, receipt=receipt, landed=None)
++        raise HTTPException(status_code=code, detail=detail, headers=headers)
+ 
+     @router.post("/admin/tenant-reset")
+     async def tenant_reset(body: TenantResetBody, request: Request,
+diff --git a/backend/routes/admin_billing_actions.py b/backend/routes/admin_billing_actions.py
+index 2fb5313a..d72aa52d 100644
+--- a/backend/routes/admin_billing_actions.py
++++ b/backend/routes/admin_billing_actions.py
+@@ -1507,6 +1507,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                                "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                                "previous_override_bps": previous["override_bps"], **practice},
+                     "inputs": {"tier": tier, "override_bps": override_bps, "reason": body.reason},
++                    # R-487-D02: the rate this assignment puts in force, frozen when planned
++                    "effective_bps": effective_fee_bps(tier, override_bps),
+                     "previous": previous, "now": _now_iso()}
+ 
+         def _assigned(attempt, row: Dict[str, Any]) -> Dict[str, Any]:
+@@ -1531,7 +1533,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                 "previous_override_bps": previous["override_bps"],
+                 "new_fee_tier": inputs["tier"],
+                 "new_override_bps": inputs["override_bps"],
+-                "effective_bps": current["effective_bps"],
++                "effective_bps": attempt.plan.get("effective_bps"),
++                "historical_terms_recorded": "effective_bps" in attempt.plan,
+                 "reason": inputs["reason"],
+                 "performed_by": attempt.actor.get("id"),
+                 "performed_by_platform_role": attempt.actor.get("platform_role"),
+@@ -2061,9 +2064,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
+             now = _now_iso()
+             new_policy = {**assignment, "reason": body.reason, "set_at": now, "set_by": user.get("id"),
+                           "set_by_platform_role": user.get("platform_role")}
++            # R-487-D02: the terms this assignment puts in force, resolved now (the
++            # platform default included) and frozen in the plan; a later settlement
++            # never re-reads configuration or the clock for them.
++            as_of = barn_fee.resolve_barn_fee_policy({barn_fee.POLICY_FIELD: new_policy}, datetime.fromisoformat(now))
++            historical = {"bps": as_of["bps"], "cap_cents": as_of["cap_cents"], "mode": as_of["mode"],
++                          "scheduled": as_of["pending"] is not None}
+             return {"intent": {"new_mode": assignment["mode"], "new_bps": assignment["bps"],
+                                "new_cap_cents": assignment["cap_cents"], "effective_from": assignment["effective_from"],
+                                "reason": body.reason, "previous_mode": stored_mode if stored else None},
++                    "historical_effective": historical,
+                     "previous_view": previous_view, "stored": stored or None, "new_policy": new_policy,
+                     "history_entry": {"previous": stored or None, "new": new_policy, "changed_at": now,
+                                       "changed_by": user.get("id")},
+@@ -2078,11 +2088,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
+ 
+         def _entry(attempt, current_view: Dict[str, Any]) -> Dict[str, Any]:
+             plan = attempt.plan
+-            # R-487-D02: the ledger states what this assignment put in force AS OF its
+-            # own time (the plan's), never the barn's live view when a later request
+-            # happens to complete it; a scheduled policy stays "scheduled" here.
+-            as_of = barn_fee.resolve_barn_fee_policy({barn_fee.POLICY_FIELD: plan["new_policy"]},
+-                                                     datetime.fromisoformat(plan["now"]))
++            # R-487-D02: the ledger states the terms frozen in the plan when the action
++            # was planned. A plan without them (written before they were frozen) is
++            # reported as missing, never reconstructed from today's configuration.
++            frozen = plan.get("historical_effective")
++            as_of = frozen or {"bps": None, "cap_cents": None, "mode": None, "scheduled": None}
+             return {
+                 "id": attempt.entry_id("billing_action_claim"),
+                 "action": "barn_platform_fee.assign",
+@@ -2093,7 +2103,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
+                 "effective_bps": as_of["bps"],
+                 "effective_cap_cents": as_of["cap_cents"],
+                 "effective_mode": as_of["mode"],
+-                "scheduled": as_of["pending"] is not None,
++                "scheduled": as_of["scheduled"],
++                "historical_terms_recorded": frozen is not None,
+                 "reason": plan["new_policy"].get("reason"),
+                 "performed_by": attempt.actor.get("id"),
+                 "performed_by_platform_role": attempt.actor.get("platform_role"),
+diff --git a/backend/routes/admin_portal/users.py b/backend/routes/admin_portal/users.py
+index be13af6d..f667a373 100644
+--- a/backend/routes/admin_portal/users.py
++++ b/backend/routes/admin_portal/users.py
+@@ -193,11 +193,11 @@ def register(router, ctx) -> None:
+         linked outcome; the result carries ``audit_action_id`` and whether
+         that outcome row was confirmed.
+ 
+-        P01-E2 (R-487-01): the fail-closed branch runs under a durable action
+-        identity (``core.admin_action_claims``): the ``Idempotency-Key`` (or a
+-        minted one, returned) names the action, the user row carries the
+-        action's proof in the same update, and a retry under the same key
+-        confirms the action instead of repeating it. ``payload`` is the
++        P01-E2 (R-487-01, D08): the fail-closed branch runs under a durable action
++        identity (``core.admin_action_claims``): the caller's ``Idempotency-Key``
++        (required) or an alias's own receipt id names the action, the user row
++        carries the action's proof in the same update, and a retry under the
++        same key confirms the action instead of repeating it. ``payload`` is the
+         caller's input, for the identity's fingerprint."""
+         action_name = f"admin.user.{action.replace('-', '_')}"
+         if required:
+diff --git a/backend/seed_data.py b/backend/seed_data.py
+index d29f6f1d..bbb19f2b 100644
+--- a/backend/seed_data.py
++++ b/backend/seed_data.py
+@@ -1,9 +1,10 @@
+ """Launch-safe starter reset.
+ 
+ This module intentionally does not create starter users, horses, invoices, medical
+-records, schedules, or other customer-visible records. The guarded `/api/seed`
+-route uses this only when explicitly enabled outside production, and the result
+-is an empty workspace that sends users through onboarding.
++records, schedules, or other customer-visible records. The startup auto-seed uses
++it on a database with no users, outside production, and the result is an empty
++workspace that sends users through onboarding. The guarded `/api/seed` route
++refuses the reset (R-487-D06, P01-E2).
+ """
+ from __future__ import annotations
+ 
+@@ -16,28 +17,14 @@ def _iso_now() -> str:
+     return datetime.now(timezone.utc).isoformat()
+ 
+ 
+-def _proven_older(started: datetime) -> dict:
+-    """R-487-D06: reset membership is proven by each record's own age, never by a
+-    list read while writers run. A record is removed only when its ObjectId was
+-    generated in a second strictly before the reset started, or, for any other id
+-    type, its created_at (a string or a date) is before the start. A record created
+-    in the start second or later, from any process, and a record whose age cannot
+-    be proven (another id type with no created_at) is left in place and counted.
+-    Holds on a standalone server and a replica set alike (no snapshot read)."""
+-    from bson import ObjectId
+-    boundary = ObjectId.from_datetime(started.replace(microsecond=0))  # the smallest id of the start second
+-    return {"$or": [
+-        {"_id": {"$lt": boundary}},
+-        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started.isoformat()}},
+-        {"_id": {"$not": {"$type": "objectId"}}, "created_at": {"$lt": started}},
+-    ]}
+-
+-
+ async def run_seed(db):
+     """Clear launch-workspace collections and create only a blank starter barn.
+-    The audit trail (``audit_log``) and the action records are never cleared, and
+-    only records proven older than the reset's start are removed (R-487-D06); the
+-    count of records left in the collections is returned."""
++    The audit trail (``audit_log``) and the action records are never cleared.
++
++    Since R-487-D06 the only caller is the startup auto-seed, which runs only on
++    a database with no users (core/lifespan.py); the guarded ``/api/seed`` route
++    refuses the reset until a maintenance boundary that stops other writers
++    exists, because nothing here can prove which records predate a reset."""
+     reset_collections = [
+         "horses", "owners", "riders", "medications", "medication_logs",
+         "feed_tasks", "vet_records", "farrier_history", "injuries", "wellness",
+@@ -52,9 +39,8 @@ async def run_seed(db):
+     # its outcome after, so the trail must not be one of the reset collections.
+     if "audit_log" in reset_collections:  # pragma: no cover - a guard on the list above
+         raise RuntimeError("the starter reset must not clear the audit trail")
+-    scope = _proven_older(datetime.now(timezone.utc))
+     for collection in reset_collections:
+-        await db[collection].delete_many(scope)
++        await db[collection].delete_many({})
+ 
+     await db.barns.update_one(  # F-25-3: the barn's one record
+         {"id": "primary"},
+@@ -75,7 +61,4 @@ async def run_seed(db):
+         }},
+         upsert=True,
+     )
+-    left = 0
+-    for collection in reset_collections:
+-        left += await db[collection].count_documents({})
+-    return {"ok": True, "starter_workspace": True, "records_created": 0, "records_left": left}
++    return {"ok": True, "starter_workspace": True, "records_created": 0}
+diff --git a/backend/tests/test_admin_action_claims_delta_p01e2.py b/backend/tests/test_admin_action_claims_delta_p01e2.py
+index 3ea42b4e..865b97a5 100644
+--- a/backend/tests/test_admin_action_claims_delta_p01e2.py
++++ b/backend/tests/test_admin_action_claims_delta_p01e2.py
+@@ -486,43 +486,58 @@ def test_d02_a_rejection_settled_by_a_later_approval_records_its_own_after_state
+ 
+ 
+ # ---------------------------------------------------------------------------
+-# D06 (narrowed): the reset removes only records proven older than its start
++# D06 (delta-3): the reset is refused, so no record created around it can be removed
+ 
+-def _during_reset(monkeypatch, db, docs):
+-    """Insert ``docs`` into horses while the reset runs, just before its horses delete."""
+-    from motor.motor_asyncio import AsyncIOMotorCollection
+-    original = AsyncIOMotorCollection.delete_many
+-    state = {"armed": True}
++def test_d06_a_reset_around_a_preallocated_id_insert_removes_nothing(actor, monkeypatch):
++    """Codex's schedule: an ObjectId allocated ten seconds before the reset, the
++    row inserted after the reset is requested with a later created_at. The reset
++    is refused before any effect, so both the original and the new row remain."""
++    db = actor.db
++    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
++    early = ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(seconds=10))
++    db.horses.insert_one({"id": "original"})
++    r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
++    db.horses.insert_one({"_id": early, "id": "preallocated", "created_at": datetime.now(timezone.utc).isoformat()})
++    assert r.status_code == 409 and r.json()["detail"]["code"] == "starter_reset_unavailable"
++    assert {h["id"] for h in db.horses.find({})} == {"original", "preallocated"}
+ 
+-    async def patched(self, *args, **kwargs):
+-        if state["armed"] and self.name == "horses":
+-            state["armed"] = False
+-            db.horses.insert_many([dict(d) for d in docs])
+-        return await original(self, *args, **kwargs)
+-    monkeypatch.setattr(AsyncIOMotorCollection, "delete_many", patched)
+ 
++# ---------------------------------------------------------------------------
++# D02 (delta-3): the frozen terms survive a configuration change before settlement
+ 
+-def test_d06_records_created_while_the_reset_runs_survive_it_whatever_their_id(actor, monkeypatch):
+-    import struct
+-    import time
++@pytest.mark.parametrize("mode", ["scheduled_override", "default_policy"])
++def test_d02_a_barn_fee_settled_after_a_default_configuration_change_keeps_its_frozen_terms(actor, monkeypatch, mode):
++    import routes.admin_billing_actions as billing
++    from core import barn_platform_fee as bf
+     db = actor.db
+-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+-    old = ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5))
+-    db.horses.insert_many([
+-        {"_id": old, "id": "old"},
+-        {"_id": "old-undated-string-id", "id": "old-undated"},
+-        {"_id": "old-dated-string-id", "id": "old-dated", "created_at": "2026-01-01T00:00:00+00:00"},
+-    ])
+-    low_prefix = ObjectId(struct.pack(">I", int(time.time())) + bytes(8))  # this second, another process, sorts low
+-    _during_reset(monkeypatch, db, [
+-        {"_id": low_prefix, "id": "other-process", "created_at": datetime.now(timezone.utc).isoformat()},
+-        {"id": "this-process"},
+-        {"_id": "new-undated-string-id", "id": "new-undated"},
+-    ])
+-    r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+-    assert r.status_code == 200, r.text
+-    left = {h["id"] for h in db.horses.find({})}
+-    assert {"other-process", "this-process", "new-undated"} <= left  # created during the reset: kept
+-    assert "old" not in left and "old-dated" not in left               # proven older: removed
+-    assert "old-undated" in left                                      # age unprovable: left, and counted
+-    assert r.json()["records_left"] >= 4
++    monkeypatch.setenv(bf.ENV_BPS, "75")
++    monkeypatch.setenv(bf.ENV_CAP_CENTS, "2500")
++    url = f"/api/admin/billing/barns/{actor.barn}/platform-fee"
++    start = datetime.now(timezone.utc)
++    if mode == "default_policy":  # the barn starts on an override and is moved back to the default
++        db.barns.update_one({"id": actor.barn}, {"$set": {bf.POLICY_FIELD: {"mode": "override", "bps": 40, "cap_cents": 900,
++                                                                              "effective_from": None}}})
++        body = {"mode": "default", "reason": "d02 back to default"}
++    else:
++        body = {"mode": "override", "bps": 50, "cap_cents": 1000, "reason": "d02 scheduled",
++                "effective_from": datetime.fromtimestamp(start.timestamp() + 1800, timezone.utc).isoformat()}
++    _fault(monkeypatch, "barns", mode="after")
++    key = "d02c-" + uuid.uuid4().hex[:10]
++    assert actor.client.put(url, headers=_hdr(actor, key), json=body).status_code == 503
++
++    monkeypatch.setenv(bf.ENV_BPS, "100")  # the platform default changes before settlement
++    monkeypatch.setenv(bf.ENV_CAP_CENTS, "3000")
++
++    class _Later(datetime):
++        @classmethod
++        def now(cls, tz=None):
++            return datetime.now(tz) + timedelta(hours=1)
++    monkeypatch.setattr(billing, "datetime", _Later)
++    retry = actor.client.put(url, headers=_hdr(actor, key), json=body)
++    assert retry.status_code == 200 and retry.json()["reconciled"] is True, retry.text
++    entry = db.billing_actions.find_one({"action": "barn_platform_fee.assign", "barn_id": actor.barn})
++    assert (entry["effective_bps"], entry["effective_cap_cents"]) == (75, 2500)
++    assert entry["historical_terms_recorded"] is True
++    assert entry["scheduled"] is (mode == "scheduled_override")
++    current = retry.json()["current"]["effective"]  # the receipt's live view stays live and separate
++    assert current["bps"] == (100 if mode == "default_policy" else 50)
+diff --git a/backend/tests/test_admin_action_claims_p01e2.py b/backend/tests/test_admin_action_claims_p01e2.py
+index 10753b5c..eb84aaf8 100644
+--- a/backend/tests/test_admin_action_claims_p01e2.py
++++ b/backend/tests/test_admin_action_claims_p01e2.py
+@@ -308,84 +308,34 @@ def test_ac8_a_lost_outcome_row_is_written_as_a_resolution_on_the_next_answer(ac
+ 
+ 
+ # ---------------------------------------------------------------------------
+-# AC-9 … AC-11: the starter reset keeps the audit trail (R-487-02)
++# AC-9 … AC-11: the starter reset is refused before any effect (R-487-02, R-487-D06)
+ 
+ SEED_INTENT, SEED = "admin.seed.intent", "admin.seed"
+ 
+ 
+-@pytest.fixture
+-def seedable(actor, monkeypatch):
++def test_ac9_an_enabled_reset_is_refused_and_every_record_and_the_history_survive(actor, monkeypatch):
++    db = actor.db
+     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+-    actor.db.audit_log.insert_one({"id": "pre-existing", "action": "earlier.history", "ts": "2026-01-01T00:00:00+00:00",
+-                                   "metadata": {}})
+-    # R-487-D06: the reset removes records whose own age proves they predate it
+-    actor.db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
+-                                "id": "seed-horse", "name": "Reset me"})
+-    return actor
+-
+-
+-def test_ac9_the_reset_runs_and_its_attempt_intent_outcome_and_earlier_history_all_survive(seedable):
+-    db = seedable.db
+-    r = seedable.client.post("/api/seed", headers=seedable.headers, json={"confirm": "SEED"})
+-    assert r.status_code == 200, r.text
+-    assert db.horses.count_documents({}) == 0  # the reset ran
+-    assert db.audit_log.find_one({"id": "pre-existing"})  # earlier history kept
+-    aid = r.json()["audit_action_id"]
+-    assert r.json()["audit_intent_recorded"] is True
+-    assert len(_rows(db, "admin.seed.attempt")) == 1
+-    assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1
+-    outcome = _rows(db, SEED, action_id=aid)
+-    assert len(outcome) == 1 and outcome[0]["outcome"] == "success"
+-
+-
+-def test_ac10_an_uncertain_reset_is_held_and_never_deletes_data_created_after_it(seedable, monkeypatch):
+-    """R-487-D06: the reset deletes, then the final barn write loses its
+-    acknowledgement; a new horse is created; the same key is held, not re-run;
+-    a late delete delivered afterwards removes only what existed before."""
+-    db = seedable.db
+-    _fault(monkeypatch, "barns", mode="after")
+-    key = "ac10-" + uuid.uuid4().hex[:12]
+-    first = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
+-    assert first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain"
+-    aid = first.json()["detail"]["action_id"]
+-    assert db.horses.count_documents({}) == 0 and db.audit_log.find_one({"id": "pre-existing"})
+-    assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1
+-    assert [r["outcome"] for r in _rows(db, SEED, action_id=aid)] == ["uncertain"]
+-
+-    db.horses.insert_one({"id": "created-after", "name": "New"})
+-    held = seedable.client.post("/api/seed", headers=_hdr(seedable, key), json={"confirm": "SEED"})
+-    assert held.status_code == 409 and held.json()["detail"]["code"] == "admin_action_unresolved"
+-    assert held.json()["detail"]["action_id"] == aid
+-    assert db.horses.find_one({"id": "created-after"})  # preserved
+-    assert len(_rows(db, SEED_INTENT, action_id=aid)) == 1 and len(_rows(db, SEED, action_id=aid)) == 1
+-
+-
+-def test_ac10b_a_late_reset_delete_spares_records_created_after_the_reset_started(seedable, monkeypatch):
+-    db = seedable.db
+-    state = _fault(monkeypatch, "horses", mode="before", method="delete_many")
+-    r = seedable.client.post("/api/seed", headers=seedable.headers, json={"confirm": "SEED"})
+-    assert r.status_code == 503  # the horses delete never reached the server
+-    assert db.horses.find_one({"id": "seed-horse"})
+-    db.horses.insert_one({"id": "created-after", "name": "New"})
+-    (args, kwargs) = state["delayed"]
+-    db.horses.delete_many(*args, **kwargs)  # the lost delete finally arrives
+-    assert db.horses.find_one({"id": "seed-horse"}) is None
+-    assert db.horses.find_one({"id": "created-after"})
+-
+-
+-def test_ac11_the_reset_stays_refused_by_default_and_before_any_effect_when_audit_is_down(actor, monkeypatch):
++    db.audit_log.insert_one({"id": "pre-existing", "action": "earlier.history", "ts": "2026-01-01T00:00:00+00:00",
++                             "metadata": {}})
++    db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
++                          "id": "old-horse"})
++    r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
++    assert r.status_code == 409 and r.json()["detail"]["code"] == "starter_reset_unavailable", r.text
++    assert db.horses.find_one({"id": "old-horse"}) and db.audit_log.find_one({"id": "pre-existing"})
++    assert not _rows(db, SEED_INTENT) and not _rows(db, SEED)
++    attempt = _rows(db, "admin.seed.attempt")
++    assert attempt and attempt[-1]["outcome"] == "denied" and attempt[-1]["status_code"] == 409
++    assert db[claims.COLLECTION].count_documents({"action": SEED}) == 0
++
++
++def test_ac11_the_reset_stays_off_by_default_and_blocked_in_production(actor, monkeypatch):
+     db = actor.db
+     db.horses.insert_one({"id": "seed-horse", "name": "Keep me"})
+     monkeypatch.delenv("ALLOW_SEED_ROUTE", raising=False)
+     off = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+     assert off.status_code in (403, 404) and not _rows(db, SEED_INTENT)
+     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+-    flaky = _Flaky(audit.db.audit_log)
+-    flaky.refuse = True
+-    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=flaky))
+-    down = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+-    assert down.status_code == 503 and down.json()["detail"]["code"] == "audit_unavailable"
+-    assert db.horses.count_documents({"id": "seed-horse"}) == 1  # nothing reset
+     monkeypatch.setenv("APP_ENV", "production")
+     prod = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
+     assert prod.status_code == 404 and db.horses.count_documents({"id": "seed-horse"}) == 1
+diff --git a/backend/tests/test_admin_audit_p01e2.py b/backend/tests/test_admin_audit_p01e2.py
+index 81404b10..745d8f58 100644
+--- a/backend/tests/test_admin_audit_p01e2.py
++++ b/backend/tests/test_admin_audit_p01e2.py
+@@ -236,7 +236,8 @@ def actions(actor, monkeypatch):
+     canonical routes + 9 editor aliases = the 29 approved action rows), each
+     with its fixture rows, request, the audit action name and a probe that
+     reads the state the action changes. Provider calls are stubbed; nothing
+-    leaves. The starter reset runs last: it clears workspace collections."""
++    leaves. Nineteen are driven here; the twentieth, the starter reset, is
++    refused before any effect since R-487-D06 (AE-5b)."""
+     import routes.admin_billing_actions as billing
+     import routes.subscriptions_webhook_handlers as handlers
+     from core import recovery_disposition
+@@ -263,13 +264,9 @@ def actions(actor, monkeypatch):
+     # N-487-01: the practice fee tier (shared assignment helper) and the starter reset
+     from core.provider_practices import FLAG as PRACTICE_FLAG
+     monkeypatch.setenv(PRACTICE_FLAG, "true")
+-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+     practice = "prac_" + uuid.uuid4().hex[:10]
+     db.provider_practices.insert_one({"id": practice, "name": "P01-E2 Practice", "legal_name": "P01-E2 Practice LLC",
+                                       "category": "veterinary"})
+-    from datetime import datetime, timedelta, timezone
+-    db.horses.insert_one({"_id": ObjectId.from_datetime(datetime.now(timezone.utc) - timedelta(minutes=5)),
+-                          "id": "p01e2-seed-horse", "barn_id": barn, "name": "Reset me"})  # R-487-D06: proven older
+ 
+     class _Listing(list):
+         pass
+@@ -330,7 +327,6 @@ def actions(actor, monkeypatch):
+         ("POST", f"/api/admin/billing/webhook-events/{e_ref}/note", {"note": "SECRET-WEBHOOK-NOTE-p01e2"}, "admin.billing.webhook_event_note", lambda: db.billing_events.find_one({"_id": e_oid}).get("operator_note")),
+         ("POST", "/api/admin/retention/recovery/rewrap", {"apply": True, "limit": 1}, "admin.retention.recovery.rewrap", lambda: calls["rewrap"]),
+         ("PUT", f"/api/admin/billing/practices/{practice}/fee-tier", {"tier": "standard", "reason": "p01e2"}, "admin.billing.fee_tier.assign", lambda: db.provider_practices.find_one({"id": practice}).get("provider_billing_tier")),
+-        ("POST", "/api/seed", {"confirm": "SEED"}, "admin.seed", lambda: db.horses.count_documents({"id": "p01e2-seed-horse"})),
+     ]
+ 
+ 
+@@ -396,3 +392,23 @@ def test_ae7_note_bodies_never_reach_an_audit_row_and_a_facility_edit_records_ch
+     assert "SECRET-NOTE-BODY-p01e2" not in text and "SECRET-WEBHOOK-NOTE-p01e2" not in text
+     row = actor.db.audit_log.find_one({"action": "admin.facility.updated"}, sort=[("_id", -1)])
+     assert row["metadata"]["changed_fields"] == ["name"] and "After" not in str(row["metadata"])
++
++
++def test_ae5b_the_starter_reset_is_refused_before_any_effect_with_the_store_up_or_down(actor, monkeypatch):
++    """R-487-D06: no writer-enforced boundary exists, so the reset is refused
++    after its gates and before any claim, intent or effect."""
++    db = actor.db
++    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
++    db.horses.insert_one({"id": "keep-me"})
++    for refuse in (False, True):
++        flaky = _Flaky(audit.db.audit_log)
++        flaky.refuse = refuse
++        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=flaky))
++        r = actor.client.post("/api/seed", headers=actor.headers, json={"confirm": "SEED"})
++        assert r.status_code == 409 and r.json()["detail"]["code"] == "starter_reset_unavailable", r.text
++        monkeypatch.undo()
++        monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
++    assert db.horses.find_one({"id": "keep-me"})
++    assert not list(db.audit_log.find({"action": {"$in": ["admin.seed.intent", "admin.seed"]}}))
++    attempt = list(db.audit_log.find({"action": "admin.seed.attempt"}))
++    assert attempt and attempt[-1]["outcome"] == "denied" and attempt[-1]["status_code"] == 409
+diff --git a/docs/admin_portal/APG-00_FIXTURES.md b/docs/admin_portal/APG-00_FIXTURES.md
+index efe00181..f1e07908 100644
+--- a/docs/admin_portal/APG-00_FIXTURES.md
++++ b/docs/admin_portal/APG-00_FIXTURES.md
+@@ -151,7 +151,7 @@ One active writer. Each packet has its own branch and worktree, review session a
+ | P01-C | ADM-003 (part 1) | `AdminLogin` completes the MFA challenge; `?redirect=` honoured; tests | APG-00 | small / high |
+ | P01-D | ADM-003 (part 2) | Server-side: the privileged session (enrolment and proof on this sign-in, no remembered-device bypass, 30 min / 12 h expiry, 10-minute step-up, protected recovery) under D-03 as accepted. **BUILT 19 Oct 2026**: `PACKET_P01-D_ADM-003.md`; Codex REWORK R-465-01..08 (review of bddc715) applied 19 Oct; substitute reviews 20 Oct (D-24); rebased onto `main` `91bb1a2` and merged `4556228` / `894b2b5` 21 Oct; Codex REWORK R-465-M01..M03 (review of 50ceec4) applied 21 Oct; delta REWORK (M02 narrowed, review of 3a6fdd8) applied 21 Oct; Codex APPROVED c81f918 and final head d90c924; merged 22 Oct 2026 as `314842e`; **Founder accepted 22 Oct (D-25): ADM-003 complete** | P01-C, D-03 | medium / high |
+ | P01-E | ADM-005 | Durable audit policy for privileged reads/actions; dunning tick and email-pass audited; denials audited | P01-A, D-08 | medium / high |
+-| P01-E2 | ADM-005 (part 2) | The 77 D-08a classes implemented: 45 fail-closed reads through the route class (acknowledged access row before anything is sent), 29 fail-closed actions (20 canonical routes + 9 aliases: intent, linked outcome, receipts, and since the R-487 rework a durable action identity with a record proof, so a retry confirms instead of repeating), 3 routine reads; `UNRESOLVED` empty; the 16 F-PM-4 routes named uncovered and proposed to the Founder (F-P01E2-1). **BUILT 23 Oct 2026** on `claude/admin-portal-p01e2` from `main` `e19b538`; Codex REWORK on `9589afb` and delta REWORK on `945a5ca` repaired 23 Oct; delta-2 REWORK on `e56053a` repaired 24 Oct except D07 (shared editor contract pending); Codex review of the repaired head pending | P01-E, D-08a, the permission-matrix records step (#483) | medium / high |
++| P01-E2 | ADM-005 (part 2) | The 77 D-08a classes implemented: 45 fail-closed reads through the route class (acknowledged access row before anything is sent), 29 fail-closed actions (20 canonical routes + 9 aliases: intent, linked outcome, receipts, and since the R-487 rework a durable action identity with a record proof, so a retry confirms instead of repeating), 3 routine reads; `UNRESOLVED` empty; the 16 F-PM-4 routes named uncovered and proposed to the Founder (F-P01E2-1). **BUILT 23 Oct 2026** on `claude/admin-portal-p01e2` from `main` `e19b538`; Codex REWORK on `9589afb` and delta REWORK on `945a5ca` repaired 23 Oct; delta-2 and delta-3 REWORK on `e56053a` / `37788f2` repaired 24 Oct except D07 (shared editor contract v2 pending); Codex review of the repaired head pending | P01-E, D-08a, the permission-matrix records step (#483) | medium / high |
+ | P01-F | ADM-008 | One normalised recurring-value contract shared by both surfaces (`core/recurring_revenue.py`); `plan_tier_code` mapping; fixture totals from section 2. **BUILT 19 Oct 2026** under D-06 (amended) and D-01 / D-01c: `PACKET_P01-F_ADM-008.md`; Codex APPROVED `9c7a108`, merged `5bccfb6`, **Founder accepted 19 Oct (D-23)** | ADM-007, D-06, D-01, D-01c | medium / money |
+ | P01-G | ADM-009 | Failed queries show unavailable/partial; configured is distinct from observed in integrations | ADM-001 | medium / medium |
+ | P01-I (F-P01A-1) | ADM-002 follow-up | Horse-view minor-owner flag and audit classification correct (owner lookup gains `minor_status`); secrets still excluded | P01-A merged; required before APG-01 closes and before ADM-011 | small / minors + audit |
+diff --git a/docs/admin_portal/APG_BACKLOG.csv b/docs/admin_portal/APG_BACKLOG.csv
+index f4b956bf..3f8fd7cb 100644
+--- a/docs/admin_portal/APG_BACKLOG.csv
++++ b/docs/admin_portal/APG_BACKLOG.csv
+@@ -3,7 +3,7 @@ ADM-001,0,P0,Baseline,"Pin current source, deployments and admin inventory",Foun
+ ADM-002,0,P0,Access,Repair Assist serialization using explicit safe projections,Founder,ADM-001,"platform_assist.py:68-79,143-180; helpers.py:48-60",Controlled fixtures containing all current and nested authentication secrets return none through Assist/search/export; required support fields remain; no raw user document reaches UI.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"Complete for its original Assist secret-exposure fix (packet P01-A): Founder accepted 14 Oct 2026 within the reviewed scope and documented evidence limitations (D-15). P01-A merged (b7d39b1); staging capture 13 Oct 18:23Z on main 3ae9b7f (Render dep-db770arl550s73avtaa0); evidence records #402 (6a5c336) and #403 (2614072). Sender evidence bounded (zero matching log lines in the queried service and window, seven-request positive control, zero fixture notifications; not proof that no mail was attempted). Follow-up P01-I / F-P01A-1 (horse-view minor-owner flag): COMPLETE; Codex approved 97e7f54 (#411), merged 4b5af4c, Founder accepted 14 Oct 2026 (D-17). Nothing outstanding on ADM-002; APG-01 closure depends on its other tasks","Local: P01-A query-level, real-MongoDB, response/log and regression tests PASS (builder; Codex 139). Staging (deployed runtime exercised): run 3 PASS on 3ae9b7f, 13/13 raw-response checks, sessions confirmed, residual 0; runs 1-2 failed safe (operator 401, cause not established). Codex recomputed the 13 checks from the saved responses (7d125f6)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-A code: READY_FOR_FOUNDER_MERGE_DECISION (Codex, a17054e/fbbed31). Staging tooling: APPROVED (Codex, e21aed4). Staging evidence: APPROVED (Codex, de7124c; functional specimens pass within stated limits; R-E01 resolved). #403 squash-merged as 2614072, tree identical to the final head d9ee66e","ACCEPTED: Founder, 14 Oct 2026, 'Founder accepts P01-A within the reviewed scope and documented evidence limitations' (D-15). Covers the original Assist secret-exposure fix only. Not P01-I / F-P01A-1, APG-01 closure, production promotion, MFA policy (D-03) or the staging-operator decision; P01-I / F-P01A-1 ACCEPTED 14 Oct 2026 (D-17) within the reviewed scope and documented local-test limitations","docs/admin_portal/evidence/P01-A/ (incl. P01-A_REVIEW.md, P01-A_STAGING_SPECIMENS_2026-10-13.md, P01-A_STAGING_LOG_RECEIPT_2026-10-13.md and three manifests); reviews/",3ae9b7f on staging (Gate D app-development); P01-A code b7d39b1,"staging: Gate D app-development (srv-dac5ttp5efls73flnsgg, equinesync_gate_d_app_development); plus local test environments",NOT_RECORDED
+ ADM-003,0,P0,Authentication,Complete Founder admin MFA login and privileged policy,Founder,ADM-001,AdminLogin.jsx; AuthContext.jsx:45-75; routes/auth.py,"Founder handles MFA challenge successfully; missing/invalid MFA denied; recovery, session revocation, expiry and step-up tested; customer role never grants portal access.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"Complete within the reviewed scope (D-25, 22 Oct 2026): P01-D merged 22 Oct 2026 as 314842e (tree 38127ac9 = 7b6a422, the Codex-approved d90c924 plus main dcac8e0 and cfeae79 without overlap). Preserved, not closed: D-02 / D-05 permission policy and its runtime enforcement (P01-H); no staging capture of the privileged session; the cross-clock time barrier is a residual limitation behind the clock-free session_version fence; the archived ci_backend_report.zip is retained outside git (N-465-M03). Part 1 (P01-C) complete 15 Oct (D-19). History: In progress: part 2 (P01-D) BUILT 19 Oct 2026 on claude/admin-portal-p01d from main 65b550e (PACKET_P01-D_ADM-003.md); Codex REWORK R-465-01..08 (review of bddc715) applied 19 Oct on the branch (named step-up inventory of 38 + 2 routes with a central check, notifications platform branch gated, atomic recovery-code claim, durable resumable operator reset with a session barrier, real re-authentication in the shell and login page, exposed verdict header and sign-in state, factor replacement on the settings card; PD-19 … PD-24, AdminReauth.integration.test.jsx); review of the new head pending: core/privileged_session.py; every privileged gate requires an ok privileged session (enrolled, MFA proven on this sign-in, 30 min idle / 12 h absolute, not revoked), remembered devices never substitute for platform roles, a refresh carries the session forward, 10-minute step-up bound to user and session on the sensitive set, factor replacement / disable protected, recovery by vault code or the audited operator script with a tested runbook; Codex technical review pending; Founder acceptance of P01-D NOT_RECORDED. In progress: part 1 (P01-C) COMPLETE, accepted by the Founder 15 Oct 2026 within the reviewed scope and documented local-test limitations (D-19): AdminLogin completes the MFA challenge through the existing verifyMfa, honours a safe internal ?redirect=, preserves the forbidden rule for non-platform accounts, offers no remember-device control and passes remember_device=false when challenged (the unchanged AuthContext.login still forwards a saved device token the server may accept), and holds Start over while a verification is in flight. Codex approved 8c3d40d (#415); merged 353c200 (tree identical). Part 2 (P01-D): D-03 accepted with amendments 15 Oct 2026 (enrolment + proof the session completed MFA; remembered devices never substitute, server-side; 30 min idle / 12 h absolute with refresh not restarting either; 10-min step-up bound to user and session; recovery path protected; privileged endpoints beyond /admin/portal identified); P01-D is third in the accepted build order after P01-E and P01-F. Before D-03 it waited on D-03","Local, 21-22 Oct 2026 (approved heads): test_privileged_session_p01d.py 29 cases (PD-1 … PD-28) with identity, reset-session, password-reset, SMS, notification-editor, custody, lifecycle and specimen suites 173 passed / 23 live-only skipped; five notification suites 22 passed; after the main merges 143 backend and 364 frontend passed; frontend admin pages + MfaCard + Account 20 suites 161 passed; CI green on d90c924 and on the merged head (backend known-failure gate included). Earlier: Local, 19 Oct 2026 (rework head): test_privileged_session_p01d.py 25 passed through the real app on local Mongo (PD-1 … PD-24 incl. PD-22b); 17 suites on the changed routes 300 passed; frontend admin / context / components / account 107 suites 947 passed (new AdminReauth.integration.test.jsx 9; AdminLayout.privilegedSession 12; AdminLogin +7; MfaCard +3). Earlier (bddc715): test_privileged_session_p01d.py 18 passed; broad in-process regression 750 passed; specimens script test 33 passed; live-API admin suites against a local uvicorn (347 passed; 2 Stripe-key and 3 seeded-barn environmental failures; 2 pre-D-03 expectations updated, 71 passed on re-run); frontend admin / auth / MFA suites 154 passed. Not CI-verified, not staging. Local: AdminLogin.test.jsx AL-1..AL-17 (35 cases incl. deferred-response pending/success/failure) PASS; AuthContext.deviceToken.test.jsx (2) PASS; whole frontend component suite 71 suites / 284 tests PASS; CI-mode production build for lint; browser preview of the branch build with stubbed auth responses. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-C: REWORK R-415-01/02 at 0fc1595 (Codex), resolved; APPROVED at 8c3d40d (Codex, 15 Oct 2026); #415 squash-merged as 353c200, tree identical. P01-D: REWORK R-465-01..08 at bddc715 (Codex, 19 Oct 2026; pack reviews/codex_pr465_rework_bddc715_2026-10-19/), applied; substitute reviews HR-1..9 / AR-1..8 under D-24 (20 Oct); REWORK R-465-M01..M03 at 50ceec4 and delta REWORK at 3a6fdd8 (Codex, 21 Oct; packs reviews/codex_pr465_rework_50ceec4_2026-10-21/, codex_pr465_delta_rework_3a6fdd8_2026-10-21/), applied; APPROVED at c81f918 (Codex delta approval, 21 Oct) and final head d90c924 (Codex, 21 Oct); merged 314842e, tree identical to 7b6a422 (d90c924 + main dcac8e0 + cfeae79, no overlap)","P01-C ACCEPTED: Founder, 15 Oct 2026, 'Founder accepts P01-C / ADM-003 part 1 at 8c3d40d within the reviewed scope and documented local-test limitations' (D-19). Not ADM-003 completion, D-03, APG-01 closure, staging verification or production promotion. P01-D ACCEPTED: Founder, 22 Oct 2026, 'founder accepted P01-D' (D-25) within the reviewed scope and documented limitations; ADM-003 complete within that scope. Not D-02 / D-05, APG-01 closure, staging verification or production promotion",PACKET_P01-D_ADM-003.md; evidence/P01-D/P01-D_BUILD_RECORD_2026-10-19.md (SHA256SUMS.txt); PLATFORM_MFA_RECOVERY_RUNBOOK.md; docs/admin_portal/evidence/P01-C/ (build record); PACKET_P01-C_ADM-003.md; reviews/codex_pr465_approval_c81f918_2026-10-21/; reviews/codex_pr465_final_head_approval_d90c924_2026-10-21/,8c3d40d (P01-C; merged as 353c200); 7b6a422 (P01-D; merged as 314842e),"local Jest (CRACO, React Testing Library) and local CI-mode build; local pytest through the real app on standalone Mongo; GitHub CI (backend known-failure gate)",NOT_RECORDED
+ ADM-004,0,P0,Support,Repair account-to-ticket linkage and canonical identity,Founder,ADM-001,platform_assist.py:158-160; routes/support.py:122,A ticket from each supported intake path appears once in correct account timeline; legacy field mapping documented; unrelated account tickets excluded.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: P01-B accepted by the Founder 15 Oct 2026 within the reviewed scope and documented local-test limitations (D-18). submitter_user_id canonical; user_id / created_by_user_id / requester_user_id read-only legacy aliases; canonical wins; the 200-ticket limit counts eligible tickets only (Codex R-413-01). Codex approved 9837076 (#413); merged aa74b00 (tree identical). Legacy-requester roster follow-up retained under ADM-014,"Local: TL-1..TL-10 (real support route + real admin-portal router over projection-recording fakes; real-MongoDB command-listener and 199/200/201 boundary cases) PASS; packet regression 33, admin-portal/assist/support suites 214; mutation checks 6/2/4/5 failures with each rule removed. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-B: REWORK R-413-01 at 1da92b9 (Codex), resolved at 55adc8f; APPROVED at 9837076 (Codex, 15 Oct 2026); #413 squash-merged as aa74b00, tree identical to 9837076","ACCEPTED: Founder, 15 Oct 2026, 'Founder accepts P01-B / ADM-004 at 9837076 within the reviewed scope and documented local-test limitations' (D-18). Not staging verification, APG-01 closure, D-03 or production promotion",docs/admin_portal/evidence/P01-B/ (build record; real-MongoDB ticket-join capture with script and checksums); PACKET_P01-B_ADM-004.md,9837076 (P01-B code; merged as aa74b00),local test environments; local MongoDB 8.0.26,NOT_RECORDED
+-ADM-005,0,P0,Audit,Define and implement durable audit for privileged operations,Founder,ADM-001;ADM-002,core/audit.py:148-173,Sensitive read/action has durable audit or transactional outbox evidence; injected audit-store failure follows documented policy and becomes visible; record contains no secrets.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress; P01-E (part 1) accepted 19 Oct 2026 (D-22). In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every route on the admin-portal router (the 26 #406 editor adapters included) and every /api/admin route on the five other wired routers as fail-closed read (4 Assist reads), fail-closed action (18: money, messaging, critical incl. the F-06-1 dunning tick and email pass, the two editor aliases of suspend / disable, and operation reconcile), routine read (13, each checked against its payload; alerts moved out because it names customers) or unresolved (77 at build time, behaviour unchanged, each then awaiting a Founder classification [historical: classes approved 18 Oct 2026 under D-08a; the runtime UNRESOLVED set stays unchanged until P01-E2 implements them]), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified privileged route. Codex REWORK R-420-01..05 + N-420-01 applied 16 Oct: the five money actions carry a caller-chosen operation_id (core/operations.py: one row per operation, Stripe idempotency key and marker, a lost reply is a 502 uncertain receipt, a retry is refused until reconciled, reconcile finds the effect by marker or completes from the stored reference, a succeeded operation replays its receipt). Codex delta REWORK R-420-D01..D06 applied 16 Oct: the claim is an acknowledged compare-and-set with an attempt history and durable context / pinned provider request before any effect; reconciliation yields succeeded / in_flight / provider_failed / not_effected / insufficient_evidence from paged, status-aware provider evidence and never treats absence of evidence as absence of effect; local completion is idempotent by per-operation markers with $inc and the ledger is found by operation id; the operation is resolved before mutable balance checks and no-ops keep their identity; an unknown audit verification is shown as unknown; a local write is inside the effect boundary (suspend, disable, provider void, legal holds); the editor adapters carry audit_action_id / audit_outcome / audit_outcome_recorded through the acknowledgement, receipt and proof readback and the hook shows the gap; the banner describes a process-local observation with unknown and stale states. F-P01E-1: the credit route called a Stripe method that does not exist on stripe-python 15; fixed. Codex delta-2 REWORK R-420-D01..D04 (narrowed), D07..D09 applied 16 Oct: every claim is a compare-and-set on a lease version minting an owner token and every later ownership-sensitive write is fenced by it; a stored or direct provider result is judged by target, amount and status (pending → uncertain 202, failed → provider_failed 409, mismatch or missing field → uncertain 502, nothing applied); the binding is pinned once and a retry that no longer fits it is refused; the derived status is written by a checked retry against the total it was derived from; receipts are JSON-safe with deterministic ledger ids; the reconciliation's audit identity is taken after its audit context and persisted. Codex delta-3 REWORK R-420-D03/D08/D10 applied 16 Oct: the credit request is built from the pinned binding including currency and evidence is checked for it; each attempt and each reconciliation declares its exact audit action id on the operation row before any effect or evidence read, claims move the previous summary to history, saves and GET repairs are fenced on that identity and the lease version, no recovery by a broader match; the branding exception is anchored to a whole machine key. Codex delta-4 REWORK R-420-D08 (narrowed) applied 17 Oct: a GET never persists an absent outcome row as a confirmed loss; only a found row settles the verification, only the action's own handle asserts a loss. Codex delta-5 REWORK R-420-D11 applied 17 Oct: the editor receipt path follows the same rule (proof read-back and refresh settle only on a found row; a command carries its verified status onto a receipt a concurrent read completed). The automatic dunning tick and email pass leave job rows. Codex technically APPROVED 3b2ff03 on 17 Oct; rebased onto main after #419 (squashed; HANDOFF and this row reconciled) and returned for final-head review (PACKET_P01-E_ADM-005.md). Not an outbox; the passes have no operation identity; health is per process; the unresolved list and F-06-5 reads stay as named P01-E merged to main 19 Oct 2026 as d77dac9 (Codex APPROVED 8cb55cd, 18 Oct; tree identical). D-08a (18 Oct 2026): the 77 unresolved routes have Founder-approved audit classes (3 routine reads, 45 fail-closed reads, 29 fail-closed actions; decisions/founder_decisions_2026-10-18/); implementation and failure-path evidence = packet P01-E2 (ADM-005 part 2), not started, positioned after P01-D; the five outside-router routes are tracked here with ownership roles identified (18 Oct) and, since 19 Oct 2026 (D-08b), scoped packets assigned: P01-E3 provider-invoices run, P01-E4 Pulse visibility policy, P01-E5 trainer-package resync, P01-E6 guardian restriction create + withdraw under D-08b (PACKET_P01-E3..E6_ADM-005-outside.md; gate APG-01; prerequisites per packet; none started); the 77 routes' permission notes are reconciled into the D-02 / D-05 matrix as a reviewed records step that is P01-E2's entry requirement (before P01-E2 starts), while runtime enforcement of the matrix is P01-H's; that records step was produced 22 Oct 2026 (APG-01_PERMISSION_MATRIX_D02_D05.csv, 136 rows, with its .md; F-PM-1 asks P01-E2 to classify the three notification entry points R-465-M01 put on the step-up inventory; F-PM-4 lists sixteen platform-gated routes outside the P01-E audit wiring as an unresolved record; Codex R-483-01..04 applied 22 Oct) ; Codex approved it and #483 merged 23 Oct as e19b538. P01-E2 (part 2) BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from that main (PACKET_P01-E2_ADM-005.md; evidence/P01-E2/): the 77 D-08a classes implemented (45 fail-closed reads through the audited route class, 29 fail-closed actions in their handlers, 3 routine reads; UNRESOLVED empty; the 16 F-PM-4 routes named UNCOVERED_PLATFORM_ROUTES and proposed to the Founder as F-P01E2-1; F-P01E2-3 a latent real-Mongo 500 on four billing receipts fixed); Codex REWORK at 9589afb (R-487-01: the twenty canonical actions now run under a durable action identity with a record proof, so a retry confirms instead of repeating; R-487-02: the starter reset keeps the audit trail; N-487-01/02) repaired 23 Oct as 945a5ca; Codex delta REWORK at 945a5ca (R-487-D01..D07: authority on every path and read-only replays, completion from the original plan and actor, fenced writes, lease-fenced owners, complete sibling discovery, held re-derivations and a generation-bounded reset, the alias released after a refused intent; N-487-D01/D02) repaired as e56053a; Codex delta-2 REWORK at e56053a (D08: a required Idempotency-Key, refused 428 before any effect, callers migrated; D02: historical evidence from the plan; D06: reset membership proven by record age; D07 open: a durable not-applied receipt needs an agreed shared editor contract, proposed) repaired except D07; Codex review of the repaired head pending. Classification acceptance does not complete ADM-005.","Local: test_admin_audit_durability_p01e.py AD-1..AD-43 (47 collected cases; AD-26, AD-28, AD-28b, AD-31b, AD-33, AD-34, AD-37b, AD-38 and AD-43 on real local Mongo; the b7d1026 records' AD-33 claim was false and is corrected) through the real routers with a fake audit store that can fail on the n-th write and a fake provider that can commit then lose its reply; the suites around the wrapped routes, audit service, admin portal, console, guards and role isolation PASS after nine suites gained a companion fixture beside their own (no assertion changed); full non-live backend suite 2543 passed; frontend Jest AdminLayout.auditDegraded.test.jsx (3); whole frontend suite 77/301 and CI-mode build. Mutation: Assist back to fail-open, intent failure swallowed, portal router without the denial route class each caught. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-E: REWORK R-420-01..05 at cfe76c4, delta REWORK R-420-D01..D06 at 1a48bc3 delta-2 REWORK R-420-D01..D04/D07..D09 at b7d1026 delta-3 REWORK R-420-D03/D08/D10 at 8e12688 delta-4 REWORK R-420-D08 at e0fa08c and delta-5 REWORK R-420-D11 at f906789 (Codex), corrections applied 16-17 Oct; APPROVED at 3b2ff03 (Codex, 17 Oct), re-reviewed at each rebased head and APPROVED at 8cb55cd (Codex final-head, 18 Oct); merged d77dac9, tree identical. P01-E2: BUILT 23 Oct 2026 (#487); REWORK R-487-01/02, N-487-01/02 at 9589afb (Codex, 23 Oct), repaired as 945a5ca; delta REWORK R-487-D01..D07, N-487-D01/D02 at 945a5ca (Codex, 23 Oct), repaired as e56053a; delta-2 REWORK at e56053a (Codex, 24 Oct: D08 new, D02/D06 narrowed, D07 open), repaired except D07 (shared editor contract pending); Codex review of the repaired head pending","P01-E (part 1): ACCEPTED by the Founder 19 Oct 2026 at 8cb55cd, merged d77dac9, 'within the reviewed scope and documented limitations' (D-22). ADM-005 stays in progress (P01-E2 after the permission-matrix records step; P01-E3..E6; P01-H). D-08a audit classes approved 18 Oct 2026 as implementation policy",reviews/codex_pr420_approval_8cb55cd_2026-10-18/; decisions/founder_decisions_2026-10-18/,8cb55cd (P01-E; merged as d77dac9),,NOT_RECORDED
++ADM-005,0,P0,Audit,Define and implement durable audit for privileged operations,Founder,ADM-001;ADM-002,core/audit.py:148-173,Sensitive read/action has durable audit or transactional outbox evidence; injected audit-store failure follows documented policy and becomes visible; record contains no secrets.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"In progress; P01-E (part 1) accepted 19 Oct 2026 (D-22). In progress: P01-E built 15 Oct 2026 under D-08 (accepted with amendments 15 Oct; row in records PR #419): core/audit.py gains a fail-closed tier (record_required; required_action with an intent row before the action and a linked outcome row sharing one action_id, external_started marking the side-effect moment so a later exception is 'uncertain'; a lost outcome row is reported on the response as audit_outcome_recorded false, never read as 'nothing happened'); process-local audit health on /admin/portal/health and an audit-degraded banner with the failure count in the admin shell; core/audit_route.py records every per-surface 403 as an awaited permission.denied row (F-06-4); core/audit_policy.py names every route on the admin-portal router (the 26 #406 editor adapters included) and every /api/admin route on the five other wired routers as fail-closed read (4 Assist reads), fail-closed action (18: money, messaging, critical incl. the F-06-1 dunning tick and email pass, the two editor aliases of suspend / disable, and operation reconcile), routine read (13, each checked against its payload; alerts moved out because it names customers) or unresolved (77 at build time, behaviour unchanged, each then awaiting a Founder classification [historical: classes approved 18 Oct 2026 under D-08a; the runtime UNRESOLVED set stays unchanged until P01-E2 implements them]), plus 5 routes on routers P01-E does not wire; a test refuses any unclassified privileged route. Codex REWORK R-420-01..05 + N-420-01 applied 16 Oct: the five money actions carry a caller-chosen operation_id (core/operations.py: one row per operation, Stripe idempotency key and marker, a lost reply is a 502 uncertain receipt, a retry is refused until reconciled, reconcile finds the effect by marker or completes from the stored reference, a succeeded operation replays its receipt). Codex delta REWORK R-420-D01..D06 applied 16 Oct: the claim is an acknowledged compare-and-set with an attempt history and durable context / pinned provider request before any effect; reconciliation yields succeeded / in_flight / provider_failed / not_effected / insufficient_evidence from paged, status-aware provider evidence and never treats absence of evidence as absence of effect; local completion is idempotent by per-operation markers with $inc and the ledger is found by operation id; the operation is resolved before mutable balance checks and no-ops keep their identity; an unknown audit verification is shown as unknown; a local write is inside the effect boundary (suspend, disable, provider void, legal holds); the editor adapters carry audit_action_id / audit_outcome / audit_outcome_recorded through the acknowledgement, receipt and proof readback and the hook shows the gap; the banner describes a process-local observation with unknown and stale states. F-P01E-1: the credit route called a Stripe method that does not exist on stripe-python 15; fixed. Codex delta-2 REWORK R-420-D01..D04 (narrowed), D07..D09 applied 16 Oct: every claim is a compare-and-set on a lease version minting an owner token and every later ownership-sensitive write is fenced by it; a stored or direct provider result is judged by target, amount and status (pending → uncertain 202, failed → provider_failed 409, mismatch or missing field → uncertain 502, nothing applied); the binding is pinned once and a retry that no longer fits it is refused; the derived status is written by a checked retry against the total it was derived from; receipts are JSON-safe with deterministic ledger ids; the reconciliation's audit identity is taken after its audit context and persisted. Codex delta-3 REWORK R-420-D03/D08/D10 applied 16 Oct: the credit request is built from the pinned binding including currency and evidence is checked for it; each attempt and each reconciliation declares its exact audit action id on the operation row before any effect or evidence read, claims move the previous summary to history, saves and GET repairs are fenced on that identity and the lease version, no recovery by a broader match; the branding exception is anchored to a whole machine key. Codex delta-4 REWORK R-420-D08 (narrowed) applied 17 Oct: a GET never persists an absent outcome row as a confirmed loss; only a found row settles the verification, only the action's own handle asserts a loss. Codex delta-5 REWORK R-420-D11 applied 17 Oct: the editor receipt path follows the same rule (proof read-back and refresh settle only on a found row; a command carries its verified status onto a receipt a concurrent read completed). The automatic dunning tick and email pass leave job rows. Codex technically APPROVED 3b2ff03 on 17 Oct; rebased onto main after #419 (squashed; HANDOFF and this row reconciled) and returned for final-head review (PACKET_P01-E_ADM-005.md). Not an outbox; the passes have no operation identity; health is per process; the unresolved list and F-06-5 reads stay as named P01-E merged to main 19 Oct 2026 as d77dac9 (Codex APPROVED 8cb55cd, 18 Oct; tree identical). D-08a (18 Oct 2026): the 77 unresolved routes have Founder-approved audit classes (3 routine reads, 45 fail-closed reads, 29 fail-closed actions; decisions/founder_decisions_2026-10-18/); implementation and failure-path evidence = packet P01-E2 (ADM-005 part 2), not started, positioned after P01-D; the five outside-router routes are tracked here with ownership roles identified (18 Oct) and, since 19 Oct 2026 (D-08b), scoped packets assigned: P01-E3 provider-invoices run, P01-E4 Pulse visibility policy, P01-E5 trainer-package resync, P01-E6 guardian restriction create + withdraw under D-08b (PACKET_P01-E3..E6_ADM-005-outside.md; gate APG-01; prerequisites per packet; none started); the 77 routes' permission notes are reconciled into the D-02 / D-05 matrix as a reviewed records step that is P01-E2's entry requirement (before P01-E2 starts), while runtime enforcement of the matrix is P01-H's; that records step was produced 22 Oct 2026 (APG-01_PERMISSION_MATRIX_D02_D05.csv, 136 rows, with its .md; F-PM-1 asks P01-E2 to classify the three notification entry points R-465-M01 put on the step-up inventory; F-PM-4 lists sixteen platform-gated routes outside the P01-E audit wiring as an unresolved record; Codex R-483-01..04 applied 22 Oct) ; Codex approved it and #483 merged 23 Oct as e19b538. P01-E2 (part 2) BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from that main (PACKET_P01-E2_ADM-005.md; evidence/P01-E2/): the 77 D-08a classes implemented (45 fail-closed reads through the audited route class, 29 fail-closed actions in their handlers, 3 routine reads; UNRESOLVED empty; the 16 F-PM-4 routes named UNCOVERED_PLATFORM_ROUTES and proposed to the Founder as F-P01E2-1; F-P01E2-3 a latent real-Mongo 500 on four billing receipts fixed); Codex REWORK at 9589afb (R-487-01: the twenty canonical actions now run under a durable action identity with a record proof, so a retry confirms instead of repeating; R-487-02: the starter reset keeps the audit trail; N-487-01/02) repaired 23 Oct as 945a5ca; Codex delta REWORK at 945a5ca (R-487-D01..D07: authority on every path and read-only replays, completion from the original plan and actor, fenced writes, lease-fenced owners, complete sibling discovery, held re-derivations and a generation-bounded reset, the alias released after a refused intent; N-487-D01/D02) repaired as e56053a; Codex delta-2 REWORK at e56053a (D08: a required Idempotency-Key, refused 428 before any effect, callers migrated; D02: historical evidence from the plan; D06: reset membership proven by record age; D07 open: a durable not-applied receipt needs an agreed shared editor contract, proposed) repaired as 37788f2 except D07; Codex delta-3 REWORK at 37788f2 (D08 resolved; D02: barn-fee and fee-tier terms frozen in the plan; D06: the reset route refused until a writer-enforced boundary exists; D07: proposal v2 with the six amendments for Care via the G3 coordinator) repaired except D07; Codex review of the repaired head pending. Classification acceptance does not complete ADM-005.","Local: test_admin_audit_durability_p01e.py AD-1..AD-43 (47 collected cases; AD-26, AD-28, AD-28b, AD-31b, AD-33, AD-34, AD-37b, AD-38 and AD-43 on real local Mongo; the b7d1026 records' AD-33 claim was false and is corrected) through the real routers with a fake audit store that can fail on the n-th write and a fake provider that can commit then lose its reply; the suites around the wrapped routes, audit service, admin portal, console, guards and role isolation PASS after nine suites gained a companion fixture beside their own (no assertion changed); full non-live backend suite 2543 passed; frontend Jest AdminLayout.auditDegraded.test.jsx (3); whole frontend suite 77/301 and CI-mode build. Mutation: Assist back to fail-open, intent failure swallowed, portal router without the denial route class each caught. No staging run",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-E: REWORK R-420-01..05 at cfe76c4, delta REWORK R-420-D01..D06 at 1a48bc3 delta-2 REWORK R-420-D01..D04/D07..D09 at b7d1026 delta-3 REWORK R-420-D03/D08/D10 at 8e12688 delta-4 REWORK R-420-D08 at e0fa08c and delta-5 REWORK R-420-D11 at f906789 (Codex), corrections applied 16-17 Oct; APPROVED at 3b2ff03 (Codex, 17 Oct), re-reviewed at each rebased head and APPROVED at 8cb55cd (Codex final-head, 18 Oct); merged d77dac9, tree identical. P01-E2: BUILT 23 Oct 2026 (#487); REWORK R-487-01/02, N-487-01/02 at 9589afb (Codex, 23 Oct), repaired as 945a5ca; delta REWORK R-487-D01..D07, N-487-D01/D02 at 945a5ca (Codex, 23 Oct), repaired as e56053a; delta-2 REWORK at e56053a (Codex, 24 Oct: D08 new, D02/D06 narrowed, D07 open), repaired as 37788f2 except D07; delta-3 REWORK at 37788f2 (Codex, 24 Oct: D08 resolved, D02/D06 remaining, D07 proposal amendments), repaired; D07 proposal v2 pending agreement; Codex review of the repaired head pending","P01-E (part 1): ACCEPTED by the Founder 19 Oct 2026 at 8cb55cd, merged d77dac9, 'within the reviewed scope and documented limitations' (D-22). ADM-005 stays in progress (P01-E2 after the permission-matrix records step; P01-E3..E6; P01-H). D-08a audit classes approved 18 Oct 2026 as implementation policy",reviews/codex_pr420_approval_8cb55cd_2026-10-18/; decisions/founder_decisions_2026-10-18/,8cb55cd (P01-E; merged as d77dac9),,NOT_RECORDED
+ ADM-006,0,P0,Authorization,"Establish role, scope and action matrix",Founder,ADM-001,core/permissions.py; platform-role isolation tests; App.js:307,Matrix covers direct API/record/export access and distinguishes customer roles; Founder-only initial provisioning recorded; allow and deny acceptance fixtures defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"Complete: APG-00 PASSED 2026-10-13 D-02 accepted with limits 18 Oct 2026: server-side enforcement of the capability map on every privileged endpoint, removal of the barn-role double gate, financial roles limited to super-admin and billing-admin (billing-admin at zero under D-04), critical actions super-admin-only under D-05, no ops_admin — to be implemented as packet P01-H (runtime enforcement), positioned after P01-D and P01-E2 in the build order; the matrix design / reconciliation of the 77 routes' permission notes is a reviewed records step before P01-E2, produced 22 Oct 2026 as APG-01_PERMISSION_MATRIX_D02_D05.csv / .md (the P01-H change list: 61 rows change their gate after Codex R-483-01..04: financial repair Founder-only under D-04, legal-hold placement SA-only under D-05, the outside-router rows per D-08b, inventory gaps labelled F-PM-4; F-PM-2 alias / adapter agreement; F-PM-3 no execution window for non-Founder roles), awaiting Codex delta review; recording the decision is not enforcement.","Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ROLES_SCOPES_ACTIONS.md; docs/admin_portal/APG-00_ROUTE_ROLE_ACTION_MATRIX.csv,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-007,0,P0,Metrics,Create canonical customer and billing entity map,Founder,ADM-001,subscription_records.py; billing_provisioning.py; account_memberships,User/account/facility/practice/horse/subscription distinct; multi-facility and standalone customers map without duplicate account counts; test/synthetic/internal flags defined.,"Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)","Verify stated behavior, evidence and limits; accept or return for rework",Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,Complete: APG-00 PASSED 2026-10-13,"Design deliverable; source inspection; 14 mixed local checks in 2 modules (7 source/document, 4 unit/script, 3 in-process API on fake DB with mocked audit capture); builder and Codex runs PASS; not end-to-end/staging/production/MFA/durable-audit proof; application suites not run (not affected)",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-00,"Baseline, scope and decisions",,RV-01;RV-02;RV-04;RV-05;RV-07;RV-10;RV-11;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"READY_FOR_FOUNDER_ACCEPTANCE (Codex re-review 2026-10-13 of efe7ab1, set bfb2d49d); rev 3 = N-01/N-02 wording only. Historical: Codex review 1 REWORK (2f5efc6); Claude self-reviews","ACCEPTED: Founder, 2026-10-13, 'Once changes above made - founder approved' (D-11, D-13) on documents at 98d27c3 (set 2d43687c); not merge/release/deployment authority",docs/admin_portal/APG-00_ENTITY_MAP.md,98d27c3 (docs; application baseline b4ee8ef212037ed97bfa741d1f0578bac00e7444),source inspection at baseline (findings verified at fcf03c3; cited files unchanged at b4ee8ef); No deployed runtime environment exercised; local test environments and runs recorded in APG-00_REVIEW.md.,NOT_RECORDED (design gate; none requested)
+ ADM-008,0,P0,Revenue,Unify recurring revenue and plan-tier definitions,Founder,ADM-007,admin_portal/dashboard.py:124-150; admin_billing.py:87-124; reports.py:157-172,"Fixture totals reconcile monthly/six-month/annual, discounts, trials, past-due, currencies and missing amounts; plan_tier_code mapping explicit; two existing surfaces agree.","Claude Code (assigned builder; Founder assignment 13 Oct 2026, cited by Codex as plan Rev 3.1)","Codex (assigned reviewer; technical review, not a human approver)",Confirm business policy and verify fixture/provider reconciliation,Split into bounded dependency-ready packets; one active writer; parent complete only when all acceptance criteria pass,"Complete within the reviewed scope (D-23, 19 Oct 2026): P01-F merged as 5bccfb6 (tree 73db0501 = Codex-approved 9c7a108). Preserved, not closed: rows written before P01-F or from a webhook stay unknown until an operator resync (no backfill); ADM-054 population field; D-06 (7) publication gate; item-level discount valuation (F-P01F-2); gross amount (F-P01F-1). Codex notes N-461-D2-01..03 applied in the records PR that records D-23 (item + customer discount unknown; six persistence sites; fixtures grain wording). History: In progress: P01-F BUILT 19 Oct 2026 on claude/admin-portal-p01f from main 1639dfb (PACKET_P01-F_ADM-008.md): one contract in core/recurring_revenue.py used by the portal KPI and the billing overview; §2 fixtures and the entity map revised first; the Stripe projection writes currency, live mode and recurring discount; Codex REWORK R-461-01..07 (19 Oct, at d403303) applied the same day: population at the billing-workspace grain with absence of evidence unknown, independent uncertainty facts, every discount scope established, every currency and bucket rendered, exhaustive reads; Codex delta REWORK R-461-D01..D03 (at 77e2f1f) applied the same day: expanded customer persisted as its id, provider precedence for customer discounts, count labels at their grain; Codex delta review pending; Founder acceptance NOT_RECORDED. History: Decision recorded: D-06 accepted with amendments 15 Oct 2026 (net recurring value after recurring discounts; trials and cancelled excluded; past-due separate; per-cycle normalisation, half-up per subscription, summed; currencies separate; explicit zero never falls back; catalog fallback by plan and cycle as a separate estimate; missing amount/cycle/currency/discount disclosed as unknown; both surfaces share one contract; D-01c still required before publication). P01-F is second in the accepted build order after P01-E; the §2 fixtures are revised first; not started D-01 accepted with amendments and D-01c accepted (amended; field and backfill planning only) 18 Oct 2026: P01-F also updates the entity map and the independent fixtures before any customer-labelled total, reports workspace and income-recipient counts separately until the income-to-workspace mapping exists, and carries the near-term derived / coverage population work with the ""Provisional — derived exclusions; classification incomplete"" label; the field, history and migration work is ADM-054 (APG-06).","Local only, 19 Oct 2026 (after R-461 and R-461-D corrections): backend/tests/test_recurring_revenue_p01f.py 67 passed (EX-1/EX-2 on local Mongo); P01-F + P01-G + six-month + store source model + Directive 23 135 passed in one run; the two P01-F frontend suites 12 passed; live-API suites (admin7a, 15b, directive23, admin2) and the two rewritten 15e cases against a local uvicorn; guards clean. Not CI-verified, not staging",Unestimated; calibrate from 3-5 accepted representative packets and Founder weekly capacity,APG-01,Secure and truthful foundations,APG-00,RV-02;RV-B;RV-D;RV-H;RV-I;RV-04;RV-05;RV-07;RV-08,Review required task acceptance plus affected Section 12 checks on integrated build; record evidence and Founder acceptance separately from release authorization,"P01-F: REWORK R-461-01..07 at d403303 and delta REWORK R-461-D01..D03 at 77e2f1f (Codex, 19 Oct), corrections applied the same day; APPROVED at 9c7a108 (Codex delta-2, 19 Oct; notes N-461-D2-01..03 non-blocking); merged 5bccfb6, tree identical","ACCEPTED by the Founder 19 Oct 2026 at 9c7a108, merged 5bccfb6, 'within the reviewed scope and documented limitations' (D-23); ADM-008 complete within that scope. Not closed: pre-P01-F / webhook rows unknown until resync, ADM-054, D-06 (7) publication gate, F-P01F-1/F-P01F-2",PACKET_P01-F_ADM-008.md; evidence/P01-F/P01-F_BUILD_RECORD_2026-10-19.md (SHA256SUMS.txt); reviews/codex_pr461_rework_d403303_2026-10-19/; reviews/codex_pr461_delta_rework_77e2f1f_2026-10-19/; reviews/codex_pr461_approval_9c7a108_2026-10-19/,9c7a108 (P01-F; merged as 5bccfb6),local test environments (in-process routers over fakes; local Mongo harness; local uvicorn for the live-API suites; local Jest),NOT_RECORDED
+diff --git a/docs/admin_portal/HANDOFF.md b/docs/admin_portal/HANDOFF.md
+index 9b49b56f..ec5565e3 100644
+--- a/docs/admin_portal/HANDOFF.md
++++ b/docs/admin_portal/HANDOFF.md
+@@ -2,7 +2,7 @@
+ 
+ **Roles:** builder **Claude Code**; reviewer **Codex** (the Founder's assignment, 13 Oct 2026; Codex cites it as plan Revision 3.1, whose text is not in this repository). One active writer.
+ **Active writer:** Claude Code. Records merge to `main` through squash auto-merge pinned to the reviewed head (Founder instruction, 13 Oct). For evidence and records PRs, auto-merge is armed only after Codex's review of that head.
+-**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy D-03 was **accepted with amendments on 15 Oct 2026** (implementation authority only; row below): P01-D (ADM-003 part 2) was then pending implementation and acceptance, not blocked on a decision [historical, 15 Oct; merged and accepted 22 Oct, D-25]; no staging-role restoration is authorized (D-16). **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`). Codex approved `8c3d40d` (#415), merged as `353c200` (tree identical), Founder accepted part 1 on 15 Oct (D-19); ADM-003 stays in progress: mandatory enrolment, step-up and remembered-device policy are decided (D-03, amended) and await implementation and acceptance in P01-D; D-02 (permission policy) is a separate decision. Records merged: #416 → `3d7b235` (tree identical to `6c65ce6`; Codex approval pack stored). **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the KPI and report cards show unavailable values with coverage and data-through, the integration cards the last valid observation, and subscription-health unavailable counts with coverage in its partial notice (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`). Codex approved `6b6a0fc` (#417, after REWORK at `6af0294` and delta approval at `55df7aa`), merged as `bb832a3` (tree identical), **Founder accepted 15 Oct (D-20)** within the reviewed scope and documented limitations; the follow-up the Founder directed with D-20 (the subscription-health card states its own coverage and data-through, "unknown" when no read succeeded) was approved by Codex at `13c874c` (#418), merged as `fe19253` (tree identical) and **accepted 15 Oct (D-21): ADM-009 is complete within the reviewed scope**; a Jobs heartbeat and delivery evidence (Resend and Jobs stay `configured_unobserved`; `SCHEDULER_ENABLED` is stated intent), population exclusion from counts (D-01c), MRR normalisation (ADM-008 / D-06), the pulse route and the CSV export are deferred separately. APG-01 stayed open on ADM-003 (part 2), ADM-005 and ADM-008 at that point [historical, 15 Oct]; since 19 Oct (D-23) it stayed open on ADM-003 (part 2) and ADM-005 [historical]; since 22 Oct (D-25) on ADM-005 only. **P01-E (ADM-005) built** 15 Oct under D-08 (accepted with amendments 15 Oct; recorded in #419, merged as `5dbc35d`): a fail-closed audit tier (`record_required`; `required_action` with an intent row before the action and a linked outcome row sharing one `action_id`); the four Assist customer-data reads and eighteen named money, messaging and critical actions refuse with 503 `audit_unavailable` when the store does not acknowledge; the five money actions carry a caller-chosen `operation_id` claimed by an acknowledged compare-and-set, with a pinned provider request under a Stripe idempotency key, uncertain receipts, marker-guarded local effects and an evidence-aware reconcile route, so a lost reply cannot become a second effect and absence of evidence is never read as absence of effect (Codex R-420-01, R-420-D01..D05); a local write is inside the effect boundary (R-420-02); the #406 editor adapters carry the outcome-audit status and the hook shows a lost one (R-420-03); thirteen named routine reads fail open behind a banner that describes the process-local failure history with unknown and stale states (N-420-01); seventy-seven privileged routes are named unresolved with unchanged behaviour (the 24 remaining editor routes and `alerts` among them, R-420-04/05); every per-surface 403 leaves an awaited `permission.denied` row; the automatic dunning tick and email pass leave job rows (`PACKET_P01-E_ADM-005.md`, `evidence/P01-E/`); Codex REWORK R-420-01..05 and delta REWORK rounds R-420-D01..D11 applied 16–17 Oct; Codex technically approved `3b2ff03` on 17 Oct; the branch was rebased onto `main` after #419 (one squashed commit, the two shared records reconciled) and after #437 and #443–#449, each head re-reviewed [historical]; **Codex approved `8cb55cd` on 18 Oct and it was squash-merged 19 Oct 03:25:57Z as `d77dac9` (tree identical)**; **Founder accepted P01-E on 19 Oct (D-22)**; ADM-005 stays in progress (P01-E2, E3 … E6, P01-H). **P01-F (ADM-008) built** 19 Oct on `claude/admin-portal-p01f` from `main` `1639dfb` under D-06 (amended) and D-01 / D-01c: the `APG-00_FIXTURES.md` §2 fixtures and expected totals and the entity map §3 / §4 revised first; one contract (`core/recurring_revenue.py`) read by the portal KPI and the billing overview (net of recurring discounts, trials and cancelled excluded, past-due separate, half-up per subscription then sum, per currency, explicit zero never a fallback, catalog estimate by plan and cycle as a separate contribution, every missing input disclosed as unknown, derived population exclusions labelled "Provisional — derived exclusions; classification incomplete" with coverage); the Stripe projection writes `currency`, `provider_livemode` and `recurring_discount_cents`; the subscriptions report groups by `plan_tier_code`; the superseded trial-inclusive "committed MRR" removed; both admin pages show the headline with its disclosures (`PACKET_P01-F_ADM-008.md`, `evidence/P01-F/`). Rows written before P01-F are reported unknown until re-projected; no backfill. Codex returned REWORK R-461-01..07 at `d403303` (#461; an unclassified business had been counted as a customer; purchaser and workspace classifications conflated; the pinned client's `source.coupon` shape unread; a discount asserted from one scope; population uncertainty hiding other unknowns; non-USD past-due unrendered; capped reads) and advisory N-461-01; all applied 19 Oct (population at the billing-workspace grain, absence of evidence unknown, independent uncertainty facts with a conditional value, every discount scope established, every currency and bucket rendered, exhaustive reads, expiry re-evaluated); Codex's delta REWORK R-461-D01..D03 at `77e2f1f` (the resync had persisted the expanded customer object as the customer id; a customer discount was applied despite a subscription discount; count labels at the wrong grain) applied the same day. **Codex approved `9c7a108` (delta-2, 19 Oct) and it was squash-merged 19 Oct 13:41:17Z as `5bccfb6` (tree `73db0501` identical); Founder accepted P01-F on 19 Oct (D-23): ADM-008 is complete within the reviewed scope.** Codex's non-blocking notes N-461-D2-01 … 03 (item + customer discount unknown; six persistence sites; fixtures grain wording) are applied in the records PR that records D-22 / D-23 and stores the approval pack. APG-01 stays open on ADM-005 only (since 22 Oct, D-25). Records merged: #464 → `65b550e` (tree identical to the approved `91da197`; D-22 / D-23, the #461 approval pack, N-461-D2-01 … 03). **P01-D (ADM-003 part 2) built** 19 Oct on `claude/admin-portal-p01d` from `main` `65b550e` under D-03: `core/privileged_session.py` makes every privileged gate require an ok privileged session (enrolled, MFA proven on this sign-in, 30 min idle / 12 h absolute, not revoked; `X-Privileged-Session` codes, audited); remembered devices never substitute for platform roles; a refresh re-issues the same session; `POST /auth/mfa/step-up` and a 10-minute step-up bound to user and session on the D-08 sensitive set and on factor replacement / disable; recovery by vault-held code or the audited `scripts/reset_platform_mfa.py` with `PLATFORM_MFA_RECOVERY_RUNBOOK.md`, both paths tested; the admin shell shows enrolment, step-up and sign-in-again states; customers unchanged (`PACKET_P01-D_ADM-003.md`, `evidence/P01-D/`). Codex approved `c81f918` (21 Oct, after the rework rounds recorded in the packet and D-24) and the final head `d90c924`; the branch then took `main` `dcac8e0` and `cfeae79` (no P01-D overlap) and **merged 22 Oct 2026 as `314842e` (tree `38127ac9` identical to `7b6a422`)**; **Founder accepted P01-D on 22 Oct (D-25): ADM-003 is complete within the reviewed scope.** APG-01 stays open on ADM-005 only. **22 Oct, records:** #482 (D-25 and the #465 merge record) merged as `4ff7e47` (tree identical to the Codex-approved `ecd115a`); the **permission-matrix records step** that is P01-E2's entry requirement is produced: `APG-01_PERMISSION_MATRIX_D02_D05.csv` (136 rows) with `APG-01_PERMISSION_MATRIX_D02_D05.md`, every one of the 77 D-08a routes reconciled into the D-02 / D-04 / D-05 target with its note quoted, the P01-H change list computed from the gates as built, and four findings for the owning packets (F-PM-1 … F-PM-4); Codex REWORK R-483-01 … 04 (financial repair under D-04, legal-hold placement critical, outside-router rows per D-08b, inventory absence is not absence of privilege) applied 22 Oct with a records-invariant test; **Codex approved the correction content at `58e73c2`** (N-483-D01 count wording applied; approval pack `reviews/codex_pr483_approval_58e73c2_2026-10-22/`); `main` `d741fb2` (#485) merged; Codex approved the final head `22c4f36` and the bare merge `367c299`; **#483 merged 23 Oct as `e19b538`** (tree `21662af` identical). **P01-E2 (ADM-005 part 2) built 23 Oct** on `claude/admin-portal-p01e2` from that main (`PACKET_P01-E2_ADM-005.md`, `evidence/P01-E2/`): the 77 D-08a classes implemented; Codex REWORK on `9589afb` (23 Oct: R-487-01 canonical actions lacked a durable retry identity; R-487-02 the starter reset deleted its own intent; N-487-01 counts and coverage; N-487-02 rewrap counters) repaired as `945a5ca`; Codex delta REWORK on `945a5ca` (R-487-D01 … D07: replay authority and side effects, sibling inputs, unfenced scalar writes, stale owners, the sibling page cap, the reset retry, the refused alias held for ever; N-487-D01 / D02) repaired as `e56053a`; Codex delta-2 REWORK on `e56053a` (24 Oct: R-487-D08 a headerless request had no recoverable identity, R-487-D02 and D06 narrowed, R-487-D07 open) repaired except D07, which awaits agreement on a shared editor contract (proposal in `Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_2026-10-24.md`; packet section "Delta-2 dispositions"); Codex review of the repaired head pending, auto-merge off. Note (15 Oct): `main` also carries the Codex everyday-workflow branches #404 → #405 → #406 (merged 17:02Z by merge commit, outside this build's sequence; no `docs/admin_portal` changes); this records branch and P01-E were rebased onto that `main`.
++**Current gate / task / packet:** APG-00 **PASSED** 13 Oct 2026. APG-01 open. ADM-002 / P01-A: code merged (`b7d39b1`, #400); staging tooling approved and merged (#401 → `3ae9b7f`); **staging capture complete** (13 Oct 18:23Z on `3ae9b7f`, Render `dep-db770arl550s73avtaa0`; evidence #402 → `6a5c336`). **Codex reviewed the core specimen evidence: it passes within stated limits.** The sender evidence is bounded: zero matching fixture-domain and sender log lines in the queried service and window, a seven-request positive control, and zero fixture notifications; not proof that no mail was attempted (receipt `evidence/P01-A/P01-A_STAGING_LOG_RECEIPT_2026-10-13.md`). Codex approved the evidence records at `de7124c`; #403 squash-merged as `2614072` (tree identical to the final head `d9ee66e`). **Founder accepted P01-A on 14 Oct 2026** within the reviewed scope and documented evidence limitations (D-15): **ADM-002 is complete for its original Assist secret-exposure fix**, and its follow-up P01-I / F-P01A-1 is **complete** (below), so nothing on ADM-002 is outstanding. The dedicated staging operator `UAT_PLATFORM_LOGIN_GATE_D` was **demoted** on the Gate D database on the Founder's decision (D-16, 13 Oct): role removed through the audited bootstrap, sessions ended; account and vault item kept. **Verified 14 Oct 13:59Z** with the Codex-approved verifier (#408 → `a0abf68`): no platform role before or after, `/api/admin/portal/me` and Assist search both 403, the run's own session signed out and confirmed revoked, exit 0 (`evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`). Cowork's Directive 38B log read (received 14 Oct) agrees: the server logged exactly those two 403s, one login 200 and one logout 200 for the run; Cowork reported no matching `/api/admin/portal/...` 200 lines in a user-ID full-text search on the service from 13 Oct 18:23:38Z through 14 Oct 20:54Z, a bounded search result (interpretation note in `evidence/P01-A/STAGING_OPERATOR_DEMOTION_2026-10-14.md`, Part B). Records merged: #409 → `907e9af` (tree identical to `f6bffef`); #410 → `f226afe` (tree identical to `a3a5777`; Codex approval pack stored). **P01-I complete**: Codex approved `97e7f54` (#411), merged as `4b5af4c` (tree identical), Founder accepted 14 Oct (D-17); the ADM-002 follow-up F-P01A-1 is closed. MFA policy D-03 was **accepted with amendments on 15 Oct 2026** (implementation authority only; row below): P01-D (ADM-003 part 2) was then pending implementation and acceptance, not blocked on a decision [historical, 15 Oct; merged and accepted 22 Oct, D-25]; no staging-role restoration is authorized (D-16). **P01-B (ADM-004) complete**: `submitter_user_id` is the canonical ticket requester, the three legacy names are read-only aliases, the canonical field wins, and the 200-ticket limit counts eligible tickets only; a person's tickets appear once on their Assist account view (`PACKET_P01-B_ADM-004.md`, `evidence/P01-B/`). Codex approved `9837076` (#413), merged as `aa74b00` (tree identical), Founder accepted 15 Oct (D-18). The legacy-requester roster follow-up stays under ADM-014. Records merged: #414 → `ba6fc64` (tree identical to `bb4ec31`; Codex approval pack stored). **P01-C (ADM-003 part 1) built** 15 Oct: `AdminLogin` completes the MFA challenge through the existing `verifyMfa`, honours a safe internal `?redirect=`, keeps the forbidden rule for non-platform accounts, offers no remember-device control and passes `remember_device=false` when challenged (the shared `AuthContext.login` still forwards a device token saved by the customer sign-in, which the server may accept; policy for platform roles is P01-D / D-03), and holds "Start over" while a verification is in flight (`PACKET_P01-C_ADM-003.md`, `evidence/P01-C/`). Codex approved `8c3d40d` (#415), merged as `353c200` (tree identical), Founder accepted part 1 on 15 Oct (D-19); ADM-003 stays in progress: mandatory enrolment, step-up and remembered-device policy are decided (D-03, amended) and await implementation and acceptance in P01-D; D-02 (permission policy) is a separate decision. Records merged: #416 → `3d7b235` (tree identical to `6c65ce6`; Codex approval pack stored). **P01-G (ADM-009) built** 15 Oct: a failed KPI or report read is null and named (`_unavailable`, `_coverage`, `_data_through`), never 0 or {}; a partial KPI result is not cached; integrations keep `configured` apart from `observed`, with "healthy" only when configured, observed, something observed and nothing needing attention (`unavailable` and `configured_unobserved` otherwise), webhooks' `configured` from the signing secret, and a failed slug listed as unavailable rather than dropped; the KPI and report cards show unavailable values with coverage and data-through, the integration cards the last valid observation, and subscription-health unavailable counts with coverage in its partial notice (`PACKET_P01-G_ADM-009.md`, `evidence/P01-G/`). Codex approved `6b6a0fc` (#417, after REWORK at `6af0294` and delta approval at `55df7aa`), merged as `bb832a3` (tree identical), **Founder accepted 15 Oct (D-20)** within the reviewed scope and documented limitations; the follow-up the Founder directed with D-20 (the subscription-health card states its own coverage and data-through, "unknown" when no read succeeded) was approved by Codex at `13c874c` (#418), merged as `fe19253` (tree identical) and **accepted 15 Oct (D-21): ADM-009 is complete within the reviewed scope**; a Jobs heartbeat and delivery evidence (Resend and Jobs stay `configured_unobserved`; `SCHEDULER_ENABLED` is stated intent), population exclusion from counts (D-01c), MRR normalisation (ADM-008 / D-06), the pulse route and the CSV export are deferred separately. APG-01 stayed open on ADM-003 (part 2), ADM-005 and ADM-008 at that point [historical, 15 Oct]; since 19 Oct (D-23) it stayed open on ADM-003 (part 2) and ADM-005 [historical]; since 22 Oct (D-25) on ADM-005 only. **P01-E (ADM-005) built** 15 Oct under D-08 (accepted with amendments 15 Oct; recorded in #419, merged as `5dbc35d`): a fail-closed audit tier (`record_required`; `required_action` with an intent row before the action and a linked outcome row sharing one `action_id`); the four Assist customer-data reads and eighteen named money, messaging and critical actions refuse with 503 `audit_unavailable` when the store does not acknowledge; the five money actions carry a caller-chosen `operation_id` claimed by an acknowledged compare-and-set, with a pinned provider request under a Stripe idempotency key, uncertain receipts, marker-guarded local effects and an evidence-aware reconcile route, so a lost reply cannot become a second effect and absence of evidence is never read as absence of effect (Codex R-420-01, R-420-D01..D05); a local write is inside the effect boundary (R-420-02); the #406 editor adapters carry the outcome-audit status and the hook shows a lost one (R-420-03); thirteen named routine reads fail open behind a banner that describes the process-local failure history with unknown and stale states (N-420-01); seventy-seven privileged routes are named unresolved with unchanged behaviour (the 24 remaining editor routes and `alerts` among them, R-420-04/05); every per-surface 403 leaves an awaited `permission.denied` row; the automatic dunning tick and email pass leave job rows (`PACKET_P01-E_ADM-005.md`, `evidence/P01-E/`); Codex REWORK R-420-01..05 and delta REWORK rounds R-420-D01..D11 applied 16–17 Oct; Codex technically approved `3b2ff03` on 17 Oct; the branch was rebased onto `main` after #419 (one squashed commit, the two shared records reconciled) and after #437 and #443–#449, each head re-reviewed [historical]; **Codex approved `8cb55cd` on 18 Oct and it was squash-merged 19 Oct 03:25:57Z as `d77dac9` (tree identical)**; **Founder accepted P01-E on 19 Oct (D-22)**; ADM-005 stays in progress (P01-E2, E3 … E6, P01-H). **P01-F (ADM-008) built** 19 Oct on `claude/admin-portal-p01f` from `main` `1639dfb` under D-06 (amended) and D-01 / D-01c: the `APG-00_FIXTURES.md` §2 fixtures and expected totals and the entity map §3 / §4 revised first; one contract (`core/recurring_revenue.py`) read by the portal KPI and the billing overview (net of recurring discounts, trials and cancelled excluded, past-due separate, half-up per subscription then sum, per currency, explicit zero never a fallback, catalog estimate by plan and cycle as a separate contribution, every missing input disclosed as unknown, derived population exclusions labelled "Provisional — derived exclusions; classification incomplete" with coverage); the Stripe projection writes `currency`, `provider_livemode` and `recurring_discount_cents`; the subscriptions report groups by `plan_tier_code`; the superseded trial-inclusive "committed MRR" removed; both admin pages show the headline with its disclosures (`PACKET_P01-F_ADM-008.md`, `evidence/P01-F/`). Rows written before P01-F are reported unknown until re-projected; no backfill. Codex returned REWORK R-461-01..07 at `d403303` (#461; an unclassified business had been counted as a customer; purchaser and workspace classifications conflated; the pinned client's `source.coupon` shape unread; a discount asserted from one scope; population uncertainty hiding other unknowns; non-USD past-due unrendered; capped reads) and advisory N-461-01; all applied 19 Oct (population at the billing-workspace grain, absence of evidence unknown, independent uncertainty facts with a conditional value, every discount scope established, every currency and bucket rendered, exhaustive reads, expiry re-evaluated); Codex's delta REWORK R-461-D01..D03 at `77e2f1f` (the resync had persisted the expanded customer object as the customer id; a customer discount was applied despite a subscription discount; count labels at the wrong grain) applied the same day. **Codex approved `9c7a108` (delta-2, 19 Oct) and it was squash-merged 19 Oct 13:41:17Z as `5bccfb6` (tree `73db0501` identical); Founder accepted P01-F on 19 Oct (D-23): ADM-008 is complete within the reviewed scope.** Codex's non-blocking notes N-461-D2-01 … 03 (item + customer discount unknown; six persistence sites; fixtures grain wording) are applied in the records PR that records D-22 / D-23 and stores the approval pack. APG-01 stays open on ADM-005 only (since 22 Oct, D-25). Records merged: #464 → `65b550e` (tree identical to the approved `91da197`; D-22 / D-23, the #461 approval pack, N-461-D2-01 … 03). **P01-D (ADM-003 part 2) built** 19 Oct on `claude/admin-portal-p01d` from `main` `65b550e` under D-03: `core/privileged_session.py` makes every privileged gate require an ok privileged session (enrolled, MFA proven on this sign-in, 30 min idle / 12 h absolute, not revoked; `X-Privileged-Session` codes, audited); remembered devices never substitute for platform roles; a refresh re-issues the same session; `POST /auth/mfa/step-up` and a 10-minute step-up bound to user and session on the D-08 sensitive set and on factor replacement / disable; recovery by vault-held code or the audited `scripts/reset_platform_mfa.py` with `PLATFORM_MFA_RECOVERY_RUNBOOK.md`, both paths tested; the admin shell shows enrolment, step-up and sign-in-again states; customers unchanged (`PACKET_P01-D_ADM-003.md`, `evidence/P01-D/`). Codex approved `c81f918` (21 Oct, after the rework rounds recorded in the packet and D-24) and the final head `d90c924`; the branch then took `main` `dcac8e0` and `cfeae79` (no P01-D overlap) and **merged 22 Oct 2026 as `314842e` (tree `38127ac9` identical to `7b6a422`)**; **Founder accepted P01-D on 22 Oct (D-25): ADM-003 is complete within the reviewed scope.** APG-01 stays open on ADM-005 only. **22 Oct, records:** #482 (D-25 and the #465 merge record) merged as `4ff7e47` (tree identical to the Codex-approved `ecd115a`); the **permission-matrix records step** that is P01-E2's entry requirement is produced: `APG-01_PERMISSION_MATRIX_D02_D05.csv` (136 rows) with `APG-01_PERMISSION_MATRIX_D02_D05.md`, every one of the 77 D-08a routes reconciled into the D-02 / D-04 / D-05 target with its note quoted, the P01-H change list computed from the gates as built, and four findings for the owning packets (F-PM-1 … F-PM-4); Codex REWORK R-483-01 … 04 (financial repair under D-04, legal-hold placement critical, outside-router rows per D-08b, inventory absence is not absence of privilege) applied 22 Oct with a records-invariant test; **Codex approved the correction content at `58e73c2`** (N-483-D01 count wording applied; approval pack `reviews/codex_pr483_approval_58e73c2_2026-10-22/`); `main` `d741fb2` (#485) merged; Codex approved the final head `22c4f36` and the bare merge `367c299`; **#483 merged 23 Oct as `e19b538`** (tree `21662af` identical). **P01-E2 (ADM-005 part 2) built 23 Oct** on `claude/admin-portal-p01e2` from that main (`PACKET_P01-E2_ADM-005.md`, `evidence/P01-E2/`): the 77 D-08a classes implemented; Codex REWORK on `9589afb` (23 Oct: R-487-01 canonical actions lacked a durable retry identity; R-487-02 the starter reset deleted its own intent; N-487-01 counts and coverage; N-487-02 rewrap counters) repaired as `945a5ca`; Codex delta REWORK on `945a5ca` (R-487-D01 … D07: replay authority and side effects, sibling inputs, unfenced scalar writes, stale owners, the sibling page cap, the reset retry, the refused alias held for ever; N-487-D01 / D02) repaired as `e56053a`; Codex delta-2 REWORK on `e56053a` (24 Oct: R-487-D08 a headerless request had no recoverable identity, R-487-D02 and D06 narrowed, R-487-D07 open) repaired as `37788f2` except D07; Codex delta-3 REWORK on `37788f2` (24 Oct: D08 resolved; D02 historical defaults and D06 reset membership remaining; D07 proposal amendments) repaired: terms frozen in the plan, the reset route refused until a writer-enforced boundary exists; D07 proposal v2 for Care and the G3 coordinator (`Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_v2_2026-10-24.md`; packet section "Delta-3 dispositions"); Codex review of the repaired head pending, auto-merge off. Note (15 Oct): `main` also carries the Codex everyday-workflow branches #404 → #405 → #406 (merged 17:02Z by merge commit, outside this build's sequence; no `docs/admin_portal` changes); this records branch and P01-E were rebased onto that `main`.
+ **APG-00 source baseline (historical snapshot, 13 Oct 2026):** `b4ee8ef`; production then `45e02ee` (code = `2f86de3`), staging then `b4ee8ef`.
+ **Latest observed deployment (13 Oct 2026):** staging (Gate D app-development, `srv-dac5ttp5efls73flnsgg`) on `main`. The capture ran on `3ae9b7f` (deploy run `38442330911`, Render `dep-db770arl550s73avtaa0`; Codex independently confirmed the workflow job). Later docs-only merges (`6a5c336`, #402) redeploy staging with no code change. Production unchanged at `45e02ee`; no promotion authorized. (Historical: the 15:14Z observation recorded earlier is superseded.)
+ **Document identity:** reviewed set `a5fca9ad…` = `2f5efc6`; corrected set `bfb2d49d…` = `efe7ab1` (Codex re-reviewed: READY_FOR_FOUNDER_ACCEPTANCE); rev 3 (N-01/N-02 wording plus review record) = the next commit, whose hash is in its commit message.
+@@ -89,7 +89,7 @@ Present (13): Dashboard, Users, Platform Roles, Facilities, Horses, Subscription
+ 
+ ## Next actions
+ 
+-1. **Codex:** review the repaired **P01-E2** head on #487 (`PACKET_P01-E2_ADM-005.md`, sections "Action identity", "Starter reset", "Rewrap counters" and "Delta rework dispositions"; `core/admin_action_claims.py`; the alias release in `core/admin_editor_commands.py`; the delta matrix `backend/tests/test_admin_action_claims_delta_p01e2.py` and AC-1 … AC-11; the required `Idempotency-Key` and its caller migration). **Shared-file owner (G3) with Codex and the Founder:** agree or amend the D07 shared editor contract proposal before it is written. P01-D (#465) merged `314842e` and was accepted (D-25); its instruction here is complete. Keep auto-merge off until Codex approves the exact head.
++1. **Codex:** review the repaired **P01-E2** head on #487 (`PACKET_P01-E2_ADM-005.md`, sections "Action identity", "Starter reset", "Rewrap counters" and "Delta rework dispositions"; `core/admin_action_claims.py`; the alias release in `core/admin_editor_commands.py`; the delta matrix `backend/tests/test_admin_action_claims_delta_p01e2.py` and AC-1 … AC-11; the required `Idempotency-Key` and its caller migration). **Care (shared editor and hook writer), via the G3 coordinator:** agree or amend the D07 proposal v2 before anyone writes it; Codex reviews the agreed semantics. P01-D (#465) merged `314842e` and was accepted (D-25); its instruction here is complete. Keep auto-merge off until Codex approves the exact head.
+ 2. **Founder:** P01-E and P01-F are accepted (D-22 / D-23, 19 Oct). D-09 is resolved (Monday to Sunday 8 am–7 pm Central; urgent within 2 hours, non-urgent within 24 hours; Founder-only, no backup named). The out-of-hours clocking was supplied later on 19 Oct (urgent: within 2 hours of 8 am; non-urgent: during the following business day), so D-09 has no outstanding input. D-08b (19 Oct) decided the guardian protective-create / withdrawal policy and assigned the five outside-router routes to packets P01-E3 … P01-E6. P01-E part 1 is accepted (D-22; ADM-005 still in progress) and P01-F / ADM-008 is complete within D-23's scope; ADM-003 is complete within D-25's scope (22 Oct); ADM-005 alone remains before APG-01 closes. Any future test needing the operator's role is a separate decision per D-16.
+-3. **Claude Code:** D-08, D-06 and D-03 were accepted with amendments on 15 Oct and D-01 / D-01b / D-01c / D-02 / D-04 / D-05 / D-14 and the D-08a addendum on 18 Oct (rows above; implementation authority only). Build in the Founder's accepted order, now extended with the two packets those decisions position: **P01-F** (ADM-008; **merged `5bccfb6` and accepted 19 Oct, D-23**) → **P01-D** (ADM-003 part 2, D-03; **merged `314842e` and accepted 22 Oct, D-25**) → **P01-E2** (ADM-005 part 2: the 77 approved audit classes implemented in `core/audit_policy.py` with the required evidence; **entry requirement: the 77 routes' permission notes reconciled into the D-02 / D-05 permission matrix as a records step, reviewed by Codex before P01-E2 starts; produced 22 Oct as `APG-01_PERMISSION_MATRIX_D02_D05.csv` / `.md`, Codex-approved, merged 23 Oct as `e19b538`**; **P01-E2 built 23 Oct as #487; Codex REWORK on `9589afb`, delta REWORK on `945a5ca` and delta-2 REWORK on `e56053a` repaired except D07 (shared editor contract pending); Codex review of the repaired head pending**) → **P01-H** (runtime enforcement of that matrix: D-02 / D-04 / D-05); each on a fresh branch from `main`, auto-merge off until Codex reviews the resulting head. P03-GRANT (ADM-053) and the population field packet (ADM-054) are planned under their gates. The five outside-router routes are assigned (D-08b, 19 Oct): **P01-E3** provider-invoices run, **P01-E4** Pulse visibility policy, **P01-E5** trainer-package resync, **P01-E6** guardian restriction create + withdraw — packet files `PACKET_P01-E3…E6_ADM-005-outside.md`, scheduled through their stated prerequisites (E3 and E5 after P01-D and P01-H; E4 needs the merged P01-E core; E6 needs that plus a demonstrated durable atomic commit on the supported Mongo topology) and never ahead of the accepted order; packet ids identify scope, not order.
++3. **Claude Code:** D-08, D-06 and D-03 were accepted with amendments on 15 Oct and D-01 / D-01b / D-01c / D-02 / D-04 / D-05 / D-14 and the D-08a addendum on 18 Oct (rows above; implementation authority only). Build in the Founder's accepted order, now extended with the two packets those decisions position: **P01-F** (ADM-008; **merged `5bccfb6` and accepted 19 Oct, D-23**) → **P01-D** (ADM-003 part 2, D-03; **merged `314842e` and accepted 22 Oct, D-25**) → **P01-E2** (ADM-005 part 2: the 77 approved audit classes implemented in `core/audit_policy.py` with the required evidence; **entry requirement: the 77 routes' permission notes reconciled into the D-02 / D-05 permission matrix as a records step, reviewed by Codex before P01-E2 starts; produced 22 Oct as `APG-01_PERMISSION_MATRIX_D02_D05.csv` / `.md`, Codex-approved, merged 23 Oct as `e19b538`**; **P01-E2 built 23 Oct as #487; Codex REWORK on `9589afb`, delta REWORK on `945a5ca` and delta-2 REWORK on `e56053a` and delta-3 REWORK on `37788f2` repaired except D07 (shared editor contract v2 pending); Codex review of the repaired head pending**) → **P01-H** (runtime enforcement of that matrix: D-02 / D-04 / D-05); each on a fresh branch from `main`, auto-merge off until Codex reviews the resulting head. P03-GRANT (ADM-053) and the population field packet (ADM-054) are planned under their gates. The five outside-router routes are assigned (D-08b, 19 Oct): **P01-E3** provider-invoices run, **P01-E4** Pulse visibility policy, **P01-E5** trainer-package resync, **P01-E6** guardian restriction create + withdraw — packet files `PACKET_P01-E3…E6_ADM-005-outside.md`, scheduled through their stated prerequisites (E3 and E5 after P01-D and P01-H; E4 needs the merged P01-E core; E6 needs that plus a demonstrated durable atomic commit on the supported Mongo topology) and never ahead of the accepted order; packet ids identify scope, not order.
+ 4. **Decisions still open:** later delegations under D-04 (none recorded). D-09 is fully resolved. Every other proposed decision, including the guardian policy (D-08b) and the outside-router packet mapping, is recorded in `APG_DECISION_LOG.md` section A2.
+diff --git a/docs/admin_portal/PACKET_P01-E2_ADM-005.md b/docs/admin_portal/PACKET_P01-E2_ADM-005.md
+index 311b23f3..b3fec3e1 100644
+--- a/docs/admin_portal/PACKET_P01-E2_ADM-005.md
++++ b/docs/admin_portal/PACKET_P01-E2_ADM-005.md
+@@ -20,9 +20,11 @@ Status: BUILT 23 Oct 2026 on claude/admin-portal-p01e2 from main e19b538
+   945a5ca. Codex reviewed 945a5ca on 23 Oct: REWORK (R-487-D01 … D07,
+   N-487-D01 / D02), repaired as e56053a. Codex reviewed e56053a on 24 Oct:
+   REWORK (R-487-D07 open, R-487-D08 new, R-487-D02 and R-487-D06 narrowed);
+-  D08, D02 and D06 repaired on the same branch; D07 awaits agreement on a shared
+-  editor contract (see "Delta-2 dispositions"); awaiting Codex review of the
+-  repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
++  D08, D02 and D06 repaired as 37788f2. Codex reviewed 37788f2 on 24 Oct:
++  REWORK (D08 resolved; D02 and D06 remaining; D07 open with six amendments to
++  the proposal); D02 and D06 repaired on the same branch and the D07 proposal
++  amended (v2) for Care and the G3 coordinator (see "Delta-3 dispositions");
++  awaiting Codex review of the repaired head; auto-merge off. Not Founder acceptance, not ADM-005 completion, not APG-01
+   closure. Packet row: APG-00_FIXTURES.md §3 (P01-E2, medium / high).
+ 
+ Problem: P01-E (merged d77dac9, accepted D-22) left 77 privileged routes named
+@@ -142,9 +144,12 @@ Design:
+       proposal is "Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_
+       2026-10-24.md", awaiting the shared-file owner's agreement. No shared
+       editor code or frontend code changed.
+-    Historical evidence (R-487-D02, narrowed): a completion records what the
+-      action itself did, from its plan: the barn-fee ledger's effective terms
+-      resolved as of the plan's own time, a user action's after-state as its
++    Historical evidence (R-487-D02): a completion records what the action
++      itself did, from its plan: the barn-fee ledger's effective terms (the
++      platform default included) resolved when the action was planned and
++      frozen in the plan, the fee tier's rate frozen the same way (a plan
++      without frozen terms is reported with historical_terms_recorded false,
++      never reconstructed from today's configuration), a user action's after-state as its
+       before-state with its own write applied, a facility re-enable's after
+       status from its write. The record as read at completion is a separate,
+       named observation (observed_now / observed_status_now).
+@@ -158,14 +163,13 @@ Design:
+   Starter reset (R-487-02, R-487-D06): core/seed_data.run_seed no longer
+     clears audit_log; the attempt row, this action's intent and its outcome, and
+     all earlier history survive the reset (a guard refuses the list if audit_log
+-    is ever added back). Membership is proven by each record's own age
+-    (R-487-D06, narrowed): a record is removed only when its ObjectId was
+-    generated in a second strictly before the reset started, or, for any other
+-    id type, its created_at is before the start. A record created in the start
+-    second or later, from any process, and a record whose age cannot be proven
+-    (another id type with no created_at) is left and counted (records_left).
+-    No snapshot read is needed, so it holds on a standalone server and a replica
+-    set alike. Assumption: writers' clocks agree to within the second.
++    is ever added back). R-487-D06 (delta-3): the /api/seed route refuses the
++    reset (409 starter_reset_unavailable) after its access and step-up gates and
++    before any claim, intent or effect, recording the attempt as denied, until a
++    writer-enforced maintenance boundary exists. Nothing the server can read
++    proves a record predates a reset (a client-generated id or timestamp can
++    predate a delayed insert; a standalone server has no snapshot). run_seed is
++    used only by the startup auto-seed, which runs on a database with no users.
+   Rewrap counters (N-487-02): the outcome keeps an explicit allowlist of the
+     real service's nested integer counters (rewrapped, held, already_current,
+     key_unavailable, changed_during_rotation, policy_migration_required,
+@@ -197,8 +201,8 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
+         that answers 404 / 422 is not counted as a measured denial).
+   AE-4  the three routine reads answer 200 with the store down and the loss is
+         counted; on a working store they leave a fail-open access row.
+-  AE-5  every one of the twenty canonical actions (N-487-01: the practice fee
+-        tier and the starter reset added): with the store down the intent is refused
++  AE-5  nineteen of the twenty canonical actions (N-487-01: the practice fee
++        tier added; the starter reset is refused before any effect, AE-5b): with the store down the intent is refused
+         before any write (the target row is unchanged, 503); with the store up
+         an intent row precedes the write and the outcome row shares its
+         action_id; the receipt carries audit_action_id / audit_outcome.
+@@ -233,15 +237,14 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
+         landed assignment (ledger row, resolution) before answering no-op.
+   AC-8  an outcome row lost after a completed action is written as a
+         resolution row on the next answer under the key; one ledger row.
+-  AC-9  the starter reset through the endpoint and the real seeder: earlier
+-        history, the attempt row, the intent and the outcome all survive.
++  AC-9  (delta-3) an enabled reset is refused 409 before any effect; every record,
++        the earlier history and a denied attempt row remain; no intent, no claim.
+   AC-10 an interruption after the destructive boundary: the trail survives,
+         the answer is uncertain, the retry settles it under the same id.
+-  AC-11 the reset stays off by default, refused before any effect with the
+-        audit store down, and blocked in production.
+-  AC-10 (reworked for D06) an uncertain reset is held under its key and a
+-        horse created after it survives; AC-10b a late reset delete spares a
+-        record created after the reset started.
++  AC-11 the reset stays off by default and blocked in production.
++  AC-10 / AC-10b (delta-1 / delta-2 reset retry and late-delete cases) were
++        retired at delta-3: the reset route no longer runs, so they are replaced
++        by AC-9, AE-5b and the delta-matrix D06 refusal case.
+   Rewrap (test_recovery_disposition.py): the real rewrap_batch through the
+         route; the outcome carries counts {already_current: 1} and no
+         plaintext, ciphertext or key material; a replayed page keeps its
+@@ -270,7 +273,8 @@ Acceptance → tests (backend/tests/test_admin_audit_p01e2.py, real app on the
+   Delta-2: D02 a scheduled barn-fee policy settled after its activation keeps
+         its as-of ledger (default terms, scheduled); a rejection settled after a
+         later approval records its own after-state (rejected) and the live one
+-        as observed_now (active). D06 records created while the reset runs (same
++        as observed_now (active). D06 (superseded at delta-3 by the refusal
++        regressions) records created while the reset runs (same
+         second from another process, this process, a new undated string id)
+         survive; proven-older records are removed; an undated old string-id
+         record is left and counted. These and AC-2 fail on e56053a; AC-2b is a
+@@ -293,8 +297,33 @@ Findings for the Founder (proposals, not implemented; D-08 makes every class
+     with the detail metadata is a later records-free change; proposed for
+     P01-H or a cleanup packet, not done here to keep this packet to D-08a.
+ 
+-Delta-2 dispositions (Codex review of e56053a, 24 Oct 2026; the pack was not
+-  supplied to the builder and is stored when it is):
++Delta-3 dispositions (Codex review of 37788f2, 24 Oct 2026):
++  Packs: reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/ (50 / 50) and
++    reviews/codex_pr487_delta3_rework_37788f2_2026-10-24/ (43 / 43), both
++    byte-for-byte with this substantive records touch.
++  R-487-D08 resolved by Codex (bounded to the examined callers).
++  R-487-D02 repaired: the barn-fee terms (default included) and the fee-tier
++    rate are frozen in the plan; a changed default before settlement no longer
++    reaches the ledger; plans without frozen terms are reported, not invented.
++  R-487-D06 repaired by refusal: the reset route refuses before any effect until
++    a writer-enforced boundary exists (Codex's stated alternative).
++  R-487-D07 open: proposal v2 ("Claude outputs/P01-E2_D07_SHARED_EDITOR_
++    CONTRACT_PROPOSAL_v2_2026-10-24.md") applies the six amendments: a sealed
++    terminal no-effect claim state that fences stale owners, both fingerprints
++    bound explicitly, lost acknowledgements as unknown with read-back, the
++    seal-then-receipt order with contradictions held, authority and protected-
++    protocol boundaries kept with a default-off opt-in, and the hook saving
++    recovery state before releasing the UI. Care writes the shared symbols, P01-E2
++    the seal, binding and alias; the G3 coordinator serializes them.
++  Wording: _apply_user_mutation states the required key; seed_data no longer
++    promises a reset the route performs.
++  New regressions: D02 a default-configuration change before settlement, for a
++    scheduled override and a default-policy assignment; D06 a reset around a
++    preallocated-id insert removes nothing; AE-5b / AC-9 / AC-11 refusal and
++    controls.
++
++Delta-2 dispositions (Codex review of e56053a, 24 Oct 2026; the pack is stored
++  with the delta-3 records touch):
+   R-487-D08 repaired: the key is required (428 before any effect); callers
+     migrated: the suites that test domain behaviour send one fresh key per
+     operation (backend/tests/idempotency_test_support.auto_keyed), the six live
+diff --git a/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md b/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md
+index c8eceb2c..a9995dac 100644
+--- a/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md
++++ b/docs/admin_portal/evidence/P01-E2/P01-E2_BUILD_RECORD_2026-10-23.md
+@@ -1,6 +1,6 @@
+ # P01-E2 build record: the 77 Founder-approved audit classes (ADM-005 part 2, D-08a)
+ 
+-Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below.
++Builder: Claude Code. Reviewer: Codex. Technical review is not Founder acceptance. Built 23 Oct 2026 on branch `claude/admin-portal-p01e2` from `main` `e19b538` (the #483 merge: the permission-matrix records step, P01-E2's entry requirement) under `PACKET_P01-E2_ADM-005.md`, D-08 and its addendum D-08a (18 Oct 2026), third in the Founder's accepted order after P01-D. Reworked the same day after Codex's review of `9589afb` (REWORK: R-487-01, R-487-02, N-487-01, N-487-02); see "Rework" below. Reworked again after Codex's delta review of `945a5ca` (REWORK: R-487-D01 … D07, N-487-D01 / D02); see "Delta rework" below. Reworked a third time after Codex's delta-2 review of `e56053a` (24 Oct: R-487-D08 new, R-487-D02 and D06 narrowed, R-487-D07 open pending a shared editor contract); see "Delta-2 rework" below. Reworked a fourth time after Codex's delta-3 review of `37788f2` (24 Oct: D08 resolved; D02 and D06 repaired; D07 proposal amended); see "Delta-3 rework" below.
+ 
+ ## The gap (ADM-005 part 2)
+ 
+@@ -90,7 +90,7 @@ Tests adapted beside their fixtures: two fakes (`test_stripe_test_mode_activatio
+ 
+ ## Delta-2 rework (Codex review of `e56053a`, 24 Oct 2026)
+ 
+-The delta-2 review pack was not supplied to the builder; it is stored with the next records touch once it is.
++The delta-2 review pack was stored with the delta-3 records touch (below).
+ 
+ | Finding | Change |
+ |---|---|
+@@ -108,6 +108,25 @@ The delta-2 review pack was not supplied to the builder; it is stored with the n
+ | 69 related files (every admin, editor, provider, seed, retention and audit suite plus the other callers) | 902 passed, 31 skipped; 8 failed, the same 8 that fail on `main` `e19b538` (`test_access_editor_recovery` ×7, `test_finance_editor_commands` ×1) |
+ | Guards | whitespace clean; pyflakes / flake8 clean on the new and changed modules (pre-existing unused imports only) |
+ 
++## Delta-3 rework (Codex review of `37788f2`, 24 Oct 2026)
++
++Packs stored byte-for-byte: `reviews/codex_pr487_delta2_rework_e56053a_2026-10-24/` (51 files, 50 / 50 checksums) and `reviews/codex_pr487_delta3_rework_37788f2_2026-10-24/` (44 files, 43 / 43); mismatches after copying 0; mascot guard passes.
++
++| Finding | Change |
++|---|---|
++| R-487-D08 | resolved by Codex (bounded to the examined callers); no change |
++| R-487-D02 historical settlement read current defaults | the barn-fee plan freezes the fully resolved terms (`historical_effective`: bps, cap, mode, scheduled, with the platform default as configured when planned); the fee-tier plan freezes `effective_bps`; ledgers read only the frozen values; a plan without them is reported (`historical_terms_recorded: false`, nulls), never reconstructed; the receipt's `current` stays live |
++| R-487-D06 an old ObjectId does not establish membership | `/api/seed` refuses the reset after its access and step-up gates, before any claim, intent or effect (409 `starter_reset_unavailable`, attempt row denied), until a writer-enforced maintenance boundary exists; `run_seed` returns to a plain clear used only by the startup auto-seed on a database with no users |
++| R-487-D07 | open; proposal v2 applies the six amendments (`Claude outputs/P01-E2_D07_SHARED_EDITOR_CONTRACT_PROPOSAL_v2_2026-10-24.md`); Care writes the shared symbols, P01-E2 the seal, binding and alias, serialized by the G3 coordinator |
++| Wording | `_apply_user_mutation` states the required key; `seed_data` no longer promises a reset the route performs |
++
++| Evidence (local, 24 Oct 2026, standalone Mongo, real application) | Result |
++|---|---|
++| New: D02 default change before settlement (scheduled override; default-policy assignment), D06 reset around a preallocated-id insert, AE-5b (refusal with the store up and down), AC-9 (refusal, history and records kept), AC-11 (default off, production) | all pass |
++| The three P01-E2 suites | 39 passed |
++| 71 related files | 944 passed, 31 skipped; 9 failed: the 8 that fail on `main` `e19b538` and AD-26, which failed once in that run because a background job wrote into the test's patched audit store (`job.subscription_email_pass`); AD-26 passes alone three times and with its suite (47 passed) |
++| Guards | whitespace clean; pyflakes clean on the changed modules (pre-existing unused imports only) |
++
+ ## What this is not
+ 
+ Not Founder acceptance of P01-E2, not ADM-005 completion (P01-H, P01-E3 … E6 remain), not APG-01 closure, not a permission change, not a classification of the sixteen uncovered routes (proposed, F-P01E2-1), not a staging capture or any live action.
+diff --git a/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt b/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt
+index 1a517885..bb03a9d0 100644
+--- a/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt
++++ b/docs/admin_portal/evidence/P01-E2/SHA256SUMS.txt
+@@ -1 +1 @@
+-2900d054aae131e4411e567cf7be9c5b43ee2e59d2de260e9334368f057e5e07  P01-E2_BUILD_RECORD_2026-10-23.md
++da7e476caa240605edf7d5b8ffe26c83f7ff4431a26a65a60971238341af734f  P01-E2_BUILD_RECORD_2026-10-23.md

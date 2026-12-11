@@ -1,0 +1,65 @@
+{
+  "time_utc": "2026-10-24T11:00:59.181645+00:00",
+  "care_manifest_count": 16,
+  "care_manifest_verified": [
+    "Acceptance_Plan.md",
+    "Checkpoint.json",
+    "D07_Shared_Agreement_Review.json",
+    "D07_Shared_Agreement_Review.md",
+    "Handoff.json",
+    "Handoff.md",
+    "Preservation_Receipt.json",
+    "Shared_Contract_Amendment.md",
+    "Source_Pins.json",
+    "evidence/Approved_Proposal_v3_Exact.txt",
+    "evidence/D07_Draft_Received.txt",
+    "evidence/G3_Concrete_Callable_Review.json",
+    "evidence/G3_Concrete_Callable_Review.md",
+    "evidence/Proposal_v3_Resident.md",
+    "evidence/editor_commands.py",
+    "evidence/useRegisteredEditor.js"
+  ],
+  "care_manifest_sha256": "a1d2b7986b3a5e8ac1fe42bba6171266a16ca8446e94dbec773ace2abe01b5b1",
+  "care_amendment_sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+  "published_source_head": "10216db42a0766d5659138f9d2b2bbbb2f2ec9ce",
+  "canonical_source": {
+    "backend/core/admin_action_claims.py": {
+      "sha256": "185de45ca8b219fcf5d50cbd0928e0353986281b7a000ad3426eb7ce6ea8ee15",
+      "snapshot_matches_git": true
+    },
+    "backend/core/admin_editor_commands.py": {
+      "sha256": "da50b30c081e905f622cc525a2c0b27ad4588ba9038dc7ab8696cd91730c8ce7",
+      "snapshot_matches_git": true
+    },
+    "backend/routes/admin_portal/facilities.py": {
+      "sha256": "f6019bb56e74719685c82717b1854ec06f56aeeb64c45c03837fd08afb799bb2",
+      "snapshot_matches_git": true
+    },
+    "backend/core/audit_route.py": {
+      "sha256": "51a7471aaf358ba65637f5d221a0baa7af5b5bdf8cebbc8e492349b248f171e4",
+      "snapshot_matches_git": true
+    },
+    "backend/routes/admin_portal/support.py": {
+      "sha256": "ea8aceef3dbb129e23b36b6d319efce00dd79c9cf68122fb1017dcc8f75036e5",
+      "snapshot_matches_git": true
+    },
+    "backend/routes/admin_portal/users.py": {
+      "sha256": "542754888b3c3d4b6d2b52005045a7ae45020e096d61a20f9007bc46fdefc44f",
+      "snapshot_matches_git": true
+    },
+    "backend/routes/admin_portal/portal.py": {
+      "sha256": "3166edc836056451320cb521d2202bd1aa793e66bf2f0e311de39a317fe82424",
+      "snapshot_matches_git": true
+    },
+    "backend/core/recovery_admin_editors.py": {
+      "sha256": "36259a02ff465c3ed71471f7b33078f421a97de47546dcef0cdd6b332483986a",
+      "snapshot_matches_git": true
+    }
+  },
+  "shared_candidate_matches_prior_refresh": {
+    "backend/core/editor_commands.py": true,
+    "frontend/src/hooks/useRegisteredEditor.js": true
+  },
+  "care_hash_receipt_verified": true,
+  "independent_canonical_note_sha256": "0f199771d89d53a427e6e9b94175a78853dbe259ce4cdc2ba1b36e6bcbd54ef3"
+}

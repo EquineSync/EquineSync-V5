@@ -1,0 +1,47 @@
+{
+  "w1_unchanged": true,
+  "before": {
+    "head": "3051849989b115f51eb025088427d9d6453e8e62",
+    "status": " M backend/core/care_editor_commands.py\n M backend/core/feed_schedule.py\n M backend/routes/horse_feed.py\n M backend/task_engine.py\n?? backend/core/care_instruction_versions.py\n",
+    "files": {
+      "backend/routes/horse_feed.py": "536657967fe120f89e4af971a7d15498f69aa49db45bae5672d88fb45f91652a",
+      "backend/core/feed_schedule.py": "bc6fb9c29766de531a896bb4b061a48f5648f59696b17d2358e831f5ccfd3790",
+      "backend/core/care_instruction_versions.py": "682adbfee3367ba3b12ab5dafe20d35b9d7b882e81dc06a447bb2ae96a9e04dc",
+      "backend/task_engine.py": "66fdbb970c14f553cfd24dfc38a3fca819d9832536506ed0a06f5f148de9db2f",
+      "backend/core/care_editor_commands.py": "959fac89425190b75eeaa1ac1e55187452c9f17ba162c75ae5ef1e15c709ce15",
+      "backend/tests/test_care_instruction_versions.py": null,
+      "backend/tests/test_care_assignment_integration.py": null
+    }
+  },
+  "after": {
+    "head": "3051849989b115f51eb025088427d9d6453e8e62",
+    "status": " M backend/core/care_editor_commands.py\n M backend/core/feed_schedule.py\n M backend/routes/horse_feed.py\n M backend/task_engine.py\n?? backend/core/care_instruction_versions.py\n",
+    "files": {
+      "backend/routes/horse_feed.py": "536657967fe120f89e4af971a7d15498f69aa49db45bae5672d88fb45f91652a",
+      "backend/core/feed_schedule.py": "bc6fb9c29766de531a896bb4b061a48f5648f59696b17d2358e831f5ccfd3790",
+      "backend/core/care_instruction_versions.py": "682adbfee3367ba3b12ab5dafe20d35b9d7b882e81dc06a447bb2ae96a9e04dc",
+      "backend/task_engine.py": "66fdbb970c14f553cfd24dfc38a3fca819d9832536506ed0a06f5f148de9db2f",
+      "backend/core/care_editor_commands.py": "959fac89425190b75eeaa1ac1e55187452c9f17ba162c75ae5ef1e15c709ce15",
+      "backend/tests/test_care_instruction_versions.py": null,
+      "backend/tests/test_care_assignment_integration.py": null
+    }
+  },
+  "shared_unchanged": {
+    "wrapper": {
+      "sha256": "d84589a9a1a6c9520862525329f4a55efcc70b85c496a0ba386ca86ecf623b6a",
+      "unchanged": true
+    },
+    "hook": {
+      "sha256": "4b19700f8593cf714d7454279f8e6519dc5521ae7d2349023a78f65a70145ca9",
+      "unchanged": true
+    }
+  },
+  "proposed_new_test_paths": {
+    "backend/tests/test_editor_command_not_applied.py": {
+      "absent_at_pinned_composition": true
+    },
+    "frontend/src/hooks/useRegisteredEditor.notApplied.test.jsx": {
+      "absent_at_pinned_composition": true
+    }
+  }
+}

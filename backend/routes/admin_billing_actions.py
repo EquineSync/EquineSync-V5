@@ -64,7 +64,7 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -74,6 +74,7 @@ import stripe
 from pydantic import BaseModel, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
+from core import admin_action_claims as claims
 from core import audit
 from core import finance_features
 from core import platform_authority
@@ -343,16 +344,19 @@ _FEE_TIER_ELIGIBLE_ROLES = frozenset(PROVIDER_ROLES) | {"trainer"}
 
 async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request,
                        subscription_id: str, metadata: Dict[str, Any],
-                       audit_handle: Optional[audit.ActionHandle] = None) -> Dict[str, Any]:
+                       audit_handle: Optional[audit.ActionHandle] = None,
+                       entry_id: Optional[str] = None) -> Dict[str, Any]:
     """Ledger row plus audit row. With ``audit_handle`` (P01-E, D-08) the
     ledger row carries the action's stable ``audit_action_id`` and the audit
-    row is the handle's linked outcome instead of a separate fail-open write."""
+    row is the handle's linked outcome instead of a separate fail-open write.
+    ``entry_id`` (P01-E2, R-487-01) keys the row to a durable action identity:
+    a retry finds the first attempt's row instead of writing a second one."""
     operation_id = audit_handle.operation_id if audit_handle is not None else None
     entry = {
         # R-420-D04/D07: one ledger row per operation, by key — a second insert for the
         # same operation is a duplicate-key error, not a second row — and the stored
         # copy keeps its BSON id to itself.
-        "id": f"billing_action_op_{operation_id}" if operation_id else f"billing_action_{uuid.uuid4().hex[:12]}",
+        "id": entry_id or (f"billing_action_op_{operation_id}" if operation_id else f"billing_action_{uuid.uuid4().hex[:12]}"),
         "action": action,
         "tier": "platform",
         "subscription_id": subscription_id,
@@ -366,12 +370,12 @@ async def _log_action(db, *, action: str, user: Dict[str, Any], request: Request
         if operation_id:
             entry["operation_id"] = operation_id
     stored = dict(entry)
-    if operation_id:
-        stored["_id"] = f"billing_action_op_{operation_id}"
+    if entry_id or operation_id:
+        stored["_id"] = entry["id"]
     try:
         await db.billing_actions.insert_one(stored)
     except DuplicateKeyError:
-        existing = await db.billing_actions.find_one({"operation_id": operation_id}, {"_id": 0})
+        existing = await db.billing_actions.find_one({"id": entry["id"]}, {"_id": 0})
         if existing:
             entry = existing
     if audit_handle is not None:
@@ -909,21 +913,54 @@ def build_router(*, db, get_current_user) -> APIRouter:
         resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
         if not resolved:
             raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        try:
-            listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
-        except stripe.StripeError as exc:
-            logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
-            raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
-        recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
         target, owner, _ = resolved
-        await audit.record(
-            action="admin.billing.payouts_backfilled", user=user, request=request,
+        # P01-E2 (D-08a): financial reconciliation, fail-closed: intent before the
+        # provider read; a Stripe refusal is a refused outcome (no effect yet); the
+        # local payout records are the effect; the linked outcome carries the count.
+        # R-487-01 / D06: under a durable action identity. The effect is a
+        # re-derivation (the recorder keys each payout by its Stripe id); an
+        # uncertain one is held under its key, never re-read automatically; a
+        # replay answers read-only from the stored payout ids.
+        recorded_now: List[Dict[str, Any]] = []
+
+        async def prepare() -> Dict[str, Any]:
+            return {"intent": {"limit": body.limit},
+                    "owner_kind": target["kind"], "owner_id": owner.get("id")}
+
+        async def effect(attempt) -> Optional[bool]:
+            try:
+                client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            except Exception as exc:  # setup failed before any read or write: nothing was recorded
+                logger.warning("payout backfill: Stripe client unavailable: %s", type(exc).__name__)
+                raise HTTPException(503, "Stripe is not configured on this server; nothing was recorded. Try again once it is.")
+            try:
+                listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
+            except stripe.StripeError as exc:
+                logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
+            recorded_now[:] = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
+            attempt.evidence["payout_ids"] = [p.get("id") for p in recorded_now]
+            return True
+
+        def _answer(attempt, listed) -> Dict[str, Any]:
+            return {"account_id": body.account_id, "owner_kind": attempt.plan.get("owner_kind"),
+                    "owner_id": attempt.plan.get("owner_id"), "count": len(listed), "payouts": listed}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            wanted = set(attempt.evidence.get("payout_ids") or [])
+            listed = [p for p in await payouts.list_payouts(db, body.account_id) if p.get("id") in wanted] if wanted else []
+            return _answer(attempt, listed)
+
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(owner_kind=attempt.plan.get("owner_kind"), owner_id=attempt.plan.get("owner_id"),
+                         count=len(recorded_now))
+            return _answer(attempt, list(recorded_now))
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.payouts_backfilled",
             resource_type="stripe_connect_account", resource_id=body.account_id,
-            metadata={"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)},
-        )
-        return {"account_id": body.account_id, "owner_kind": target["kind"], "owner_id": owner.get("id"),
-                "count": len(recorded), "payouts": recorded}
+            payload={"account_id": body.account_id, "limit": body.limit},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/resync")
     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
@@ -940,13 +977,37 @@ def build_router(*, db, get_current_user) -> APIRouter:
         stripe_id = (body.stripe_id or "").strip()
         if kind == "subscription":
             _refuse_store_managed(await _load_subscription(stripe_id), "resync")
-        result = await resync_from_stripe(db, kind, stripe_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request,
-            subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
-            metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
-        )
-        return {"ok": True, "object": result, "action": entry}
+        # P01-E2 (D-08a): financial reconciliation, fail-closed: the intent row is
+        # acknowledged before the provider read and the local rewrite; the ledger
+        # row carries the action id and the audit row is the linked outcome.
+        # R-487-01: under a durable action identity. The rewrite is a re-derivation
+        # from Stripe, so a retry under the same key runs it again under the same
+        # action id; the ledger row is keyed to the action, so it is written once.
+        async def prepare() -> Dict[str, Any]:
+            return {"intent": {"kind": kind}}
+
+        async def effect(attempt) -> Optional[bool]:
+            attempt.evidence["result"] = await resync_from_stripe(db, kind, stripe_id)
+            return True
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "object": attempt.evidence.get("result") or {}, "action": entry}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            result = attempt.evidence.get("result") or {}
+            entry = await _log_action(
+                db, action="resync", user=user, request=request,
+                subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
+                metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
+                audit_handle=attempt.handle, entry_id=attempt.entry_id("billing_action_claim"),
+            )
+            return {"ok": True, "object": result, "action": entry}
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.resync", resource_type=kind, resource_id=stripe_id,
+            payload={"kind": kind, "stripe_id": stripe_id},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
@@ -961,19 +1022,36 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not note or len(note) > 500:
             raise HTTPException(422, "A note is 1 to 500 characters.")
         oid = _resolve_admin_ref("ae", admin_ref)
-        now = _now_iso()
-        res = await db.billing_events.update_one(
-            {"_id": oid},
-            {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
-        )
-        if not getattr(res, "matched_count", 0):
-            raise HTTPException(404, "Not found.")
-        await audit.record(
-            action="admin.billing.webhook_event_note", user=user, request=request,
-            resource_type="billing_event", resource_id=admin_ref, outcome="success", status_code=200,
-            metadata={"note": note},
-        )
-        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now}
+        # P01-E2 (D-08a): an administrative mutation, fail-closed; the note body
+        # stays out of the audit row (presence and length only), like support notes,
+        # and off the action record. R-487-01: under a durable action identity; the
+        # event row carries the action's proof in the same update.
+        async def prepare() -> Dict[str, Any]:
+            if await db.billing_events.find_one({"_id": oid}, {"_id": 1}) is None:
+                raise HTTPException(404, "Not found.")
+            return {"intent": {"note_present": True, "note_length": len(note)}, "at": _now_iso()}
+
+        async def effect(attempt) -> Optional[bool]:
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
+            return claims.matched(await db.billing_events.update_one(
+                {"_id": oid, **attempt.absent()},
+                attempt.stamp({"$set": {"operator_note": note, "operator_note_at": attempt.plan["at"],
+                                        "operator_note_by": attempt.actor.get("id")}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            # The note is this request's own input (the claim pins it); never stored on the claim.
+            return {"ok": True, "admin_ref": admin_ref, "operator_note": note if attempt.same_input else None,
+                    "operator_note_at": attempt.plan["at"]}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(**(attempt.plan.get("intent") or {}))
+            return await receipt(attempt)
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.webhook_event_note",
+            resource_type="billing_event", resource_id=admin_ref, payload={"admin_ref": admin_ref, "note": note},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db.billing_events, {"_id": oid}, attempt))
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
     async def resync_subscription(subscription_id: str, request: Request,
@@ -987,12 +1065,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
-        result = await resync_subscription_from_stripe(db, subscription_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request, subscription_id=subscription_id,
-            metadata={"reason": "operator resync from Stripe", "result": result},
-        )
-        return {"ok": True, "subscription": result, "action": entry}
+        # P01-E2 (D-08a): financial reconciliation, fail-closed (see resync_object,
+        # including the R-487-01 identity and the ledger row keyed to it).
+        async def prepare() -> Dict[str, Any]:
+            return {"intent": {"kind": "subscription"}}
+
+        async def effect(attempt) -> Optional[bool]:
+            attempt.evidence["result"] = await resync_subscription_from_stripe(db, subscription_id)
+            return True
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "subscription": attempt.evidence.get("result") or {}, "action": entry}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            result = attempt.evidence.get("result") or {}
+            entry = await _log_action(
+                db, action="resync", user=user, request=request, subscription_id=subscription_id,
+                metadata={"reason": "operator resync from Stripe", "result": result},
+                audit_handle=attempt.handle, entry_id=attempt.entry_id("billing_action_claim"),
+            )
+            return {"ok": True, "subscription": result, "action": entry}
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.resync", resource_type="subscription",
+            resource_id=subscription_id, payload={"subscription_id": subscription_id},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
@@ -1504,76 +1602,115 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return _assignment_view(await _load_fee_tier_target(user_id))
 
     async def _assign_fee_tier(target: Dict[str, Any], body: FeeTierBody, *, collection: str, target_id: str,
-                               ledger_ident: Dict[str, Any], user: Dict[str, Any], request: Request
-                               ) -> Dict[str, Any]:
+                               ledger_ident: Dict[str, Any], user: Dict[str, Any], request: Request,
+                               projection: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """One assignment rule for an individual (users row) and, under
         KYC-3, a practice (provider_practices row): the same two fields,
         the same ledger and audit shape, with the practice id carried
-        where the provider user id would be."""
+        where the provider user id would be.
+
+        P01-E2 (D-08a): a financial-policy change, fail-closed: the intent row is
+        acknowledged before the assignment is written; admin.billing.fee_tier.assign
+        is the linked outcome. R-487-01: under a durable action identity. The
+        assignment carries the action's proof in the same update; the ledger row is
+        keyed to the action and records the previous terms captured before the write,
+        so a retry, or a later request that finds the desired terms already set,
+        completes a landed assignment's ledger row and outcome instead of answering
+        a fresh no-op over it."""
         tier, override_bps = normalize_fee_tier_assignment(body.tier, body.override_bps)
+        projection = projection or _TIER_PROJECTION
+        practice = {"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}
 
-        previous = _assignment_view(target)
-        if (target.get("provider_billing_tier") == tier
-                and target.get("provider_billing_fee_bps_override") == override_bps):
-            return {"ok": True, "noop": True, "previous": previous, "current": previous}
+        async def current_row() -> Dict[str, Any]:
+            return await getattr(db, collection).find_one({"id": target_id}, projection) or dict(target)
 
-        now = _now_iso()
-        await getattr(db, collection).update_one(
-            {"id": target_id},
-            {"$set": {
-                "provider_billing_tier": tier,
-                # Always written, so a non-enterprise assignment CLEARS a
-                # stale negotiated override rather than leaving it to win
-                # silently in effective_fee_bps.
-                "provider_billing_fee_bps_override": override_bps,
-                "provider_billing_tier_updated_at": now,
-                "provider_billing_tier_updated_by": user.get("id"),
-                "provider_billing_tier_reason": body.reason,
-            }},
-        )
-        current = _assignment_view({
-            **target,
-            "provider_billing_tier": tier,
-            "provider_billing_fee_bps_override": override_bps,
-            "provider_billing_tier_updated_at": now,
-            "provider_billing_tier_updated_by": user.get("id"),
-            "provider_billing_tier_reason": body.reason,
-        })
+        async def prepare() -> Dict[str, Any]:
+            row = await current_row()
+            previous = _assignment_view(row)
+            if (row.get("provider_billing_tier") == tier
+                    and row.get("provider_billing_fee_bps_override") == override_bps):
+                raise claims.NoEffect({"ok": True, "noop": True, "previous": previous, "current": previous})
+            # R-487-D02: the inputs the ledger records are fixed here, once; a later
+            # completion (a retry, or a later request settling this one) reads them
+            # from the plan, never from its own request.
+            return {"intent": {"new_fee_tier": tier, "new_override_bps": override_bps, "reason": body.reason,
+                               "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                               "previous_override_bps": previous["override_bps"], **practice},
+                    "inputs": {"tier": tier, "override_bps": override_bps, "reason": body.reason},
+                    # R-487-D02: the rate this assignment puts in force, frozen when planned
+                    "effective_bps": effective_fee_bps(tier, override_bps),
+                    "previous": previous, "now": _now_iso()}
 
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "fee_tier.assign",
-            "tier": "platform",
-            **ledger_ident,
-            "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
-            "previous_override_bps": previous["override_bps"],
-            "new_fee_tier": tier,
-            "new_override_bps": override_bps,
-            "effective_bps": current["effective_bps"],
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.fee_tier.assign",
-            user=user,
-            request=request,
-            resource_type="provider_fee_tier",
-            resource_id=target_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_fee_tier": entry["previous_fee_tier"],
-                "new_fee_tier": tier,
-                "new_override_bps": override_bps,
-                "effective_bps": current["effective_bps"],
-                "reason": body.reason,
-                **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}),
-            },
-        )
-        return {"ok": True, "previous": previous, "current": current, "action": entry}
+        def _assigned(attempt, row: Dict[str, Any]) -> Dict[str, Any]:
+            inputs = attempt.plan["inputs"]
+            return _assignment_view({
+                **row,
+                "provider_billing_tier": inputs["tier"],
+                "provider_billing_fee_bps_override": inputs["override_bps"],
+                "provider_billing_tier_updated_at": attempt.plan["now"],
+                "provider_billing_tier_updated_by": attempt.actor.get("id"),
+                "provider_billing_tier_reason": inputs["reason"],
+            })
+
+        def _entry(attempt, current: Dict[str, Any]) -> Dict[str, Any]:
+            inputs, previous = attempt.plan["inputs"], attempt.plan["previous"]
+            return {
+                "id": attempt.entry_id("billing_action_claim"),
+                "action": "fee_tier.assign",
+                "tier": "platform",
+                **ledger_ident,
+                "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                "previous_override_bps": previous["override_bps"],
+                "new_fee_tier": inputs["tier"],
+                "new_override_bps": inputs["override_bps"],
+                "effective_bps": attempt.plan.get("effective_bps"),
+                "historical_terms_recorded": "effective_bps" in attempt.plan,
+                "reason": inputs["reason"],
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "audit_action_id": attempt.action_id,
+                "created_at": attempt.plan["now"],
+            }
+
+        async def effect(attempt) -> Optional[bool]:
+            inputs = attempt.plan["inputs"]
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
+            return claims.matched(await getattr(db, collection).update_one(
+                {"id": target_id, **attempt.absent()},
+                attempt.stamp({"$set": {
+                    "provider_billing_tier": inputs["tier"],
+                    # Always written, so a non-enterprise assignment CLEARS a
+                    # stale negotiated override rather than leaving it to win
+                    # silently in effective_fee_bps.
+                    "provider_billing_fee_bps_override": inputs["override_bps"],
+                    "provider_billing_tier_updated_at": attempt.plan["now"],
+                    "provider_billing_tier_updated_by": attempt.actor.get("id"),
+                    "provider_billing_tier_reason": inputs["reason"],
+                }})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            current = _assigned(attempt, await current_row())
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "previous": attempt.plan["previous"], "current": current,
+                    "action": entry or _entry(attempt, current)}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            current = _assigned(attempt, await current_row())
+            entry = _entry(attempt, current)
+            # one row per action, never rewritten (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(previous_fee_tier=entry["previous_fee_tier"], new_fee_tier=entry["new_fee_tier"],
+                         new_override_bps=entry["new_override_bps"], effective_bps=entry["effective_bps"],
+                         reason=entry["reason"], billing_action_id=entry["id"], **practice)
+            return {"ok": True, "previous": attempt.plan["previous"], "current": current, "action": entry}
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.fee_tier.assign",
+            resource_type="provider_fee_tier", resource_id=target_id,
+            payload={"collection": collection, "target_id": target_id, "tier": body.tier,
+                     "override_bps": body.override_bps, "reason": body.reason},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(getattr(db, collection), {"id": target_id}, attempt))
 
     @router.put("/admin/billing/providers/{user_id}/fee-tier")
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
@@ -1623,7 +1760,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         result = await _assign_fee_tier(
             target, body, collection="provider_practices", target_id=practice_id,
             ledger_ident={"provider_user_id": None, "provider_role": None, "practice_id": practice_id},
-            user=user, request=request)
+            user=user, request=request, projection=_PRACTICE_TIER_PROJECTION)
         for key in ("previous", "current"):
             result[key] = {"practice_id": practice_id, "kind": "practice",
                            **{k: v for k, v in result[key].items() if k != "user_id"}}
@@ -1776,37 +1913,73 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review")  # FF-42-R001 H3
         target = await _load_kyc_target(kind, account_id)
         row = target["row"]
-        now = _now_iso()
-        status = target["view"]["status"]
-        review = {
-            "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
-            **target["review_ident"],
-            "outcome": body.outcome, "note": body.note,
-            "status_at_review": status,
-            "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.provider_kyc_reviews.insert_one(dict(review))  # #1734: a copy, as the ledger row below
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "kyc.review", "tier": "platform",
-            **target["ledger"],
-            "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
-            "reason": body.note,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await db[target["collection"]].update_one(
-            {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
-        await audit.record(
-            action="admin.billing.kyc.review", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id") or account_id,
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "outcome": body.outcome, "status_at_review": status,
-                      "review_id": review["id"]},
-        )
-        return {"ok": True, "review": review, "action": entry}
+        resource_id = row.get("stripe_connect_account_id") or account_id
+        # P01-E2 (D-08a): an administrative mutation, fail-closed (intent before the
+        # review and ledger rows; admin.billing.kyc.review the linked outcome).
+        # R-487-01: under a durable action identity. The review row's id is fixed
+        # by the first attempt, so a retry finds it instead of filing a second
+        # review; the ledger row and the account's pointer follow idempotently.
+        async def prepare() -> Dict[str, Any]:
+            current = await _load_kyc_target(kind, account_id)
+            return {"intent": {**current["audit_ident"], "kind": kind, "outcome": body.outcome},
+                    "review_id": f"kyc_review_{uuid.uuid4().hex[:12]}",
+                    "ledger_id": f"billing_action_{uuid.uuid4().hex[:12]}",
+                    "status": current["view"]["status"], "now": _now_iso(),
+                    # R-487-D01: the account pointer moves only from the value it had
+                    # when this review was planned, so a later review is never overwritten.
+                    "previous_pointer": (current["row"].get("payout_eligibility") or {}).get("last_admin_action_id")}
+
+        async def review_landed(attempt) -> Optional[bool]:
+            if not attempt.plan.get("review_id"):
+                return False  # the first attempt stopped before its plan was stored
+            return await claims.exists(db.provider_kyc_reviews, {"_id": attempt.plan["review_id"]})
+
+        async def effect(attempt) -> Optional[bool]:
+            review = {"id": attempt.plan["review_id"], **target["review_ident"],
+                      "outcome": body.outcome, "note": body.note,
+                      "status_at_review": attempt.plan["status"],
+                      "reviewed_by": attempt.actor.get("id"), "reviewed_by_platform_role": attempt.actor.get("platform_role"),
+                      "created_at": attempt.plan["now"]}
+            # one review per action: the id is fixed by the plan (F-P01E2-3: a copy goes to the store)
+            return await claims.insert_once(db.provider_kyc_reviews, {**review, "_id": review["id"]})
+
+        async def _review(attempt) -> Dict[str, Any]:
+            # the stored review row is the record of what was filed (its note included)
+            return await db.provider_kyc_reviews.find_one({"id": attempt.plan["review_id"]}, {"_id": 0}) or {}
+
+        def _entry(attempt, review: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "id": attempt.plan["ledger_id"],
+                "action": "kyc.review", "tier": "platform",
+                **target["ledger"],
+                "outcome": review.get("outcome"), "status_at_review": attempt.plan["status"], "review_id": review.get("id"),
+                "reason": review.get("note"),
+                "performed_by": attempt.actor.get("id"), "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "audit_action_id": attempt.action_id,
+                "created_at": attempt.plan["now"],
+            }
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            review = await _review(attempt)
+            entry = await db.billing_actions.find_one({"id": attempt.plan["ledger_id"]}, {"_id": 0})
+            return {"ok": True, "review": review, "action": entry or _entry(attempt, review)}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            review = await _review(attempt)
+            entry = _entry(attempt, review)
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            await db[target["collection"]].update_one(
+                {"id": account_id, "payout_eligibility.last_admin_action_id": attempt.plan["previous_pointer"]},
+                {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+            attempt.note(**{**target["audit_ident"], "kind": kind, "outcome": review.get("outcome"),
+                            "status_at_review": attempt.plan["status"], "review_id": review.get("id")})
+            return {"ok": True, "review": review, "action": entry}
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.kyc.review",
+            resource_type="stripe_connect_account", resource_id=resource_id,
+            payload={"kind": kind, "account_id": account_id, "outcome": body.outcome, "note": body.note},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=review_landed)
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
@@ -1822,45 +1995,89 @@ def build_router(*, db, get_current_user) -> APIRouter:
             parsed = kyc.parse_iso(body.expires_at)
             if not parsed:
                 raise HTTPException(422, "expires_at must be an ISO-8601 timestamp")
-            if parsed <= datetime.now(timezone.utc):
-                raise HTTPException(422, "expires_at must be in the future")
             expires_at = kyc.iso(parsed)
-        now_dt = datetime.now(timezone.utc)
-        elig = row.get("payout_eligibility") or kyc.build_eligibility(
-            {"id": row.get("stripe_connect_account_id"), "details_submitted": False}, now=now_dt)
-        before = kyc.effective_status(elig, now_dt)
-        action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
-        if body.action == kyc.OVERRIDE_HOLD:
-            if before == kyc.ADMIN_HOLD:
-                return {"ok": True, "noop": True, "status": before}
-            updated = kyc.place_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
-                                     expires_at=expires_at, now=now_dt)
-        else:
-            if before != kyc.ADMIN_HOLD:
-                return {"ok": True, "noop": True, "status": before}
-            updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id, now=now_dt)
-        await db[target["collection"]].update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
-        after = kyc.effective_status(updated, now_dt)
-        entry = {
-            "id": action_id,
-            "action": f"kyc.override.{body.action}", "tier": "platform",
-            **target["ledger"],
-            "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
-            "expires_at": expires_at, "reason": body.reason,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": kyc.iso(now_dt),
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
+            # "in the future" is checked in prepare: a replay or a landed hold whose
+            # answer was lost is confirmed under its key even after it expires.
+        # P01-E2 (D-08a): an eligibility override (critical under D-02 / D-05),
+        # fail-closed: intent before the eligibility write; the linked outcome follows.
+        # R-487-01: under a durable action identity. The new eligibility and the
+        # ledger id are fixed by the first attempt (the plan), the account row carries
+        # the action's proof, and the ledger row is keyed, so a retry or a later
+        # request that finds the hold already in place completes a landed override
+        # instead of answering a fresh no-op over it.
+        async def prepare() -> Dict[str, Any]:
+            if expires_at and kyc.parse_iso(expires_at) <= datetime.now(timezone.utc):
+                raise HTTPException(422, "expires_at must be in the future")
+            current = await _load_kyc_target(kind, account_id)
+            crow = current["row"]
+            now_dt = datetime.now(timezone.utc)
+            elig = crow.get("payout_eligibility") or kyc.build_eligibility(
+                {"id": crow.get("stripe_connect_account_id"), "details_submitted": False}, now=now_dt)
+            before = kyc.effective_status(elig, now_dt)
+            action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
+            if body.action == kyc.OVERRIDE_HOLD:
+                if before == kyc.ADMIN_HOLD:
+                    raise claims.NoEffect({"ok": True, "noop": True, "status": before})
+                updated = kyc.place_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
+                                         expires_at=expires_at, now=now_dt)
+            else:
+                if before != kyc.ADMIN_HOLD:
+                    raise claims.NoEffect({"ok": True, "noop": True, "status": before})
+                updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id, now=now_dt)
+            return {"intent": {**current["audit_ident"], "kind": kind, "previous_status": before,
+                               "expires_at": expires_at, "reason": body.reason},
+                    "updated": updated, "before": before, "ledger_id": action_id, "now": kyc.iso(now_dt)}
+
+        async def effect(attempt) -> Optional[bool]:
+            # R-487-D03: fenced on this action's proof, stamped in the same update.
+            return claims.matched(await db[target["collection"]].update_one(
+                {"id": account_id, **attempt.absent()},
+                attempt.stamp({"$set": {"payout_eligibility": attempt.plan["updated"]}})))
+
+        def _entry(attempt) -> Dict[str, Any]:
+            plan = attempt.plan
+            now_dt = kyc.parse_iso(plan["now"]) or datetime.now(timezone.utc)
+            updated = plan["updated"]
+            return {
+                "id": plan["ledger_id"],
+                "action": f"kyc.override.{body.action}", "tier": "platform",
+                **target["ledger"],
+                "previous_status": plan["before"], "new_status": kyc.effective_status(updated, now_dt),
+                "stripe_status": updated.get("stripe_status"),
+                "expires_at": (plan.get("intent") or {}).get("expires_at"),
+                "reason": (plan.get("intent") or {}).get("reason"),
+                "performed_by": attempt.actor.get("id"), "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "audit_action_id": attempt.action_id,
+                "created_at": plan["now"],
+            }
+
+        async def _answer(attempt, entry: Dict[str, Any]) -> Dict[str, Any]:
+            now_dt = kyc.parse_iso(attempt.plan["now"]) or datetime.now(timezone.utc)
+            fresh = (await _load_kyc_target(kind, account_id))["row"]
+            return {"ok": True, "previous_status": attempt.plan["before"], "status": entry["new_status"], "action": entry,
+                    "eligibility": target["eligibility_view"]({**fresh, "payout_eligibility": attempt.plan["updated"]},
+                                                              now=now_dt)}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            entry = await db.billing_actions.find_one({"id": attempt.plan["ledger_id"]}, {"_id": 0})
+            return await _answer(attempt, entry or _entry(attempt))
+
+        async def complete(attempt) -> Dict[str, Any]:
+            entry = _entry(attempt)
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**{**target["audit_ident"], "kind": kind, "previous_status": entry["previous_status"],
+                            "new_status": entry["new_status"], "stripe_status": entry["stripe_status"],
+                            "expires_at": entry["expires_at"], "reason": entry["reason"],
+                            "billing_action_id": entry["id"]})
+            return await _answer(attempt, entry)
+
+        return await claims.run(
+            db, request=request, user=user, action=f"admin.billing.kyc.override.{body.action}",
             resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
-                      "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
-                      "reason": body.reason},
-        )
-        return {"ok": True, "previous_status": before, "status": after, "action": entry,
-                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt)}
+            payload={"kind": kind, "account_id": account_id, "action": body.action, "reason": body.reason,
+                     "expires_at": body.expires_at},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db[target["collection"]], {"id": account_id}, attempt))
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/resync")
     async def resync_kyc_account(kind: str, account_id: str, body: KycResyncBody, request: Request,
@@ -2853,81 +3070,105 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                        request: Request, user=Depends(get_current_user)):
         _require_billing_action(user, "PUT /api/admin/billing/barns/{barn_id}/platform-fee")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        barn = await _load_barn_for_fee(barn_id)
+        await _load_barn_for_fee(barn_id)  # 404 before anything else
         assignment = barn_fee.normalize_barn_fee_policy_assignment(
             body.mode, body.bps, body.cap_cents, body.effective_from)
 
-        previous_view = _barn_fee_view(barn)
-        stored = barn.get(barn_fee.POLICY_FIELD) or {}
-        stored_mode = stored.get("mode") or barn_fee.MODE_DEFAULT
-        same_terms = (
-            stored_mode == assignment["mode"]
-            and (stored.get("bps") if stored else None) == assignment["bps"]
-            and (stored.get("cap_cents") if stored else None) == assignment["cap_cents"]
-        )
-        if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
-            return {"ok": True, "noop": True, "previous": previous_view, "current": previous_view}
+        # P01-E2 (D-08a): a financial-policy change, fail-closed (intent before the
+        # policy write; admin.billing.barn_platform_fee.assign the linked outcome).
+        # R-487-01: under a durable action identity. The new policy and its history
+        # entry are fixed by the first attempt; the history push is conditioned on
+        # this action's proof being absent and stamps it in the same update, so it
+        # lands once; the ledger row is keyed to the action.
+        async def prepare() -> Dict[str, Any]:
+            barn = await _load_barn_for_fee(barn_id)
+            previous_view = _barn_fee_view(barn)
+            stored = barn.get(barn_fee.POLICY_FIELD) or {}
+            stored_mode = stored.get("mode") or barn_fee.MODE_DEFAULT
+            same_terms = (
+                stored_mode == assignment["mode"]
+                and (stored.get("bps") if stored else None) == assignment["bps"]
+                and (stored.get("cap_cents") if stored else None) == assignment["cap_cents"]
+            )
+            if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
+                raise claims.NoEffect({"ok": True, "noop": True, "previous": previous_view, "current": previous_view})
+            now = _now_iso()
+            new_policy = {**assignment, "reason": body.reason, "set_at": now, "set_by": user.get("id"),
+                          "set_by_platform_role": user.get("platform_role")}
+            # R-487-D02: the terms this assignment puts in force, resolved now (the
+            # platform default included) and frozen in the plan; a later settlement
+            # never re-reads configuration or the clock for them.
+            as_of = barn_fee.resolve_barn_fee_policy({barn_fee.POLICY_FIELD: new_policy}, datetime.fromisoformat(now))
+            historical = {"bps": as_of["bps"], "cap_cents": as_of["cap_cents"], "mode": as_of["mode"],
+                          "scheduled": as_of["pending"] is not None}
+            return {"intent": {"new_mode": assignment["mode"], "new_bps": assignment["bps"],
+                               "new_cap_cents": assignment["cap_cents"], "effective_from": assignment["effective_from"],
+                               "reason": body.reason, "previous_mode": stored_mode if stored else None},
+                    "historical_effective": historical,
+                    "previous_view": previous_view, "stored": stored or None, "new_policy": new_policy,
+                    "history_entry": {"previous": stored or None, "new": new_policy, "changed_at": now,
+                                      "changed_by": user.get("id")},
+                    "now": now}
 
-        now = _now_iso()
-        new_policy = {
-            **assignment,
-            "reason": body.reason,
-            "set_at": now,
-            "set_by": user.get("id"),
-            "set_by_platform_role": user.get("platform_role"),
-        }
-        history_entry = {
-            "previous": stored or None,
-            "new": new_policy,
-            "changed_at": now,
-            "changed_by": user.get("id"),
-        }
-        await db.barns.update_one(
-            {"id": barn_id},
-            {"$set": {barn_fee.POLICY_FIELD: new_policy},
-             "$push": {barn_fee.HISTORY_FIELD: history_entry}},
-        )
-        current_view = _barn_fee_view({
-            **barn,
-            barn_fee.POLICY_FIELD: new_policy,
-            barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
-        })
+        async def effect(attempt) -> Optional[bool]:
+            plan = attempt.plan
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **attempt.absent()},
+                attempt.stamp({"$set": {barn_fee.POLICY_FIELD: plan["new_policy"]},
+                               "$push": {barn_fee.HISTORY_FIELD: plan["history_entry"]}})))
 
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "barn_platform_fee.assign",
-            "tier": "platform",
-            "barn_id": barn_id,
-            "previous_policy": stored or None,
-            "new_policy": new_policy,
-            "effective_bps": current_view["effective"]["bps"],
-            "effective_cap_cents": current_view["effective"]["cap_cents"],
-            "effective_mode": current_view["effective"]["mode"],
-            "scheduled": current_view["effective"]["pending"] is not None,
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.barn_platform_fee.assign",
-            user=user,
-            request=request,
-            resource_type="barn_platform_fee",
-            resource_id=barn_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_mode": stored_mode if stored else None,
-                "new_mode": assignment["mode"],
-                "new_bps": assignment["bps"],
-                "new_cap_cents": assignment["cap_cents"],
-                "effective_from": assignment["effective_from"],
-                "reason": body.reason,
-            },
-        )
-        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry}
+        def _entry(attempt, current_view: Dict[str, Any]) -> Dict[str, Any]:
+            plan = attempt.plan
+            # R-487-D02: the ledger states the terms frozen in the plan when the action
+            # was planned. A plan without them (written before they were frozen) is
+            # reported as missing, never reconstructed from today's configuration.
+            frozen = plan.get("historical_effective")
+            as_of = frozen or {"bps": None, "cap_cents": None, "mode": None, "scheduled": None}
+            return {
+                "id": attempt.entry_id("billing_action_claim"),
+                "action": "barn_platform_fee.assign",
+                "tier": "platform",
+                "barn_id": barn_id,
+                "previous_policy": plan["stored"],
+                "new_policy": plan["new_policy"],
+                "effective_bps": as_of["bps"],
+                "effective_cap_cents": as_of["cap_cents"],
+                "effective_mode": as_of["mode"],
+                "scheduled": as_of["scheduled"],
+                "historical_terms_recorded": frozen is not None,
+                "reason": plan["new_policy"].get("reason"),
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "audit_action_id": attempt.action_id,
+                "created_at": plan["now"],
+            }
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
+            entry = await db.billing_actions.find_one({"id": attempt.entry_id("billing_action_claim")}, {"_id": 0})
+            return {"ok": True, "previous": attempt.plan["previous_view"], "current": current_view,
+                    "action": entry or _entry(attempt, current_view)}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            plan = attempt.plan
+            current_view = _barn_fee_view(await _load_barn_for_fee(barn_id))
+            entry = _entry(attempt, current_view)
+            # one row per action, never rewritten (F-P01E2-3: a copy, so Motor's _id stays off the receipt)
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            intent = plan.get("intent") or {}
+            attempt.note(previous_mode=intent.get("previous_mode"), new_mode=intent.get("new_mode"),
+                         new_bps=intent.get("new_bps"), new_cap_cents=intent.get("new_cap_cents"),
+                         effective_from=intent.get("effective_from"), reason=intent.get("reason"),
+                         billing_action_id=entry["id"])
+            return {"ok": True, "previous": plan["previous_view"], "current": current_view, "action": entry}
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.barn_platform_fee.assign",
+            resource_type="barn_platform_fee", resource_id=barn_id,
+            payload={"barn_id": barn_id, "mode": body.mode, "bps": body.bps, "cap_cents": body.cap_cents,
+                     "effective_from": body.effective_from, "reason": body.reason},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
 
     def _comp_view(row: Dict[str, Any]) -> Dict[str, Any]:
         return {k: row.get(k) for k in ("id", "barn_id", "owner_user_id", "plan_tier_code", "status", "billing_provider",

@@ -1,0 +1,33 @@
+{
+  "observed_at_utc": "2026-10-24T09:55:46.000550+00:00",
+  "head": "10216db42a0766d5659138f9d2b2bbbb2f2ec9ce",
+  "base": "e19b538c7907c6d3d770d3162ea94e00f8db482b",
+  "remote": "10216db42a0766d5659138f9d2b2bbbb2f2ec9ce\trefs/heads/claude/admin-portal-p01e2\ne19b538c7907c6d3d770d3162ea94e00f8db482b\trefs/heads/main\n",
+  "auto_merge": null,
+  "checks": [
+    {
+      "name": "Backend suite is collectable",
+      "state": "SUCCESS"
+    },
+    {
+      "name": "Backend known-failure non-regression gate",
+      "state": "IN_PROGRESS"
+    },
+    {
+      "name": "Frontend component tests",
+      "state": "SUCCESS"
+    },
+    {
+      "name": "Frontend build",
+      "state": "SUCCESS"
+    },
+    {
+      "name": "Vercel",
+      "state": "SUCCESS"
+    },
+    {
+      "name": "Vercel Preview Comments",
+      "state": "SUCCESS"
+    }
+  ]
+}

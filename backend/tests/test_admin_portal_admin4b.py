@@ -39,7 +39,8 @@ from typing import Any, Dict, Optional
 import pytest
 
 from privileged_session_support import establish_privileged_session  # noqa: E402  (P01-D)
-import requests
+import requests  # noqa: F401
+from idempotency_test_support import keyed_requests as requests  # noqa: E402,F811  (P01-E2 R-487-D08)
 from pymongo import MongoClient
 from dotenv import load_dotenv
 from _signup_fixtures import signup_fields  # noqa: E402

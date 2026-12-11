@@ -1,0 +1,51 @@
+{
+  "config_changed_before_settlement": false,
+  "statuses": [
+    503,
+    200
+  ],
+  "original_recorded_default": {
+    "mode": "default",
+    "bps": 75,
+    "cap_cents": 2500,
+    "source": "platform_default",
+    "effective_from": null,
+    "reason": null,
+    "pending": null
+  },
+  "entry": {
+    "id": "billing_action_claim_f16e52a5affcda1800bc2d768f8555c1",
+    "action": "barn_platform_fee.assign",
+    "tier": "platform",
+    "barn_id": "historical-eccfbcc83baf4bb9926d559b05ff5150",
+    "previous_policy": null,
+    "new_policy": {
+      "mode": "override",
+      "bps": 50,
+      "cap_cents": 1000,
+      "effective_from": "2026-10-24T09:45:34.942067+00:00",
+      "reason": "scheduled synthetic policy",
+      "set_at": "2026-10-24T09:15:34.942067+00:00",
+      "set_by": "2d716b85c72a4dc48b5873de09fbc79c",
+      "set_by_platform_role": "super_admin"
+    },
+    "effective_bps": 75,
+    "effective_cap_cents": 2500,
+    "effective_mode": "default",
+    "scheduled": true,
+    "reason": "scheduled synthetic policy",
+    "performed_by": "2d716b85c72a4dc48b5873de09fbc79c",
+    "performed_by_platform_role": "super_admin",
+    "audit_action_id": "eece575d7d0b4569b19d381999089929",
+    "created_at": "2026-10-24T09:15:34.942067+00:00"
+  },
+  "current": {
+    "mode": "override",
+    "bps": 50,
+    "cap_cents": 1000,
+    "source": "barn_override",
+    "effective_from": "2026-10-24T09:45:34.942067+00:00",
+    "reason": "scheduled synthetic policy",
+    "pending": null
+  }
+}

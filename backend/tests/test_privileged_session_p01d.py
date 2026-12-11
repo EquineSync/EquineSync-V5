@@ -86,6 +86,12 @@ from core.auth import create_token  # noqa: E402
 from core.config import JWT_ALG, JWT_SECRET  # noqa: E402
 from scripts import reset_platform_mfa as reset_script  # noqa: E402
 from _signup_fixtures import signup_fields  # noqa: E402
+from idempotency_test_support import auto_keyed  # noqa: E402  (P01-E2 R-487-D08: one key per operation)
+
+
+@pytest.fixture
+def client(client):  # noqa: F811  (P01-E2 R-487-D08: this suite's canonical calls each name one operation)
+    return auto_keyed(client)
 
 SECRET_PWD = "securepass1"
 
@@ -754,8 +760,20 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     # The inventory is a superset of the D-08 fail-closed actions (money,
     # messaging, critical) and of every D-08a fail-closed action whose Founder
     # note names the D-03 step-up.
-    for method, path in audit_policy.FAIL_CLOSED_ACTIONS:
+    # P01-E2 (D-08a): the fail-closed action set now carries the 29 Founder-classified
+    # actions too; D-03 (4) binds the step-up to money, messaging and critical actions, so
+    # the superset rule covers P01-E's set and the D-08a subtypes that are sensitive under
+    # D-02 / D-04 / D-05 (the permission matrix), not the administrative mutations
+    # (support writes, a facility profile edit, a KYC review, a billing note, request-info).
+    step_up_subtypes = {"access_change", "financial_configuration", "eligibility_override",
+                        "financial_reconciliation", "cryptographic_custody", "destructive_maintenance"}
+    for method, path in audit_policy._P01E_FAIL_CLOSED_ACTIONS:
         assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08 {method} {path}"
+    for (method, path), subtype in audit_policy._D08A_ACTION_SUBTYPE.items():
+        if subtype in step_up_subtypes:
+            assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08a {subtype} {method} {path}"
+        else:
+            assert subtype == "administrative_mutation", (method, path, subtype)
     import csv
     approved = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
     with approved.open(encoding="utf-8-sig", newline="") as fh:

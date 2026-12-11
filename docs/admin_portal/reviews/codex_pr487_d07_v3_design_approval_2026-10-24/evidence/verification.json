@@ -1,0 +1,11 @@
+{
+  "review_kind": "proposal semantics only",
+  "proposal_v3_sha256": "6bd7ad9d9df9c8a803324c625074605cc83be453513d7fd74526dfa738d9226e",
+  "proposal_v2_sha256": "6645d6510b2f764d6e6870370faef29474af6d4697750b8ba3d2bc9a751c0e20",
+  "prior_v2_review_sha256": "18c974456ab6af25c4187347ca2e727c2afba5a39950f5806fc5eac5827cbae4",
+  "prior_delta4_pack_verified_checksums": 52,
+  "prior_review_matches_delivered_pack": true,
+  "runtime_tests_run": false,
+  "live_PR_state_queried": false,
+  "observed_at_utc": "2026-10-24T10:02:09.639519+00:00"
+}

@@ -1,0 +1,18 @@
+{
+  "command": [
+    "/opt/homebrew/bin/mongod",
+    "--dbpath",
+    "/private/tmp/equinesync-pr487-10216db/mongo",
+    "--bind_ip",
+    "127.0.0.1",
+    "--port",
+    "27187",
+    "--logpath",
+    "/private/tmp/equinesync-pr487-10216db/mongo.log",
+    "--pidfilepath",
+    "/private/tmp/equinesync-pr487-10216db/mongo.pid",
+    "--fork"
+  ],
+  "pid": 24185,
+  "time_utc": "2026-10-24T09:51:14.355157+00:00"
+}

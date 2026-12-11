@@ -1,0 +1,6 @@
+{
+  "scope": "synthetic JWT strings and actor fixture representations in diagnostic logs/XML",
+  "counts": {
+    "evidence/runtime/reviewer_pytest.txt": 5
+  }
+}

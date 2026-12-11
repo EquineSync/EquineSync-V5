@@ -1,0 +1,34 @@
+{
+  "head": "37788f201517209a20ee8a4184107a517bdd1192",
+  "base": "e19b538c7907c6d3d770d3162ea94e00f8db482b",
+  "verdict": "REWORK",
+  "resolved": [
+    "R-487-D08"
+  ],
+  "findings": [
+    {
+      "id": "R-487-D02",
+      "priority": 2,
+      "title": "Historical fee settlement reads later platform defaults",
+      "path": "backend/routes/admin_billing_actions.py",
+      "start": 2081,
+      "end": 2085
+    },
+    {
+      "id": "R-487-D06",
+      "priority": 2,
+      "title": "Preallocated ObjectIds do not freeze reset membership",
+      "path": "backend/seed_data.py",
+      "start": 19,
+      "end": 33
+    },
+    {
+      "id": "R-487-D07",
+      "priority": 2,
+      "title": "Durable refusal recovery remains open and proposal needs amendments",
+      "path": "backend/core/admin_editor_commands.py",
+      "start": 56,
+      "end": 60
+    }
+  ]
+}

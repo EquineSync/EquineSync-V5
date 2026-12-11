@@ -60,7 +60,10 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
         request: Request = None,
         creds: Optional[HTTPAuthorizationCredentials] = Depends(_security),
     ):
-        """Destructive reset to a launch-safe starter workspace."""
+        """The destructive starter-workspace reset. Refused today: after the access,
+        confirmation and step-up gates it answers 409 ``starter_reset_unavailable``
+        and records the attempt, until a writer-enforced maintenance boundary exists
+        (R-487-D06)."""
         role = None
         user = None
         if creds is not None:
@@ -92,6 +95,19 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
                 privileged_session.enforce_step_up(user)
             except HTTPException as exc:
                 allowed, code, detail, headers = False, exc.status_code, exc.detail, exc.headers
+        # R-487-D06 (P01-E2): the destructive reset is refused until a writer-
+        # enforced maintenance boundary exists. Nothing the server can read today
+        # proves which records existed before a reset began (client-generated ids
+        # and caller timestamps can predate a delayed insert, and a standalone
+        # server offers no snapshot), so a delete could remove data created after
+        # it started. Every request that passes the gates above is refused here,
+        # before any claim, intent or effect, and the attempt row records it.
+        if allowed:
+            allowed, code, detail = False, 409, {
+                "code": "starter_reset_unavailable",
+                "message": "The starter reset is disabled until a maintenance boundary that stops other writers "
+                           "exists. Nothing was changed.",
+            }
         await audit.record(
             action="admin.seed.attempt", request=request, user=user, actor_role=role,
             resource_type="system", resource_id="seed",
@@ -102,9 +118,7 @@ def build_router(*, db, get_current_user, track, run_seed) -> APIRouter:
                       # FF-42-R001 H1: with the switch on, the platform role decides, so the row names it
                       **({"platform_role": platform_role(user) if user else None} if platform_ok is not None else {})},
         )
-        if not allowed:
-            raise HTTPException(status_code=code, detail=detail, headers=headers)
-        return await run_seed(db)
+        raise HTTPException(status_code=code, detail=detail, headers=headers)
 
     @router.post("/admin/tenant-reset")
     async def tenant_reset(body: TenantResetBody, request: Request,

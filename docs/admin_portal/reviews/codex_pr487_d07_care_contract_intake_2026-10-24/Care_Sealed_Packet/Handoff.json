@@ -1,0 +1,58 @@
+{
+  "status": "CARE_ACCEPT_WITH_AMENDMENTS_PENDING_CANONICAL_ACK",
+  "scope": "D07 shared sections 1, 3, 4 only",
+  "product_edits": false,
+  "tests": "Not run",
+  "D07": "OPEN",
+  "source_pins": "Source_Pins.json",
+  "W1_preserved": "Preservation_Receipt.json",
+  "writer": "existing Care root",
+  "reviewer": "/root/care_foundation_exact_review",
+  "shared_proposed_paths": [
+    "backend/core/editor_commands.py",
+    "backend/tests/test_editor_command_not_applied.py",
+    "frontend/src/hooks/useRegisteredEditor.js",
+    "frontend/src/hooks/useRegisteredEditor.notApplied.test.jsx"
+  ],
+  "canonical_owner": "P01-E2 / Claude builder",
+  "canonical_paths": [
+    "backend/core/admin_action_claims.py",
+    "backend/core/admin_editor_commands.py"
+  ],
+  "canonical_ACK_needed": [
+    "exact proposed field representations, bounds and nullability",
+    "three-argument not_applied and authoritative positive-proof observer semantics",
+    "unique canonical lookup, acknowledged stored-row binding and ContextVar reset",
+    "sealed-state/fencing and uncertain-write bypass of generic cleanup"
+  ],
+  "new_founder_decision": false,
+  "publication_merge_deployment": false,
+  "files": {
+    "Shared_Contract_Amendment.md": {
+      "sha256": "42e0e09fc56e1fada36aa9978e6432196a9efdb56ff9b949925357d2c3e622ba",
+      "bytes": 17449
+    },
+    "Acceptance_Plan.md": {
+      "sha256": "3d829eb12b5dce6e0aec840121c3dcae93328b0b6610565034b59238d85b5061",
+      "bytes": 6894
+    },
+    "Source_Pins.json": {
+      "sha256": "4acdc416d1162e0fcee346f7a5dc5069da57f2d6ece4ccc064b3a14754ef12a0",
+      "bytes": 2771
+    },
+    "Preservation_Receipt.json": {
+      "sha256": "30434c9a1848972c2bf7171283808d0086398c3566e587bec9c9731cd8849966",
+      "bytes": 2512
+    },
+    "Handoff.md": {
+      "sha256": "87d0a47bf2c3823a5335cce5af469b94e0eec65f15710ffba7130c49c56c773e",
+      "bytes": 2215
+    }
+  },
+  "independent_review": {
+    "verdict": "ACCEPTED_AS_SHARED_METADATA_PROPOSAL_PENDING_CANONICAL_ACK",
+    "path": "/tmp/equinesync-care-d07-shared-agreement-20261024/D07_Shared_Agreement_Review.json",
+    "sha256": "12cd059464c19503e1cd177e3776033363b766d867e3b0f59007ddb1089eb730",
+    "markdown_sha256": "73badf62ee0008b6d0c4ef8496c4a7ba67942e38a67a9f7f059dd6f870e90f85"
+  }
+}

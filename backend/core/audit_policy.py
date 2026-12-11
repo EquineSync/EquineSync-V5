@@ -15,9 +15,11 @@ behaviours and requires every classification to be explicit:
   customers and facilities). The portal shows the audit-degraded indication
   and failure count from ``/admin/portal/health`` when their rows are lost.
   Being a list or a report does not make a route routine.
-* **UNRESOLVED** — every other privileged route. Behaviour is unchanged by
-  P01-E (fail-open, counted in ``audit.health``) until the Founder classifies
-  it; the list is kept here so the gap is visible, not implied.
+* **UNRESOLVED** — every other privileged route. P01-E left 77 here, fail-open
+  and counted in ``audit.health``; the Founder classified all 77 on 18 Oct 2026
+  (D-08a) and P01-E2 implements them (the D-08a sets below), so the set is
+  empty. ``UNCOVERED_PLATFORM_ROUTES`` names the platform-gated routes no
+  P01-E router carries (F-PM-4); they are not classified here.
 
 Paths are the full mounted paths. The tested boundary (AD-19) is: **every**
 route the admin-portal router mounts, whatever its URL (so the #406 editor
@@ -29,7 +31,7 @@ inventory by rule; they are not privileged routes.
 """
 from __future__ import annotations
 
-FAIL_CLOSED_READS = frozenset({
+_ASSIST_READS = frozenset({
     ("GET", "/api/admin/portal/assist/search"),
     ("GET", "/api/admin/portal/assist/accounts/{user_id}"),
     ("GET", "/api/admin/portal/assist/horses/{horse_id}"),
@@ -69,11 +71,11 @@ _CRITICAL = {
     ("POST", "/api/admin/billing/comps"),
     ("POST", "/api/admin/billing/comps/{subscription_id}/end"),
 }
-FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
-ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
-                **{p: "critical" for p in _CRITICAL}}
+_P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
+_P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
+                      **{p: "critical" for p in _CRITICAL}}
 
-ROUTINE_READS = frozenset({
+_P01E_ROUTINE_READS = frozenset({
     ("GET", "/api/admin/portal/me"),
     ("GET", "/api/admin/portal/health"),                  # no audit row by design
     ("GET", "/api/admin/portal/kpis"),
@@ -89,123 +91,158 @@ ROUTINE_READS = frozenset({
     ("GET", "/api/admin/portal/assist/naming"),           # no audit row by design
 })
 
-# Named, not implied. Unchanged by P01-E; each needs a Founder classification.
-UNRESOLVED = frozenset({
-    # portal reads that return per-customer rows or the audit trail
-    ("GET", "/api/admin/portal/alerts"),                  # R-420-05: names customers (admin_ref), facilities, actor emails
+
+# ---------------------------------------------------------------------------
+# P01-E2 (ADM-005 part 2): the 77 classes the Founder approved on 18 Oct 2026
+# (D-08a; decisions/founder_decisions_2026-10-18/audit_route_classifications_approved.csv).
+# Named here route by route, in the table's words, so the inventory test can hold
+# this module to the approved table. The permission side of each route is the
+# APG-01 permission matrix (APG-01_PERMISSION_MATRIX_D02_D05.csv); an audit
+# class is not a permission.
+
+# D-08a fail-closed reads (45): a sanitised access row is acknowledged before any
+# customer, financial, support, security or operational receipt data leaves the
+# server. core/audit_route.AuditedRoute writes that row (``admin.read.access``)
+# for every route in GENERIC_ACCESS_ROWS once the handler has produced its
+# response and before it is sent; a store that does not acknowledge turns the
+# read into a 503 with nothing disclosed. The aggregate CSV export is included
+# under the stricter export rule. Receipt GETs may reconcile stored
+# acknowledgements or audit metadata, never replay the domain effect.
+_D08A_FAIL_CLOSED_READS = frozenset({
+    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
+    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
+    ("GET", "/api/admin/billing/kyc/accounts"),
+    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
+    ("GET", "/api/admin/billing/operations/{operation_id}"),
+    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
+    ("GET", "/api/admin/billing/provider-invoices"),
+    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
     ("GET", "/api/admin/portal/activity"),
-    ("GET", "/api/admin/portal/reports/export.csv"),
-    ("GET", "/api/admin/portal/users"),
-    ("GET", "/api/admin/portal/users/{user_id}"),
+    ("GET", "/api/admin/portal/alerts"),
     ("GET", "/api/admin/portal/approvals"),
+    ("GET", "/api/admin/portal/audit-logs"),
+    ("GET", "/api/admin/portal/audit-logs/{audit_ref}"),
+    ("GET", "/api/admin/portal/billing-events"),
+    ("GET", "/api/admin/portal/dunning"),
     ("GET", "/api/admin/portal/facilities"),
     ("GET", "/api/admin/portal/facilities/{barn_id}"),
     ("GET", "/api/admin/portal/horses"),
     ("GET", "/api/admin/portal/horses/{horse_id}/ledger-summary"),
+    ("GET", "/api/admin/portal/payments"),
+    ("GET", "/api/admin/portal/reports/export.csv"),
     ("GET", "/api/admin/portal/subscriptions"),
     ("GET", "/api/admin/portal/subscriptions/{admin_ref}"),
     ("GET", "/api/admin/portal/support"),
     ("GET", "/api/admin/portal/support/{ticket_ref}"),
-    ("GET", "/api/admin/portal/billing-events"),
-    ("GET", "/api/admin/portal/payments"),
-    ("GET", "/api/admin/portal/dunning"),
-    ("GET", "/api/admin/portal/audit-logs"),
-    ("GET", "/api/admin/portal/audit-logs/{audit_ref}"),
-    # portal mutations not in the critical list (user-state and configuration changes)
-    ("POST", "/api/admin/portal/users/{user_id}/approve"),
-    ("POST", "/api/admin/portal/users/{user_id}/reject"),
-    ("POST", "/api/admin/portal/users/{user_id}/request-info"),
-    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
-    ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
-    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/status"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"),
-    # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
-    ("POST", "/api/admin/billing/payouts/backfill"),
-    ("POST", "/api/admin/billing/resync"),
-    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"),
-    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
-    ("GET", "/api/admin/billing/provider-invoices"),
-    ("GET", "/api/admin/billing/fee-tiers"),
-    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
-    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
-    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
-    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
-    ("GET", "/api/admin/billing/kyc/accounts"),
-    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
-    # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
-    # FINANCE_FEATURES=provider_checkout_lookup).
-    # Not in the Founder's D-08 classification, so listed here; each route is already fail-closed for its
-    # writes (audit.required_action: no intent row, no write). Its reads of Stripe and its refusals come
-    # before the intent and write nothing.
-    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
-    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),
-    # FF-33-R001, Q33 on #1670: the settle step for a checkout either lookup bound, behind that lookup's switch.
-    # A refused precondition or an unreadable initial Stripe record precedes the audit intent. A succeeded PaymentIntent
-    # needs a readable latest charge. Once the step has usable evidence, it records its intent and outcome.
-    # The final destination/charge read occurs inside that action. A refund, dispute or unreadable final charge
-    # records a refused outcome and leaves the invoice, fee and claim unchanged.
-    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
-    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
-    ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
-    ("GET", "/api/admin/billing/barn-platform-fee"),
-    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
-    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
-    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
-    ("GET", "/api/admin/retention/policy"),
-    ("GET", "/api/admin/retention/runs"),
+    ("GET", "/api/admin/portal/users"),
+    ("GET", "/api/admin/portal/users/{user_id}"),
     ("GET", "/api/admin/retention/legal-holds"),
-    # added by #406 (merged 15 Oct, outside P01-E): private-recovery inventory and key rewrap;
-    # rewrap is a critical-action candidate for the Founder to classify
     ("GET", "/api/admin/retention/recovery/inventory"),
-    ("POST", "/api/admin/retention/recovery/rewrap"),
-    ("POST", "/api/seed"),
-    # the money-operation receipt (ids and provider references, no customer fields)
-    ("GET", "/api/admin/billing/operations/{operation_id}"),
-    # #406 editor-command adapters on the portal router (R-420-04). The four source
-    # reads return the current record for review (customer email, support text,
-    # internal notes) and write no audit row; the receipts return stored
-    # acknowledgements; the command aliases below call the same portal handlers,
-    # which are themselves unresolved (not money, messaging or critical).
+    ("GET", "/api/admin/retention/runs"),
+    ("GET", "/api/editor-commands/admin_facility_editor/edit/{request_id}"),
+    ("GET", "/api/editor-commands/admin_facility_status_editor/disable/{request_id}"),
+    ("GET", "/api/editor-commands/admin_facility_status_editor/reenable/{request_id}"),
+    ("GET", "/api/editor-commands/admin_support_editor/assign/{request_id}"),
+    ("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}"),
+    ("GET", "/api/editor-commands/admin_support_editor/status/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/approve/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/reject/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/request-info/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"),
     ("GET", "/api/editor-sources/admin_facility_editor"),
     ("GET", "/api/editor-sources/admin_facility_status_editor"),
     ("GET", "/api/editor-sources/admin_support_editor"),
     ("GET", "/api/editor-sources/admin_user_action_editor"),
-    ("POST", "/api/editor-commands/admin_facility_editor/edit"),
-    ("GET", "/api/editor-commands/admin_facility_editor/edit/{request_id}"),
-    ("GET", "/api/editor-commands/admin_facility_status_editor/disable/{request_id}"),
-    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
-    ("GET", "/api/editor-commands/admin_facility_status_editor/reenable/{request_id}"),
-    ("POST", "/api/editor-commands/admin_support_editor/status"),
-    ("GET", "/api/editor-commands/admin_support_editor/status/{request_id}"),
-    ("POST", "/api/editor-commands/admin_support_editor/assign"),
-    ("GET", "/api/editor-commands/admin_support_editor/assign/{request_id}"),
-    ("POST", "/api/editor-commands/admin_support_editor/notes"),
-    ("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/approve/{request_id}"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/reject/{request_id}"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/request-info/{request_id}"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}"),
+})
+GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS
+
+# D-08a fail-closed actions (29, by the table's action subtype): an intent row is
+# acknowledged before the mutation, the outcome is linked by action_id, before /
+# after evidence is safe, uncertainty is reconciled; an alias shares the handler's
+# contract; a retry never repeats an effect.
+_D08A_ACTION_SUBTYPE = {
+    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override",
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
+    ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
+    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
+    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
+    ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
+    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
+    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+    ("PATCH", "/api/admin/portal/facilities/{barn_id}"): "administrative_mutation",
+    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/status"): "administrative_mutation",
+    ("POST", "/api/admin/portal/users/{user_id}/approve"): "access_change",
+    ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
+    ("POST", "/api/admin/portal/users/{user_id}/reject"): "access_change",
+    ("POST", "/api/admin/portal/users/{user_id}/request-info"): "administrative_mutation",
+    ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody",
+    ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
+    ("POST", "/api/editor-commands/admin_support_editor/assign"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/notes"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/status"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_user_action_editor/approve"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/reject"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/request-info"): "administrative_mutation",
+    ("POST", "/api/seed"): "destructive_maintenance",
+}
+_D08A_FAIL_CLOSED_ACTIONS = frozenset(_D08A_ACTION_SUBTYPE)
+
+# D-08a routine reads (3): static / default configuration with no customer
+# record; they answer during an audit-write failure behind the existing degraded
+# indication and failure count (the route class writes their fail-open access row).
+_D08A_ROUTINE_READS = frozenset({
+    ("GET", "/api/admin/billing/barn-platform-fee"),
+    ("GET", "/api/admin/billing/fee-tiers"),
+    ("GET", "/api/admin/retention/policy"),
 })
 
-# Privileged routes on routers P01-E does not touch (their routers are not
-# wired for the denial route class and their actions are not wrapped). Named
-# so the gap is explicit; each needs a Founder classification and a packet.
+FAIL_CLOSED_READS = _ASSIST_READS | _D08A_FAIL_CLOSED_READS
+FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | _D08A_FAIL_CLOSED_ACTIONS
+ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
+ROUTINE_READS = _P01E_ROUTINE_READS | _D08A_ROUTINE_READS
+
+# Emptied by P01-E2: the 77 routes P01-E named here were classified by the
+# Founder (D-08a) and are implemented above. Kept as a name so a route that
+# loses its class is a visible regression, never a silent one.
+UNRESOLVED: frozenset = frozenset({
+    # Added on main after D-08a (9 Nov 2026), each already on the D-03 step-up
+    # inventory (core/privileged_session.py). Their audit class is a Founder
+    # decision (D-08); until it is made they stay unresolved, as main has them.
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),                # FF-33-R004, FINANCE_FEATURES=connect_resync
+    ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),          # FU-FIN-05, FINANCE_FEATURES=barn_credit
+    # FF-33-R001 (added on main after D-08a): barn invoices (FINANCE_FEATURES=checkout_lookup) and provider
+    # invoices (FINANCE_FEATURES=provider_checkout_lookup). Their writes already run under
+    # audit.required_action; their Stripe reads and refusals come before the intent and write nothing.
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-lookup"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),
+    # FF-33-R001, Q33 on #1670 (added on main after D-08a): the settle step for a checkout either lookup
+    # bound, behind that lookup's switch. It records its intent and outcome once it has usable evidence.
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
+})
+
+# The five routes outside the routers P01-E wires. Their routers carry neither
+# the denial route class nor the fail-closed contract; the Founder assigned each
+# its own packet on 19 Oct 2026 (D-08b): P01-E3 provider-invoices run (platform
+# batch; Founder-only execution and a D-05 batch procedure enforced by P01-H
+# first), P01-E4 Pulse visibility policy (a customer-domain gate: active
+# facility-manager authority), P01-E5 trainer-package resync (Founder-only
+# financial repair, P01-H first), P01-E6 guardian restriction create + withdraw
+# (active-guardian authority; D-08b's atomic creation and stricter withdrawal
+# contracts). Not changed by P01-E2.
 OUTSIDE_P01E_ROUTERS = frozenset({
-    ("POST", "/api/admin/provider-invoices/run"),           # routes/service_provider_payments.py (messaging?)
-    ("PUT", "/api/pulse/visibility-policy"),                 # routes/pulse.py (configuration)
-    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),  # routes/trainer_billing_packages.py
-    ("POST", "/api/minor-contact-restrictions"),             # routes/minor_contact_restrictions.py (platform or barn admin)
-    ("POST", "/api/minor-contact-restrictions/{restriction_id}/withdraw"),
+    ("POST", "/api/admin/provider-invoices/run"),           # routes/service_provider_payments.py: P01-E3
+    ("PUT", "/api/pulse/visibility-policy"),                 # routes/pulse.py: P01-E4
+    ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),  # routes/trainer_billing_packages.py: P01-E5
+    ("POST", "/api/minor-contact-restrictions"),             # routes/minor_contact_restrictions.py: P01-E6
+    ("POST", "/api/minor-contact-restrictions/{restriction_id}/withdraw"),           # P01-E6
     # routes/provider_credentials.py (#546, FF-27-R002), behind PROVIDER_FEATURES=credentials.
     # The queue and item reads name providers; the decision changes a provider's
     # verified standing; it is on the D-03 step-up inventory (access_change,
@@ -301,6 +338,31 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/admin/testimonial-consents/{consent_id}/revoke"),
 })
 
+# F-PM-4 (APG-01 permission matrix, 22 Oct 2026): platform-gated routes, or the
+# platform branch of a product route, that no router P01-E wires carries. They
+# are privileged (their gates are platform roles) but have no Founder audit
+# class yet; behaviour unchanged, named so the coverage gap is visible. Their
+# classification is a Founder decision (D-08 makes every class explicit) and is
+# proposed in PACKET_P01-E2_ADM-005.md, not assumed here.
+UNCOVERED_PLATFORM_ROUTES = frozenset({
+    ("GET", "/api/admin/billing/overview"),                 # routes/admin_billing.py (legacy observability reads)
+    ("GET", "/api/admin/billing/subscriptions"),
+    ("GET", "/api/admin/billing/subscriptions/{subscription_id}"),
+    ("GET", "/api/admin/billing/stuck-events"),
+    ("GET", "/api/admin/billing/stuck-emails"),
+    ("GET", "/api/admin/barns"),                            # routes/admin_billing.py
+    ("POST", "/api/admin/users/{user_id}/grant-facility-access"),  # routes/admin_billing.py (critical access change)
+    ("GET", "/api/admin/review-queue"),                     # routes/admin_review.py
+    ("GET", "/api/admin/review-queue/history"),
+    ("POST", "/api/admin/review-queue/{user_id}/approve"),  # the portal approve on a second path (F-06-10)
+    ("POST", "/api/admin/review-queue/{user_id}/reject"),
+    ("GET", "/api/minor-contact-restrictions"),             # platform branch only (existence; case reason)
+    ("GET", "/api/pulse/today"),                             # platform branch only (global counts)
+    ("POST", "/api/notifications/sms/proof-send"),          # notifications.py; on the D-03 step-up inventory (R-465-M01)
+    ("POST", "/api/notifications/drain"),
+    ("POST", "/api/editor-commands/notification_sms_proof/send"),
+})
+
 ALL_CLASSIFIED = FAIL_CLOSED_READS | FAIL_CLOSED_ACTIONS | ROUTINE_READS | UNRESOLVED
 
 
@@ -316,4 +378,6 @@ def classify(method: str, path: str) -> str:
         return "unresolved"
     if key in OUTSIDE_P01E_ROUTERS:
         return "outside_p01e"
+    if key in UNCOVERED_PLATFORM_ROUTES:
+        return "uncovered"
     return "unclassified"
