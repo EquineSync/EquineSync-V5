@@ -2726,6 +2726,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R009: what happened for each person a message names.
     from core import message_outcomes
     message_outcomes.register_routes(router, db, get_current_user)
+    # FF-28-R009 PR 1 (dormant, COMMS_FEATURES=opened_state): the staff list carries who opened each message. The
+    # route that records an open is mounted in server.py, its switch ahead of the facility gate.
+    from core import message_opens
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
@@ -2735,7 +2738,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
         from core import attachment_scan
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
-        return message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
+        items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
+        # FF-28-R009 PR 1 (dormant): opens are recorded just by reading, so who opened what is for barn staff, as the staff
+        # conversation view is. A participant calling this route directly gets none (CodeRabbit on #1913).
+        return await message_opens.annotate(db, rows, items) if barn_scope.is_barn_staff(user) else items
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):

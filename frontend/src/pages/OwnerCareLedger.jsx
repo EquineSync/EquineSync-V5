@@ -12,11 +12,11 @@ import useCareRead from "../hooks/useCareRead";
  */
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import HorseHelp from "../components/HorseHelp";
 import { Link, useParams, useLocation, useNavigate } from "react-router-dom";
 import { returnTargetFor } from "../lib/navigationOrigin";
-import { api, activeBarn, fmtDate, fmtTime, fmtDateTime } from "../lib/api";
+import { api, activeBarn, fmtDate, fmtTime, fmtDateTime, money } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
@@ -51,6 +51,9 @@ import OwnerCareRecords from "../components/OwnerCareRecords";
 import HorsePassportView from "../components/HorsePassportView";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import { ownerRequestBody } from "../lib/ownerRequestBody";
+import { browserZone, zoneOptions } from "../lib/barnZones";
+import CareOwnerRequestDetails, { AFTERWARD_LABELS, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
+  refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 import useHashLanding from "../hooks/useHashLanding";
 
 // A server error, a timeout, too many reads at once or no answer at all is a failed read; anything else (a refusal, or
@@ -81,6 +84,21 @@ const REQUEST_TYPES = [
   { value: "appointment_request", label: "Appointment request" },
   { value: "other",               label: "Other" },
 ];
+// FF-11-R002 (lead, B12): while Request a change shows, care changes and services are asked for there, so Ask the
+// barn keeps only a question and other. Its route still takes every type; requests already sent stay listed.
+const ASKED_WITH_CHANGE_REQUESTS = new Set(["care_follow_up", "appointment_request"]);
+// Who the services read may say a reader asks as (FF-11-R002), and the page's state before Request a change answers.
+const ASKERS = new Set(["owner", "lessee"]);
+const NO_CHANGE_REQUESTS = { list: null, asking: null };
+
+// The list of requests sent with Ask the barn says what it holds while a second list (change requests) sits beside it.
+// Off, it keeps today's words.
+const AskTheBarnWords = createContext(null);
+const ASK_THE_BARN_WORDS = {
+  title: "Sent with Ask the barn",
+  note: "Showing up to 10 recent requests sent with Ask the barn for this horse.",
+  empty: "No recent requests sent with Ask the barn were returned for this horse.",
+};
 
 const CONTACT_OPTIONS = [
   { value: "app",   label: "In-app" },
@@ -173,14 +191,15 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
 };
 
 function RecentOwnerRequests({ requests, showEmpty = false }) {
+  const words = useContext(AskTheBarnWords);
   if (!requests?.length && !showEmpty) return null;
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-4" data-testid="owner-recent-requests">
-    <h2 className="label-eyebrow mb-3">Recent requests</h2>
-    {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">Showing up to 10 recent care requests for this horse.</p>}
+    <h2 className="label-eyebrow mb-3">{words?.title || "Recent requests"}</h2>
+    {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
     {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words">{request.message}</p><Pill status={request.status} /></div>
       {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-xs text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}
-    </li>)}</ul> : <p role="status">No recent care requests were returned for this horse.</p>}
+    </li>)}</ul> : <p role="status">{words?.empty || "No recent care requests were returned for this horse."}</p>}
   </section>;
 }
 
@@ -219,6 +238,10 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
+  // FF-11-R002: what Request a change's reads said (its list, and who the services read says this reader asks as). Ask
+  // the barn drops the two types Request a change asks for exactly where Request a change shows to this reader.
+  const [changeRequests, setChangeRequests] = useState(NO_CHANGE_REQUESTS);
+  const changeRequestsOn = ASKERS.has(changeRequests.asking);
 
   const read=useCareRead(()=>{setData(null);setDrawerOpen(false);setTransferOpen(false);},horseId);
   const refetch = useCallback(() => {
@@ -391,7 +414,10 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <HealthReviewGrantToggle horseId={horseId} />
         <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
       </section>}
-      {purpose?.key === "requests" && <RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />}
+      {(!purpose || purpose.key === "requests") && <OwnerChangeRequests horseId={horseId} refreshVersion={familyRefresh} onAvailability={setChangeRequests} />}
+      {purpose?.key === "requests" && <AskTheBarnWords.Provider value={changeRequests.list === "on" ? ASK_THE_BARN_WORDS : null}>
+        <RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />
+      </AskTheBarnWords.Provider>}
       {purpose && <Link className="inline-flex min-h-11 items-center underline" to={`/owner/horses/${encodeURIComponent(horseId)}?from=${purpose.key}`}>View full horse care</Link>}
       <button type="button" onClick={() => {
         refetch();
@@ -460,11 +486,13 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* FD-2026-09-09-28 (A8): the owner sees every provider report on their horse */}
       <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
 
-      <RecentOwnerRequests requests={data.recent_owner_requests} />
+      <AskTheBarnWords.Provider value={changeRequests.list === "on" ? ASK_THE_BARN_WORDS : null}>
+        <RecentOwnerRequests requests={data.recent_owner_requests} />
+      </AskTheBarnWords.Provider>
       </>}
 
       {drawerOpen ? (
-        <OwnerRequestDrawer horseId={horseId} onClose={() => setDrawerOpen(false)} onSaved={() => { setDrawerOpen(false); setRequestNotice("Your request is recorded in the care ledger. A separate staff notification was not sent."); refetch(); }} />
+        <OwnerRequestDrawer horseId={horseId} changeRequestsOn={changeRequestsOn} onClose={() => setDrawerOpen(false)} onSaved={() => { setDrawerOpen(false); setRequestNotice("Your request is recorded in the care ledger. A separate staff notification was not sent."); refetch(); }} />
       ) : null}
 
       {transferOpen ? (
@@ -710,13 +738,21 @@ function PassportTransferDrawer({ horseId, onClose }) {
   );
 }
 
-export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
-  const [type, setType]       = useState("question");
+export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose, onSaved }) {
+  const [chosenType, setType] = useState("question");
   const [contact, setContact] = useState("app");
   const [message, setMessage] = useState("");
   const [saving, setSaving]   = useState(false);
   const [error, setError]     = useState(null);
   const [submission, setSubmission] = useState(null);
+  // FF-11-R002: with Request a change on the page, a care follow-up or an appointment isn't offered here. A type no
+  // longer offered reads as a question; a request already sent keeps the type it went with (shown, never changed).
+  const offeredTypes = changeRequestsOn ? REQUEST_TYPES.filter((r) => !ASKED_WITH_CHANGE_REQUESTS.has(r.value)) : REQUEST_TYPES;
+  // A care follow-up or an appointment chosen (or restored) before the list said Request a change is open stays shown, but
+  // it isn't sent from here: Send waits for another type. Any other type no longer offered reads as a question.
+  const retired = !submission && changeRequestsOn && ASKED_WITH_CHANGE_REQUESTS.has(chosenType);
+  const type = submission || retired || offeredTypes.some((r) => r.value === chosenType) ? chosenType : "question";
+  const typeOptions = offeredTypes.some((r) => r.value === type) ? offeredTypes : [...offeredTypes, ...REQUEST_TYPES.filter((r) => r.value === type)];
   const gate = useRef(false);
   const scope = useOperationalContext(() => { setMessage(""); setSubmission(null); setSaving(false); onClose(); });
   const firstHorse = useRef(horseId), currentHorse = useRef(horseId); currentHorse.current = horseId;
@@ -736,7 +772,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
     await recovery.complete(); if (!current()) return false; setSubmission(null); onSaved(); return true;
   };
   const save = async () => {
-    if (locked || gate.current || !recovery.ready) return false;
+    if (locked || gate.current || !recovery.ready || retired) return false;
     const current = capture();
     setError(null);
     if (!submission && !message.trim()) { setError("Please add a short message."); return false; }
@@ -801,10 +837,14 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
               data-testid="owner-request-drawer-type"
               className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
             >
-              {REQUEST_TYPES.map((r) => (
+              {typeOptions.map((r) => (
                 <option key={r.value} value={r.value} data-testid={`owner-request-drawer-type-${r.value}`}>{r.label}</option>
               ))}
             </select>
+            {changeRequestsOn && <span className="text-[11px] text-equine-inkMuted block mt-1" data-testid="owner-request-drawer-change-note">
+              To ask for a care change or a service, use Request a change on this page.</span>}
+            {retired && <span role="alert" className="text-[12px] text-equine-ink block mt-1" data-testid="owner-request-drawer-retired">
+              {REQUEST_TYPES.find((r) => r.value === chosenType)?.label} is now asked with Request a change, so it isn't sent from here. Choose another type to send this here.</span>}
           </label>
           <label className="block">
             <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Preferred contact</span>
@@ -854,7 +894,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
           <button
             type="button"
             onClick={save}
-            disabled={saving || locked || !recovery.ready}
+            disabled={saving || locked || !recovery.ready || retired}
             data-testid="owner-request-submit"
             className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
@@ -864,4 +904,379 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
       </div>
     </div>
   );
+}
+
+// =====================================================================
+// FF-11-R002/R004/R007/R008: Request a change, on the horse's Requests view and its full view.
+// =====================================================================
+// Two reads, one per part. The list shows only while GET /horses/{id}/care-requests answers 200
+// (CARE_OWNER_REQUESTS_ENABLED on); a 404 (the switch off, or a reader the list refuses) shows nothing new, and any
+// other failure says the read failed and offers nothing. Request a change itself shows only while the services read
+// answers: it runs the same check as sending (the owner side, a minor owner's verified guardian, or a lessee whose lease
+// grants care requests), and says which (asking_as). Its 403 (staff, a minor owner or lessee, a lessee without the grant) or
+// 404 shows no Request a change, whatever the list shows.
+// A failed read after the list showed keeps what was shown (and a form holding an unclear send) and says the refresh
+// failed; a first read that fails shows only the failure. A 404 is the server saying the requests are off.
+const stale = (now) => (now.state === "on" ? { ...now, refreshFailed: true } : { state: "failed", items: [] });
+// Who the services read says this reader asks as; anything else in a 200 is a failed read.
+const askerFrom = (data) => (Array.isArray(data?.items) && ASKERS.has(data?.asking_as) ? data.asking_as : null);
+// A failed re-read keeps a known answer (who asks, or that this reader can't ask here), as the list does.
+const keptAsker = (now) => (ASKERS.has(now) || now === "off" ? now : "failed");
+
+// headingLevel: 2 on the horse's own pages; deeper where it sits under a horse's heading (the rider dashboard).
+// lessee: where every reader is a lessee (the rider dashboard lists only leased horses).
+export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailability, headingLevel = 2, lessee = false }) {
+  const Heading = `h${headingLevel}`;
+  const titleId = useId(), listTitleId = useId();   // unique: a page may hold one per horse
+  const [list, setList] = useState({ state: "loading", items: [] });
+  const [asking, setAsking] = useState(null);   // "owner" | "lessee" | "off" | "failed", null before the first answer
+  const [retry, setRetry] = useState(0);
+  const [formOpen, setFormOpen] = useState(false);
+  const [formAs, setFormAs] = useState(null);   // who the open form asks as: kept until it closes
+  const [notice, setNotice] = useState("");
+  // A lock (another person, role or barn) clears what was shown; an answer from before it is never applied.
+  const scope = useOperationalContext(() => { setList({ state: "locked", items: [] }); setAsking(null); setFormOpen(false); setNotice(""); });
+  const { capture, requestConfig } = scope;
+  const reads = useRef(0);
+  useEffect(() => {
+    const order = ++reads.current, current = capture();
+    (async () => {
+      try {
+        const { data } = await api.get(careRequestsPath(horseId), requestConfig);
+        if (!current() || order !== reads.current) return;
+        const items = listFor(data, horseId);
+        setList((now) => (items ? { state: "on", items } : stale(now)));
+      } catch (error) {
+        if (current() && order === reads.current) setList((now) => (answeredOff(error) ? { state: "off", items: [] } : stale(now)));
+      }
+    })();
+  }, [horseId, refreshVersion, retry, capture, requestConfig]);
+  const asks = useRef(0);
+  useEffect(() => {
+    const order = ++asks.current, current = capture();
+    (async () => {
+      try {
+        const { data } = await api.get(careRequestsPath(horseId, "/services"), requestConfig);
+        if (!current() || order !== asks.current) return;
+        const asker = askerFrom(data);
+        setAsking((now) => asker || keptAsker(now));
+      } catch (error) {
+        if (!current() || order !== asks.current) return;
+        setAsking((now) => ([403, 404].includes(error?.response?.status) ? "off" : keptAsker(now)));
+      }
+    })();
+  }, [horseId, refreshVersion, retry, capture, requestConfig]);
+  const tell = useRef(onAvailability); tell.current = onAvailability;
+  // The parent narrows Ask the barn by what this shows: Request a change shows only with the list, and an open form keeps its asker.
+  const shown = list.state === "on" ? (formOpen ? formAs : asking) : null;
+  useEffect(() => { tell.current?.({ list: list.state, asking: shown }); }, [list.state, shown]);
+
+  const replace = (next) => setList((now) => ({ ...now, items: now.items.map((item) => (item.id === next.id ? next : item)) }));
+  const recorded = (request) => {
+    setList((now) => ({ ...now, items: [request, ...now.items.filter((item) => item.id !== request.id)] }));
+    setFormOpen(false);
+    setNotice("Your request reached the barn. Nothing changes until the barn answers.");
+  };
+
+  // Whose list this is, for its words: a lessee's holds only their own requests and never a visibility change
+  // (care_owner_requests.list_for and submit); an owner's can hold visibility changes. A refusal (staff's read-only
+  // list, or a minor's, owner or lessee: _owner_side refuses a minor after finding their standing) and an answer not
+  // known yet name neither.
+  const listOf = lessee || asking === "lessee" ? "lessee" : asking === "owner" ? "owner" : null;
+  if (list.state === "failed") return <section data-testid="owner-change-requests-failed" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-2">
+    <p role="alert">{{ lessee: "Your care change and service requests", owner: "Care change, service and visibility requests" }[listOf] || "Change requests"} could not be loaded for this horse. Try again in a moment.</p>
+    <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
+  </section>;
+  if (list.state !== "on") return null;
+  // An open form stays until it is closed, even if a re-read now refuses: it may hold a send whose answer is unclear.
+  const as = shown;
+  return <>
+    {ASKERS.has(as) && <section aria-labelledby={titleId} data-testid="owner-change-requests" className="rounded-lg border border-equine-hairline bg-equine-card p-4 space-y-3">
+      <Heading id={titleId} className="label-eyebrow">Request a change</Heading>
+      {as === "lessee"
+        ? <>
+          <p className="text-sm">Ask the barn for a change to this horse's care, or for a service.</p>
+          <p className="text-sm" data-testid="owner-change-request-lessee">You're asking as this horse's lessee. Your request is marked as a lessee's, and the horse's owner (or a minor owner's guardian) is told of it and of each change.</p>
+        </>
+        : <p className="text-sm">Ask the barn for a change to this horse's care, for a service, or for a change to who sees this horse's information.</p>}
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {formOpen
+        ? <ChangeRequestForm horseId={horseId} scope={scope} asking={as} onRecorded={recorded} onClose={() => setFormOpen(false)} />
+        : <button type="button" className="btn-secondary min-h-11 w-full sm:w-auto" data-testid="owner-change-request-open"
+            onClick={() => { setNotice(""); setFormAs(asking); setFormOpen(true); }}>Request a change</button>}
+    </section>}
+    {as === "failed" && <div role="alert" className="text-sm space-y-2" data-testid="owner-change-requests-asking-failed">
+      <p>Whether you can request a change here could not be checked. Try again in a moment.</p>
+      <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
+    </div>}
+    <section aria-labelledby={listTitleId} data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
+      <Heading id={listTitleId} className="label-eyebrow mb-3">Change requests</Heading>
+      <p className="text-sm text-equine-inkMuted mb-3" data-testid="owner-change-request-list-note">
+        {{ lessee: "Care changes and services you asked for with Request a change.",
+          owner: "Care changes, services and visibility changes asked for with Request a change." }[listOf]
+          || "Requests asked for with Request a change."}
+      </p>
+      {list.refreshFailed && <div role="alert" className="text-sm space-y-2 mb-3" data-testid="owner-change-requests-refresh-failed">
+        <p>The change requests could not be refreshed. What shows here is from the last read.</p>
+        <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
+      </div>}
+      {list.items.length
+        ? <ul className="space-y-4">{list.items.map((item) => <OwnerChangeRequestRow key={item.id} item={item} horseId={horseId} scope={scope} askRefused={asking === "off"} onReplaced={replace} />)}</ul>
+        : <p role="status">No change requests were returned for this horse.</p>}
+    </section>
+  </>;
+}
+
+const NEW_CHANGE = { category: "care_change", details: "", duration: "ongoing", start_date: "", end_date: "", timezone: "", afterward: "",
+  source: "catalogue", catalog_item_id: "", custom: "", what: "", with_whom: "" };
+const CHANGE_CATEGORIES = [
+  { value: "care_change", label: "A change to this horse's care" },
+  { value: "service", label: "A service" },
+  { value: "visibility", label: "A change to who sees this horse's information" },
+];
+const FIELD = "min-h-11 w-full rounded border border-equine-hairline bg-white px-3 py-2 text-sm text-equine-ink";
+
+// The fields the core validates for each kind (backend/core/care_owner_requests.py _clean), checked here first.
+const changeProblem = (form) => {
+  if (!form.details.trim()) return "Add the details of what you are asking for.";
+  if (form.category === "care_change" && form.duration === "temporary") {
+    if (!form.start_date || !form.end_date) return "A change for set dates needs a start date and an end date.";
+    if (form.end_date < form.start_date) return "The end date must not be before the start date.";
+    if (!form.timezone) return "Choose the time zone the dates are in.";
+    if (!form.afterward) return "Choose what you are asking for after the end date.";
+  }
+  if (form.category === "service" && form.source === "catalogue" && !form.catalog_item_id) return "Choose a service from the barn's list.";
+  if (form.category === "service" && form.source === "custom" && !form.custom.trim()) return "Describe the service you are asking for.";
+  if (form.category === "visibility" && (!form.what.trim() || !form.with_whom.trim())) return "Say what should be shared and with whom.";
+  return null;
+};
+const changeBody = (form) => {
+  const body = { category: form.category, details: form.details.trim() };
+  if (form.category === "care_change") {
+    body.duration = form.duration;
+    if (form.duration === "temporary") body.temporary = { start_date: form.start_date, end_date: form.end_date, timezone: form.timezone, afterward: form.afterward };
+  } else if (form.category === "service") {
+    body.service = form.source === "catalogue" ? { catalog_item_id: form.catalog_item_id } : { custom: form.custom.trim() };
+  } else {
+    body.visibility = { what: form.what.trim(), with_whom: form.with_whom.trim() };
+  }
+  return body;
+};
+
+function ChangeRequestForm({ horseId, scope, asking = "owner", onRecorded, onClose }) {
+  const [services, setServices] = useState({ state: "loading", items: [], text: "" });
+  const [retry, setRetry] = useState(0);
+  const [form, setForm] = useState(() => ({ ...NEW_CHANGE, timezone: browserZone() || "" }));
+  // While an answer is unclear: the exact request sent and its request_id. It is checked through the receipt route
+  // before a resend is offered, and only ever sent again by the person's own click (FF-11-R008).
+  const [attempt, setAttempt] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const gate = useRef(false);
+  const { capture, requestConfig } = scope;
+  // The services read runs the same owner-side check as sending: a refusal here (a minor's account, say) is the
+  // server's own words, and no form is offered.
+  useEffect(() => {
+    const current = capture();
+    setServices({ state: "loading", items: [], text: "" });
+    (async () => {
+      try {
+        const { data } = await api.get(careRequestsPath(horseId, "/services"), requestConfig);
+        if (!current()) return;
+        if (!Array.isArray(data?.items)) throw new Error("The barn's services could not be read.");
+        setServices({ state: "ready", items: data.items, text: "" });
+      } catch (e) {
+        if (!current()) return;
+        if (answeredOff(e)) setServices({ state: "refused", items: [], text: "Change requests can't be made for this horse now." });
+        else if (refused(e)) setServices({ state: "refused", items: [], text: serverText(e, "This account can't make this request.") });
+        else setServices({ state: "failed", items: [], text: "" });
+      }
+    })();
+  }, [horseId, retry, capture, requestConfig]);
+  const set = (change) => setForm((now) => ({ ...now, ...change }));
+  const id = useId();
+  // With no listed services, a service request describes one.
+  const effective = { ...form, source: services.items.length ? form.source : "custom" };
+
+  const post = async (next) => {
+    const current = capture();
+    gate.current = true; setBusy(true); setError("");
+    setAttempt({ ...next, checked: false });
+    try {
+      const { data } = await api.post(careRequestsPath(horseId), { ...next.body, request_id: next.request_id }, requestConfig);
+      if (!current()) return;
+      if (!isRequestFor(data?.request, horseId)) throw new Error("The answer did not confirm this request.");
+      onRecorded(data.request);
+    } catch (e) {
+      if (!current()) return;
+      if (refused(e)) { setAttempt(null); setError(serverText(e, "This request was not accepted. Nothing was recorded.")); }
+      else setError("We couldn't confirm that the barn received this request. Check it before sending it again; it is never sent again on its own.");
+    } finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  const send = () => {
+    if (gate.current || scope.locked || attempt) return;
+    const problem = changeProblem(effective);
+    if (problem) { setError(problem); return; }
+    post({ request_id: newRequestId(), body: changeBody(effective) });
+  };
+  const check = async () => {
+    if (gate.current || scope.locked || !attempt) return;
+    const current = capture();
+    gate.current = true; setBusy(true); setError("");
+    try {
+      const { data } = await api.get(careRequestsPath(horseId, `/receipts/${encodeURIComponent(attempt.request_id)}`), requestConfig);
+      if (!current()) return;
+      if (data?.state === "recorded" && isRequestFor(data.request, horseId)) { onRecorded(data.request); return; }
+      if (data?.state !== "unknown") throw new Error("The check could not be read.");
+      setAttempt((now) => ({ ...now, checked: true }));
+      setError("The barn has no record of this request yet. You can send it again: it keeps the same reference, so it is never recorded twice.");
+    } catch (e) {
+      if (current()) setError(refused(e) ? serverText(e, "The check was refused.") : "The check could not be completed. Check again in a moment; nothing was sent again.");
+    } finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  const resend = () => { if (!gate.current && !scope.locked && attempt?.checked) post({ request_id: attempt.request_id, body: attempt.body }); };
+  const held = busy || Boolean(attempt) || scope.locked;
+
+  if (services.state !== "ready") return <div className="space-y-2" data-testid="owner-change-request-form">
+    {services.state === "loading" && <p role="status" className="text-sm">Loading the barn's services…</p>}
+    {services.state === "refused" && <p role="alert" className="text-sm">{services.text}</p>}
+    {services.state === "failed" && <p role="alert" className="text-sm">The barn's services could not be loaded, so the form can't open yet.</p>}
+    <div className="flex flex-wrap gap-2">
+      {services.state === "failed" && <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>}
+      <button type="button" className="btn-secondary min-h-11" onClick={onClose}>Close</button>
+    </div>
+  </div>;
+  return <form className="space-y-3" data-testid="owner-change-request-form" onSubmit={(event) => { event.preventDefault(); send(); }}>
+    <fieldset disabled={held} className="space-y-3">
+      <fieldset className="space-y-1">
+        <legend className="text-sm font-medium">What are you asking for?</legend>
+        {CHANGE_CATEGORIES.filter((c) => asking !== "lessee" || c.value !== "visibility").map((c) => <label key={c.value} className="flex items-center gap-2 min-h-11 text-sm">
+          <input type="radio" name="change-category" value={c.value} checked={form.category === c.value} onChange={() => set({ category: c.value })} /> {c.label}
+        </label>)}
+      </fieldset>
+      <div className="text-sm"><label htmlFor={`${id}-details`}>Details</label>
+        <textarea id={`${id}-details`} value={form.details} maxLength={2000} rows={4} className={`${FIELD} mt-1 resize-y`} onChange={(e) => set({ details: e.target.value })} />
+      </div>
+      {form.category === "care_change" && <>
+        <fieldset className="space-y-1">
+          <legend className="text-sm font-medium">For how long?</legend>
+          <label className="flex items-center gap-2 min-h-11 text-sm"><input type="radio" name="change-duration" checked={form.duration === "ongoing"} onChange={() => set({ duration: "ongoing" })} /> Ongoing</label>
+          <label className="flex items-center gap-2 min-h-11 text-sm"><input type="radio" name="change-duration" checked={form.duration === "temporary"} onChange={() => set({ duration: "temporary" })} /> For set dates</label>
+        </fieldset>
+        {form.duration === "temporary" && <div className="space-y-2">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="text-sm"><label htmlFor={`${id}-start`}>Start date</label>
+              <input id={`${id}-start`} type="date" value={form.start_date} className={`${FIELD} mt-1`} onChange={(e) => set({ start_date: e.target.value })} /></div>
+            <div className="text-sm"><label htmlFor={`${id}-end`}>End date</label>
+              <input id={`${id}-end`} type="date" value={form.end_date} className={`${FIELD} mt-1`} onChange={(e) => set({ end_date: e.target.value })} /></div>
+          </div>
+          <div className="text-sm"><label htmlFor={`${id}-zone`}>Time zone the dates are in</label>
+            <select id={`${id}-zone`} value={form.timezone} className={`${FIELD} mt-1`} onChange={(e) => set({ timezone: e.target.value })}>
+              {!form.timezone && <option value="">Choose a time zone</option>}
+              {zoneOptions(form.timezone).map((zone) => <option key={zone} value={zone}>{zone}</option>)}
+            </select>
+          </div>
+          <fieldset className="space-y-1">
+            <legend className="text-sm font-medium">After the end date, you are asking for</legend>
+            {Object.entries(AFTERWARD_LABELS).map(([value, label]) => <label key={value} className="flex items-center gap-2 min-h-11 text-sm">
+              <input type="radio" name="change-afterward" checked={form.afterward === value} onChange={() => set({ afterward: value })} /> {label}
+            </label>)}
+          </fieldset>
+          <p className="text-sm text-equine-inkMuted">When the dates end, nothing changes on its own: nothing goes back and nothing is marked done. If the request is still open then, it shows Review required until the barn records what follows.</p>
+        </div>}
+      </>}
+      {form.category === "service" && <>
+        {services.items.length > 0 && <fieldset className="space-y-1">
+          <legend className="text-sm font-medium">Which service?</legend>
+          <label className="flex items-center gap-2 min-h-11 text-sm"><input type="radio" name="change-service" checked={form.source === "catalogue"} onChange={() => set({ source: "catalogue" })} /> One the barn lists</label>
+          <label className="flex items-center gap-2 min-h-11 text-sm"><input type="radio" name="change-service" checked={form.source === "custom"} onChange={() => set({ source: "custom" })} /> Something else</label>
+        </fieldset>}
+        {effective.source === "catalogue" ? <>
+          <div className="text-sm"><label htmlFor={`${id}-service`}>Service</label>
+            <select id={`${id}-service`} value={form.catalog_item_id} className={`${FIELD} mt-1`} onChange={(e) => set({ catalog_item_id: e.target.value })}>
+              <option value="">Choose a service</option>
+              {services.items.map((item) => <option key={item.catalog_item_id} value={item.catalog_item_id}>{item.description}, listed price {money(item.listed_amount)}</option>)}
+            </select>
+          </div>
+          <p className="text-sm text-equine-inkMuted">The barn's listed price, not a quote or a charge.</p>
+        </> : <>
+          {!services.items.length && <p className="text-sm text-equine-inkMuted">The barn lists no one-off services to choose from, so describe the one you want.</p>}
+          <div className="text-sm"><label htmlFor={`${id}-custom`}>Describe the service</label>
+            <input id={`${id}-custom`} value={form.custom} maxLength={300} className={`${FIELD} mt-1`} onChange={(e) => set({ custom: e.target.value })} />
+          </div>
+          <p className="text-sm text-equine-inkMuted">Not quoted.</p>
+        </>}
+      </>}
+      {form.category === "visibility" && <>
+        <div className="text-sm"><label htmlFor={`${id}-what`}>What should be shared, or no longer shared</label>
+          <input id={`${id}-what`} value={form.what} maxLength={300} className={`${FIELD} mt-1`} onChange={(e) => set({ what: e.target.value })} />
+        </div>
+        <div className="text-sm"><label htmlFor={`${id}-whom`}>With whom</label>
+          <input id={`${id}-whom`} value={form.with_whom} maxLength={300} className={`${FIELD} mt-1`} onChange={(e) => set({ with_whom: e.target.value })} />
+        </div>
+      </>}
+    </fieldset>
+    <p className="text-sm text-equine-inkMuted">Sending records your request for the barn to review. It changes no care plan, books nothing and charges nothing. Notices about it are in-app only, never email or text.</p>
+    {error && <p role="alert" className="text-sm text-equine-clay" data-testid="owner-change-request-error">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      {!attempt && <button type="submit" className="btn-primary min-h-11" disabled={busy || scope.locked}>Send request</button>}
+      {attempt && <button type="button" className="btn-primary min-h-11" disabled={busy || scope.locked} onClick={check}>{busy ? "Working…" : "Check this request"}</button>}
+      {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={busy || scope.locked} onClick={resend}>Send it again</button>}
+      {(!attempt || attempt.checked) && <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={onClose}>Close</button>}
+    </div>
+  </form>;
+}
+
+function OwnerChangeRequestRow({ item, horseId, scope, askRefused = false, onReplaced }) {
+  // Only the person who asked (or the barn) reads a request's messages or withdraws it (core _visible); an owner a
+  // lessee's request was relayed to reads the request itself only. A withdrawal also needs it still submitted.
+  const mine = Boolean(scope.user?.id) && item.requested_by?.user_id === scope.user.id;
+  // The server holds every message draft and send about a lessee's request (409), so it never has messages.
+  const asLessee = item.requested_as === "lessee";
+  // A withdrawal runs the same check as sending (core _close calls _owner_side), so where the services read refused
+  // (a minor, or someone no longer on the owner side, such as staff whose own request predates a change of owner)
+  // none is offered, and a confirmation opened before that answer closes.
+  const mayWithdraw = item.status === "submitted" && mine && !askRefused;
+  const [confirming, setConfirming] = useState(false);
+  // That refusal also ends the question: a later read that allows withdrawing offers Withdraw again, not the
+  // confirmation the reader was shown before.
+  useEffect(() => { if (!mayWithdraw) setConfirming(false); }, [mayWithdraw]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const gate = useRef(false);
+  const { messages, show, hide } = useRequestMessages(horseId, item.id, scope);
+  const withdraw = async () => {
+    if (gate.current || scope.locked) return;
+    const current = scope.capture();
+    gate.current = true; setBusy(true); setError("");
+    try {
+      const { data } = await api.post(requestPath(horseId, item.id, "/withdraw"), null, scope.requestConfig);
+      if (!current()) return;
+      if (!isRequestFor(data?.request, horseId, item.id)) throw new Error("The answer did not confirm the withdrawal.");
+      setConfirming(false); onReplaced(data.request);
+    } catch (e) {
+      if (current()) setError(refused(e) ? serverText(e, "The request was not withdrawn.")
+        : "The withdrawal could not be confirmed. Refresh the requests to see where it stands; nothing is sent again on its own.");
+    } finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  return <li data-testid={`owner-change-request-${item.id}`} className="space-y-2 border-b border-equine-hairline pb-3 last:border-b-0">
+    <CareOwnerRequestDetails item={item} audience="owner" mine={mine} />
+    {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      {mayWithdraw && !confirming && <button type="button" className="btn-secondary min-h-11" onClick={() => { setError(""); setConfirming(true); }}>Withdraw request</button>}
+      {mine && !asLessee && <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>}
+    </div>
+    {mine && asLessee && <p className="text-sm text-equine-inkMuted" data-testid="owner-change-request-messages-held">Messages about a lessee's request are not available yet. The owner is told of the request and of each change.</p>}
+    {mayWithdraw && confirming && <div role="group" aria-label="Withdraw this request" className="space-y-2">
+      <p className="text-sm">Withdrawing closes this request for good. The barn sees it as withdrawn.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-primary min-h-11" disabled={busy || scope.locked} onClick={withdraw}>{busy ? "Withdrawing…" : "Yes, withdraw it"}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => setConfirming(false)}>Keep it</button>
+      </div>
+    </div>}
+    {messages && <div className="space-y-2">
+      <RequestMessages state={messages} viewerId={scope.user?.id} />
+      <p className="text-sm text-equine-inkMuted">Starting a message from the owner side is not available yet. The barn can write to you about this request.</p>
+    </div>}
+  </li>;
 }

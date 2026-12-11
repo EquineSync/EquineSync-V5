@@ -802,6 +802,14 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
     return True
 
 
+def _checkout_open() -> bool:
+    """Whether POST /subscriptions/checkout would open a Stripe session now, by the predicate its live-key guard asks
+    (``_require_stripe_session_guard("checkout")``): always with a test or missing key, and with a live key only while
+    STRIPE_LIVE_CHECKOUT_ENABLED is on. GET /subscriptions/me says it (#1618, lead's ruling of 9 Dec 2026), so no
+    screen offers a web purchase that the guard refuses. The store's sheet in the app is not governed by it."""
+    return stripe_live_session_enabled("checkout")
+
+
 CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please try again in a moment."
 # A Checkout carrying the reinstatement fee got no answer from Stripe and could not be checked, or the fee could not be
 # put back after a create that made nothing: the fee is held until the recovery of an abandoned claim
@@ -1632,7 +1640,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # account shown; ``plan_in_force_tiers`` is every tier a press would be refused for, whichever account it bills.
         shown = await _stripe_plan_in_force(db, barn["id"])
         extra = {"stripe_plan_in_force": shown,
-                 "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(db, user, {barn["id"]: shown})}
+                 "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(db, user, {barn["id"]: shown}),
+                 "checkout_open": _checkout_open()}
         # #960: what an ended plan still owes, for whoever may pay it. Nothing is added when nothing is owed. It is the
         # debt of the account just resolved: the barn for its management, a person's own account for everyone else.
         from core.dunning import barn_debt

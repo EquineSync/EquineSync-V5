@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import LessonPreparation from "../components/LessonPreparation";
+import PracticePhotoConsents from "../components/PracticePhotoConsents";
 import PracticeList from "../components/PracticeList";
 import LessonRequestsPanel from "../components/LessonRequestsPanel";
 import FamilyGroupLessons from "../components/FamilyGroupLessons";
@@ -74,6 +75,7 @@ function MyLessonsWorkspace() {
       <p className="mt-3 text-equine-inkMuted">Your linked riders, lesson schedule and recorded lesson allowances.</p>
       <button className="btn-secondary mt-4" type="button" onClick={refresh}>Refresh lessons</button>
     </header>
+    <PracticePhotoConsents />
     {offeredGroups && data.group_schedule_unavailable === true && <p role="alert" className="mb-4">
       Your booked group lessons could not be loaded. Use Refresh lessons to try again.
     </p>}

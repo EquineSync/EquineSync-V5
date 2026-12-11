@@ -12,6 +12,7 @@ let mockDraftJournal;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, refreshMe: jest.fn(), logout: jest.fn() }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn().mockResolvedValue({ data: {} }), post: jest.fn(), put: jest.fn() } }));
 jest.mock("../components/QuietHoursCard", () => ({ __esModule: true, default: () => <div data-testid="barn-clock-card" /> }));
+jest.mock("../components/NotificationDeliveriesCard", () => ({ __esModule: true, default: () => <div data-testid="notice-outcomes-card" /> }));
 jest.mock("../components/DelegationCard", () => ({ __esModule: true, default: ({ offersOnly }) => <div data-testid="delegation-card-mock" data-offers-only={offersOnly ? "yes" : "no"} /> }));
 jest.mock("../components/BarnGrantsCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/TrainingProgramRunnersCard", () => ({ __esModule: true, default: () => null }));
@@ -62,6 +63,16 @@ test.each([["admin", "barn", true], ["barn_owner", "barn", true], ["barn_manager
 // FF-04-R004 PR 2: the five roles that had the card keep it as it was; everyone else may be offered a delegation (a
 // barn owner is in the card's "To" list), so they get the card in its offers-only form, which shows only while offers
 // are on and they have one.
+// FF-29-R004 / R011 (B30): the barn's notice outcomes sit under the barn clock, for barn management only (barn:manage);
+// the card itself shows nothing until its read answers, so with the switch off nothing new appears.
+test.each([["admin", "barn", true], ["barn_owner", "barn", true], ["barn_manager", "barn", true], ["trainer", "barn", false],
+  ["groom", "barn", false], ["horse_owner", "barn", false], ["veterinarian", "barn", false], ["farrier", "barn", false],
+  ["parent", "barn", false], ["rider", "barn", false], ["barn_owner", "acct_owner_1", false]])("the notice outcomes entry for %s on %s: %p", async (role, barn_id, shown) => {
+    mockUser = { id: "u", barn_id, role };
+    await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+    expect(screen.queryAllByTestId("notice-outcomes-card")).toHaveLength(shown ? 1 : 0);
+  });
+
 test.each([["admin", "no"], ["barn_manager", "no"], ["trainer", "no"], ["groom", "no"], ["working_student", "no"],
   ["barn_owner", "yes"], ["horse_owner", "yes"], ["rider", "yes"], ["parent", "yes"]])("the delegation card for %s, offers only: %s", async (role, offersOnly) => {
     mockUser = { id: "u", barn_id: "barn", role };
