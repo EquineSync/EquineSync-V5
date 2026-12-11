@@ -12,6 +12,9 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (d) => `date:${d}` }));
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "admin-1", platform_role: "platform_admin" } }) }));
 const mockConfig = { _expectedUser: "admin-1" };
+// The context is mocked, as in this folder's other test files: mockCurrent = false makes a late answer find the
+// sign-in changed while the section is still on screen. In the app the section is emptied in that same commit; the
+// two tests that use it pin that a late answer changes nothing it finds: no notice, and the queue as it was listed.
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;
 const mockContext = { capture: mockCapture, requestConfig: mockConfig };
@@ -184,24 +187,93 @@ describe.each([
     expect(await screen.findByTestId(noticeId)).toHaveTextContent(onceRead);
   });
 
-  test("an answer that comes after the sign-in changed says nothing", async () => {
+  test("an answer that comes after the sign-in changed says nothing and lists nothing new", async () => {
     mockCurrent = false;
-    await act(async () => { answer({ data: { items: [version] } }); });
+    await act(async () => { answer({ data: { items: [] } }); });
     await settle();
     expect(screen.queryByTestId(noticeId)).toBeNull();
+    expect(screen.getByTestId("admin-directory-row-plv_3")).toBeInTheDocument();
+    expect(screen.queryByTestId("admin-directory-empty")).toBeNull();
   });
 });
 
-test("a notice that is not about a re-read is shown as the server worded it, whatever the queue's last read", async () => {
+describe("a notice that is not about a re-read is shown as the server worded it", () => {
   // core/permissions.py: a refusal that changed nothing and reads nothing again.
-  api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Platform role required: platform_admin, super_admin" } } });
-  secondRead = () => Promise.reject(new Error("Network Error"));
-  render(<AdminDirectoryReview />);
-  fireEvent.click(await screen.findByTestId("admin-directory-row-plv_3"));
-  fireEvent.click(screen.getByTestId("admin-directory-choose-publish"));
-  fill("Reason (the provider sees this)", "Fine.");
-  fireEvent.click(screen.getByTestId("admin-directory-decision-save"));
-  const notice = await screen.findByTestId("admin-directory-decision-notice");
-  expect(notice).toHaveTextContent(/^Platform role required: platform_admin, super_admin$/);
-  expect(queueReads()).toBe(1);
+  const ROLE_403 = { response: { status: 403, data: { detail: "Platform role required: platform_admin, super_admin" } } };
+  const refusedByRole = async () => {
+    fireEvent.click(await screen.findByTestId("admin-directory-row-plv_3"));
+    fireEvent.click(screen.getByTestId("admin-directory-choose-publish"));
+    fill("Reason (the provider sees this)", "Fine.");
+    fireEvent.click(screen.getByTestId("admin-directory-decision-save"));
+    return screen.findByTestId("admin-directory-decision-notice");
+  };
+
+  test("when the queue's last read brought it", async () => {
+    api.post.mockRejectedValueOnce(ROLE_403);
+    secondRead = () => Promise.reject(new Error("Network Error"));
+    render(<AdminDirectoryReview />);
+    expect(await refusedByRole()).toHaveTextContent(/^Platform role required: platform_admin, super_admin$/);
+    expect(queueReads()).toBe(1);
+  });
+
+  test("when the queue's last read failed", async () => {
+    // A refused restriction's re-read fails first, so the section says the queue could not be loaded.
+    secondRead = () => Promise.reject(new Error("Network Error"));
+    await refusedRestrict();
+    expect(await screen.findByTestId("admin-directory-tool-notice")).toHaveTextContent(NOT_READ);
+    expect(screen.getByTestId("admin-directory-failed")).toBeInTheDocument();
+    api.post.mockRejectedValueOnce(ROLE_403);
+    expect(await refusedByRole()).toHaveTextContent(/^Platform role required: platform_admin, super_admin$/);
+    expect(screen.getByTestId("admin-directory-failed")).toBeInTheDocument();
+    expect(queueReads()).toBe(2);
+  });
+});
+
+// Try again is a read, so it can be out while a decision is sent. The queue's reads then answer in any order.
+describe("two queue reads out at once: only the later one sent is heard", () => {
+  let answers;
+  let earlier;
+  const laterQueue = { ...version, id: "plv_9", number: 9 };
+  // Read 2 fails (a refused restriction's re-read), so Try again shows. Read 3 is Try again's, held. Read 4 is the
+  // refused decision's re-read.
+  const twoOut = async (fourth) => {
+    answers = [
+      () => Promise.reject(new Error("Network Error")),
+      () => new Promise((resolve, reject) => { earlier = { resolve, reject }; }),
+      fourth,
+    ];
+    secondRead = () => answers.shift()();
+    await refusedRestrict();
+    await screen.findByTestId("admin-directory-failed");
+    fireEvent.click(screen.getByText("Try again"));
+    await waitFor(() => expect(queueReads()).toBe(3));
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: DECISION_409 } } });
+    fireEvent.click(screen.getByTestId("admin-directory-row-plv_3"));
+    fireEvent.click(screen.getByTestId("admin-directory-choose-publish"));
+    fill("Reason (the provider sees this)", "Fine.");
+    fireEvent.click(screen.getByTestId("admin-directory-decision-save"));
+    await waitFor(() => expect(queueReads()).toBe(4));
+    return screen.findByTestId("admin-directory-decision-notice");
+  };
+
+  test("an earlier read that brings the queue after the re-read failed is not called read again", async () => {
+    const notice = await twoOut(() => Promise.reject({ response: { status: 500, data: "Internal Server Error" } }));
+    expect(notice).toHaveTextContent(`${DECISION_409} ${NOT_READ}`);
+    await act(async () => { earlier.resolve({ data: { items: [] } }); });
+    await settle();
+    expect(screen.getByTestId("admin-directory-decision-notice")).toHaveTextContent(`${DECISION_409} ${NOT_READ}`);
+    expect(screen.getByTestId("admin-directory-decision-notice")).not.toHaveTextContent("was read again");
+    expect(screen.getByTestId("admin-directory-failed")).toBeInTheDocument();
+    expect(screen.getByTestId("admin-directory-row-plv_3")).toBeInTheDocument();   // the earlier read's empty queue is not listed
+  });
+
+  test("an earlier read that fails after the re-read brought the queue does not say it could not be read", async () => {
+    const notice = await twoOut(() => Promise.resolve({ data: { items: [laterQueue] } }));
+    expect(notice).toHaveTextContent(`${DECISION_409} The queue was read again.`);
+    await act(async () => { earlier.reject(new Error("Network Error")); });
+    await settle();
+    expect(screen.getByTestId("admin-directory-decision-notice")).toHaveTextContent(`${DECISION_409} The queue was read again.`);
+    expect(screen.queryByTestId("admin-directory-failed")).toBeNull();
+    expect(screen.getByTestId("admin-directory-row-plv_9")).toBeInTheDocument();
+  });
 });

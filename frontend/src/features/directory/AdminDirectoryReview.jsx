@@ -77,6 +77,7 @@ function DirectoryReview() {
   const [working, setWorking] = useState(null);
   const loaded = useRef(false);   // the section shows only after the queue has answered once
   const busy = useRef(false);     // one write at a time, even between two taps in the same frame
+  const reads = useRef(0);        // the queue's reads, counted as they are sent: only the latest one sent is heard
   const { capture, requestConfig } = useOperationalContext(() => {
     setItems(null); setAvailable(false); setOff(null); setReviewsOn(false); loaded.current = false; busy.current = false; setWorking(null);
   });
@@ -85,17 +86,22 @@ function DirectoryReview() {
   const switchOff = (words) => { setOff(words); setReviewsOn(false); };
 
   // Answers "off" when the queue route says the switch is off, so a caller can tell the two switches apart.
+  // Try again can send a read while another is out. An answer to a read that is no longer the latest sent is dropped,
+  // so the list and `failed` are always the latest read's, and a notice never calls an earlier read "read again".
   const load = useCallback(async () => {
     const current = capture();
+    reads.current += 1;
+    const sent = reads.current;
+    const latest = () => current() && sent === reads.current;
     try {
       const { data } = await api.get(`${ADMIN}/queue`, requestConfig);
-      if (!current()) return null;
+      if (!latest()) return null;
       if (!Array.isArray(data?.items)) { if (loaded.current) setFailed(true); return null; }   // not this route's answer
       loaded.current = true;
       setItems(data.items); setAvailable(true); setFailed(false);
       return "ok";
     } catch (error) {
-      if (!current()) return null;
+      if (!latest()) return null;
       if (switchedOff(error)) {
         if (loaded.current) { setOff(DIRECTORY_OFF); setReviewsOn(false); } else setAvailable(false);
         return "off";
