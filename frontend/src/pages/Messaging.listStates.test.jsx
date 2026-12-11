@@ -309,5 +309,8 @@ test("Write a message can't be pressed while the form is held", async () => {
   mockDraft.pending = true;
   serve([]);
   await open();
-  expect(within(inbox()).getByRole("button", { name: "Write a message" })).toBeDisabled();
+  const button = within(inbox()).getByRole("button", { name: "Write a message" });
+  expect(button).toBeDisabled();
+  // .btn-secondary has no disabled look of its own, so the button says it with its own classes.
+  expect(button.className).toMatch(/\bdisabled:opacity-50\b/);
 });

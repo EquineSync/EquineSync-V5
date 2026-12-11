@@ -138,9 +138,9 @@ function MessagingWorkspace({ user }) {
     }, () => { if (current()) failed(); });
   }, [requestContext]);
   useEffect(() => { load(); }, [load]);
-  // Retry's button goes while it reads, so focus moves to the inbox heading instead of falling to the page.
-  const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); inboxHeading.current?.focus(); load(); };
-  // Retry's button also goes when another read clears the failure; if it had focus, focus goes to the heading too.
+  const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); load(); };
+  // Retry's button goes once a read starts or another read clears the failure; if it had focus, focus moves to the inbox
+  // heading instead of falling to the page.
   useEffect(() => {
     if (retryFocused.current && listState !== "error" && listState !== "stale") { retryFocused.current = false; inboxHeading.current?.focus(); }
   }, [listState]);
@@ -215,7 +215,7 @@ function MessagingWorkspace({ user }) {
 
   const renderMessage = (m, scope = "") => (
     <div key={`${scope}${m.id}`} className="py-4 hairline min-w-0 break-words" data-testid={`${scope}message-row-${m.id}`}>
-      <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
+      <div className="flex items-center justify-between gap-2 mb-1">
         <div className="text-equine-ivory min-w-0">{m.subject}</div>
         <StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill>
       </div>
@@ -298,7 +298,7 @@ function MessagingWorkspace({ user }) {
         <Card className="lg:col-span-2 min-w-0" data-testid="messaging-inbox">
           <h2 ref={inboxHeading} tabIndex={-1} className="font-display text-2xl mb-4 focus:outline-none">Inbox</h2>
           {/* Always on the page, so what is written into it is announced. */}
-          <p role="status" className="text-[13px] text-equine-inkMuted">{listStatus}</p>
+          <p role="status" className="text-[13px] text-equine-inkMuted mb-3 empty:mb-0">{listStatus}</p>
           {(listState === "error" || listState === "stale") && (
             <div role="alert" className="text-[13px] text-equine-ink mb-3 flex flex-wrap items-center gap-3">
               <span>{listState === "error" ? LIST_FAILED : LIST_STALE}</span>
@@ -308,7 +308,7 @@ function MessagingWorkspace({ user }) {
           {["ready", "stale", "refreshing"].includes(listState) && messages.length === 0 && (
             <div className="text-[13px] text-equine-ink flex flex-wrap items-center gap-3">
               <span>No messages yet.</span>
-              <button type="button" onClick={() => subjectField.current?.focus()} disabled={sending || draft.pending} className="btn-secondary text-[12px] !py-1.5 !px-3">Write a message</button>
+              <button type="button" onClick={() => subjectField.current?.focus()} disabled={sending || draft.pending} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-50 disabled:cursor-not-allowed">Write a message</button>
             </div>
           )}
           {messages.map((m) => renderMessage(m))}
