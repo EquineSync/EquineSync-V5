@@ -12,8 +12,9 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDate: (d) => `date:${d}` }));
 const mockConfig = {};
 // The context is mocked, as in this folder's other test files: mockCurrent = false makes a late answer find the
-// sign-in changed while the card is still on screen. In the app the card is emptied in that same commit; the two
-// tests that use it pin that a late answer changes nothing it finds: no notice, and the listing as it was shown.
+// sign-in changed while the card is still on screen. In the app the card is emptied in that same commit; the tests
+// that use it pin that a late answer changes nothing it finds: no notice, and the listing as it was shown. The two
+// under "Try again and the writes take turns" also pin that it does not hand the card's turn back.
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;
 const mockContext = { capture: mockCapture, requestConfig: mockConfig };
@@ -156,8 +157,14 @@ test("a send refused because the draft was already sent from another tab says re
 // One request at a time: Try again takes the same turn a save or a send takes. So no two of the listing's reads are
 // out together, and no answer can arrive after a later one's.
 describe("Try again and the writes take turns", () => {
-  const savedDraft = { ...draft, fields: { ...draft.fields, phone: { value: "555-0111", public: false } }, updated_at: "2026-12-01T10:05:00+00:00" };
-  const SAVED = { data: { listing, versions: [savedDraft] } };
+  // The draft as the server answers it after a save of this phone number (the PUT answers the draft row).
+  const savedWith = (phone, at = "2026-12-01T10:05:00+00:00") => (
+    { ...draft, fields: { ...draft.fields, phone: { value: phone, public: false } }, updated_at: at });
+  const listed = (version) => ({ data: { listing, versions: [version] } });
+  const savedDraft = savedWith("555-0111");
+  const SAVED = listed(savedDraft);
+  // The saved draft once it was sent for review from another tab (core submit()).
+  const SAVED_SENT = listed({ ...savedDraft, status: "submitted", submitted_at: "2026-12-02T09:00:00+00:00" });
   const SEND_409 = "There is no draft to submit.";
   const heldAnswer = () => {
     const held = {};
@@ -206,7 +213,8 @@ describe("Try again and the writes take turns", () => {
 
   test("a save while Try again's read is out sends nothing; the typing stays, and the save goes out once the read has answered", async () => {
     const read = heldAnswer();
-    await afterSave(read.answer, () => Promise.resolve(SAVED));
+    const resaved = savedWith("555-0133", "2026-12-01T10:06:00+00:00");
+    await afterSave(read.answer, () => Promise.resolve(listed(resaved)));
     fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "555-0133" } });   // typed, not saved
     fireEvent.click(tryAgain());
     await waitFor(() => expect(reads()).toBe(3));
@@ -220,7 +228,7 @@ describe("Try again and the writes take turns", () => {
     await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
     expect(screen.getByLabelText("Phone")).toHaveValue("555-0133");   // the read did not put the saved number back
     expect(screen.getByLabelText("Phone")).toBeEnabled();
-    api.put.mockResolvedValueOnce({ data: savedDraft });
+    api.put.mockResolvedValueOnce({ data: resaved });
     fireEvent.click(save());
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(reads()).toBe(4));
@@ -245,7 +253,8 @@ describe("Try again and the writes take turns", () => {
 
   test("Try again while a save is in flight sends no read; the save's own reload is the next one", async () => {
     const write = heldAnswer();
-    await afterSave(() => Promise.resolve(SAVED));
+    const resaved = savedWith("555-0122", "2026-12-01T10:06:00+00:00");
+    await afterSave(() => Promise.resolve(listed(resaved)));
     api.put.mockImplementationOnce(write.answer);
     fireEvent.change(screen.getByLabelText("Phone"), { target: { value: "555-0122" } });
     const again = tryAgain();
@@ -255,7 +264,7 @@ describe("Try again and the writes take turns", () => {
     expect(again).toBeDisabled();
     await settle();
     expect(reads()).toBe(2);
-    await act(async () => { write.resolve({ data: savedDraft }); });
+    await act(async () => { write.resolve({ data: resaved }); });
     await waitFor(() => expect(reads()).toBe(3));
     await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
   });
@@ -279,7 +288,7 @@ describe("Try again and the writes take turns", () => {
 
   test("a refused save's re-read keeps the turn until it answers, so Try again cannot be sent beside it", async () => {
     const reread = heldAnswer();
-    await afterSave(reread.answer, () => Promise.resolve(SENT));
+    await afterSave(reread.answer, () => Promise.resolve(SAVED_SENT));
     await refusedSave();
     await waitFor(() => expect(reads()).toBe(3));
     const again = tryAgain();
@@ -298,7 +307,7 @@ describe("Try again and the writes take turns", () => {
   });
 
   test.each([
-    ["brings the listing", (read) => read.resolve(SENT)],
+    ["brings the listing", (read) => read.resolve(SAVED_SENT)],
     ["fails", (read) => read.reject(new Error("Network Error"))],
   ])("Try again's read that %s after the sign-in changed changes nothing it finds, and does not hand its turn back", async (_, answer) => {
     const read = heldAnswer();
