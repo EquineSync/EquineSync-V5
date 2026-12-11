@@ -148,7 +148,7 @@ describe("a server error in answer to a save", () => {
     expect(within(form).getByLabelText("Done")).toBeChecked();   // what was chosen stays
   });
 
-  // The record route answers 503 with these words when the provider's grants cannot be read
+  // The record route answers 503 with these words when the barns of the horses the provider is granted cannot be read
   // (core/provider_access.provider_grants, reached through _granted), which is before anything is written. A server
   // error that has the app's words says what happened itself, so those are what the reader is shown.
   test("a 503 that says provider access is unavailable shows those words alone, and the list is not read again", async () => {
@@ -336,8 +336,9 @@ describe("who the panel offers answers to, as the server decides it", () => {
     ["an owner who is a minor", { id: "o1", role: "horse_owner", minor_status: "minor_13_to_17" }, false],
     ["an owner on a rider account that holds a 16-year-old's date of birth", { id: "o1", role: "rider", barn_id: "b9", birthdate: `${new Date().getFullYear() - 16}-01-01`, minor_status: "minor_13_to_17" }, false],
     // Only the account's own age withholds an answer. /auth/me's needs_birthdate is not part of the rule: with the
-    // date-of-birth step off it follows the role in the barn being worked in, and the server reads the stored role and
-    // a barn's records, neither of which this screen can see. These two are offered the answer and the server decides.
+    // date-of-birth step off it follows the role in the barn being worked in, where the server reads the stored role,
+    // and the server also reads a barn's records, which this screen is not sent. These two are offered the answer and
+    // the server decides.
     ["an owner on a rider account that is asked for its date of birth (the server refuses one with no age anywhere, in its own words)",
       { id: "o1", role: "rider", barn_id: "b9", needs_birthdate: true }, true],
     ["an owner whose stored role is not rider, working in a second barn as a rider and so asked for a date of birth (the server takes the answer)",

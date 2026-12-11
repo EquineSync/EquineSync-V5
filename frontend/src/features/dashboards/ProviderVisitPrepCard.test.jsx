@@ -228,7 +228,7 @@ test("a horse nobody can be assigned on says so", async () => {
     .toHaveTextContent("Nobody connected to this horse can be assigned a task, so this template cannot be applied to it.");
 });
 
-describe("a server error with no words of the app's does not say whether the save landed", () => {
+describe("what a server error says about whether the save landed", () => {
   const SAID = "An error came back, so this may have been saved. Check whether it was before saving again.";
   const templateReads = () => api.get.mock.calls.filter(([url]) => url === TEMPLATES).length;
 
@@ -262,7 +262,7 @@ describe("a server error with no words of the app's does not say whether the sav
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  // The apply route answers 503 with these words when the provider's grants cannot be read
+  // The apply route answers 503 with these words when the barns of the horses the provider is granted cannot be read
   // (core/provider_access.provider_grants, reached through recipients_for_horse), which is before anything is written.
   test("an apply that gets a 503 saying provider access is unavailable shows those words, and the card is not read again", async () => {
     const words = "Provider access is temporarily unavailable";
