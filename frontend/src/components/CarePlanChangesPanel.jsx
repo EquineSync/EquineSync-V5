@@ -68,7 +68,7 @@ function HeldTellExit({ editor, onEnded, planOnly = false }) {
     // The fresh review of 21ec116f (finding 7): an answer for a form this panel no longer shows (another horse or
     // barn) is dropped, as the panel's other requests are.
     const current = editor.capture();
-    // The final review of d12c6616 (finding 4): a Clear that fails says it could not be cleared, not checked.
+    // The fresh review of d12c6616 (finding 4): a Clear that fails says it could not be cleared, not checked.
     const unanswered = clear ? "The held save could not be cleared. Try again." : "The held save could not be checked. Try again.";
     try {
       const { data } = await api.post(HELD_SAVE, { ...editor.recoveryContext, clear }, editor.requestConfig);
