@@ -74,6 +74,14 @@ test("Retry reads the inbox again and shows what arrives", async () => {
   expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
 });
 
+test("while Retry reads, the inbox says it is loading, not the old failure", async () => {
+  serve(new Error("down"), "pending");
+  await open();
+  await userEvent.click(within(inbox()).getByRole("button", { name: "Retry" }));
+  expect(within(inbox()).getByRole("status")).toHaveTextContent(LOADING);
+  expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
+});
+
 test("an inbox that loaded with nothing in it says so and points to the form", async () => {
   serve([]);
   await open();

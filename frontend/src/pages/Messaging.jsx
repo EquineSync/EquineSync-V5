@@ -298,7 +298,7 @@ function MessagingWorkspace({ user }) {
               <button type="button" onClick={() => subjectField.current?.focus()} className="btn-secondary text-[12px] !py-1.5 !px-3">Write a message</button>
             </div>
           )}
-          {(listState === "ready" || listState === "stale") && messages.map((m) => renderMessage(m))}
+          {messages.map((m) => renderMessage(m))}
         </Card>
       </div>
     </div>
