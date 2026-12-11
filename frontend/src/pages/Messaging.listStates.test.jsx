@@ -2,7 +2,7 @@
 // empty, in words, so a failed load never reads as "no messages"; Retry reads it again; the draft being written
 // survives a load error; the composer's fields are labelled; and it all works by keyboard at 320 px.
 import React from "react";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -12,7 +12,8 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mana
 const mockDraft = {};
 jest.mock("../hooks/useCommunicationDraft", () => {
   const requestContext = { _expectedUser: "manager", _expectedBarn: "barn" };
-  return { __esModule: true, default: (options) => { mockDraft.onLock = options.onLock; return { requestContext, recovery: { ready: true }, busy: false, pending: false }; } };
+  return { __esModule: true, default: (options) => { mockDraft.onLock = options.onLock; mockDraft.onSuccess = options.onSuccess;
+    return { requestContext, recovery: { ready: true }, busy: false, pending: Boolean(mockDraft.pending) }; } };
 });
 jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, clearDisplay: () => {} }) }));
 jest.mock("../components/MessageCareRecipients", () => () => null);
@@ -48,7 +49,7 @@ async function open() {
 }
 const inbox = () => screen.getByTestId("messaging-inbox");
 
-beforeEach(() => { jest.clearAllMocks(); api.post.mockResolvedValue({ data: {} }); });
+beforeEach(() => { jest.clearAllMocks(); mockDraft.pending = false; api.post.mockResolvedValue({ data: {} }); });
 
 test("while the inbox loads it says so, and says nothing about having no messages", async () => {
   serve("pending");
@@ -152,6 +153,8 @@ test("a locked session hides the list without claiming it is empty", async () =>
   expect(screen.queryByTestId("message-row-m1")).not.toBeInTheDocument();
   expect(within(inbox()).getByRole("status")).toBe(region);
   expect(region).toHaveTextContent("Messages are hidden while this session is locked.");
+  // Nothing may hide the region while it is empty (Tailwind's empty:hidden would take it out of the accessibility tree).
+  expect(region.className).not.toMatch(/(^|\s)(empty:)?hidden(\s|$)/);
   expect(inbox()).not.toHaveTextContent(EMPTY);
 });
 
@@ -264,4 +267,47 @@ test("long file names and names in the acknowledgment line wrap too", async () =
     expect(element.className).toMatch(/\bmax-w-full\b/);
     expect(element.className).toMatch(/\bbreak-words\b/);
   }
+});
+
+test("a correction saved after a lock reads nothing, and the list stays hidden", async () => {
+  serve([message("m1", { from_user_id: "manager", can_correct: true })], new Error("down"));
+  let saved;
+  api.post.mockImplementation((path) => path.endsWith("/corrections") ? new Promise((resolve) => { saved = resolve; }) : Promise.resolve({ data: {} }));
+  await open();
+  await screen.findByTestId("message-row-m1");
+  fireEvent.click(screen.getByTestId("message-correct-m1"));
+  const form = screen.getByTestId("message-correction-form-m1");
+  fireEvent.change(within(form).getByLabelText("Corrected message"), { target: { value: "New wording." } });
+  await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save correction" })); });
+  await act(async () => { mockDraft.onLock(); });
+  const before = reads();
+  await act(async () => { saved({ data: {} }); });
+  expect(reads()).toBe(before);
+  expect(screen.queryByTestId("message-row-m1")).not.toBeInTheDocument();
+  expect(within(inbox()).getByRole("status")).toHaveTextContent("Messages are hidden while this session is locked.");
+  expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("when another read clears the failure while Retry has focus, focus moves to the inbox heading", async () => {
+  serve(new Error("down"), [message("m1")]);
+  await open();
+  act(() => within(inbox()).getByRole("button", { name: "Retry" }).focus());
+  await act(async () => { mockDraft.onSuccess(); });   // a sent message reads the inbox again
+  await screen.findByTestId("message-row-m1");
+  expect(within(inbox()).getByRole("heading", { name: "Inbox" })).toHaveFocus();
+});
+
+test("an empty inbox whose refresh fails still says it had no messages, and that this may be out of date", async () => {
+  serve([], new Error("down"));
+  await open();
+  await act(async () => { mockDraft.onSuccess(); });
+  expect(within(inbox()).getByRole("alert")).toHaveTextContent(STALE);
+  expect(inbox()).toHaveTextContent(EMPTY);
+});
+
+test("Write a message can't be pressed while the form is held", async () => {
+  mockDraft.pending = true;
+  serve([]);
+  await open();
+  expect(within(inbox()).getByRole("button", { name: "Write a message" })).toBeDisabled();
 });

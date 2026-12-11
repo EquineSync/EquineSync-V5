@@ -82,6 +82,8 @@ function MessagingWorkspace({ user }) {
   // date); Retry reads again as "loading" or "refreshing"; "locked" once the session locks, when the list is hidden.
   const [listState, setListState] = useState("loading");
   const latestRead = useRef(0);   // only the newest read may say what the inbox holds
+  const locked = useRef(false);   // once the session locks, nothing reads the inbox again (a correction saved late included)
+  const retryFocused = useRef(false);
   const inboxHeading = useRef(null);
   const subjectField = useRef(null);
   const fieldId = useId();
@@ -104,7 +106,7 @@ function MessagingWorkspace({ user }) {
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
-    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); setListState("locked"); setSealed(n => n + 1); },
+    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); locked.current = true; setListState("locked"); setSealed(n => n + 1); },
     onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : [detail?.message || "The message could not be sent.", detail?.hint].filter(Boolean).join(" ")); },
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
@@ -124,6 +126,7 @@ function MessagingWorkspace({ user }) {
   const requestContext = draft.requestContext;
   const load = useCallback(() => {
     const version = generation.current;
+    if (locked.current) return Promise.resolve();
     const read = ++latestRead.current;
     const current = () => version === generation.current && read === latestRead.current;
     const failed = () => setListState(state => ["ready", "stale", "refreshing"].includes(state) ? "stale" : "error");
@@ -137,6 +140,10 @@ function MessagingWorkspace({ user }) {
   useEffect(() => { load(); }, [load]);
   // Retry's button goes while it reads, so focus moves to the inbox heading instead of falling to the page.
   const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); inboxHeading.current?.focus(); load(); };
+  // Retry's button also goes when another read clears the failure; if it had focus, focus goes to the heading too.
+  useEffect(() => {
+    if (retryFocused.current && listState !== "error" && listState !== "stale") { retryFocused.current = false; inboxHeading.current?.focus(); }
+  }, [listState]);
   const listStatus = { loading: "Loading messages…", refreshing: "Refreshing messages…", locked: "Messages are hidden while this session is locked." }[listState] || "";
   // After an acknowledgment or a correction, the open conversation reads again too.
   const reload = useCallback(() => { setRefresh(n => n + 1); return load(); }, [load]);
@@ -291,17 +298,17 @@ function MessagingWorkspace({ user }) {
         <Card className="lg:col-span-2 min-w-0" data-testid="messaging-inbox">
           <h2 ref={inboxHeading} tabIndex={-1} className="font-display text-2xl mb-4 focus:outline-none">Inbox</h2>
           {/* Always on the page, so what is written into it is announced. */}
-          <p role="status" className="text-[13px] text-equine-inkMuted empty:hidden">{listStatus}</p>
+          <p role="status" className="text-[13px] text-equine-inkMuted">{listStatus}</p>
           {(listState === "error" || listState === "stale") && (
             <div role="alert" className="text-[13px] text-equine-ink mb-3 flex flex-wrap items-center gap-3">
               <span>{listState === "error" ? LIST_FAILED : LIST_STALE}</span>
-              <button type="button" onClick={retry} className="btn-secondary text-[12px] !py-1.5 !px-3">Retry</button>
+              <button type="button" onClick={retry} onFocus={() => { retryFocused.current = true; }} onBlur={() => { retryFocused.current = false; }} className="btn-secondary text-[12px] !py-1.5 !px-3">Retry</button>
             </div>
           )}
-          {listState === "ready" && messages.length === 0 && (
+          {["ready", "stale", "refreshing"].includes(listState) && messages.length === 0 && (
             <div className="text-[13px] text-equine-ink flex flex-wrap items-center gap-3">
               <span>No messages yet.</span>
-              <button type="button" onClick={() => subjectField.current?.focus()} className="btn-secondary text-[12px] !py-1.5 !px-3">Write a message</button>
+              <button type="button" onClick={() => subjectField.current?.focus()} disabled={sending || draft.pending} className="btn-secondary text-[12px] !py-1.5 !px-3">Write a message</button>
             </div>
           )}
           {messages.map((m) => renderMessage(m))}
