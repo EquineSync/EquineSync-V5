@@ -274,6 +274,121 @@ async def may_offer(db, giver: Any, barn_id: Any, caps: List[str]) -> bool:
     return bool(caps) and all(c in DELEGABLE_CAPABILITIES and has_capability(delegator, c) for c in caps)
 
 
+# #1780 (the acting lead's decision of 7 Dec 2026): delegated authority reaches no further than the delegator's own.
+REACH_FEATURE = "delegated_reach"
+REACH_UNCHECKED = "Whether your delegated authority reaches this horse could not be checked just now. Try again."
+REACH_UNCHECKED_HORSES = "Whether your delegated authority reaches these horses could not be checked just now. Try again."
+AUTHORITY_UNCHECKED = "Whether your delegated authority still applies could not be checked just now. Try again."
+
+
+def reach_enforced(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return REACH_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+async def holds_for_horse(db, person: Dict[str, Any], capability: str, horse: Dict[str, Any]) -> bool:
+    """Whether ``person`` holds ``capability`` for ``horse`` now. ``person`` is in the horse's barn, with their role
+    there.
+
+    Nobody the horse's owner removed holds anything for it (FD-27; never an owner). Otherwise ``person`` holds it by
+    their own role, or by a delegation of it that is live now (active, inside its window, at this barn) from a
+    current member here who holds it for the horse by this same rule. That delegator's role is read now, so a demotion
+    to a role without the capability passes on nothing while it lasts. The grant itself is not touched. Each
+    capability is judged on its own.
+
+    The search runs outward a level at a time: the delegators of ``person``, then the delegators of those who hold it
+    only by delegation, and so on. Each person is looked at once, so delegations that name each other end it, and it
+    reads the delegations and the members once per level, however many ways lead through them. Every delegator is
+    read, never a capped page."""
+    from core.horse_ledger_grants import is_removed_custodian  # call time: core.delegation is imported early
+    from core.permissions import CAPABILITIES, user_role
+    pid = person.get("id")
+    if not isinstance(pid, str) or not pid or capability not in CAPABILITIES:
+        return False
+    if is_removed_custodian(person, horse):
+        return False
+    if user_role(person) in CAPABILITIES[capability]:
+        return True
+    if capability not in DELEGABLE_CAPABILITIES:
+        return False
+    from core.barn_members import ANY_ROLE, members
+    barn_id = resolve_barn_id(person)
+    now_iso = _now().isoformat()
+    seen, level = {pid}, [pid]
+    while level:
+        found = await db[COLLECTION].distinct("from_user_id", {
+            "to_user_id": {"$in": level}, "barn_id": barn_id, "status": "active", "capabilities": capability,
+            "starts_at": {"$lte": now_iso}, "ends_at": {"$gt": now_iso}})
+        grantors = sorted({g for g in found if isinstance(g, str) and g} - seen)
+        seen.update(grantors)
+        # The current members among them, each with their role here now.
+        roles = await members(db, barn_id, ANY_ROLE, only=grantors) if grantors else {}
+        level = []
+        for grantor in grantors:
+            if grantor not in roles:
+                continue   # no longer a current member here: passes on nothing
+            standing = {"id": grantor, "role": roles[grantor], "barn_id": barn_id}
+            if is_removed_custodian(standing, horse):
+                continue   # removed from this horse by its owner: passes on nothing for it
+            if user_role(standing) in CAPABILITIES[capability]:
+                return True
+            level.append(grantor)   # may hold it by a live delegation of their own
+    return False
+
+
+async def require_for_horse(db, user: Dict[str, Any], capability: str, horse: Dict[str, Any]) -> None:
+    """With ``IDENTITY_FEATURES=delegated_reach``: refuse ``user`` (as ``core.permissions.require`` does) unless they
+    hold ``capability`` for ``horse`` (``holds_for_horse``). A store that cannot answer refuses with 503. A route asks
+    it after its own capability gate and after finding the horse, so the actor's own removal stays a 404. With the
+    switch off it reads nothing and changes nothing."""
+    if not reach_enforced():
+        return
+    try:
+        holds = await holds_for_horse(db, user, capability, horse)
+    except Exception:
+        logger.exception("delegated reach check failed")
+        raise HTTPException(503, REACH_UNCHECKED) from None
+    if not holds:
+        from core.permissions import refuse
+        refuse(user, capability)
+
+
+async def require_for_horse_ids(db, user: Dict[str, Any], capability: str, horse_ids) -> None:
+    """``require_for_horse`` for a record that names several horses (a missed-care record names every horse its task
+    does): ``user`` needs ``capability`` for each one, and each is judged on its own. A record naming none still needs
+    it from a source that holds it now (their role, or a delegator who does), with no horse to fence. A horse no longer
+    on file fences nobody, as the route fence reads it. The horses nobody was removed from get one answer between
+    them, as the removed lists are all that tell horses apart here. A store that cannot answer refuses with 503. With
+    the switch off it reads nothing and changes nothing."""
+    if not reach_enforced():
+        return
+    ids = sorted({i for i in (horse_ids or ()) if isinstance(i, str) and i})
+    from core.horse_ledger_grants import FENCE_FIELDS, fences_nobody  # call time: core.delegation is imported early
+    try:
+        rows = await db.horses.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, **FENCE_FIELDS}).to_list(None) if ids else []
+        on_file = {row["id"]: row for row in rows if isinstance(row, dict) and row.get("id")}
+        asked, unfenced = [], False
+        for horse_id in ids:
+            horse = on_file.get(horse_id) or {"id": horse_id}
+            if not fences_nobody(horse):
+                asked.append(horse)
+            elif not unfenced:   # nobody removed from it: the same answer as every other such horse
+                unfenced = True
+                asked.append(horse)
+        holds = True
+        for horse in asked or [{}]:   # naming none: still from a source that holds it now
+            if not await holds_for_horse(db, user, capability, horse):
+                holds = False
+                break
+    except Exception:
+        logger.exception("delegated reach check failed")
+        raise HTTPException(503, REACH_UNCHECKED if len(ids) == 1 else REACH_UNCHECKED_HORSES if ids
+                            else AUTHORITY_UNCHECKED) from None
+    if not holds:
+        from core.permissions import refuse
+        refuse(user, capability)
+
+
 async def respond(db, user: Dict[str, Any], delegation_id: str, *, decision: str,
                   reason: Optional[str] = None) -> Dict[str, Any]:
     """FF-04-R004: the person an offer names accepts it (it becomes ``active``) or declines it. With the switch off

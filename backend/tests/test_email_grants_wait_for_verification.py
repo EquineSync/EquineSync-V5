@@ -63,9 +63,9 @@ def _signup(client, email=EMAIL):
     return client.post("/api/auth/signup", json=body)
 
 
-def _verify(client, email=EMAIL):
-    token = client.post("/api/auth/resend-verification", json={"email": email}).json().get("dev_token")
-    assert token, "no dev token: the account is already verified, or this ran as production"
+def _verify(client, recovery_inbox, email=EMAIL):
+    assert client.post("/api/auth/resend-verification", json={"email": email}).status_code == 200
+    token = recovery_inbox(email, "/verify-email")
     r = client.post("/api/auth/verify-email", json={"token": token})
     assert r.status_code == 200, r.text
 
@@ -91,31 +91,31 @@ def test_a_signup_alone_binds_nothing_addressed_to_its_email(client, isolated_ap
     assert db[pcr.COLLECTION].find_one({"id": "pcr_ev"})["owner_user_id"] is None
 
 
-def test_verifying_the_email_binds_what_was_addressed_to_it(client, isolated_app_database):
+def test_verifying_the_email_binds_what_was_addressed_to_it(client, isolated_app_database, recovery_inbox):
     db = isolated_app_database
     _seed(db)
     assert _signup(client).status_code in (200, 201)
     me = _account(db)
-    _verify(client)
+    _verify(client, recovery_inbox)
     share = _grant(db)
     assert share["status"] == hlg.STATUS_ACTIVE and share["grantee_user_id"] == me["id"]
     assert me["id"] in db.horses.find_one({"id": "h_ev"}).get(hlg.HORSE_FIELD)
     assert db[pcr.COLLECTION].find_one({"id": "pcr_ev"})["owner_user_id"] == me["id"]
 
 
-def test_a_second_account_on_the_same_email_gets_nothing(client, isolated_app_database):
+def test_a_second_account_on_the_same_email_gets_nothing(client, isolated_app_database, recovery_inbox):
     db = isolated_app_database
     _seed(db)
     assert _signup(client).status_code in (200, 201)
     first = _account(db)
-    _verify(client)
+    _verify(client, recovery_inbox)
     again = _signup(client)
     assert again.status_code not in (200, 201)
     assert db.users.count_documents({"email": EMAIL}) == 1
     assert _grant(db)["grantee_user_id"] == first["id"]
 
 
-def test_a_share_made_to_an_unverified_accounts_email_waits_and_goes_to_whoever_verifies_it(client, isolated_app_database):
+def test_a_share_made_to_an_unverified_accounts_email_waits_and_goes_to_whoever_verifies_it(client, isolated_app_database, recovery_inbox):
     """The misbinding case: an account exists for the email, unverified. A share made to that email now stays pending to
     the email, not bound to the account, and is bound when the inbox is verified."""
     db = isolated_app_database
@@ -134,15 +134,15 @@ def test_a_share_made_to_an_unverified_accounts_email_waits_and_goes_to_whoever_
         "category": hlg.CATEGORY_PROSPECTIVE_BUYER, "status": hlg.STATUS_PENDING, "grantee_user_id": None,
         "grantee_email": EMAIL, "granted_by_user_id": "owner_ev", "redactions": [], "history": []})
     assert _motor(db, lambda m: hlg.activate_pending_grants(m, {**db.users.find_one({"id": me["id"]}, {"_id": 0})})) == 0
-    _verify(client)
+    _verify(client, recovery_inbox)
     assert _grant(db)["grantee_user_id"] == me["id"]
 
 
-def test_a_verified_account_is_still_named_directly(client, isolated_app_database):
+def test_a_verified_account_is_still_named_directly(client, isolated_app_database, recovery_inbox):
     db = isolated_app_database
     _seed(db)
     assert _signup(client).status_code in (200, 201)
-    _verify(client)
+    _verify(client, recovery_inbox)
     me = _account(db)
     horse_owner = db.users.find_one({"id": "owner_ev"}, {"_id": 0})
     body = {"category": hlg.CATEGORY_PROSPECTIVE_BUYER, "email": EMAIL, "purpose": "Pre-purchase review", "redactions": []}
