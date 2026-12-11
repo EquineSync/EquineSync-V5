@@ -115,19 +115,23 @@ test("item 2: a refusal that does not end the exit is shown there and the exit s
 });
 
 // Findings 7 and 8: the outcome is announced, and a later Check that fails leaves no earlier outcome or Clear beside it.
+// The fresh review of 1b928830 (finding 3): the status region is there, empty, before the first answer, so a screen
+// reader announces the answer when it is written into it; a failed Check empties it rather than removing it.
 test("item 2: the outcome is announced, and a failed second Check removes it and the Clear", async () => {
   drafts();
   let calls = 0;
   api.post.mockImplementation((path) => (path === HELD && ++calls === 1
     ? Promise.resolve({ data: { change_saved: true, cleared: false } }) : Promise.reject(new Error("Network Error"))));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
-  await userEvent.click(await screen.findByText("Check held save"));
   const outcome = await screen.findByTestId("care-plan-held-save-outcome");   // the page has other status regions
   expect(outcome).toHaveAttribute("role", "status");
-  expect(outcome).toHaveTextContent("Saved: your change is on the care plan.");
+  expect(outcome).toBeEmptyDOMElement();
+  await userEvent.click(screen.getByText("Check held save"));
+  await waitFor(() => expect(outcome).toHaveTextContent("Saved: your change is on the care plan."));
+  expect(screen.getByTestId("care-plan-held-save-outcome")).toBe(outcome);   // the same region, written into
   await userEvent.click(screen.getByText("Check held save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toBeInTheDocument();
-  expect(screen.queryByTestId("care-plan-held-save-outcome")).not.toBeInTheDocument();
+  expect(screen.getByTestId("care-plan-held-save-outcome")).toBeEmptyDOMElement();
   expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
 });
 

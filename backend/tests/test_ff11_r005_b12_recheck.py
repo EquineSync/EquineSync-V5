@@ -19,7 +19,7 @@ one (item 5). And the CodeRabbit findings on 936968364e this successor fixes.
 Real Mongo, private databases, the routes in process (the harnesses of test_ff11_r005_care_plan_tell_owner and
 test_ff11_r005_owner_update_publication). Nothing is sent: the test delivery adapter records what it is handed.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -202,6 +202,14 @@ def test_a_saved_tell_input_is_released_only_to_someone_who_may_tell_the_owner_n
 HELD_SAVE = "/recovery-drafts/held-save"
 
 
+async def _disposal(db, row):
+    """How disposition classifies a draft row now, and whether custody review blocks it as an unresolved command."""
+    from core.recovery_custody_operations import review_draft
+    from core.recovery_disposition import classify
+    reviewed = await review_draft(db, row, [])
+    return classify(row, [], now=datetime.now(timezone.utc)), "unresolved_command" in reviewed["blockers"]
+
+
 @pytest.mark.requires_mongo
 @pytest.mark.parametrize("outcome", ["saved", "not_saved"])
 def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_and_records_a_plain_change(
@@ -238,6 +246,10 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
             assert learned.status_code == 200, learned.text
             assert learned.json() == {"change_saved": outcome == "saved", "cleared": False}, learned.text
             assert (await client.post("/recovery-drafts/open", json=DESCRIPTOR)).status_code == 403   # still held
+            # The control: held, its command is unresolved, and disposition keeps it for that.
+            held = await db[DRAFTS].find_one({"draft_id": draft_id})
+            assert held["lifecycle"]["unresolved_command"] is True and await _disposal(db, held) == (
+                "unresolved_command", True)
             cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
             assert cleared.status_code == 200, cleared.text
             assert cleared.json() == {"change_saved": outcome == "saved", "cleared": True}, cleared.text
@@ -253,6 +265,19 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
             after = {**PLAIN, "sections": {"turnout": {"pasture_paddock_assignment": "South paddock"}}}
             plain = await client.post(SAVE, json=await care._editor_body(client, "care-plain-after", after))
             assert plain.status_code == 200 and plain.json()["state"] == "completed", plain.text
+            # The fresh review of 1b928830 (finding 2): once the form has opened a new draft, the clear is no longer
+            # answered, even when that new draft is discarded in its turn.
+            dropped = await client.delete(f"/recovery-drafts/{reopened.json()['draft_id']}",
+                                          params={"expected_revision": reopened.json()["revision"]})
+            assert dropped.status_code == 200, dropped.text
+            for clear in (False, True):
+                gone = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
+                assert gone.status_code == 404 and gone.json()["detail"]["code"] == "recovery_not_found", (clear, gone.text)
+        # The fresh review of 1b928830 (finding 1): the clear reconciles the held command. The cleared row is an ordinary
+        # discard to disposition (its 30-day window), not a command still waiting on its outcome.
+        tombstone = await db[DRAFTS].find_one({"draft_id": draft_id})
+        assert tombstone["lifecycle"]["unresolved_command"] is False, tombstone["lifecycle"]
+        assert await _disposal(db, tombstone) == ("soft_delete_window", False)
         for answer in (learned, cleared, again):
             for private in (data["owner_copy"], data["owner_reviewed_version"] or "never", "owner_audience_user_ids",
                             "owner_told", "owner_update", "owner_readers", "pendingCreate", "key_b64", "ciphertext_b64",
@@ -294,6 +319,48 @@ def test_the_exit_is_only_for_a_told_save_whose_holder_may_no_longer_tell_the_ow
             if case != "no_draft":
                 opened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
                 assert opened.status_code == 200 and opened.json()["snapshot"] is not None, opened.text
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_cleared_held_save_restored_in_its_window_is_held_again_and_is_not_answered_as_cleared(mongo, monkeypatch):
+    """The fresh review of 1b928830 (finding 2). The demoted holder clears a held save that tells the owner. Restoring it
+    is refused to them as opening it is (plan_fields_only). Made a manager again, they restore it within its 30-day
+    window: it is the held save again, its command unresolved, and nothing on it says it was cleared. Demoted once more,
+    the exit answers it as held, not as cleared, and its next clear is reconciled again."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from core.input_recovery import COLLECTION as DRAFTS
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            data = await care._tell(client, dict(care.MOVED, effective_date="2026-12-10"))
+            draft_id = await _held(client, data)
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+            assert cleared.status_code == 200 and cleared.json() == {"change_saved": False, "cleared": True}, cleared.text
+            revision = (await db[DRAFTS].find_one({"draft_id": draft_id}))["revision"]
+            refused = await client.post(f"/recovery-drafts/{draft_id}/restore", json={"expected_revision": revision})
+            assert refused.status_code == 403 and refused.json()["detail"] == PLAN_ONLY, refused.text
+        await db.users.update_one({"id": care.MANAGER["id"]}, {"$set": {"role": care.MANAGER["role"]}})
+        async with _drafts_client(db, care.MANAGER) as client:
+            restored = await client.post(f"/recovery-drafts/{draft_id}/restore", json={"expected_revision": revision})
+            assert restored.status_code == 200, restored.text
+            row = await db[DRAFTS].find_one({"draft_id": draft_id})
+            assert row["state"] == "active" and "held_save_cleared" not in row, row
+            assert row["lifecycle"]["unresolved_command"] is True and "outcome" not in row["lifecycle"], row["lifecycle"]
+            mine = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            assert mine.status_code == 409 and mine.json()["detail"]["code"] == "held_save_still_yours", mine.text
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            held = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            assert held.status_code == 200 and held.json() == {"change_saved": False, "cleared": False}, held.text
+            again = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+            assert again.status_code == 200 and again.json() == {"change_saved": False, "cleared": True}, again.text
+        tombstone = await db[DRAFTS].find_one({"draft_id": draft_id})
+        assert tombstone["state"] == "discarded" and await _disposal(db, tombstone) == ("soft_delete_window", False)
     care.run_db(check)
 
 
@@ -859,7 +926,7 @@ def test_the_email_of_media_written_before_a_sale_reaches_no_buyer_however_they_
 
 @pytest.mark.requires_mongo
 @pytest.mark.parametrize("through", ["directly", "owner_record"])
-def test_the_weeks_summary_takes_no_note_written_before_the_reader_bought_however_they_own(mongo, through):
+def test_the_weeks_summary_holds_no_earlier_note_for_a_direct_buyer_and_is_refused_to_one_through_a_record(mongo, through):
     """Gate: what enters the AI horse-week summary (core/ai_horse_week.sources). A billing note written before own2
     bought h1 and published to them after it is the previous owner's. Bought directly, it is not among own2's summary
     sources, and a billing note written after the sale is. Bought through an owner record, the summary itself is not

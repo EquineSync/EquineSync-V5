@@ -407,12 +407,12 @@ def test_an_owner_record_on_the_horse_counts_only_when_it_is_of_the_horses_own_b
     """#1888, the lead's ruling on 4015cd75 (item 1): cut_for resolves an owner record named on the horse to the people
     linked to it now, as the readers of an owner update read a record (core/leasee_grants.people_named_here): a record
     of the horse's own barn. Then the buyer behind it owns the horse now and is fenced at the last change. A record of
-    another barn names no one here, and a horse with no barn reads no record, so its person is no owner and reads as
-    before (a lessee, FD-08)."""
-    for horse_barn, record_barn, expected in (("barn", "barn", STAMP), ("barn", "other-barn", None), (None, "barn", None)):
+    another barn names no one here, and a horse with no barn reads no record, even one that has no barn either (the
+    fresh review of 1b928830, finding 4), so its person is no owner and reads as before (a lessee, FD-08)."""
+    for horse_barn, record_barn, expected in (("barn", "barn", STAMP), ("barn", "other-barn", None), (None, None, None)):
         db = _db(owner="rec-1", transfer=("horse_transfers", {"from_owner_id": "seller"}),
                  **({"barn_id": horse_barn} if horse_barn else {}))
-        db.seed("owners", [{"id": "rec-1", "barn_id": record_barn, "user_ids": ["buyer"]}])
+        db.seed("owners", [{"id": "rec-1", "user_ids": ["buyer"], **({"barn_id": record_barn} if record_barn else {})}])
         assert asyncio.run(period.cut_for(db, ["buyer"], "h")) == expected, (horse_barn, record_barn)
 
 
