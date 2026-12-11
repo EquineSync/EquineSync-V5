@@ -734,7 +734,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* G1 WS-E (ES-FEAT-CARE-016): reasoned care-plan changes with the prior values kept */}
       {STAFF_ROLES.has(role) && !isOwner ? (
-        <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} className="mt-6" />
+        <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} planOnly={planOnly} className="mt-6" />
       ) : null}
 
       {/* Owner transparency T3: notes kept from the owner live outside care notes; the server decides who reads them */}

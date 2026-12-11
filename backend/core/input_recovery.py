@@ -829,7 +829,9 @@ class RecoveryStore:
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         held = held_tell(self._decrypt_snapshot(row, _unwrap(row, keys)))
-        if held is None or not isinstance(held.get("request_id"), str) or not held["request_id"]:
+        # The same test the form's open applies (validate_subject_fields), so a save the form will not open is one the
+        # exit answers (the fresh review of 21ec116f, finding 6); one with no request id is answered not saved.
+        if held is None:
             fail(409, "held_save_not_told", "This form holds no save that tells the owner. Open the form to continue.")
         from core import owner_update_publication as publication
         try:
@@ -852,6 +854,12 @@ class RecoveryStore:
                  "$inc": {"revision": 1}},
                 return_document=ReturnDocument.AFTER)
             if updated is None:
+                # The fresh review of 21ec116f (finding 4): a clear sent at the same time (another tab, or a retry while
+                # the first still ran) cleared it first; this one is answered as that clear was.
+                now_row = await self.rows.find_one({"_id": row["_id"]}, {"_id": 0, "state": 1, "held_save_cleared": 1})
+                done = (now_row or {}).get("held_save_cleared")
+                if (now_row or {}).get("state") == "discarded" and isinstance(done, dict):
+                    return {"change_saved": done.get("change_saved") is True, "cleared": True}
                 fail(409, "recovery_conflict", "This draft changed before it could be cleared.")
         return {"change_saved": saved, "cleared": bool(clear)}
 
@@ -859,8 +867,11 @@ class RecoveryStore:
         """Whether the held save's change is on the plan: a care-plan change of this horse and barn made by its command
         (as the receipt read finds it, routes/horse_ledger._claimed_change), or named by its completed result."""
         from core import editor_commands
+        request_id = held.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            return False   # no command can have been sent for it
         claim = await self.db[editor_commands.COLLECTION].find_one(
-            editor_commands.identity(user, CARE_PLAN_CHANGE, held.get("action") or "save", held["request_id"]),
+            editor_commands.identity(user, CARE_PLAN_CHANGE, held.get("action") or "save", request_id),
             {"_id": 1, "state": 1, "result": 1})
         if claim is None:
             return False
