@@ -38,6 +38,8 @@ REPORT_RELEASE_INTEGRITY = "report_release_integrity"
 REPORT_SETTINGS = "report_settings"
 # CM-14: new changes to a barn's paperwork renewal interval.
 PAPERWORK_RENEWAL = "paperwork_renewal"
+# FF-28-R009 PR 1: a person's first open of each wording of a message, on an explicit open only. See core/message_opens.py.
+OPENED_STATE = "opened_state"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
