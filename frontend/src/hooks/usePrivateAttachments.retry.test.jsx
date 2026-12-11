@@ -12,7 +12,7 @@ jest.mock("../lib/privateAttachments", () => ({ PrivateAttachmentSession: class 
   open() { this.listedOffline = mockOpens.offline; return mockOpens.results.shift()(); }
   lock() { this.locked = true; }
   preserve() { return new Promise((resolve) => { mockOpens.preserving = resolve; }); }
-  list() { this.listedOffline = mockOpens.offline; return Promise.resolve(mockOpens.listed || []); }
+  list() { this.listedOffline = mockOpens.offline; return mockOpens.listFails ? Promise.reject(new Error(mockOpens.listFails)) : Promise.resolve(mockOpens.listed || []); }
 } }));
 
 import usePrivateAttachments from "./usePrivateAttachments";
@@ -23,7 +23,7 @@ function Probe() {
   return <p data-testid="probe">{latest.ready ? `ready ${latest.files.map((f) => f.name).join(",")}${latest.offline ? " offline" : ""}${latest.busy ? " busy" : ""}` : latest.error || "opening"}</p>;
 }
 
-beforeEach(() => { Object.assign(mockOpens, { results: [], sessions: [], offline: false, preserving: null, listed: null }); latest = null; });
+beforeEach(() => { Object.assign(mockOpens, { results: [], sessions: [], offline: false, preserving: null, listed: null, listFails: "" }); latest = null; });
 
 test("retry opens the file list again after it couldn't be opened", async () => {
   mockOpens.results.push(() => Promise.reject(new Error("The private files couldn't be opened.")));
@@ -97,4 +97,15 @@ test("a later list read with the server clears offline", async () => {
   mockOpens.offline = false;
   await act(async () => { await latest.refresh(); });
   expect(screen.getByTestId("probe")).toHaveTextContent(/^ready$/);
+});
+
+test("a refresh that fails says so, counts no read, and leaves nothing busy", async () => {
+  mockOpens.results.push(() => Promise.resolve([{ attachment_id: "f1", name: "report.pdf", state: "ready" }]));
+  await act(async () => { render(<Probe />); });
+  const reads = latest.reads;
+  mockOpens.listFails = "The private files couldn't be read.";
+  await act(async () => { await latest.refresh().catch(() => {}); });
+  expect(latest.error).toBe("The private files couldn't be read.");
+  expect(latest.reads).toBe(reads);
+  expect(latest.busy).toBe(false);
 });

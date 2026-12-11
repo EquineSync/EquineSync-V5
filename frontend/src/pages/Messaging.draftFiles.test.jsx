@@ -33,16 +33,19 @@ jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: 
   const [files, setFilesState] = React.useState(mockFiles.initial);
   const [reads, setReads] = React.useState(mockFiles.ready ? 1 : 0);
   const [busy, setBusy] = React.useState(mockFiles.busy);
+  const [error, setError] = React.useState(mockFiles.error);
   const setFiles = (next) => { setFilesState(next); setReads((n) => n + 1); };   // a list in a test is a list read
   mockFiles.setFiles = setFiles; mockFiles.setBusy = setBusy;
-  return { files, reads, ready: mockFiles.ready, error: mockFiles.error, offline: mockFiles.offline, busy, clearDisplay: () => setFilesState([]),
+  return { files, reads, ready: mockFiles.ready, error: error || mockFiles.error, offline: mockFiles.offline, busy, clearDisplay: () => setFilesState([]),
     // refresh reads the list again, as the real one does: busy at once, the list (what `server` holds, or the same one)
     // a moment later.
     refresh: () => { mockFiles.refreshes += 1; setBusy(true);
+      if (mockFiles.refreshFails) return Promise.resolve().then(() => { setError(mockFiles.refreshFails); setBusy(false); throw new Error(mockFiles.refreshFails); });
       return Promise.resolve().then(() => { setFiles(mockFiles.server || ((old) => old)); setBusy(false); }); },
     // listLater: the file list hasn't re-rendered with a new file yet when the next one is checked.
     preserve: async (file) => { const row = { attachment_id: `id-${file.name}`, name: file.name, state: "ready" }; if (!mockFiles.listLater) setFiles((old) => [...old, row]); return row; },
-    retry: () => { mockFiles.calls.push(["retry"]); },
+    // retryReads: Try again reopens the list and reads it.
+    retry: () => { mockFiles.calls.push(["retry"]); if (mockFiles.retryReads) { setError(""); setFiles(mockFiles.server || ((old) => old)); } },
     remove: async (id) => { mockFiles.calls.push(["remove", id]); setFiles((old) => old.filter((f) => f.attachment_id !== id)); },
     messageAttachment: async (id) => { mockFiles.calls.push(["messageAttachment", id]); return { attachment_id: `msg-${id}` }; } };
 } }));
@@ -61,7 +64,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false; mockRecovery.stuck = null;
   mockRecovery.preserve = jest.fn().mockResolvedValue(true);
-  Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false, offline: false, busy: false, refreshes: 0, server: null });
+  Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false, offline: false, busy: false, refreshes: 0, server: null, refreshFails: "", retryReads: false });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
 });
@@ -512,8 +515,8 @@ function watchUnavailable() {
   return { seen, stop: () => observer.disconnect() };
 }
 
-test("choosing a retained copy while the draft is ready reads the file list again before judging its files", async () => {
-  // Another tab chose f9 after this page read its list; the copy carries it.
+test("a restore while the draft is ready reads the file list again before judging its files", async () => {
+  // A restored copy (here chosen while ready) may carry f9, which another tab chose after this page read its list.
   mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
   mockFiles.initial = [row("f1", "report.pdf")];
   await open();
@@ -528,7 +531,7 @@ test("choosing a retained copy while the draft is ready reads the file list agai
   expect(sendButton()).not.toBeDisabled();
 });
 
-test("a copy chosen after a conflict at open is never judged against the list read before it", async () => {
+test("a restore after a conflict at open is never judged against the list read before it", async () => {
   mockRecovery.stuck = "conflict";
   mockFiles.initial = [row("f1", "report.pdf")];
   await open();
@@ -541,17 +544,16 @@ test("a copy chosen after a conflict at open is never judged against the list re
   expect(sendButton()).not.toBeDisabled();
 });
 
-test("after a conflict, nothing is judged until a copy is chosen, even when the draft reports ready first", async () => {
-  // The real hook reports ready while it writes the chosen copy, a moment before that copy's form is restored.
+test("a conflict that ends without a restore judges the page's own files again, never Checking for good", async () => {
+  // E.g. the journal reports "device" after a mirror lands while another tab's copy conflicted: no copy was chosen, so
+  // the form on the page is still the author's.
   mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
   mockFiles.initial = [row("f1", "report.pdf")];
   await open();
   await act(async () => { mockRecovery.become("conflict"); });
-  await act(async () => { mockRecovery.become("preserving"); });   // ready again, old form still on the page
-  await act(async () => { mockFiles.setFiles([row("f2", "xray.png")]); });
-  expect(screen.getByTestId("message-attachments-unavailable")).not.toHaveTextContent(UNAVAILABLE);
-  expect(screen.getByTestId("message-attachment-names")).not.toHaveTextContent("Not part of this message");
-  expect(sendButton()).toBeDisabled();
+  await act(async () => { mockRecovery.become("device"); });
+  expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove file" })).toBeInTheDocument();
 });
 
 test("the list is read again only once nothing is being preserved", async () => {
@@ -591,4 +593,26 @@ test("a draft that reopens after a conflict judges its files again once it opens
   await act(async () => { mockRecovery.become("ready"); });
   expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Remove file" })).toBeInTheDocument();
+});
+
+test("a draft restored before its file list arrives reads the list once", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  Object.assign(mockFiles, { ready: false, initial: [] });
+  await open();
+  await act(async () => { mockFiles.ready = true; mockFiles.setFiles([row("f1", "report.pdf")]); });
+  expect(mockFiles.refreshes).toBe(0);   // the first read came after the restore
+  expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
+  expect(sendButton()).not.toBeDisabled();
+});
+
+test("when the read after a restore fails, the files can't be checked, and Try again reads them", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  Object.assign(mockFiles, { initial: [row("f1", "report.pdf")], refreshFails: "The private files couldn't be read.", retryReads: true });
+  await open();
+  const held = screen.getByTestId("message-attachments-unavailable");
+  expect(within(held).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { fireEvent.click(within(held).getByRole("button", { name: "Try again" })); });
+  expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
+  expect(sendButton()).not.toBeDisabled();
 });
