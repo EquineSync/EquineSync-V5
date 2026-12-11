@@ -74,9 +74,10 @@ function HeldTellExit({ editor }) {
     <div className="rounded-lg border border-equine-hairline p-3 mb-3 text-[13px]" data-testid="care-plan-held-save">
       <div className="label-eyebrow mb-1">Held save: tells the owner</div>
       <p className="text-equine-ink">This form holds a save that tells the owner, and you can no longer tell the owner, so the form can't open with it. Check whether your change was saved, then clear the held save to record a plain change.</p>
-      {answer && <p role="status" className="text-equine-ink mt-2" data-testid="care-plan-held-save-outcome">{answer.change_saved
-        ? "Saved: your change is on the care plan. Clearing the held save keeps it."
-        : "Not saved: your change is not on the care plan. Clearing the held save discards it."}</p>}
+      {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
+      <p role="status" className={answer ? "text-equine-ink mt-2" : undefined} data-testid="care-plan-held-save-outcome">{!answer ? ""
+        : answer.change_saved ? "Saved: your change is on the care plan. Clearing the held save keeps it."
+          : "Not saved: your change is not on the care plan. Clearing the held save discards it."}</p>
       {failure && <p role="alert" className="text-equine-ink mt-2" data-testid="care-plan-held-save-failure">{failure}</p>}
       <div className="flex gap-2 mt-2">
         <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(false)}>Check held save</button>

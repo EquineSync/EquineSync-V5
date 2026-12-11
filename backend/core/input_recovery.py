@@ -805,8 +805,10 @@ class RecoveryStore:
         tombstones the held draft, as a discard does, so that the form opens empty for a plain change. It releases
         nothing of the owner's copy, the version it was reviewed at, its readers or the held input, and it neither
         completes, repeats nor publishes anything: an owner update already published stays published and readable in
-        the app, and its email, if it was not queued, is not queued by this. A clear is answered again, as it was, until
-        the form opens a new draft (its answer may be lost). Refused (409) to someone who may still
+        the app, and its email, if it was not queued, is not queued by this. The clear reconciles the held command: the
+        tombstone is an ordinary discard to disposition (its 30-day window), and restoring it makes it the held save
+        again (core/recovery_custody.restore_draft). A clear is answered again, as it was, while it is the newest discard
+        of the form's context (its answer may be lost). Refused (409) to someone who may still
         tell the owner (their way is Check saved action) and for a held save that tells no owner (the form opens)."""
         _, keys, _ = configuration()
         if context.get("adapter") != CARE_PLAN_CHANGE:
@@ -815,9 +817,11 @@ class RecoveryStore:
         _, scope_key = self._scope(user, context)
         row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
         if row is None:
-            # The fresh review of ed8b7a82 (finding 1): a clear whose answer was lost is answered again, as it was,
-            # until the form opens a new draft in its place.
-            done = await self.rows.find_one({"scope_key": scope_key, "state": "discarded", "held_save_cleared": {"$exists": True}},
+            # The fresh review of ed8b7a82 (finding 1): a clear whose answer was lost is answered again, as it was. Only
+            # while it is this context's newest discard (the fresh review of 1b928830, finding 2): once the form has
+            # opened a new draft and that draft is discarded too, or the cleared draft is restored, it is not.
+            done = await self.rows.find_one({"scope_key": scope_key, "user_id": user["id"], "barn_id": resolve_barn_id(user),
+                                             "state": "discarded"},
                                             {"_id": 0, "held_save_cleared": 1}, sort=[("discarded_at", -1)])
             if done is None or not isinstance(done.get("held_save_cleared"), dict):
                 fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
@@ -840,8 +844,11 @@ class RecoveryStore:
         if clear:
             updated = await self.rows.find_one_and_update(
                 {"_id": row["_id"], "state": "active", "revision": row["revision"]},
+                # The fresh review of 1b928830 (finding 1): the clear reconciles the held command, so disposition treats
+                # the tombstone as an ordinary discard, not a command still waiting on its outcome.
                 {"$set": {"state": "discarded", "discarded_at": now(), "discarded_revision": row["revision"],
-                          "held_save_cleared": {"change_saved": saved}},
+                          "held_save_cleared": {"change_saved": saved},
+                          "lifecycle.unresolved_command": False, "lifecycle.outcome": "held_save_cleared"},
                  "$inc": {"revision": 1}},
                 return_document=ReturnDocument.AFTER)
             if updated is None:
