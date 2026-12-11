@@ -81,8 +81,9 @@ RAILS = {tuple(types): rail for rail, types in psf.STRIPE_PAYMENT_METHOD_TYPES.i
 # (`connect_webhook_ledger.claim`), so that expiry cannot release the invoice. Where the webhook record shows the
 # session's expiry so, the answer says the invoice stays held and asks for no resend (the first review); where the
 # record could not be read, it says what a resend of such an expiry does, just after saying an expiry releases it.
-NOT_IN_EFFECT = ("before this release was in effect (before it was deployed, or while FINANCE_FEATURES="
-                 "provider_checkout_lookup was off)")
+# Worded without "release", which the answers keep for the step Q32 names (the third review of PR 4).
+NOT_IN_EFFECT = ("before the webhook acted on provider invoices' expiries (before that change was deployed, or "
+                 "while FINANCE_FEATURES=provider_checkout_lookup was off)")
 IGNORED_UNREAD = (f" An expiry delivered {NOT_IN_EFFECT} is the exception: it is recorded as ignored, and Stripe's "
                   "resend of it is answered as a duplicate, so it cannot release the invoice.")
 IGNORED_EXPIRY = (f"Its expiry event was delivered {NOT_IN_EFFECT}, so it is recorded as ignored: Stripe's "
@@ -470,14 +471,17 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     read every combination): a record that could not be read is never called empty, a bank transfer still to settle
     is named as one, and an expired session, which its expiry event releases (FF-33-R001 PR 4), is asked for that
     event, unless the record shows that event ignored before the release was in effect (`ignored`, the first review
-    of PR 4): then nothing releases the invoice and no resend is asked."""
+    of PR 4): then nothing releases the invoice and no resend is asked. Stripe sends that event only once it has expired
+    the session, so the record can show it for a session Stripe listed open at the read, expired during the bind (the
+    third review of PR 4)."""
     status, expires = session.get("status"), session.get("expires_at")
     paid, expired = session.get("payment_status") == "paid", status == "expired"
     transfer = status == "complete" and not paid
     unread = resend is None
     text = "The session is recorded on the invoice."
-    if ignored and expired and not unread:
-        return text + " Stripe reports it expired. " + IGNORED_EXPIRY
+    if ignored and not unread and not paid and not transfer:
+        return (text + (" Stripe reports it expired. " if expired else
+                        f" Stripe listed it {status}, but has since expired it unpaid. ") + IGNORED_EXPIRY)
     asks = False  # whether the answer asks for a resend, and so names Stripe's resend limits
     if resend:
         reported = (shared.BANK_TRANSFER_PENDING if transfer else

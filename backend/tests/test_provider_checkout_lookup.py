@@ -826,8 +826,8 @@ def test_a_lookup_bound_payment_settles_only_once_stripe_confirms_its_destinatio
 def test_only_the_session_the_lookup_bound_is_confirmed_against_stripe(monkeypatch):
     """The invoice's marker names the session the lookup bound, and only that session's payment is read again. A
     later session recorded on the invoice by an ordinary checkout (FF-33-R001 PR 4's release of an expired
-    session lets one be made) settles as ordinary checkouts do, with no PaymentIntent read, so Stripe being unreachable does not fail
-    its delivery."""
+    session lets one be made) settles as ordinary checkouts do, with no PaymentIntent read, so Stripe being
+    unreachable does not fail its delivery."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -1190,8 +1190,9 @@ def _answer_combinations():
     """Every bind and lookup-again answer a provider lookup can give (the tenth independent review): each status Stripe
     sends, with the payment statuses it can have, each destination basis, and a record unreadable, empty or listing a
     delivery. Open and expired sessions are never paid. Where the record was read and the session can have expired
-    (at the bind, an expired one; asked about again, any unpaid one but a bank transfer), it may also hold the session's
-    expiry recorded as ignored before the release was in effect (the reviews of FF-33-R001 PR 4)."""
+    (any unpaid one but a bank transfer, at the bind as when asked about again: Stripe can expire an open one during the
+    bind, the third review), it may also hold the session's expiry recorded as ignored before the release was in effect
+    (the reviews of FF-33-R001 PR 4)."""
     from core import provider_checkout_lookup as plookup
     now = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
     future, past = int(now.timestamp()) + 3600, int(now.timestamp()) - 3600
@@ -1206,12 +1207,12 @@ def _answer_combinations():
                     case = f"{status}{'-past' if status == 'open' and expires == past else ''}-{payment}-{basis}-{resend}"
                     for ignored in ((None,) if resend is None else (False, True)):
                         named = case + ("-ignored" if ignored else "")
-                        if not ignored or status == "expired":
-                            yield named, "bind", status, payment, basis, resend, ignored, plookup.bound_next_step(
-                                session, resend, now=now, basis=basis, ignored=ignored)
-                        if not ignored or (payment == "unpaid" and status != "complete"):
-                            yield named, "again", status, payment, basis, resend, ignored, plookup.already_bound(
-                                row, resend, ignored=ignored)["next_step"]
+                        if ignored and (payment != "unpaid" or status == "complete"):
+                            continue  # Stripe never expires a completed session
+                        yield named, "bind", status, payment, basis, resend, ignored, plookup.bound_next_step(
+                            session, resend, now=now, basis=basis, ignored=ignored)
+                        yield named, "again", status, payment, basis, resend, ignored, plookup.already_bound(
+                            row, resend, ignored=ignored)["next_step"]
 
 
 def test_every_answer_is_true_for_what_the_session_can_still_do():
@@ -1286,7 +1287,8 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
         # after the answer says an expiry releases the invoice (the second review).
         may_have_expired = status == "expired" if fn == "bind" else (payment == "unpaid" and status != "complete")
         if (plookup.IGNORED_UNREAD in text) != (resend is None and may_have_expired):
-            wrong.append((fn, case, "what a resend of an ignored expiry does is said where it does not apply, or omitted"))
+            wrong.append((fn, case,
+                          "what a resend of an ignored expiry does is said where it does not apply, or omitted"))
         if plookup.IGNORED_UNREAD in text and "releases the invoice." + plookup.IGNORED_UNREAD not in text:
             wrong.append((fn, case, "the exception to the release is not said where the release is"))
         if status == "open" and not resend and not released.search(low):
@@ -1586,7 +1588,8 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch
             assert again.status_code == 409, again.text
             step = again.json()["detail"]["next_step"]
             assert ends.strftime("%d %b %Y %H:%M UTC") in step and shared_lookup.RESEND_LIMIT in step, step
-            assert "so its expiry event releases the invoice. If the invoice still shows this attempt held" in step, step
+            assert ("so its expiry event releases the invoice. If the invoice still shows this attempt held"
+                    in step), step
             assert plookup_mod.INFERRED_STEP not in step and plookup_mod.IGNORED_UNREAD not in step, step
             assert plookup_mod.IGNORED_EXPIRY not in step, step
             return
@@ -1626,8 +1629,9 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
                 "expiry releases the invoice. If it was paid or has expired") in detail["next_step"]
         assert "does not release" not in detail["next_step"]
         # And past the limits, what an expiry or a return leaves beside the settle step (the barn's words).
-        assert detail["next_step"].endswith(IF_PAID_Q33 + " If it expired or was returned instead, and that event can no "
-                                            "longer be resent, the invoice stays held."), detail["next_step"]
+        assert detail["next_step"].endswith(
+            IF_PAID_Q33 + " If it expired or was returned instead, and that event can no longer be resent, the invoice "
+            "stays held."), detail["next_step"]
         # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound.
         assert "unpaid when it was bound, so it may since have been paid" in detail["next_step"]
         assert "once the session is paid" not in detail["next_step"]
