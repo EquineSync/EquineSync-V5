@@ -119,6 +119,19 @@ test("item 2: a refusal that does not end the exit is shown there and the exit s
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
 });
 
+// The fresh review of ee51e740 (F1): a Check refused with plain text (a read-only barn's) shows it in its own words,
+// and no Clear is offered without an answer.
+test("item 2: a Check refused in plain text is shown in its own words, and no Clear is offered", async () => {
+  drafts();
+  api.post.mockImplementation((path) => (path !== HELD ? Promise.reject(new Error("unexpected"))
+    : Promise.reject({ response: { status: 403, data: { detail: "This barn is read-only." } } })));
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await userEvent.click(await screen.findByText("Check held save"));
+  expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("This barn is read-only.");
+  expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
+  expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
+});
+
 // The fresh review of d12c6616 (finding 4): a Clear that fails says the held save could not be cleared, not checked,
 // and a refusal whose detail is plain text (a read-only barn's) is shown in its own words. The exit and its Clear stay.
 test.each([

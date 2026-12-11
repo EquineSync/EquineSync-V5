@@ -308,6 +308,8 @@ def test_a_held_save_claimed_but_never_written_is_answered_not_saved(mongo, monk
             data = await care._tell(client, dict(care.MOVED, effective_date="2026-12-10"))
             await _held(client, data)
         claim = editor_commands.identity(care.MANAGER, CARE_PLAN_CHANGE, "save", "care-held")
+        # The fresh review of ee51e740 (T2): the control, checked. This is the claim the demoted holder's exit looks up.
+        assert claim["_id"] == editor_commands.identity(planner, CARE_PLAN_CHANGE, "save", "care-held")["_id"]
         await db[editor_commands.COLLECTION].insert_one(
             {**claim, "state": "pending", "created_at": datetime.now(timezone.utc)})
         assert await db.care_plan_changes.count_documents({"horse_id": "horse"}) == 0
@@ -491,19 +493,46 @@ def test_a_recovery_file_request_sends_sentry_neither_its_body_nor_any_frames_va
     content, name = "Synthetic file bytes 5d1c", "synthetic-scan-name.pdf"
     secret = {"meta": {"name": name, "type": "application/pdf"}, "content": content}
 
-    def kept(url, *frame_modules):
+    def kept(url, *frame_modules, transaction=None):
         frames = [{"module": m, "vars": dict(secret)} for m in frame_modules]
-        out = monitoring._before_send({"request": {"url": url, "data": {"after": None}},
-                                       "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
-        return [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f], repr(out)
+        event = {"request": {"url": url, "data": {"note": name}},
+                 "exception": {"values": [{"stacktrace": {"frames": frames}}]}}
+        if transaction:   # an event that names the route only by its template (no URL of its own)
+            event = {**event, "request": {"data": {"note": name}}, "transaction": transaction}
+        out = monitoring._before_send(event, {})
+        names = [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f]
+        return names, out["request"]["data"], repr(out)
 
-    names, text = kept("https://api.example/api/horses/h1", "routes.recovery_custody_operations", "core.other")
+    names, data, _ = kept("https://api.example/api/horses/h1", "routes.recovery_custody_operations", "core.other")
     assert names == ["core.other"], names
     ids = "0b7c5a1e-0000-4000-8000-000000000001/0b7c5a1e-0000-4000-8000-000000000002"
     for path in (f"/api/recovery-files/{ids}/task_evidence/t1", f"/api/recovery-files/{ids}/document_scan/s1"):
-        names, text = kept("https://api.example" + path, "fastapi.routing", "starlette.routing", "core.other")
-        assert names == [] and content not in text and name not in text, (path, names)
-    assert kept("https://api.example/api/horses/h1", "fastapi.routing")[0] == ["fastapi.routing"]   # the control
+        names, data, text = kept("https://api.example" + path, "fastapi.routing", "starlette.routing", "core.other")
+        assert names == [] and data == "[Filtered]" and content not in text and name not in text, (path, names, data)
+    # The fresh review of ee51e740 (T1): the route template alone (a transaction, no URL) is matched the same way.
+    for template in ("/api/recovery-files/{draft_id}/{attachment_id}/task_evidence/{task_id}",
+                     "/api/recovery-files/{draft_id}/{attachment_id}/document_scan/{scan_id}"):
+        names, data, text = kept(None, "fastapi.routing", "core.other", transaction=template)
+        assert names == [] and data == "[Filtered]" and name not in text, (template, names, data)
+    names, data, _ = kept("https://api.example/api/horses/h1", "fastapi.routing")   # the control
+    assert names == ["fastapi.routing"] and data == {"note": name}, (names, data)
+
+
+def test_a_private_draft_files_reader_sends_sentry_none_of_its_frames_variables():
+    """The fresh review of ee51e740 (B1): three modules read a private draft's attachments for an official record (an
+    invoice's, a document's, a provider's) and hold the draft's unwrapped key and the file's decrypted manifest in their
+    frames (core/invoice_attachments.prepare and validate_selection, core/document_editor_commands' attach preflights,
+    core/provider_editor_commands.checked and attach). An error there sends Sentry none of those frames' variables, on
+    whichever request it runs. Another module's frame on the same request keeps its variables (the control)."""
+    from core import monitoring
+    key, manifest = "b'synthetic-unwrapped-key-9e2a'", {"name": "synthetic-receipt.pdf", "sha256": "0" * 64}
+    readers = ("core.invoice_attachments", "core.document_editor_commands", "core.provider_editor_commands")
+    for url in ("https://api.example/api/invoices", "https://api.example/api/editor-commands/document_editor/save"):
+        frames = [{"module": m, "vars": {"key": key, "meta": dict(manifest)}} for m in (*readers, "core.other")]
+        out = monitoring._before_send({"request": {"url": url},
+                                       "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
+        kept = [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f]
+        assert kept == ["core.other"], (url, kept)
 
 
 def test_a_malformed_held_state_is_refused_not_a_server_error():
