@@ -1,0 +1,93 @@
+// #1888, the lead's ruling on 4015cd75 (item 2): a way out for someone holding a care-plan save that tells the owner
+// once they may no longer tell the owner. Their form does not open (the protected draft answers 403 plan_fields_only)
+// and Check saved action is refused, so the panel offers the held-save exit: it asks, by the form's own context, whether
+// their change was saved, clears the held save when they choose, and opens the form again for a plain change. It shows
+// none of the held input. The panel runs on the real care editor hooks; the private-draft store, the session and the
+// network are stand-ins.
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import useProtectedDraft from "../hooks/useProtectedDraft";
+import { api } from "../lib/api";
+import CarePlanChangesPanel from "./CarePlanChangesPanel";
+
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "planner", role: "trainer", barn_id: "barn" } }) }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
+jest.mock("../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
+jest.mock("./OwnerReadsHint", () => () => null);
+
+const HELD = "/recovery-drafts/held-save";
+const CONTEXT = { adapter: "care_editor_plan_change", subject_id: "h1", record_id: null, source_version: "everyday-editor:v1" };
+const LOCKED = "Recovery is locked until your current access is confirmed.";
+
+// The draft refuses to open while the held save is there (the first open, resetToken 0), and opens empty once the
+// panel has asked for it again (any later resetToken).
+function drafts(code = "plan_fields_only") {
+  useProtectedDraft.mockImplementation(({ resetToken }) => (resetToken ? {
+    status: "ready", ready: true, preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true),
+    guardLeave: (action) => action() } : {
+    status: "unavailable", ready: false, openFailed: true, error: LOCKED, code, guardLeave: (action) => action() }));
+}
+
+const held = () => api.post.mock.calls.filter(([path]) => path === HELD);
+
+beforeAll(() => { Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true }); });
+beforeEach(() => {
+  jest.clearAllMocks();
+  api.get.mockImplementation((path) => {
+    if (path.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-1" } });
+    if (path === "/horse-ledger/h1/care-plan-changes") return Promise.resolve({ data: { owner_view: false, changes: [] } });
+    return Promise.resolve({ data: [] });
+  });
+});
+
+test.each([[true, "Saved: your change is on the care plan. Clearing the held save keeps it."],
+  [false, "Not saved: your change is not on the care plan. Clearing the held save discards it."]])(
+  "item 2: the holder learns whether their change was saved (%s), clears the held save, and the form opens for a plain change",
+  async (saved, outcome) => {
+    drafts();
+    api.post.mockImplementation((path, body) => (path === HELD
+      ? Promise.resolve({ data: { change_saved: saved, cleared: body.clear } }) : Promise.reject(new Error("unexpected"))));
+    render(<CarePlanChangesPanel horseId="h1" canEdit />);
+    const exit = await screen.findByTestId("care-plan-held-save");
+    expect(exit).toHaveTextContent("This form holds a save that tells the owner");
+    expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
+    expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();   // only once they know what it holds
+    await userEvent.click(screen.getByText("Check held save"));
+    expect(await screen.findByTestId("care-plan-held-save-outcome")).toHaveTextContent(outcome);
+    expect(held()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);
+    await userEvent.click(screen.getByText("Clear held save"));
+    await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
+    expect(held()[1]).toEqual([HELD, { ...CONTEXT, clear: true }, expect.anything()]);
+    const { toast } = require("sonner");
+    expect(toast.success).toHaveBeenCalledWith(saved
+      ? "Held save cleared. Your change stays on the care plan; you can record a plain change."
+      : "Held save cleared. That change was not saved; you can record a plain change.");
+    expect(useProtectedDraft).toHaveBeenLastCalledWith(expect.objectContaining({ resetToken: 1 }));
+    await userEvent.type(screen.getByTestId("care-plan-reason"), "Quieter paddock");
+    await waitFor(() => expect(screen.getByTestId("care-plan-submit")).toBeEnabled());
+    expect(screen.getByTestId("care-plan-notify")).not.toBeChecked();
+  });
+
+test("item 2: a refusal from the exit is shown and nothing is cleared", async () => {
+  drafts();
+  api.post.mockImplementation((path) => (path === HELD ? Promise.reject({ response: { status: 409, data: { detail: {
+    code: "held_save_still_yours", message: "You may still tell the owner. Open the form and use Check saved action." } } } })
+    : Promise.reject(new Error("unexpected"))));
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await userEvent.click(await screen.findByText("Check held save"));
+  expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("You may still tell the owner.");
+  expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();
+  expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
+});
+
+// Controls: the exit is offered only for that refusal, and not on the owner's view.
+test.each([["another refusal", "recovery_denied", true], ["owner view", "plan_fields_only", false]])(
+  "no held-save exit for %s", async (_name, code, canEdit) => {
+    drafts(code);
+    render(<CarePlanChangesPanel horseId="h1" canEdit={canEdit} ownerView={!canEdit} />);
+    await screen.findByTestId("care-plan-changes-empty");
+    expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+  });

@@ -131,11 +131,11 @@ def _drafts_client(db, user):
 DESCRIPTOR = {"adapter": ADAPTER, "subject_id": "horse", "record_id": None, "source_version": registry.SOURCE_VERSION}
 
 
-async def _held(client, data):
+async def _held(client, data, request_id="care-held"):
     """The editor's protected draft holding an attempt sent once and not yet answered, with its exact input."""
     opened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
     assert opened.status_code == 200, opened.text
-    pending = {"request_id": "care-held", "action": "save", "state": "unknown", "data": data}
+    pending = {"request_id": request_id, "action": "save", "state": "unknown", "data": data}
     payload = {"form": {}, "baseVersion": "source-1", "pendingCreate": pending, "acknowledged": None,
                "submittedAction": None}
     saved = await client.put("/recovery-drafts/" + opened.json()["draft_id"], json=encrypted(opened.json(), payload))
@@ -193,6 +193,100 @@ def test_a_saved_tell_input_is_released_only_to_someone_who_may_tell_the_owner_n
             for private in ("key_b64", "ciphertext_b64", data["owner_copy"], data["owner_reviewed_version"] or "never",
                             "owner_audience_user_ids", "pendingCreate"):
                 assert private not in answer.text, (path, private, answer.text)
+    care.run_db(check)
+
+
+# The lead's ruling on 4015cd75 (#1888, comment 7629864790), item 2: a way out for the holder of a told save who may no
+# longer tell the owner. The form will not open for them (the held input is the owner's copy), Check saved action and
+# discarding are refused; this exit tells them whether their change was saved and clears the held save, and nothing more.
+HELD_SAVE = "/recovery-drafts/held-save"
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("outcome", ["saved", "not_saved"])
+def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_and_records_a_plain_change(
+        mongo, monkeypatch, outcome):
+    """The manager holds a save that tells the owner: sent, the change saved and the update published, its email not
+    queued (the first answer 503, delivery pending), or never sent. Then their role here changes to trainer, with
+    turnout-plan authority for the horse only. The form still does not open for them and Check saved action is still
+    refused. The exit, by the form's own context: asked, it says whether their change was saved and leaves the held save
+    as it is; asked to clear, it says the same and clears it. The form then opens empty, and they record a plain change.
+    No answer carries the owner's copy, the version it was reviewed at, its readers or the held input. The publication
+    stays as it was, and its email is not queued by anyone here."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from core import owner_update_email as oue
+        from core.input_recovery import COLLECTION as DRAFTS
+        await care.seed(db)
+        await care._owner_chooses_email(db, monkeypatch)
+        async with _drafts_client(db, care.MANAGER) as client:
+            data = await care._tell(client, dict(care.MOVED, effective_date="2026-12-10"))
+            draft_id = await _held(client, data)
+            if outcome == "saved":
+                care._fails_once(monkeypatch, oue, "emit_care_update", error=RuntimeError("The queue is unavailable."))
+                first = await client.post(SAVE, json=await care._editor_body(client, "care-held", data))
+                assert first.status_code == 503 and first.json()["detail"] == DELIVERY_PENDING, first.text
+        before = await care._effects(db)
+        assert len(before[0]) == (1 if outcome == "saved" else 0)
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            assert (await client.post("/recovery-drafts/open", json=DESCRIPTOR)).status_code == 403
+            assert (await client.get(f"{SAVE}/care-held")).status_code == (403 if outcome == "saved" else 404)
+            learned = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            assert learned.status_code == 200, learned.text
+            assert learned.json() == {"change_saved": outcome == "saved", "cleared": False}, learned.text
+            assert (await client.post("/recovery-drafts/open", json=DESCRIPTOR)).status_code == 403   # still held
+            cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json() == {"change_saved": outcome == "saved", "cleared": True}, cleared.text
+            reopened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
+            assert reopened.status_code == 200, reopened.text
+            assert reopened.json()["snapshot"] is None and reopened.json()["draft_id"] != draft_id
+            plain = await client.post(SAVE, json=await care._editor_body(client, "care-plain-after", dict(PLAIN)))
+            assert plain.status_code == 200 and plain.json()["state"] == "completed", plain.text
+        for answer in (learned, cleared):
+            for private in (data["owner_copy"], data["owner_reviewed_version"] or "never", "owner_audience_user_ids",
+                            "owner_told", "owner_update", "owner_readers", "pendingCreate", "key_b64", "ciphertext_b64",
+                            "care-held"):
+                assert private not in answer.text, (private, answer.text)
+        assert (await db[DRAFTS].find_one({"draft_id": draft_id}))["state"] == "discarded"
+        changes, updates, events = await care._effects(db)
+        assert len(changes) == len(before[0]) + 1 and updates == before[1] and events == 0
+        assert not changes[-1].get("notify_owner") and not changes[-1].get("owner_update_id")
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("case", ["may_still_tell", "plain_draft", "no_draft"])
+def test_the_exit_is_only_for_a_told_save_whose_holder_may_no_longer_tell_the_owner(mongo, monkeypatch, case):
+    """The exit's controls. Someone who may still tell the owner opens the form and uses Check saved action: the exit
+    refuses them (409) and clears nothing. A held plain save opens as before: refused (409), nothing cleared. With no
+    held save there is nothing to answer (404)."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            if case != "no_draft":
+                data = await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")) if case == "may_still_tell" \
+                    else dict(PLAIN)
+                await _held(client, data)
+        who = care.MANAGER if case == "may_still_tell" else planner
+        if who is planner:
+            await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, who) as client:
+            for clear in (False, True):
+                answer = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
+                code = {"may_still_tell": "held_save_still_yours", "plain_draft": "held_save_not_told",
+                        "no_draft": "recovery_not_found"}[case]
+                assert answer.status_code == (404 if case == "no_draft" else 409), answer.text
+                assert answer.json()["detail"]["code"] == code, answer.text
+            if case != "no_draft":
+                opened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
+                assert opened.status_code == 200 and opened.json()["snapshot"] is not None, opened.text
     care.run_db(check)
 
 
@@ -717,3 +811,159 @@ def test_the_history_and_the_receipt_agree_the_owner_was_told_when_the_link_was_
         [row] = [row for row in listed.json()["changes"] if row["id"] == change["id"]]
         assert row["owner_told"] is True, row
     care.run_db(check)
+
+
+# ---------------- The lead's ruling on 4015cd75 (#1888, comment 7629864790) ----------------
+# Item 1: the previous owner's fence counts an owner-record link wherever it is decided, for each person it judges (the
+# reader, or each ward a guardian reads for), so no caller can leave it out. One test per gate the ruling names.
+
+def _sold_to(through):
+    """h1 changed hands five days ago to own2: directly, or to an owner record of the barn linked to own2."""
+    async def sell(db):
+        bought = pub._ago(days=5)
+        if through == "directly":
+            await pub._bought(db, "own2", bought)
+        else:
+            await pub._bought(db, "rec-own2", bought)
+            await db.owners.insert_one({"id": "rec-own2", "barn_id": pub.BARN, "name": "Own2 record", "user_ids": ["own2"]})
+    return sell
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("through", ["directly", "owner_record"])
+def test_the_email_of_media_written_before_a_sale_reaches_no_buyer_however_they_own(mongo, through):
+    """Gate: who is sent the notice (core/owner_update_email.care_update_audience). Legacy owner media migrated after
+    h1 was sold (core/launch_migrations: a routine update, its readers recorded as h1's owners at the migration, own2
+    among them) but written before the sale is the previous owner's (FF-31-R009): no notice of it goes to own2, whether
+    they bought h1 directly or through an owner record. Media written after the sale reach them."""
+    async def check(db, as_):
+        await _sold_to(through)(db)
+        for uid, written in (("media-before", pub._ago(days=9)), ("media-after", pub._ago(days=2))):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": pub.BARN, "body": f"Media {uid}", "kind": "routine",
+                "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "mgr",
+                "published_by": "mgr", "published_at": written, "created_at": pub._ago(days=1), "updated_at": written,
+                "archived_at": None, "audience_user_ids": ["own2"], "legacy_source": "owner_media_updates",
+                "legacy_record_id": f"legacy-{uid}", "legacy_created_at": written})
+        assert await pub._email_audience(db, "media-before") == []
+        assert await pub._email_audience(db, "media-after") == ["own2"]
+    pub._scenario(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("through", ["directly", "owner_record"])
+def test_the_weeks_summary_takes_no_note_written_before_the_reader_bought_however_they_own(mongo, through):
+    """Gate: what enters the AI horse-week summary (core/ai_horse_week.sources). A billing note written before own2
+    bought h1 and published to them after it is the previous owner's. Bought directly, it is not among own2's summary
+    sources, and a billing note written after the sale is. Bought through an owner record, the summary itself is not
+    open to own2 (it reads only a horse that names the reader on its owner fields, core/leasee_grants.owner_clause), so
+    nothing reaches them there today; the fence the summary applies, called as it calls it (the reader alone, no owner
+    record passed), keeps the note from own2 all the same."""
+    from fastapi import HTTPException
+    from core import ownership_period
+
+    async def check(db, as_):
+        await _sold_to(through)(db)
+        published = pub._ago(days=1)
+        for uid, written in (("billing-before", pub._ago(days=9)), ("billing-after", pub._ago(days=2))):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": pub.BARN, "body": f"Billing {uid}", "kind": "billing",
+                "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "mgr",
+                "published_by": "mgr", "published_at": published, "created_at": written, "updated_at": published,
+                "archived_at": None, "audience_user_ids": ["own2"]})
+        if through == "directly":
+            assert await pub._ai_week(db, "own2") == ["update:billing-after"]
+        else:
+            with pytest.raises(HTTPException) as refused:
+                await pub._ai_week(db, "own2")
+            assert refused.value.status_code == 404
+        rows = await db.owner_updates.find({"horse_id": "h1"}, {"_id": 0}).sort("id", 1).to_list(None)
+        kept = await ownership_period.owner_updates_readable(db, rows, reader_ids=["own2"])
+        assert [row["id"] for row in kept] == ["billing-after"]
+    pub._scenario(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("through", ["directly", "owner_record"])
+def test_a_guardian_reads_no_note_written_before_their_ward_bought_however_the_ward_owns(mongo, through):
+    """Gate: the guardian's copy (routes/owner_updates, C47 row 13). h1 changed hands five days ago to the minor kid,
+    directly or through an owner record of the barn linked to them. A billing note written before that and published
+    to kid after it is the previous owner's: neither kid nor their guardian mom reads it, on the list or by itself. A
+    billing note written after the sale reads for both, mom's copy naming the child."""
+    from datetime import datetime, timedelta, timezone
+    import test_c47_owner_update_readers as c47
+
+    def ago(**delta):
+        return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
+
+    async def seed(db):
+        owner = "kid" if through == "directly" else "rec_kid"
+        if through == "owner_record":
+            await db.owners.insert_one({"id": "rec_kid", "barn_id": c47.BARN, "linked_user_id": "kid"})
+        sold = ago(days=5)
+        await db.horse_transfer_requests.insert_one({
+            "id": "tr-h1", "horse_id": "h1", "status": "accepted", "accepted_at": sold,
+            "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner", "to_owner_user_id": owner})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": owner, "ownership_transfer_last_id": "tr-h1",
+                                                           "ownership_transfer_last_at": sold}})
+        published = ago(days=1)
+        for uid, written in (("billing-before", ago(days=9)), ("billing-after", ago(days=2))):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": c47.BARN, "body": f"Billing {uid}", "kind": "billing",
+                "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "tr",
+                "author_may_reach_minors": True, "published_by": "tr", "published_at": published, "created_at": written,
+                "updated_at": published, "archived_at": None, "audience_user_ids": ["kid"]})
+
+    async def check(db, as_):
+        kid = (await as_("kid").get("/api/owner-updates")).json()
+        assert [u["id"] for u in kid] == ["billing-after"], kid
+        mom = (await as_("mom").get("/api/owner-updates")).json()
+        assert [(u["id"], u["for_child"]) for u in mom] == [("billing-after", "Tia")], mom
+        assert (await as_("mom").get("/api/owner-updates/billing-before")).status_code in (403, 404)
+        assert (await as_("mom").get("/api/owner-updates/billing-after")).status_code == 200
+        assert (await as_("kid").get("/api/owner-updates/billing-before")).status_code == 404
+    c47._scenario(check, seed=seed)
+
+
+# Item 3 (a question): may_tell_the_owner reads user["role"]; may_publish reads barn_scope.role_of(user). For a person
+# working in a second barn, both read the role their membership there gives them, at the request and at the commit.
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("home_role, guest_role", [("trainer", "barn_manager"), ("barn_manager", "trainer")])
+def test_in_a_second_barn_both_checks_read_the_role_the_membership_there_gives(mongo, monkeypatch, home_role, guest_role):
+    """mgr_b's home barn is another, where their role is ``home_role``; here they work by a facility membership whose
+    role is ``guest_role``. On the request (core/active_barn.apply_active_barn) and at the commit (``_publisher_now``
+    inside ``confirm_publisher``), Tell the owner and publishing take the same verdict, and it is the guest role's:
+    both allowed for a barn manager here, both refused for a trainer here (not h1's own). The home role decides
+    neither."""
+    from fastapi import HTTPException
+    from core import active_barn
+    from core import owner_update_publication as publication
+    monkeypatch.setitem(pub.PEOPLE, "mgr_b", {"role": home_role, "barn_id": "barn-other"})
+
+    async def verdict(call):
+        try:
+            result = call()
+            if hasattr(result, "__await__"):
+                await result
+            return "allowed"
+        except HTTPException as refused:
+            return refused.status_code
+
+    async def check(db, as_):
+        await pub._guest_manager(db, "mgr_b", role=guest_role)
+        user = pub._person("mgr_b")
+        await active_barn.apply_active_barn(db, user, pub.BARN)
+        assert user["role"] == guest_role and user["home_role"] == home_role
+        horse = await db.horses.find_one({"id": "h1"}, {"_id": 0})
+        expected = "allowed" if guest_role == "barn_manager" else 403
+        seen = {
+            "tell_on_request": await verdict(lambda: publication.may_tell_the_owner(user, horse)),
+            "publish_on_request": await verdict(lambda: publication.may_publish(user, horse)),
+            "tell_at_commit": await verdict(lambda: publication.confirm_publisher(
+                db, user, "h1", may=publication.may_tell_the_owner, hold=False)),
+            "publish_at_commit": await verdict(lambda: publication.confirm_publisher(
+                db, user, "h1", may=publication.may_publish, hold=False)),
+        }
+        assert seen == dict.fromkeys(seen, expected), seen
+    pub._scenario(check)

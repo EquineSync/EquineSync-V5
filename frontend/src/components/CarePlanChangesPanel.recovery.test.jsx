@@ -40,8 +40,17 @@ beforeEach(() => {
   });
 });
 
-// The first send's answer is given by `first`; the identical send after the receipt read completes with TOLD.
-function serve(first) {
+// The first send's answer is given by `first`; the identical send after the receipt read completes with TOLD. `read`
+// is what the receipt read answers: the claim still pending (an answer lost before the save finished), or, when the
+// save and its owner update were committed, completed with its result (#1888, the lead's ruling on 4015cd75, item 5).
+function serve(first, read = "pending") {
+  api.get.mockImplementation((path) => {
+    if (path.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-1" } });
+    if (path === "/horse-ledger/h1/care-plan-changes") return Promise.resolve({ data: { owner_view: false, changes: [] } });
+    if (path.includes("/editor-commands/")) return Promise.resolve({ data: read === "completed"
+      ? receipt(commands()[0][1], "completed", TOLD) : receipt(commands()[0][1], "pending") });
+    return Promise.resolve({ data: [] });
+  });
   api.post.mockImplementation((path, body) => {
     if (path.endsWith("/owner-preview")) return Promise.resolve({ data: SHOWN });
     if (commands().length === 1) return first(body);
@@ -86,7 +95,8 @@ test("item 7: a held told save completed through Check saved action reports the 
 });
 
 test("correction 1: a save whose owner update is published but whose email is not queued says so, and Check saved action finishes it", async () => {
-  serve(() => Promise.reject({ response: { status: 503, data: { detail: DELIVERY_PENDING } } }));
+  // The server answers the receipt read completed: the change and its owner update were committed (#1888, item 5).
+  serve(() => Promise.reject({ response: { status: 503, data: { detail: DELIVERY_PENDING } } }), "completed");
   await tellTheOwner();
   expect(await screen.findByRole("alert")).toHaveTextContent(DELIVERY_PENDING.message);
   const { toast } = require("sonner");
