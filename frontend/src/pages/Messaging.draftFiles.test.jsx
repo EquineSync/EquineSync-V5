@@ -134,11 +134,13 @@ test("a file preserved on this page and then missing holds Send", async () => {
   expect(sendButton()).toBeDisabled();
 });
 
-test("a draft saved before this change sends its listed files as before", async () => {
+test("a draft saved before this change asks once: each listed file waits to be added", async () => {
   mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only" };
   mockFiles.initial = [row("f1", "report.pdf")];
   await open();
-  expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
+  expect(screen.getByTestId("message-attachment-names")).toHaveTextContent("report.pdf · Not part of this message");
+  expect(sendButton()).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Add report.pdf to this message" }));
   fireEvent.click(sendButton());
   await waitFor(() => expect(sends()).toHaveLength(1));
   expect(mockFiles.calls).toEqual([["messageAttachment", "f1"]]);
@@ -234,4 +236,30 @@ test("several unavailable files without names each have their own Remove button"
   const held = await screen.findByTestId("message-attachments-unavailable");
   expect(within(held).getByRole("button", { name: "Remove unavailable file 1 from this message" })).toBeInTheDocument();
   expect(within(held).getByRole("button", { name: "Remove unavailable file 2 from this message" })).toBeInTheDocument();
+});
+
+test("a fresh composer carries nothing it didn't choose, so a file left in the draft store can't go unseen", async () => {
+  // Nothing restored (a new page, or the form after a send): a file still in the draft's store waits to be added.
+  mockFiles.initial = [row("left", "xray.png")];
+  await open();
+  expect(mockSaved.value.form.draft_attachment_ids).toEqual([]);
+  expect(screen.getByTestId("message-attachment-names")).toHaveTextContent("xray.png · Not part of this message");
+  fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Unrelated" } });
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Hello" } });
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { fireEvent.submit(screen.getByTestId("message-form")); });
+  expect(sends()).toEqual([]);
+});
+
+test("after Add or Remove, focus stays with the files instead of falling to the page", async () => {
+  await leftOut();
+  fireEvent.click(screen.getByRole("button", { name: "Add xray.png to this message" }));
+  expect(screen.getByTestId("message-files")).toHaveFocus();
+});
+
+test("a held Send says why to assistive technology", async () => {
+  await leftOut();
+  const reason = screen.getByTestId("message-attachments-unavailable");
+  expect(sendButton()).toHaveAttribute("aria-describedby", reason.id);
+  expect(reason.id).toBeTruthy();
 });

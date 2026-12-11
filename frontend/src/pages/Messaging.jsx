@@ -17,11 +17,12 @@ const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
 // Only barn management posts a message with no person addressed (it reaches every member).
 const BARN_NOTICE_POSTERS = ["admin", "barn_owner", "barn_manager"];
 const BARN_NOTICE_REFUSED = "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach.";
-// FF-28-R010 PR 1: draft_attachment_ids, once a file is added, are the private draft files the message carries. A chosen
-// file that goes missing holds Send, and so does a listed file that isn't chosen, until the author adds it to the message
-// or removes it, so nothing left out of one message can go with the next. They stay in the draft and are never sent to
-// POST /messages. A draft without them (saved before this change) sends its listed files, as it did.
-const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
+// FF-28-R010 PR 1: draft_attachment_ids are the private draft files the message carries; every composer starts with an
+// empty list (a new page, after a send, a lock or a discard). A chosen file that goes missing holds Send, and so does a
+// listed file that isn't chosen, until the author adds it to the message or removes it: nothing left in the draft's file
+// store, or left out of one message, can go with the next unseen. A draft saved before this change restores with an empty
+// list, so each of its files waits to be added once. The list stays in the draft and is never sent to POST /messages.
+const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only", draft_attachment_ids: [] };
 const MAX_DRAFT_FILES = 20;
 // FF-28-R012 PR 1: the inbox says in words whether it is loading, couldn't load, or has nothing, so a failed read never
 // reads as "no messages".
@@ -123,32 +124,34 @@ function MessagingWorkspace({ user }) {
   // While the list can't be read, none of the chosen files can be confirmed.
   const fileNames = useRef(new Map());
   for (const f of files) fileNames.current.set(f.attachment_id, f.name);
-  const chosenDefined = Array.isArray(form.draft_attachment_ids);
-  const chosenFiles = chosenDefined ? form.draft_attachment_ids : [];
+  const chosenFiles = Array.isArray(form.draft_attachment_ids) ? form.draft_attachment_ids : [];
   const chosenSet = new Set(chosenFiles);
   const listedFiles = new Set(files.map((f) => f.attachment_id));
   const unavailableFiles = attachments.ready ? chosenFiles.filter((id) => !listedFiles.has(id)) : chosenFiles;
-  const notPartFiles = chosenDefined ? files.filter((f) => !chosenSet.has(f.attachment_id)) : [];
+  const notPartFiles = files.filter((f) => !chosenSet.has(f.attachment_id));
   // While a sent message is being checked, files it used up are no longer listed; that holds nothing.
   const filesHeld = !draft.pending && (unavailableFiles.length > 0 || notPartFiles.length > 0);
-  const outgoingFiles = chosenDefined ? files.filter((f) => chosenSet.has(f.attachment_id)) : files;
+  const outgoingFiles = files.filter((f) => chosenSet.has(f.attachment_id));
   // What the draft carries now, kept in step synchronously, so several files picked at once can't pass the cap. The cap
   // counts every file the draft holds, chosen or listed, as the server counts its active files.
   const chosenNow = useRef(null), listedNow = useRef([]);
-  chosenNow.current = chosenDefined ? chosenFiles : files.map((f) => f.attachment_id);
+  chosenNow.current = chosenFiles;
   listedNow.current = files.map((f) => f.attachment_id);
   const draftHolds = () => new Set([...chosenNow.current, ...listedNow.current]).size;
-  const forgetChosenFile = (id) => setForm((current) => Array.isArray(current.draft_attachment_ids)
-    ? { ...current, draft_attachment_ids: current.draft_attachment_ids.filter((x) => x !== id) } : current);
-  const chooseFile = (id) => {
-    const next = [...chosenNow.current.filter((x) => x !== id), id];
-    chosenNow.current = next;
-    setForm((current) => ({ ...current, draft_attachment_ids: next }));
+  const forgetChosenFile = (id) => {
+    chosenNow.current = chosenNow.current.filter((x) => x !== id);
+    setForm((current) => ({ ...current, draft_attachment_ids: (current.draft_attachment_ids || []).filter((x) => x !== id) }));
   };
+  const chooseFile = (id) => {
+    chosenNow.current = [...chosenNow.current.filter((x) => x !== id), id];
+    setForm((current) => ({ ...current, draft_attachment_ids: [...(current.draft_attachment_ids || []).filter((x) => x !== id), id] }));
+  };
+  // The Add and Remove buttons go once used, so focus moves to the files panel instead of falling to the page.
+  const filesPanel = useRef(null);
+  const keepFocus = () => filesPanel.current?.focus();
   const addFile = async (file) => {
     if (draftHolds() >= MAX_DRAFT_FILES) throw new Error("A message can carry at most 20 files.");
     const added = await attachments.preserve(file);
-    // A draft without the record yet starts it from the files it already lists, so none of them drops out.
     chooseFile(added.attachment_id);
   };
   const removeFile = (id) => attachments.remove(id).then(() => forgetChosenFile(id)).catch((error) => toast.error(error.message));
@@ -317,13 +320,14 @@ function MessagingWorkspace({ user }) {
             <label className="block text-[11px] text-equine-inkMuted">Attachments (PDF, JPEG, PNG)
               <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!attachments.ready || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await addFile(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-[12px] mt-1" data-testid="message-attachments" />
             </label>
-            {files.length > 0 && <div className="text-[12px] text-equine-inkMuted" data-testid="message-attachment-names">{files.map((f) => chosenDefined && !chosenSet.has(f.attachment_id)
+            <div ref={filesPanel} tabIndex={-1} aria-label="Files for this message" className="space-y-2 focus:outline-none" data-testid="message-files">
+            {files.length > 0 && <div className="text-[12px] text-equine-inkMuted" data-testid="message-attachment-names">{files.map((f) => !chosenSet.has(f.attachment_id)
               ? <div key={f.attachment_id} className="break-words">{f.name} · Not part of this message
-                  <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => chooseFile(f.attachment_id)}>Add {f.name} to this message</button>
-                  <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => removeFile(f.attachment_id)}>Remove {f.name}</button></div>
+                  <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { chooseFile(f.attachment_id); keepFocus(); }}>Add {f.name} to this message</button>
+                  <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove {f.name}</button></div>
               : <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}<button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => removeFile(f.attachment_id)}>Remove file</button></div>)}</div>}
             {filesHeld && (
-              <div className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
+              <div id={`${fieldId}-files-held`} className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
                 {!attachments.ready && !attachments.error
                   ? <p role="status">Checking the files chosen for this message…</p>
                   : <p role="alert">{!attachments.ready
@@ -340,13 +344,14 @@ function MessagingWorkspace({ user }) {
                     : unnamed > 1 ? `Remove unavailable file ${unavailableFiles.filter((x) => !fileNames.current.get(x)).indexOf(id) + 1} from this message`
                     : "Remove the unavailable file from this message";
                   return <div key={id} className="break-words">{name || "A chosen file"} is no longer available. It may have been removed, already sent, or your access changed.{" "}
-                    <button type="button" className="underline" onClick={() => forgetChosenFile(id)}>{label}</button></div>;
+                    <button type="button" className="underline" onClick={() => { forgetChosenFile(id); keepFocus(); }}>{label}</button></div>;
                 })}
               </div>
             )}
+            </div>
             </fieldset>
             <p className="text-[12px]">Message text and selected file bytes are privately recoverable. Restoring them does not send the message.</p>
-            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || (!draft.pending && filesHeld)} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
+            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || filesHeld} aria-describedby={filesHeld ? `${fieldId}-files-held` : undefined} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
           </form>
           {blocked && (
             <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-[13px] space-y-1.5">
