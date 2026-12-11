@@ -514,6 +514,9 @@ def test_a_recovery_file_request_sends_sentry_neither_its_body_nor_any_frames_va
                      "/api/recovery-files/{draft_id}/{attachment_id}/document_scan/{scan_id}"):
         names, data, text = kept(None, "fastapi.routing", "core.other", transaction=template)
         assert names == [] and data == "[Filtered]" and name not in text, (template, names, data)
+    # Its control (the review of 5627ae6f..a3cc5d88, F-1): another route's template alone keeps both.
+    names, data, _ = kept(None, "fastapi.routing", transaction="/api/horses/{horse_id}")
+    assert names == ["fastapi.routing"] and data == {"note": name}, (names, data)
     names, data, _ = kept("https://api.example/api/horses/h1", "fastapi.routing")   # the control
     assert names == ["fastapi.routing"] and data == {"note": name}, (names, data)
 
