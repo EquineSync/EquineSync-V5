@@ -35,6 +35,7 @@ import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
+import HorseVisitPrepPanel, { mayAnswerVisitPrep } from "../components/HorseVisitPrepPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
@@ -277,6 +278,8 @@ function HorseProfileBody({id,user}) {
           side here too (their role doesn't open the owner's page). Each panel hides itself for anyone not on that side. */}
       {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:management`} horseId={horse.id || id} side="management" className="mb-4" />}
       {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:owner`} horseId={horse.id || id} side="owner" className="mb-4" />}
+      {/* FF-26-R004: a provider's visit prep for this horse (hidden while there is none, or the feature is off). */}
+      {tab === "Overview" && <HorseVisitPrepPanel key={`${id}:visit-prep`} horseId={horse.id || id} answerable={mayAnswerVisitPrep(user, horse)} />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}

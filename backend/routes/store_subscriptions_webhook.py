@@ -6,9 +6,8 @@
 Anonymous, like the Stripe webhooks: registered on the optional-auth
 router in server.py. Authorization is the value configured in the RevenueCat
 dashboard, sent verbatim in the ``Authorization`` header and compared in
-constant time with ``REVENUECAT_WEBHOOK_SECRET`` (production fails fast
-without the secret; development without it accepts unsigned deliveries, the
-same posture as the Stripe receiver).
+constant time with ``REVENUECAT_WEBHOOK_SECRET`` before the receiver reads the
+body. An unused receiver rejects deliveries in every environment.
 
 Processing, per event:
 
@@ -53,8 +52,11 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 
 from core import audit
+from core.config import REVENUECAT_WEBHOOK_SECRET_ENV as SECRET_ENV
+from core.config import ConfigError, revenuecat_credential, revenuecat_webhook_secret
 from core.store_subscription_events import (
     EVENT_TEST,
     EVENT_TRANSFER,
@@ -80,7 +82,6 @@ from routes.subscriptions_webhook_handlers import _mirror_inactive_subscription_
 logger = logging.getLogger(__name__)
 
 WEBHOOK_PATH = "/webhook/store-subscriptions"
-SECRET_ENV = "REVENUECAT_WEBHOOK_SECRET"
 EVENTS_COLLECTION = "store_billing_events"
 
 # Closed status set for store_billing_events.processing_status.
@@ -108,10 +109,6 @@ def _now_iso() -> str:
     return _now().isoformat()
 
 
-def _is_production() -> bool:
-    return (os.environ.get("APP_ENV") or "development").lower() == "production"
-
-
 def _stale_lock_seconds() -> int:
     try:
         return int(os.environ.get("BILLING_EVENTS_STALE_LOCK_SECONDS") or DEFAULT_STALE_LOCK_SECONDS)
@@ -128,42 +125,63 @@ def verify_authorization(presented: Optional[str], secret: str) -> bool:
     configured value. RevenueCat sends the dashboard value verbatim; a
     ``Bearer`` prefix on either side is tolerated so the founder may
     configure it either way."""
-    if not secret:
+    candidate = revenuecat_credential(presented)
+    expected = revenuecat_credential(secret)
+    if not candidate or not expected:
         return False
-    presented_text = (presented or "").strip()
-    if not presented_text:
-        return False
-
-    def _strip(value: str) -> str:
-        return value[7:].strip() if value.lower().startswith("bearer ") else value
-
-    a = _strip(presented_text).encode("utf-8")
-    b = _strip(secret.strip()).encode("utf-8")
-    return hmac.compare_digest(a, b)
+    return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
 
 
 class _AccountUnresolved(RuntimeError):
     """No EquineSync user matches any of the event's app user ids yet."""
 
 
+# Why a delivery was refused before its body was read. One of these fixed words is the only thing a refusal logs.
+REFUSED_CONFIG_INVALID = "config_invalid"            # the switch is not true/false, or it is on without a usable secret
+REFUSED_NOT_ENABLED = "receiver_not_enabled"         # the switch is false, or neither switch nor secret is set
+REFUSED_NO_CREDENTIAL = "no_credential"              # no Authorization header, or one with nothing after the scheme
+REFUSED_CREDENTIAL_MISMATCH = "credential_mismatch"  # a value was sent and it is not the configured one
+
+
+def _refusal(status_code: int, reason: str, detail: str) -> HTTPException:
+    """The refusal to raise, after one log line that says which refusal it was. A mistyped dashboard value would
+    otherwise show only on the sender's side. The line carries the status and one of the fixed words above: never the
+    header, the configured value or the body (which has not been read)."""
+    logger.warning("store-subscriptions webhook refused: status=%s reason=%s", status_code, reason)
+    return HTTPException(status_code, detail)
+
+
 # ----------------------------------------------------------------------
 # Router
 # ----------------------------------------------------------------------
+class _AuthenticatedWebhookRoute(APIRoute):
+    def get_route_handler(self):
+        # The Sentry FastAPI integration wraps this handler and can parse JSON before
+        # FastAPI calls the endpoint. Authenticate outside the instrumented handler.
+        handler = super().get_route_handler()
+
+        async def authenticated(request: Request):
+            try:
+                secret = revenuecat_webhook_secret()
+            except ConfigError:
+                raise _refusal(503, REFUSED_CONFIG_INVALID, "Webhook unavailable.") from None
+            if secret is None:
+                raise _refusal(503, REFUSED_NOT_ENABLED, "Webhook unavailable.")
+            presented = request.headers.get("Authorization")
+            if not verify_authorization(presented, secret):
+                reason = REFUSED_CREDENTIAL_MISMATCH if revenuecat_credential(presented) else REFUSED_NO_CREDENTIAL
+                raise _refusal(401, reason, "Invalid webhook authorization.")
+            return await handler(request)
+
+        return authenticated
+
+
 def build_router(*, db) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=_AuthenticatedWebhookRoute)
 
     @router.post(WEBHOOK_PATH)
     async def store_subscriptions_webhook(request: Request):
         payload = await request.body()
-        secret = os.environ.get(SECRET_ENV) or ""
-        if secret:
-            if not verify_authorization(request.headers.get("Authorization"), secret):
-                logger.warning("store-subscriptions webhook authorization invalid")
-                raise HTTPException(401, "Invalid webhook authorization.")
-        elif _is_production():
-            raise HTTPException(500, f"{SECRET_ENV} is required in production.")
-        else:
-            logger.warning("store-subscriptions webhook accepted without %s (non-production)", SECRET_ENV)
         try:
             body = json.loads(payload or b"{}")
             event = parse_revenuecat_webhook(body)

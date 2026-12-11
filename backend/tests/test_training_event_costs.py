@@ -138,7 +138,12 @@ def _all_values(value):
         yield value
 
 
+def _trainer_of(db, rider_id, trainer="trainer_tc"):
+    db.riders.update_one({"id": rider_id}, {"$set": {"trainer_id": trainer}})
+
+
 def test_a_budget_is_private_unless_the_adult_shares_it(client, db, event):
+    _trainer_of(db, "r_adult")
     ok(budget(client, event, "adult_tc", "tc-b-1", rider_id="r_adult", max_cents=80000))
     assert estimate(client, event)["shared_budgets"] == {}
     assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 80000
@@ -162,7 +167,8 @@ def test_only_the_riders_adult_sets_their_budget(client, event, user, rider):
     assert response.status_code == 404
 
 
-def test_the_guardian_sets_a_minors_budget(client, event):
+def test_the_guardian_sets_a_minors_budget(client, db, event):
+    _trainer_of(db, "r_teen")
     ok(budget(client, event, "guardian_tc", "tc-gb-1", rider_id="r_teen", max_cents=50000, share_with_trainer=True))
     assert estimate(client, event)["shared_budgets"] == {"r_teen": 50000}
     assert estimate(client, event, "teen_tc")["my_budgets"] == {}
@@ -220,7 +226,8 @@ def test_the_estimate_version_moves_when_entries_change_the_figures(client, even
     assert after["parties"]["r_adult"]["total_cents"] != before["parties"]["r_adult"]["total_cents"]
 
 
-def test_a_budget_update_must_say_the_amount(client, event):
+def test_a_budget_update_must_say_the_amount(client, db, event):
+    _trainer_of(db, "r_adult")
     ok(budget(client, event, "adult_tc", "tc-amt-1", rider_id="r_adult", max_cents=70000, share_with_trainer=True))
     refused = budget(client, event, "adult_tc", "tc-amt-2", rider_id="r_adult", share_with_trainer=False)
     assert refused.status_code == 422
@@ -233,3 +240,92 @@ def test_a_budget_update_must_say_the_amount(client, event):
 def test_no_parties_means_no_estimate_lines(client, db, event):
     db[te.ENTRIES].update_many({"event_id": event["id"]}, {"$set": {"state": "interested"}})
     assert ok(set_items(client, event, rid="tc-none"))["parties"] == {}
+
+
+# FF-36-R006 (lead, 9 Dec): a shared limit is seen only by the rider's own trainer (training_event_costs.
+# trainers_who_see: the rider's trainer_id, or an active trainer-client link with an account the rider names, kept to
+# current members of the rider's barn whose role there is trainer).
+STAFF = {"trainer2_tc": "trainer", "manager_tc": "barn_manager", "admin_tc": "admin"}
+
+
+def _staff(db):
+    for uid, role in STAFF.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+
+
+def _staff_read(client, event, uid):
+    headers = {"Authorization": f"Bearer {create_token(uid, STAFF[uid], BARN)}"}
+    return ok(client.get(f"{ROOT}/{event['id']}/estimate", headers=headers))
+
+
+def test_a_shared_limit_reaches_only_the_riders_own_trainer(client, db, event):
+    _staff(db)
+    _trainer_of(db, "r_adult")
+    ok(budget(client, event, "adult_tc", "tc-own-1", rider_id="r_adult", max_cents=61000, share_with_trainer=True))
+    assert estimate(client, event)["shared_budgets"] == {"r_adult": 61000}
+    for uid in STAFF:  # another trainer here, the barn manager and an administrator
+        assert _staff_read(client, event, uid)["shared_budgets"] == {}, uid
+    # The other half of the rule: a trainer with an active trainer-client link with the rider's account.
+    db.trainer_client_links.insert_one({"id": "tcl_tc", "barn_id": BARN, "trainer_user_id": "trainer2_tc",
+                                        "client_user_id": "adult_tc", "live": True, "state": "active"})
+    assert _staff_read(client, event, "trainer2_tc")["shared_budgets"] == {"r_adult": 61000}
+    db.trainer_client_links.update_one({"id": "tcl_tc"}, {"$set": {"state": "ended", "live": False}})
+    assert _staff_read(client, event, "trainer2_tc")["shared_budgets"] == {}
+    db.riders.update_one({"id": "r_adult"}, {"$set": {"trainer_id": "manager_tc"}})  # a manager named as trainer still sees none
+    assert _staff_read(client, event, "manager_tc")["shared_budgets"] == {}
+
+
+def test_a_limit_not_shared_is_never_returned_to_the_riders_trainer(client, db, event):
+    _trainer_of(db, "r_adult")
+    ok(budget(client, event, "adult_tc", "tc-unshared-1", rider_id="r_adult", max_cents=52000))
+    view = estimate(client, event)
+    assert view["shared_budgets"] == {} and "my_budgets" not in view
+    assert 52000 not in [v for v in _all_values(view) if isinstance(v, int) and not isinstance(v, bool)]
+
+
+def test_a_rider_with_no_trainer_is_offered_no_share_and_a_new_share_is_refused(client, db, event):
+    assert estimate(client, event, "adult_tc")["trainer_linked"] == []
+    refused = budget(client, event, "adult_tc", "tc-none-1", rider_id="r_adult", max_cents=1000, share_with_trainer=True)
+    assert refused.status_code == 409 and code(refused) == "no_rider_trainer"
+    assert estimate(client, event, "adult_tc")["my_budgets"] == {}
+    ok(budget(client, event, "adult_tc", "tc-none-2", rider_id="r_adult", max_cents=1000))  # unshared is fine
+    _trainer_of(db, "r_adult")
+    assert estimate(client, event, "adult_tc")["trainer_linked"] == ["r_adult"]
+    assert estimate(client, event, "guardian_tc")["trainer_linked"] == []  # only the reader's own riders are answered
+
+
+def test_a_named_trainer_who_is_not_a_current_trainer_here_counts_as_no_trainer(client, db, event):
+    # B39 review: the offer to share asks what the staff read asks (training_event_costs.trainers_who_see).
+    _staff(db)
+    _trainer_of(db, "r_adult", "manager_tc")
+    assert estimate(client, event, "adult_tc")["trainer_linked"] == []
+    refused = budget(client, event, "adult_tc", "tc-gone-1", rider_id="r_adult", max_cents=1000, share_with_trainer=True)
+    assert refused.status_code == 409 and code(refused) == "no_rider_trainer"
+    _trainer_of(db, "r_adult")
+    ok(budget(client, event, "adult_tc", "tc-gone-2", rider_id="r_adult", max_cents=1000, share_with_trainer=True))
+    db.users.update_one({"id": "trainer_tc"}, {"$set": {"disabled": True}})  # the trainer's account ended
+    view = estimate(client, event, "adult_tc")
+    assert view["trainer_linked"] == []                                 # the screen says no trainer sees it now
+    assert view["my_budgets"]["r_adult"]["share_with_trainer"] is True   # the family's choice is kept
+
+
+def test_a_share_already_made_stays_until_the_family_stops_it(client, db, event):
+    _trainer_of(db, "r_adult")
+    ok(budget(client, event, "adult_tc", "tc-keep-1", rider_id="r_adult", max_cents=1000, share_with_trainer=True))
+    db.riders.update_one({"id": "r_adult"}, {"$unset": {"trainer_id": ""}})
+    ok(budget(client, event, "adult_tc", "tc-keep-2", rider_id="r_adult", max_cents=2000, share_with_trainer=True))
+    assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["share_with_trainer"] is True
+    assert estimate(client, event)["shared_budgets"] == {}  # no one is the rider's trainer now
+    ok(budget(client, event, "adult_tc", "tc-keep-3", rider_id="r_adult", max_cents=2000, share_with_trainer=False))
+    again = budget(client, event, "adult_tc", "tc-keep-4", rider_id="r_adult", max_cents=2000, share_with_trainer=True)
+    assert again.status_code == 409 and code(again) == "no_rider_trainer"
+
+
+def test_with_the_switch_off_the_estimate_and_the_limit_answer_404(client, db, event, monkeypatch):
+    _trainer_of(db, "r_adult")
+    monkeypatch.delenv("TRAINING_FEATURES", raising=False)
+    assert client.get(f"{ROOT}/{event['id']}/estimate", headers=h()).status_code == 404
+    assert client.get(f"{ROOT}/{event['id']}/estimate", headers=h("adult_tc")).status_code == 404
+    assert client.put(f"{ROOT}/{event['id']}/budget", headers=h("adult_tc"), json={
+        "request_id": "tc-off-1", "version": 0, "rider_id": "r_adult", "max_cents": 1, "share_with_trainer": True}).status_code == 404

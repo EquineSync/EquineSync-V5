@@ -64,6 +64,8 @@ import Reports from "./pages/Reports";
 import ReviewQueue from "./pages/ReviewQueue";
 import Today from "./pages/Today";
 import Care from "./pages/Care";
+import CareNotices from "./pages/CareNotices";
+import { BARN_LEAD_ROLES } from "./lib/barnLeads";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import MyRequests from "./pages/MyRequests";
@@ -131,6 +133,7 @@ import ProviderInvoices from "./pages/ProviderInvoices";
 import ProviderVisits from "./pages/ProviderVisits";
 import ProviderHorses from "./pages/ProviderHorses";
 import ProviderRecommendations from "./pages/ProviderRecommendations";
+import ProviderDirectory from "./features/directory/ProviderDirectory";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
@@ -157,6 +160,7 @@ import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
+import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
@@ -349,6 +353,8 @@ function App() {
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/docusign/callback" element={<DocusignCallback />} />
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
+            {/* FF-45-R005: the guardian's bell notice (core/testimonial_consents.py) links here; the consents are on Settings. */}
+            <Route path="/me/testimonial-consents" element={<Navigate to="/settings#testimonial-consents" replace />} />
             <Route
               path="/owner/horses/:horseId"
               element={
@@ -405,6 +411,8 @@ function App() {
               <Route path="assist" element={<AdminAssist />} />
               <Route path="features" element={<AdminFeatures />} />
               <Route path="monitoring-proof" element={<AdminMonitoringProof />} />
+              {/* FF-45-R005: reached from Reports once the list answers (404 while PROVIDER_FEATURES omits testimonial_consents). */}
+              <Route path="testimonial-consents" element={<AdminTestimonialConsents />} />
             </Route>
             {/* Admin-7B — dedicated admin login route. Uses existing
                 /api/auth/login under the hood; no separate admin auth
@@ -428,6 +436,9 @@ function App() {
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/recommendations" element={permit(<ProviderRecommendations />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              {/* FF-27-R004/R005: the provider directory. GET /directory/providers takes any signed-in person, so the
+                  route is not role-gated; the page shows nothing until that route answers (404 while it is switched off). */}
+              <Route path="/directory" element={<ProviderDirectory />} />
               <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />
@@ -440,6 +451,8 @@ function App() {
               <Route path="/today" element={permit(<Today />, BN17D_DIRECT_ROUTE_ROLES.barnOperations)} />
               {/* FF-09-R009: the Care home (care views by horse, location or person). */}
               <Route path="/care" element={permit(<Care />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
+              {/* FF-21-R007: the barn's care notice set-up, read-only, for the leads the server answers. */}
+              <Route path="/care/notices" element={permit(<CareNotices />, BARN_LEAD_ROLES)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
               {/* Founder 14b: the receipts of identity changes this person asked for (identity_authority). Any signed-in
                   person: someone who asked as a trainer keeps a limited receipt after their role changes, and the server

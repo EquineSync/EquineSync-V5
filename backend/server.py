@@ -853,6 +853,16 @@ api_router.include_router(build_owner_record_links_router(
 
 # Operations (routes/operations.py; built above, beside the lesson openings that book through it)
 api_router.include_router(operations_router, dependencies=PRODUCT_FACILITY_DEPS)
+# FF-28-R008 PR 2: block and unblock (core/contact_block_routes.py), dormant behind COMMS_FEATURES=contact_blocks. Its
+# switch is read ahead of the facility gate, so while it's off nothing there answers but 404, signed in or not.
+from core.contact_block_routes import build_router as build_contact_block_router, switched_on as contact_blocks_on
+api_router.include_router(build_contact_block_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(contact_blocks_on), *PRODUCT_FACILITY_DEPS])
+# FF-28-R009 PR 1: a person's first open of each wording of a message (core/message_opens.py), dormant behind
+# COMMS_FEATURES=opened_state. Its switch is read ahead of the facility gate too.
+from core.message_opens import build_router as build_message_opens_router, switched_on as message_opens_on
+api_router.include_router(build_message_opens_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(message_opens_on), *PRODUCT_FACILITY_DEPS])
 
 # FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
 # biosecurity, fire, weather and evacuation facts on an ordinary incident.

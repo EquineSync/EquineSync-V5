@@ -45,16 +45,29 @@ Run the API with `cd backend && uvicorn server:app` (the same start command
 
 ## Local MongoDB
 
-Most backend tests need a real, reachable MongoDB, and it should be a replica
-set. A send with files stores its files' claim and the message in one
-transaction (FF-31-R002, `_store_with_attachments` in
-`backend/core/provider_messaging.py`); a standalone server refuses that, so the
-send answers 503 and stores nothing. On a standalone the transaction tests are
-skipped locally, but other tests that send a file fail outright (for example
-`backend/tests/test_tasks_comms_e4.py:129-130` expects 200). CI starts a
-single-node `mongo:7` replica set (`.github/workflows/ci.yml:195-199`) and
-makes it primary with `backend/scripts/ci_mongo_replica.py`
-(`ci.yml:235-236`). Locally, do the same with Docker:
+Most backend tests need a real, reachable MongoDB, and it must be a replica
+set: many writes run in a transaction (dozens of backend modules use one),
+and a standalone server refuses one. Two examples:
+
+- A send with files stores its files' claim and the message in one
+  transaction (FF-31-R002, `_store_with_attachments` in
+  `backend/core/provider_messaging.py`). On a standalone the send answers 503
+  and stores nothing. Its transaction tests are skipped locally, but other
+  tests that send a file fail outright (for example
+  `backend/tests/test_tasks_comms_e4.py:129-130` expects 200).
+- A session refresh spends the old refresh token and stores its successor in
+  one transaction (`rotate_refresh_token` in `backend/auth_security.py`). On a
+  standalone `POST /api/auth/refresh` answers 503 ("Could not confirm the
+  session refresh. Sign in again."), so a local session cannot be renewed when
+  its access token runs out (`JWT_EXP_HOURS`, 4 hours by default). The tests in
+  `backend/tests/test_atomic_refresh_rotation.py` have no replica-set skip:
+  on a standalone they fail, all but the one that simulates a server without
+  transactions.
+
+CI starts a single-node `mongo:7` replica set
+(`.github/workflows/ci.yml:195-199`) and makes it primary with
+`backend/scripts/ci_mongo_replica.py` (`ci.yml:235-236`). Locally, do the same
+with Docker:
 
 ```bash
 # first time: start the member, then make it primary (with the venv active)
