@@ -127,10 +127,11 @@ function MessagingWorkspace({ user }) {
   const chosenFiles = Array.isArray(form.draft_attachment_ids) ? form.draft_attachment_ids : [];
   const chosenSet = new Set(chosenFiles);
   const listedFiles = new Set(files.map((f) => f.attachment_id));
-  // Files are judged only once both the file list and the saved draft have arrived: until the draft restores, the form's
-  // list is the empty one it starts with, and its files would look as if they weren't part of the message.
-  const draftSettled = Boolean(draft.recovery?.ready) || !["inactive", "preparing"].includes(draft.recovery?.status);
-  const filesSettled = attachments.ready && draftSettled;
+  // Files are judged only once both the file list and the saved draft have arrived. The private draft is ready only after
+  // its restore (or when there was none); before that, or in conflict, error or unavailable, where it never restores, the
+  // form's list is the empty one it starts with, and its files would look as if they weren't part of the message.
+  const filesSettled = attachments.ready && Boolean(draft.recovery?.ready);
+  const filesUncheckable = Boolean(attachments.error) || ["conflict", "error", "unavailable"].includes(draft.recovery?.status);
   const checkingFiles = !filesSettled && (chosenFiles.length > 0 || files.length > 0);
   const unavailableFiles = filesSettled ? chosenFiles.filter((id) => !listedFiles.has(id)) : [];
   const notPartFiles = filesSettled ? files.filter((f) => !chosenSet.has(f.attachment_id)) : [];
@@ -323,7 +324,7 @@ function MessagingWorkspace({ user }) {
               <option value="admin_only">Admin Only</option>
             </select>
             <label className="block text-[11px] text-equine-inkMuted">Attachments (PDF, JPEG, PNG)
-              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!attachments.ready || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await addFile(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-[12px] mt-1" data-testid="message-attachments" />
+              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!filesSettled || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await addFile(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-[12px] mt-1" data-testid="message-attachments" />
             </label>
             <div ref={filesPanel} tabIndex={-1} role="group" aria-label="Files for this message" className="space-y-2 focus:outline-none" data-testid="message-files">
             {files.length > 0 && <div className="text-[12px] text-equine-inkMuted" data-testid="message-attachment-names">{files.map((f) => filesSettled && !chosenSet.has(f.attachment_id)
@@ -332,10 +333,10 @@ function MessagingWorkspace({ user }) {
                     if (chosenNow.current.length >= MAX_DRAFT_FILES) { toast.error("A message can carry at most 20 files."); return; }
                     chooseFile(f.attachment_id); keepFocus(); }}>Add {f.name} to this message</button>
                   <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove {f.name}</button></div>
-              : <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}<button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove file</button></div>)}</div>}
+              : <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}{filesSettled && <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove file</button>}</div>)}</div>}
             {filesHeld && (
               <div id={`${fieldId}-files-held`} className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
-                {!filesSettled && !attachments.error
+                {!filesSettled && !filesUncheckable
                   ? <p role="status">Checking the files chosen for this message…</p>
                   : <p role="alert">{!filesSettled
                     ? "The files chosen for this message can't be checked right now, so it can't be sent yet."

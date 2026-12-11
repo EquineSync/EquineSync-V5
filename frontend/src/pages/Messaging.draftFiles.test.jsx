@@ -5,7 +5,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 let mockRestore = null, mockPending = null;
-const mockSaved = {}, mockRecovery = { deferred: false };
+const mockSaved = {}, mockRecovery = { deferred: false, stuck: null };
 const mockFiles = { initial: [], ready: true, error: "", calls: [] };
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "today" }));
@@ -16,6 +16,7 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (opt
   const [ready, setReady] = React.useState(!mockRecovery.deferred);
   mockRecovery.finish = () => { if (mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); setReady(true); };
   React.useEffect(() => { if (!mockRecovery.deferred && mockRestore) options.onRestore({ form: mockRestore, pendingCreate: mockPending }); }, []);
+  if (mockRecovery.stuck) return { ready: false, status: mockRecovery.stuck, preserve: jest.fn().mockRejectedValue(new Error("unavailable")), complete: jest.fn() };
   return { ready, status: ready ? "ready" : "preparing", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) };
 } }));
 jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => {
@@ -40,7 +41,7 @@ const sendButton = () => screen.getByTestId("message-send");
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false;
+  mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false; mockRecovery.stuck = null;
   Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [] });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
@@ -273,6 +274,8 @@ test("until the saved draft has restored, its files are only being checked: no A
   await open();
   expect(screen.getByTestId("message-attachment-names")).not.toHaveTextContent("Not part of this message");
   expect(screen.queryByRole("button", { name: "Add report.pdf to this message" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Remove file" })).not.toBeInTheDocument();
+  expect(screen.getByTestId("message-attachments")).toBeDisabled();
   expect(within(screen.getByTestId("message-attachments-unavailable")).getByRole("status")).toHaveTextContent("Checking the files chosen for this message…");
   expect(sendButton()).toBeDisabled();
   await act(async () => { mockRecovery.finish(); });
@@ -297,4 +300,16 @@ test("Add keeps to the cap too, when another device has left the draft holding m
   fireEvent.click(screen.getByRole("button", { name: "Add extra.pdf to this message" }));
   expect(toast.error).toHaveBeenCalledWith("A message can carry at most 20 files.");
   expect(mockSaved.value.form.draft_attachment_ids).toHaveLength(20);
+});
+
+test.each(["conflict", "unavailable", "error"])("while the private draft is in %s, no file is judged against a draft that never restored", async (status) => {
+  // The saved draft chose f1, but the hook never restores it in this state: nothing may call f1 left out, or remove it.
+  mockRecovery.stuck = status;
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  expect(screen.getByTestId("message-attachment-names")).not.toHaveTextContent("Not part of this message");
+  expect(screen.queryByRole("button", { name: /report\.pdf|Remove file/ })).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("message-attachments-unavailable")).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
+  expect(sendButton()).toBeDisabled();
 });
