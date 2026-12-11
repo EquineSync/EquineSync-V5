@@ -232,6 +232,14 @@ test("a newer read that failed isn't hidden by an older one that succeeds afterw
   expect(screen.queryByTestId("message-row-old")).not.toBeInTheDocument();
 });
 
+test("Retry pressed without taking focus (a Safari or iOS click, a voice command) still moves focus to the inbox heading", async () => {
+  serve(new Error("down"), "pending");
+  await open();
+  act(() => { document.activeElement?.blur?.(); });
+  await act(async () => { fireEvent.click(within(inbox()).getByRole("button", { name: "Retry" })); });
+  expect(within(inbox()).getByRole("heading", { name: "Inbox" })).toHaveFocus();
+});
+
 test("Retry keeps keyboard focus in the inbox", async () => {
   serve(new Error("down"), "pending");
   await open();

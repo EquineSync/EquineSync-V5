@@ -138,7 +138,8 @@ function MessagingWorkspace({ user }) {
     }, () => { if (current()) failed(); });
   }, [requestContext]);
   useEffect(() => { load(); }, [load]);
-  const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); load(); };
+  // Focus moves to the inbox heading here too: a click doesn't always focus the button (Safari, iOS, voice control).
+  const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); inboxHeading.current?.focus(); load(); };
   // Retry's button goes once a read starts or another read clears the failure; if it had focus, focus moves to the inbox
   // heading instead of falling to the page.
   useEffect(() => {
@@ -217,7 +218,7 @@ function MessagingWorkspace({ user }) {
     <div key={`${scope}${m.id}`} className="py-4 hairline min-w-0 break-words" data-testid={`${scope}message-row-${m.id}`}>
       <div className="flex items-center justify-between gap-2 mb-1">
         <div className="text-equine-ivory min-w-0">{m.subject}</div>
-        <StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill>
+        <span className="shrink-0"><StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill></span>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
       <div className="text-equine-ink text-[14px] mt-2">{m.body}</div>
