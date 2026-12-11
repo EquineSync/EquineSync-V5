@@ -1,9 +1,13 @@
-"""GET /api/health/ready says whether this service would send recovery mail.
+"""GET /api/health/ready says whether this service is paired for recovery mail.
 
 A service with no paired frontend withholds verification and password-reset
 mail while register and forgot-password answer as usual, so the pairing has to
 be readable from outside. One boolean, ``dependencies.recovery_mail_paired``,
 beside ``rate_limiting_enabled``: no origin, service ID or other value.
+
+True says the pair is set, not that mail leaves. The mail transport is replaced
+in these tests; a service also needs a mail provider key (``mailer_configured``
+in the same block) and the provider to accept the message.
 
 The router is driven directly with a dummy database (no server, no MongoDB).
 Every state is an environment a deployed service can be started with.
@@ -79,7 +83,7 @@ def test_the_field_is_only_in_the_readiness_answer(monkeypatch):
 
 
 def _states():
-    """(name, settings on top of the hosted service above, whether mail goes out)."""
+    """(name, settings on top of the hosted service above, whether a sender hands mail to the transport)."""
     yield "no-pair", {}, False
     yield "explicit-pair", {"RECOVERY_FRONTEND_SERVICE_ID": SERVICE, "RECOVERY_FRONTEND_ORIGIN": ORIGIN}, True
     yield "pair-for-another-service", {"RECOVERY_FRONTEND_SERVICE_ID": "srv-synthetic-other",
@@ -95,7 +99,8 @@ def _states():
                          ids=[state[0] for state in _states()])
 @pytest.mark.parametrize("sender", ["_send_reset_email", "_send_verification_email"])
 def test_the_field_is_the_decision_the_senders_make(monkeypatch, settings, mail_goes_out, sender):
-    """True exactly when a verification or reset mail would go out; false exactly when it would be withheld."""
+    """True exactly when a sender hands a verification or reset mail to the transport (replaced here); false exactly
+    when it withholds one. Whether the transport then delivers is not this field's to say."""
     from routes import auth
 
     for name, value in settings.items():
