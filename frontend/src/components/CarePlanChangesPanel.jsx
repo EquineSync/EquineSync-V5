@@ -147,9 +147,14 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
     if (!heldProbe || active.locked) return undefined;
     const current = active.capture();
     let live = true;
-    api.post(HELD_SAVE, { ...active.recoveryContext, clear: false }, active.requestConfig)
-      .then(({ data }) => { if (live && current() && exitAnswer(data) && data.cleared === false) setHeldFor(probeKey); })
-      .catch(() => {});   // no held save (404), none that tells the owner (409), or no answer: nothing to offer
+    (async () => {
+      try {
+        const { data } = await api.post(HELD_SAVE, { ...active.recoveryContext, clear: false }, active.requestConfig);
+        if (live && current() && exitAnswer(data) && data.cleared === false) setHeldFor(probeKey);
+      } catch {
+        // No held save (404), none that tells the owner (409), or no answer: nothing to offer, and the page stands.
+      }
+    })();
     return () => { live = false; };
   }, [heldProbe, probeKey, editor.locked]);
   const headingRef = useRef(null);
