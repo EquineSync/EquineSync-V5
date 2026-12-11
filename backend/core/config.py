@@ -382,9 +382,12 @@ def recovery_frontend_url(env: Optional[Mapping[str, str]] = None) -> str:
 
 
 def recovery_mail_paired(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether this service would send verification and password-reset mail: the decision ``recovery_frontend_url``
-    makes before every send, as a boolean for the readiness answer. It carries no origin, service ID or other value,
-    and reading it logs nothing (a probe withholds no mail)."""
+    """Whether this service has a paired frontend for recovery links: the decision ``recovery_frontend_url`` makes
+    before every send, as a boolean for the readiness answer. False always means verification and password-reset
+    mail is withheld. True means only that the pair is set, not that mail leaves: without a mail provider key the
+    message is logged and not sent, and a provider can refuse it (``mailer.send``; readiness reports the key as
+    ``mailer_configured``). It carries no origin, service ID or other value, and reading it logs nothing (a probe
+    withholds no mail)."""
     return bool(_paired_recovery_origin(_env(env)))
 
 
