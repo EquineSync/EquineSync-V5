@@ -229,19 +229,24 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
             cut: Optional[str] = EVERY_ROW
         else:
             owners = _owners_now(horse)
-            owning = await _owning_now(db, horse, owners, readers | minors)
-            judged = readers if readers & owning or links & owners else minors & owning
             stamp = horse.get("ownership_transfer_last_at")
-            if not judged and not minors:
+            # Never transferred (no change named or dated): nobody is fenced, so no owner record is read for it (the
+            # fresh review of ed8b7a82: one that could not be read would otherwise hide a horse never sold).
+            never_sold = not stamp and not horse.get("ownership_transfer_last_id")
+            owning = frozenset() if never_sold else await _owning_now(db, horse, owners, readers | minors)
+            judged = readers if readers & owning or links & owners else minors & owning
+            if never_sold:
+                cut = None
+            elif not judged and not minors:
                 cut = None   # not an owner now (a lessee, FD-08)
             elif not stamp:
-                # Never transferred, unless the change is named but undated: then fail closed.
-                cut = EVERY_ROW if horse.get("ownership_transfer_last_id") else None
+                cut = EVERY_ROW   # a change of hands named but undated: fail closed
             elif horse.get(MERGE_FENCE):
                 cut = str(stamp)   # merged from two profiles with different changes: nobody is exempt
             else:
-                # A horse reached only as a guardian, with no ward named on its owner fields (a ward owning it
-                # through an owner record): nobody is shown to have continued, so the fence stays at the last change.
+                # A horse reached only as a guardian, with no ward owning it now (directly or through an owner
+                # record): nobody is judged, so nobody is shown to have continued and the fence stays at the last
+                # change. A ward who owns it is judged as themselves, and continues only by plain membership.
                 earlier = await _earlier_owners(db, horse.get("ownership_transfer_last_id"))
                 continuing = sorted(judged & earlier) if earlier is not None else []
                 history = await _history(db, key[0], str(stamp), horse.get("ownership_transfer_last_id")) if continuing else None

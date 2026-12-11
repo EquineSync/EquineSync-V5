@@ -46,12 +46,16 @@ export function changeNotice(ack, notify) {
 // form's own context, only whether their change was saved, then clears the held save when they choose, and the form
 // opens again for a plain change. It never shows the owner's copy, its readers or the held input.
 const HELD_SAVE = "/recovery-drafts/held-save";
+// Refusals that end the exit (they may tell the owner again, the draft holds no told save, or there is none): the form
+// is opened again rather than left closed (the fresh review of ed8b7a82, finding 6).
+const EXIT_ENDED = new Set(["held_save_still_yours", "held_save_not_told", "recovery_not_found"]);
 function HeldTellExit({ editor }) {
   const [answer, setAnswer] = useState(null);
   const [working, setWorking] = useState(false);
   const [failure, setFailure] = useState("");
   const ask = async (clear) => {
     setWorking(true); setFailure("");
+    if (!clear) setAnswer(null);   // a new Check: no earlier outcome (or its Clear) stands beside its answer
     try {
       const { data } = await api.post(HELD_SAVE, { ...editor.recoveryContext, clear }, editor.requestConfig);
       setAnswer(data);
@@ -62,6 +66,7 @@ function HeldTellExit({ editor }) {
       }
     } catch (err) {
       const detail = err?.response?.data?.detail;
+      if (EXIT_ENDED.has(detail?.code)) { toast.error(detail.message); editor.reopen(); return; }
       setFailure(detail?.message || "The held save could not be checked. Try again.");
     } finally { setWorking(false); }
   };
@@ -69,7 +74,7 @@ function HeldTellExit({ editor }) {
     <div className="rounded-lg border border-equine-hairline p-3 mb-3 text-[13px]" data-testid="care-plan-held-save">
       <div className="label-eyebrow mb-1">Held save: tells the owner</div>
       <p className="text-equine-ink">This form holds a save that tells the owner, and you can no longer tell the owner, so the form can't open with it. Check whether your change was saved, then clear the held save to record a plain change.</p>
-      {answer && <p className="text-equine-ink mt-2" data-testid="care-plan-held-save-outcome">{answer.change_saved
+      {answer && <p role="status" className="text-equine-ink mt-2" data-testid="care-plan-held-save-outcome">{answer.change_saved
         ? "Saved: your change is on the care plan. Clearing the held save keeps it."
         : "Not saved: your change is not on the care plan. Clearing the held save discards it."}</p>}
       {failure && <p role="alert" className="text-equine-ink mt-2" data-testid="care-plan-held-save-failure">{failure}</p>}

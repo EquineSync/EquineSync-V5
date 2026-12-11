@@ -805,7 +805,8 @@ class RecoveryStore:
         tombstones the held draft, as a discard does, so that the form opens empty for a plain change. It releases
         nothing of the owner's copy, the version it was reviewed at, its readers or the held input, and it neither
         completes, repeats nor publishes anything: an owner update already published stays published and readable in
-        the app, and its email, if it was not queued, is not queued by this. Refused (409) to someone who may still
+        the app, and its email, if it was not queued, is not queued by this. A clear is answered again, as it was, until
+        the form opens a new draft (its answer may be lost). Refused (409) to someone who may still
         tell the owner (their way is Check saved action) and for a held save that tells no owner (the form opens)."""
         _, keys, _ = configuration()
         if context.get("adapter") != CARE_PLAN_CHANGE:
@@ -814,7 +815,13 @@ class RecoveryStore:
         _, scope_key = self._scope(user, context)
         row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
         if row is None:
-            fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
+            # The fresh review of ed8b7a82 (finding 1): a clear whose answer was lost is answered again, as it was,
+            # until the form opens a new draft in its place.
+            done = await self.rows.find_one({"scope_key": scope_key, "state": "discarded", "held_save_cleared": {"$exists": True}},
+                                            {"_id": 0, "held_save_cleared": 1}, sort=[("discarded_at", -1)])
+            if done is None or not isinstance(done.get("held_save_cleared"), dict):
+                fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
+            return {"change_saved": done["held_save_cleared"].get("change_saved") is True, "cleared": True}
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         held = held_tell(self._decrypt_snapshot(row, _unwrap(row, keys)))
@@ -833,7 +840,8 @@ class RecoveryStore:
         if clear:
             updated = await self.rows.find_one_and_update(
                 {"_id": row["_id"], "state": "active", "revision": row["revision"]},
-                {"$set": {"state": "discarded", "discarded_at": now(), "discarded_revision": row["revision"]},
+                {"$set": {"state": "discarded", "discarded_at": now(), "discarded_revision": row["revision"],
+                          "held_save_cleared": {"change_saved": saved}},
                  "$inc": {"revision": 1}},
                 return_document=ReturnDocument.AFTER)
             if updated is None:

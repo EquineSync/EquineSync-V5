@@ -387,11 +387,16 @@ async def _horse(db, doc: Dict[str, Any], cache: Cache) -> Optional[Dict[str, An
 
 async def _owner_since(db, doc: Dict[str, Any], uid: str, published: datetime, cache: Cache) -> bool:
     """Their present ownership began, by the recorded changes of hands, at or before the publication, and the change of
-    hands in effect at the publication names them as its new owner (``_new_owner_then``)."""
+    hands in effect at the publication names them as its new owner (``_new_owner_then``). Evidence for an owner named
+    on the horse's owner fields only: the previous owner's fence also counts someone who owns through an owner record
+    (#1888, the lead's ruling on 4015cd75), and that is not taken here as evidence that an update reached them (the
+    fresh review of ed8b7a82: unchanged by that ruling)."""
     from core import ownership_period   # read when used: harnesses stub core modules
     horse = await _horse(db, doc, cache)
     if horse is None or horse.get(ownership_period.MERGE_FENCE):
         return False   # unreadable, or merged from two profiles whose histories cannot both be spoken for
+    if not _owns_now(horse, uid, ownership_period.OWNER_FIELDS):
+        return False
     cut = await ownership_period.cut_for(db, [uid], doc["horse_id"], cache.setdefault(("cuts",), {}))
     if cut == ownership_period.EVERY_ROW:
         return False   # no usable record
@@ -399,7 +404,7 @@ async def _owner_since(db, doc: Dict[str, Any], uid: str, published: datetime, c
         # Not an owner now, never transferred, or named among the owners before every recorded change. Only the last
         # is evidence: an owner now, and before the last change of hands, was one at it, so from then on.
         stamp = horse.get("ownership_transfer_last_at")
-        if not stamp or not _owns_now(horse, uid, ownership_period.OWNER_FIELDS):
+        if not stamp:
             return False
         cut = stamp
     began = fd08.parse_iso(cut)
