@@ -198,6 +198,7 @@ describe("a notice that the case could not be read again, once the list is read 
     await refreshList(sent);
     await waitFor(() => expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(sent, "payer")));
     expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(words);
+    expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveClass("text-equine-clay");   // still a step that did not go through
   });
 
   test("a list that could not be read afresh leaves the notice as it was", async () => {

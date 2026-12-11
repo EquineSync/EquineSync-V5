@@ -36,9 +36,10 @@ export default function useDisputes() {
       loaded.current = true;
       setState({ available: true, items: data.items.filter(isServed), failed: false,
         kinds: Array.isArray(data.kinds) ? data.kinds : null });
-      // The list is every case as the server had it when this read was sent. A notice that said its case could not
-      // be read again carries the words for once it has been (onceRead); a list read sent after that notice was set
-      // has read the case again, so the notice stops saying the case may be out of date. One sent before it has not.
+      // The list is every case as the server had it at some moment after this read was sent. A notice that said its
+      // case could not be read again carries the words for once it has been (onceRead); a list read sent after that
+      // notice was set has read the case again, so the notice stops saying the case may be out of date. One sent
+      // before it may have read the case before the refusal, so it changes nothing.
       const waited = (step) => Boolean(step.notice?.onceRead) && step.notice.since < sent;
       setSteps((before) => (Object.values(before).some(waited)
         ? Object.fromEntries(Object.entries(before).map(([id, step]) => [id, waited(step)
