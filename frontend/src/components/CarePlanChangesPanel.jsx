@@ -68,10 +68,12 @@ function HeldTellExit({ editor, onEnded, planOnly = false }) {
     // The fresh review of 21ec116f (finding 7): an answer for a form this panel no longer shows (another horse or
     // barn) is dropped, as the panel's other requests are.
     const current = editor.capture();
+    // The final review of d12c6616 (finding 4): a Clear that fails says it could not be cleared, not checked.
+    const unanswered = clear ? "The held save could not be cleared. Try again." : "The held save could not be checked. Try again.";
     try {
       const { data } = await api.post(HELD_SAVE, { ...editor.recoveryContext, clear }, editor.requestConfig);
       if (!current()) return;
-      if (!exitAnswer(data)) { setFailure("The held save could not be checked. Try again."); return; }   // finding 8
+      if (!exitAnswer(data)) { setFailure(unanswered); return; }   // finding 8
       setAnswer(data);
       if (data.cleared) {
         toast.success(planOnly ? (data.change_saved ? "Held save cleared. Your change stays on the care plan." : "Held save cleared. That change was not saved.")
@@ -83,7 +85,8 @@ function HeldTellExit({ editor, onEnded, planOnly = false }) {
       if (!current()) return;
       const detail = err?.response?.data?.detail;
       if (EXIT_ENDED.has(detail?.code)) { toast.error(planOnly ? PLAN_ONLY_ENDINGS[detail.code] : detail.message); ended(); return; }
-      setFailure(detail?.message || "The held save could not be checked. Try again.");
+      // A refusal whose detail is plain text (a read-only barn's) is shown in its own words.
+      setFailure((typeof detail === "string" && detail) || detail?.message || unanswered);
     } finally { setWorking(false); }
   };
   return (

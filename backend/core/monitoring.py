@@ -64,20 +64,23 @@ def _redact_mapping(value: Any) -> Any:
 # database error, whose text can name a host; its error logs carry the stack, so they drop their variables too, and,
 # since they run in the request's scope, its request body (_NO_BODY_LOGGERS).
 # Private input recovery (#1888, the fresh reviews of 21ec116f and 4cb684ee, finding 2 each): its frames hold decrypted
-# drafts (a held care-plan save's owner copy, reviewed version and readers among them) and the recovery keyring.
+# drafts (a held care-plan save's owner copy, reviewed version and readers among them) and the recovery keyring. Its
+# file routes (routes.recovery_custody_operations) hold a draft's decrypted file and manifest (the final review of
+# d12c6616, finding 1).
 _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
                       "httpx", "httpcore", "core.rider_health", "routes.rider_health",
                       "core.provider_messaging", "core.communication_commands",
                       "core.input_recovery", "core.recovery_custody", "core.recovery_custody_operations",
                       "routes.input_recovery", "core.recovery_care_editors", "core.recovery_disposition",
-                      "core.recovery_attachments")
+                      "core.recovery_attachments", "routes.recovery_custody_operations")
 # Requests whose body or working data can carry rider-health readings: no request body and no frame variables are
 # sent for them, from any module. The account export carries the person's readings in its working data.
 # A share link's token is a working bearer token (FF-31-R006): the route's frames hold it as a variable, so they
 # send none, like the paths above.
-# A private-draft request's frames, FastAPI's included, hold its draft, its parsed body or an open's key (#1888).
+# A private-draft request's frames, FastAPI's included, hold its draft, its parsed body, an open's key or a draft's
+# decrypted file (#1888).
 _NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document", "/api/recovery-drafts",
-                  "/api/account/private-export", "/api/account/private-closure-export")
+                  "/api/account/private-export", "/api/account/private-closure-export", "/api/recovery-files")
 
 
 _PRIVATE_OAUTH_PATHS = ("/api/calendar-import/", "/api/calendar-sync/google/", "/api/auth/google/")
