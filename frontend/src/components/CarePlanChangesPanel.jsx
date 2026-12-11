@@ -51,7 +51,12 @@ const HELD_SAVE = "/recovery-drafts/held-save";
 const EXIT_ENDED = new Set(["held_save_still_yours", "held_save_not_told", "recovery_not_found"]);
 // An answer says whether the change was saved and whether the held save is cleared; anything else is no answer.
 const exitAnswer = (data) => typeof data?.change_saved === "boolean" && typeof data?.cleared === "boolean";
-function HeldTellExit({ editor, onEnded }) {
+// The fresh review of 4cb684ee (finding 4): someone plan-only has no care-plan form here, so their exit, its toasts and
+// its endings name none (the server's messages say "Open the form").
+const PLAN_ONLY_ENDINGS = { held_save_still_yours: "You may tell the owner again. Reload the page to use the care-plan form.",
+  held_save_not_told: "No held save that tells the owner is left to check.", recovery_not_found: "No held save that tells the owner is left to check." };
+
+function HeldTellExit({ editor, onEnded, planOnly = false }) {
   const [answer, setAnswer] = useState(null);
   const [working, setWorking] = useState(false);
   const [failure, setFailure] = useState("");
@@ -69,21 +74,24 @@ function HeldTellExit({ editor, onEnded }) {
       if (!exitAnswer(data)) { setFailure("The held save could not be checked. Try again."); return; }   // finding 8
       setAnswer(data);
       if (data.cleared) {
-        toast.success(data.change_saved ? "Held save cleared. Your change stays on the care plan; you can record a plain change."
-          : "Held save cleared. That change was not saved; you can record a plain change.");
+        toast.success(planOnly ? (data.change_saved ? "Held save cleared. Your change stays on the care plan." : "Held save cleared. That change was not saved.")
+          : data.change_saved ? "Held save cleared. Your change stays on the care plan; you can record a plain change."
+            : "Held save cleared. That change was not saved; you can record a plain change.");
         ended();
       }
     } catch (err) {
       if (!current()) return;
       const detail = err?.response?.data?.detail;
-      if (EXIT_ENDED.has(detail?.code)) { toast.error(detail.message); ended(); return; }
+      if (EXIT_ENDED.has(detail?.code)) { toast.error(planOnly ? PLAN_ONLY_ENDINGS[detail.code] : detail.message); ended(); return; }
       setFailure(detail?.message || "The held save could not be checked. Try again.");
     } finally { setWorking(false); }
   };
   return (
     <div role="region" aria-labelledby={titleId} className="rounded-lg border border-equine-hairline p-3 mb-3 text-[13px]" data-testid="care-plan-held-save">
       <div id={titleId} className="label-eyebrow mb-1">Held save: tells the owner</div>
-      <p className="text-equine-ink">This form holds a save that tells the owner, and you can no longer tell the owner, so the form can't open with it. Check whether your change was saved, then clear the held save to record a plain change.</p>
+      <p className="text-equine-ink">{planOnly
+        ? "The care plan holds a save of yours that tells the owner, and you can no longer tell the owner. Check whether your change was saved, then clear the held save. The plan changes you may make are under Edit on the Care Ledger."
+        : "This form holds a save that tells the owner, and you can no longer tell the owner, so the form can't open with it. Check whether your change was saved, then clear the held save to record a plain change."}</p>
       {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
       <p role="status" className={answer ? "text-equine-ink mt-2" : undefined} data-testid="care-plan-held-save-outcome">{!answer ? ""
         : answer.change_saved ? "Saved: your change is on the care plan. Clearing the held save keeps it."
@@ -160,7 +168,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
   const headingRef = useRef(null);
   const exitEnded = () => { setHeldFor(null); headingRef.current?.focus(); };
   const showHeldExit = !ownerView && ((canEdit && editor.recovery?.openFailed && editor.recovery?.code === "plan_fields_only")
-    || (heldProbe && heldFor === probeKey));
+    || (heldProbe && !editor.locked && heldFor === probeKey));   // withdrawn once the editor locks (finding 5 of 4cb684ee)
   const shownCopy = ownerCopy && ownerCopy.horseId === horseId && !editor.locked && ownerCopy.current() ? ownerCopy : null;
   const read = editor.read;
   const load = useCallback(async () => {
@@ -257,7 +265,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
       <h3 ref={headingRef} tabIndex={-1} data-testid="care-plan-changes-heading" className="font-display text-2xl text-equine-ivory flex items-center gap-2 focus:outline-none"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
       <p className="text-[12.5px] text-equine-inkMuted mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
       <CareEditorStatus editor={editor} />
-      {showHeldExit && <HeldTellExit editor={editor} onEnded={exitEnded} />}
+      {showHeldExit && <HeldTellExit editor={editor} onEnded={exitEnded} planOnly={heldProbe} />}
       {canEdit && !ownerView && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="care-plan-change-form">
           <label className="block"><div className="label-eyebrow mb-1.5">Section</div><select disabled={editor.busy || editor.pending || editor.locked} value={section} onChange={(e) => { revise(); setSection(e.target.value); setField((FIELDS[e.target.value] || [])[0]); }} data-testid="care-plan-section" className={input}>{Object.entries(SECTIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>

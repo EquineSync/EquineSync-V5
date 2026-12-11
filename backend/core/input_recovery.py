@@ -820,6 +820,8 @@ class RecoveryStore:
             # The fresh review of ed8b7a82 (finding 1): a clear whose answer was lost is answered again, as it was. Only
             # while it is this context's newest discard (the fresh review of 1b928830, finding 2): once the form has
             # opened a new draft and that draft is discarded too, or the cleared draft is restored, it is not.
+            # Every plan-only Care Ledger asks this, so it reads an index (the fresh review of 4cb684ee, finding 6).
+            await self.rows.create_index([("scope_key", 1), ("state", 1), ("discarded_at", -1)], name="recovery_scope_discards")
             done = await self.rows.find_one({"scope_key": scope_key, "user_id": user["id"], "barn_id": resolve_barn_id(user),
                                              "state": "discarded"},
                                             {"_id": 0, "held_save_cleared": 1}, sort=[("discarded_at", -1)])

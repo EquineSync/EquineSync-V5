@@ -229,7 +229,8 @@ def validate_payload(adapter, payload, context=None):
     if pending is not None:
         if not isinstance(pending, dict) or not isinstance(pending.get("request_id"), str) or not 6 <= len(pending["request_id"]) <= 128:
             deny("Invalid command identity.", 422)
-        if pending.get("state") not in {None, "unknown", "pending"}: deny("Invalid command state.", 422)
+        state = pending.get("state")   # a list or a mapping is refused here, not raised as a TypeError (#1888)
+        if not (state is None or isinstance(state, str) and state in {"unknown", "pending"}): deny("Invalid command state.", 422)
         if "data" in pending:
             data = pending["data"]
             if (adapter not in EXACT_INPUT_ADAPTERS or not isinstance(data, dict) or set(data) - set(_PLAN_INPUT)

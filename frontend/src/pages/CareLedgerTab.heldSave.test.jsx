@@ -40,7 +40,8 @@ beforeEach(() => { jest.clearAllMocks(); });
 
 test("a plan-only holder of a held save that tells the owner is offered the exit, and its form stays closed", async () => {
   show({ held: () => Promise.resolve({ data: { change_saved: true, cleared: false } }) });
-  expect(await screen.findByTestId("care-plan-held-save")).toHaveTextContent("This form holds a save that tells the owner");
+  expect(await screen.findByTestId("care-plan-held-save")).toHaveTextContent(
+    "The care plan holds a save of yours that tells the owner, and you can no longer tell the owner.");
   expect(probes()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);   // asked once, clearing nothing
   expect(screen.queryByTestId("care-plan-change-form")).not.toBeInTheDocument();
   expect(useProtectedDraft.mock.calls.filter(([a]) => a.adapter === CONTEXT.adapter).some(([a]) => a.enabled)).toBe(false);
