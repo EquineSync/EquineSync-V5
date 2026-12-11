@@ -488,10 +488,14 @@ def test_guardian_consent_response_is_the_row_without_the_mongo_id():
     run_db(check)
 
 
-def test_issue_login_sends_the_address_verification_so_the_minor_can_sign_in():
+@pytest.mark.parametrize("paired", [True, False], ids=["paired", "unpaired"])
+def test_issue_login_reports_verification_delivery(recovery_inbox, monkeypatch, paired):
     """Directive 19 finding F-19-3: the issued login was created unverified
     with no verification mail, so the minor could never sign in where
     ENFORCE_EMAIL_VERIFICATION is on."""
+    if not paired:
+        monkeypatch.setenv("RENDER", "true")
+        monkeypatch.setenv("RENDER_SERVICE_ID", "unpaired-test-service")
     db = _FakeDB()
     db.student_profiles.rows.append({
         "id": "student-1", "barn_id": "primary", "display_name": "Teen Rider",
@@ -516,8 +520,12 @@ def test_issue_login_sends_the_address_verification_so_the_minor_can_sign_in():
     })
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["verification_email_sent"] is True
-    assert body.get("dev_verification_token")  # APP_ENV=test is not production
+    assert body == {"ok": True, "user_id": body["user_id"], "verification_email_sent": paired}
+    assert any(u["id"] == body["user_id"] and u["email"] == "teen@example.com" for u in db.users.rows)
+    assert db.student_profiles.rows[0]["linked_user_id"] == body["user_id"]
+    if paired:
+        proof = recovery_inbox("teen@example.com", "/verify-email")
+        assert proof not in resp.text and proof not in str(resp.headers)
     tokens = [t for t in db.auth_tokens.rows if t.get("user_id") == body["user_id"]]
     assert len(tokens) == 1 and tokens[0]["purpose"] == "email_verify"
     assert "password" not in str(body).lower()

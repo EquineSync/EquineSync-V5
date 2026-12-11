@@ -338,6 +338,8 @@ def register_read_routes(router, db, get_current_user):
         if len(rows) != 1:
             deny()
         result = await project(db, user, context, rows[0])
+        from core import message_opens  # call time: harnesses stub other core modules
+        await message_opens.mark_reader_view(db, user, context['barn_id'], result)   # FF-28-R009 PR 1 (dormant)
         if await current_context(db, user) != context:
             deny(403)
         return JSONResponse(result, headers=PRIVATE_HEADERS)
