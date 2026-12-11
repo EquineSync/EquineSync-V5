@@ -167,6 +167,26 @@ def test_only_the_exact_unpaid_expiry_of_the_recorded_session_releases(monkeypat
     run(check, monkeypatch)
 
 
+def test_the_release_forgets_the_expired_attempts_payer(monkeypatch):
+    """With payer designation on, the checkout records who opened the payment (FF-27-R010), so a returned transfer
+    reaches them. A later checkout, which the release lets be made, records its own payer only while designation is on,
+    so the release removes the expired attempt's: a later attempt's returned transfer never tells someone who did not
+    open it (the fourth review)."""
+    async def check(c, world):
+        monkeypatch.setenv("PROVIDER_FEATURES", "payer_designation")
+        db = world.db
+        row, session = await _opened(c, world, "bank_transfer")
+        assert (await _stored(db, row))["checkout_payer"]["by"] == "owner"
+        assert (await c.post(WEBHOOK, json=_expiry(session, row))).status_code == 200
+        assert await _delivery(db) == ("ok", f"invoice_checkout_expired {row['id']}", row["id"])
+        released = await _stored(db, row)
+        assert "checkout_payer" not in released and released["last_expired_checkout_session_id"] == session["id"]
+        monkeypatch.setenv("PROVIDER_FEATURES", "")
+        assert (await _checkout(c, row, "bank_transfer")).status_code == 200
+        assert "checkout_payer" not in await _stored(db, row)
+    run(check, monkeypatch)
+
+
 def test_an_expiry_for_no_provider_invoice_changes_nothing(monkeypatch):
     """Stripe sends this endpoint the platform's expiries for other surfaces too: one naming no provider invoice is
     ignored, as the endpoint's other checkout events are; one naming an invoice that does not exist is recorded as
@@ -297,7 +317,7 @@ def test_an_invoice_that_changes_while_the_release_runs_keeps_the_change(monkeyp
     run(check, monkeypatch)
 
 
-@pytest.mark.parametrize("later", ["released", "checkout_after", "checkout_lost"])
+@pytest.mark.parametrize("later", ["released", "checkout_after", "checkout_lost", "voided"])
 @pytest.mark.parametrize("rail", ["card", "bank_transfer"])
 def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch, rail, later):
     """FF-33-R001 PR 3's bind records the session as the checkout would have, so its expiry releases the invoice the
@@ -305,7 +325,9 @@ def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch, rail,
     checkout then pays the invoice as any other. The settle step then answers that the bound checkout was released by
     its own events, as the barn's does, never that it was not bound (the second review); but where a later checkout's
     own reply was lost and its claim is held, that checkout is not one its own events settle, and the step answers that
-    another claim holds the invoice (the third review)."""
+    another claim holds the invoice (the third review). Its answer names the expiry alone, the only write that clears
+    a provider invoice's session, and an invoice voided since is answered as void, as the barn's is (the fourth
+    review)."""
     from core import checkout_settle as settle
     from test_provider_checkout_settle import _settle
 
@@ -335,10 +357,15 @@ def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch, rail,
         if later == "checkout_lost":
             await _lose_reply(c, world, row, rail)
             assert (await _stored(db, row))["financial_effect"]["kind"] == "checkout"
+        if later == "voided":
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"status": "void"}})
         before = await _stored(db, row)
         r = await _settle(db, row)
-        answer = settle.other_claim("checkout") if later == "checkout_lost" else settle.RELEASED
+        answer = {"checkout_lost": settle.other_claim("checkout"),
+                  "voided": "This invoice is void, so it is not settled here; nothing was read or changed."
+                  }.get(later, settle.RELEASED_BY_EXPIRY)
         assert r.status_code == 409 and r.json()["detail"] == answer, r.text
+        assert "returned" not in settle.RELEASED_BY_EXPIRY
         assert await _stored(db, row) == before
     run(check, monkeypatch)
 

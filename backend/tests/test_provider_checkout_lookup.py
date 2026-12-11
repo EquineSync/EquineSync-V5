@@ -1284,8 +1284,9 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
             wrong.append((fn, case, "says an expiry does not release the invoice"))
         # A record that could not be read cannot show whether the session's expiry was ignored while the release was
         # not in effect: said where the session can have expired (the reviews of PR 4), and nowhere else, just
-        # after the answer says an expiry releases the invoice (the second review).
-        may_have_expired = status == "expired" if fn == "bind" else (payment == "unpaid" and status != "complete")
+        # after the answer says an expiry releases the invoice (the second review). Stripe can expire an open session
+        # during the bind as after it, so the bind and a lookup again say the same (the fourth review).
+        may_have_expired = payment == "unpaid" and status != "complete"
         if (plookup.IGNORED_UNREAD in text) != (resend is None and may_have_expired):
             wrong.append((fn, case,
                           "what a resend of an ignored expiry does is said where it does not apply, or omitted"))

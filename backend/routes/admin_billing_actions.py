@@ -2571,21 +2571,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") in settle_paid:
             raise HTTPException(409, settle.already(invoice.get("stripe_payment_intent_id")))
         bind, session_id = invoice.get("checkout_lookup_bind") or {}, invoice.get("stripe_checkout_session_id")
+        not_here = (f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was read or "
+                    "changed.")
         if bind.get("session_id") and bind["session_id"] != session_id:
             # Bound once, then released by its own expiry, the only write that clears a provider invoice's session
             # (FF-33-R001 PR 4), perhaps with a later checkout's session recorded since: as the barn answers it (the
-            # second review of PR 4). A later checkout whose reply was lost holds its claim with no session, and its
-            # own events cannot settle it, so it is answered as the claim it is (the third review of PR 4).
+            # second review of PR 4), an invoice no longer open or overdue by its status first (the fourth). A later
+            # checkout whose reply was lost holds its claim with no session, and its own events cannot settle it, so
+            # it is answered as the claim it is (the third review of PR 4).
+            if invoice.get("status") not in {"open", "overdue"}:
+                raise HTTPException(409, not_here)
             if invoice.get("financial_effect"):
                 raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
-            raise HTTPException(409, settle.RELEASED)
+            raise HTTPException(409, settle.RELEASED_BY_EXPIRY)
         if not bind or not session_id or bind.get("session_id") != session_id:
             raise HTTPException(409, settle.NOT_BOUND)
         if invoice.get("financial_effect"):  # bound, and another claim holds it now (the eleventh review)
             raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
         if invoice.get("status") not in {"open", "overdue"}:
-            raise HTTPException(409, f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was "
-                                     "read or changed.")
+            raise HTTPException(409, not_here)
         try:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         except ValueError:  # no key configured: answered, never an unhandled error

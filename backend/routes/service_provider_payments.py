@@ -399,11 +399,13 @@ async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
     session puts on the invoice (`project_provider_invoice`: "A prior payment attempt needs confirmation.") is released,
     as the barn webhook releases a barn invoice's. Only exactly the recorded session, for the amount and currency the
     invoice was charged, on an open or overdue invoice holding no other change and recording nothing authorised,
-    returned, settled or paid. The session is cleared and its expiry recorded; every other field stays as it was,
-    written only to the invoice as read. Returns (ledger status, summary, invoice id). A replay of the expiry last
-    applied is answered as applied and writes nothing, and so is a delivery that a concurrent delivery of the same
-    expiry beat to the write; a replay of an earlier session's expiry, once a later one's is recorded, is answered as
-    failed and also writes nothing (the second review). Anything recorded as failed is answered 200, so Stripe does
+    returned, settled or paid. The session is cleared, its expiry recorded and the expired attempt's payer removed
+    (the fourth review); every other field stays as it was, written only to the invoice as read. Returns (ledger
+    status, summary, invoice id). A replay of the expiry last applied is answered as applied and writes nothing, and so
+    is a delivery that a concurrent delivery of the same expiry beat to the write; a replay of an earlier session's
+    expiry, once a later one's is recorded, is answered as failed and also writes nothing (the second review): the
+    invoice records only the last expiry, so it cannot tell an earlier one that applied from one that never matched,
+    and asks for a look. Anything recorded as failed is answered 200, so Stripe does
     not retry it by itself: a resend processes it again. The webhook calls it only with
     FINANCE_FEATURES=provider_checkout_lookup on.
 
@@ -427,6 +429,10 @@ async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
     changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": {
         "stripe_checkout_session_id": None, "settlement_status": None, "payment_attempt_status": "expired",
         "last_expired_checkout_session_id": obj["id"],
+    }, "$unset": {
+        # Who opened the expired attempt (FF-27-R010): a later checkout records its own payer only with payer
+        # designation on, so a later attempt's returned transfer must not reach this one's (the fourth review).
+        "checkout_payer": "",
     }})
     if changed.matched_count != 1:
         # The ledger lets a delivery still processing be delivered again (the first review): one whose write matched

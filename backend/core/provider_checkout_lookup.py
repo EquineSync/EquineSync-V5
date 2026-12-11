@@ -482,6 +482,9 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
     if ignored and not unread and not paid and not transfer:
         return (text + (" Stripe reports it expired. " if expired else
                         f" Stripe listed it {status}, but has since expired it unpaid. ") + IGNORED_EXPIRY)
+    # The record cannot show whether an expiry came before the release was in effect, for a session that has expired
+    # or still can, during the bind as after it (the fourth review of PR 4).
+    caveat = IGNORED_UNREAD if unread and not paid and not transfer else ""
     asks = False  # whether the answer asks for a resend, and so names Stripe's resend limits
     if resend:
         reported = (shared.BANK_TRANSFER_PENDING if transfer else
@@ -493,20 +496,18 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         asks = True
     elif status == "open" and isinstance(expires, int) and expires <= now.timestamp():
         text += (" Stripe still lists it open, but its expiry time has passed; unless it was completed first, Stripe "
-                 "expires it and its expiry event releases the invoice.")
+                 "expires it and its expiry event releases the invoice." + caveat)
     elif status == "open":
         when = (datetime.fromtimestamp(expires, tz=timezone.utc).strftime("%d %b %Y %H:%M UTC")
                 if isinstance(expires, int) else "its expiry time")
         text += (f" Stripe expires it unpaid at {when} unless it is completed first. Either way its own webhooks "
-                 "finish the attempt: an expiry releases the invoice. A card payment settles it through "
-                 "checkout.session.completed. A bank transfer completes unpaid and stays processing until "
+                 "finish the attempt: an expiry releases the invoice." + caveat + " A card payment settles it "
+                 "through checkout.session.completed. A bank transfer completes unpaid and stays processing until "
                  "checkout.session.async_payment_succeeded settles it, or checkout.session.async_payment_failed marks "
                  "it returned.")
     elif expired:
-        text += " Stripe reports it expired, so its expiry event releases the invoice."
-        if unread:  # the record cannot show whether that expiry came before the release was in effect
-            text += IGNORED_UNREAD
-        else:
+        text += " Stripe reports it expired, so its expiry event releases the invoice." + caveat
+        if not unread:
             text += (" No unapplied delivery of its events is on record here; if the invoice still shows this attempt "
                      "held, resend that event from Stripe.")
             asks = True
