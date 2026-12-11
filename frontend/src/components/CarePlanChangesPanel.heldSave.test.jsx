@@ -119,6 +119,25 @@ test("item 2: a refusal that does not end the exit is shown there and the exit s
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
 });
 
+// The fresh review of d12c6616 (finding 4): a Clear that fails says the held save could not be cleared, not checked,
+// and a refusal whose detail is plain text (a read-only barn's) is shown in its own words. The exit and its Clear stay.
+test.each([
+  ["no answer", () => Promise.reject(new Error("Network Error")), "The held save could not be cleared. Try again."],
+  ["an answer without an outcome", () => Promise.resolve({ data: {} }), "The held save could not be cleared. Try again."],
+  ["a refusal in plain text", () => Promise.reject({ response: { status: 403, data: { detail: "This barn is read-only." } } }),
+    "This barn is read-only."],
+])("item 2: a Clear that fails with %s says so, and the exit and its Clear stay", async (_, failed, message) => {
+  drafts();
+  api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
+    : body.clear ? failed() : Promise.resolve({ data: { change_saved: true, cleared: false } })));
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await userEvent.click(await screen.findByText("Check held save"));
+  await userEvent.click(await screen.findByText("Clear held save"));
+  expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent(message);
+  expect(screen.getByText("Clear held save")).toBeInTheDocument();
+  expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
+});
+
 // Findings 7 and 8: the outcome is announced, and a later Check that fails leaves no earlier outcome or Clear beside it.
 // The fresh review of 1b928830 (finding 3): the status region is there, empty, before the first answer, so a screen
 // reader announces the answer when it is written into it; a failed Check empties it rather than removing it.

@@ -292,6 +292,35 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
 
 
 @pytest.mark.requires_mongo
+def test_a_held_save_claimed_but_never_written_is_answered_not_saved(mongo, monkeypatch):
+    """The fresh review of d12c6616 (finding 2): a save can be claimed and then fail before its change is written (an
+    error after the claim leaves the claim pending). The exit answers from the change, not from the claim: asked and
+    cleared, it says not saved. The control: the claim is the held save's own (the same person, barn, action and
+    request id), and no change of the horse is on the plan."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from core import editor_commands
+        from core.input_recovery import CARE_PLAN_CHANGE
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            data = await care._tell(client, dict(care.MOVED, effective_date="2026-12-10"))
+            await _held(client, data)
+        claim = editor_commands.identity(care.MANAGER, CARE_PLAN_CHANGE, "save", "care-held")
+        await db[editor_commands.COLLECTION].insert_one(
+            {**claim, "state": "pending", "created_at": datetime.now(timezone.utc)})
+        assert await db.care_plan_changes.count_documents({"horse_id": "horse"}) == 0
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            for clear in (False, True):
+                answer = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
+                assert answer.status_code == 200, (clear, answer.text)
+                assert answer.json() == {"change_saved": False, "cleared": clear}, (clear, answer.text)
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
 @pytest.mark.parametrize("case", ["may_still_tell", "plain_draft", "no_draft"])
 def test_the_exit_is_only_for_a_told_save_whose_holder_may_no_longer_tell_the_owner(mongo, monkeypatch, case):
     """The exit's controls. Someone who may still tell the owner opens the form and uses Check saved action: the exit
@@ -450,6 +479,30 @@ def test_a_failing_recovery_frame_sends_sentry_none_of_its_variables():
                  "/api/account/private-export", "/api/account/private-closure-export/download"):
         names, text = kept("https://api.example" + path, "fastapi.routing", "starlette.routing", "core.other")
         assert names == [] and copy not in text and key not in text, (path, names)
+    assert kept("https://api.example/api/horses/h1", "fastapi.routing")[0] == ["fastapi.routing"]   # the control
+
+
+def test_a_recovery_file_request_sends_sentry_neither_its_body_nor_any_frames_variables():
+    """The fresh review of d12c6616 (finding 1): a private draft's file is served decrypted
+    (routes/recovery_custody_operations: task_file and scan_file hold its bytes and its manifest). An error there sends
+    Sentry none of that route module's frame variables, wherever it runs, and on a recovery-file request no frame sends
+    any, FastAPI's own included. Another module's frame, on another request, keeps its variables (the control)."""
+    from core import monitoring
+    content, name = "Synthetic file bytes 5d1c", "synthetic-scan-name.pdf"
+    secret = {"meta": {"name": name, "type": "application/pdf"}, "content": content}
+
+    def kept(url, *frame_modules):
+        frames = [{"module": m, "vars": dict(secret)} for m in frame_modules]
+        out = monitoring._before_send({"request": {"url": url, "data": {"after": None}},
+                                       "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
+        return [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f], repr(out)
+
+    names, text = kept("https://api.example/api/horses/h1", "routes.recovery_custody_operations", "core.other")
+    assert names == ["core.other"], names
+    ids = "0b7c5a1e-0000-4000-8000-000000000001/0b7c5a1e-0000-4000-8000-000000000002"
+    for path in (f"/api/recovery-files/{ids}/task_evidence/t1", f"/api/recovery-files/{ids}/document_scan/s1"):
+        names, text = kept("https://api.example" + path, "fastapi.routing", "starlette.routing", "core.other")
+        assert names == [] and content not in text and name not in text, (path, names)
     assert kept("https://api.example/api/horses/h1", "fastapi.routing")[0] == ["fastapi.routing"]   # the control
 
 
