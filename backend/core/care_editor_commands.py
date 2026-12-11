@@ -101,7 +101,8 @@ def register_source(router, db, get_current_user, name):
     router.add_api_route('/editor-sources/' + adapter, read_source, methods=['GET'])
 
 
-def register(router, db, get_current_user, name, action, execute, model=dict, project_result=None, validator=None, dependencies=None, reconcile=None):
+def register(router, db, get_current_user, name, action, execute, model=dict, project_result=None, validator=None, dependencies=None, reconcile=None,
+             claim_record=None, recovery_authorize=None, repair=None):
     from core.editor_commands import register_editor_command, default_projection
     adapter = 'care_editor_' + name
     async def preflight(parsed, user, context, base_version):
@@ -143,7 +144,8 @@ def register(router, db, get_current_user, name, action, execute, model=dict, pr
         finally: _guard.reset(token)
     register_editor_command(router, db=db, get_current_user=get_current_user, adapter=adapter, action=action, model=model,
                             authorize=authorize, execute=guarded_execute, preflight=preflight,
-                            project_result=project_result or default_projection, dependencies=dependencies, reconcile=reconcile)
+                            project_result=project_result or default_projection, dependencies=dependencies, reconcile=reconcile,
+                            claim_record=claim_record, recovery_authorize=recovery_authorize, repair=repair)
 
 # The command carries the exact source projection loaded before mutation. The
 # actual write matches that projection, closing the preflight-to-write race.
@@ -231,7 +233,8 @@ async def update_one(db, collection, query, updates, *, upsert=False):
 
 
 def bind(router, db, get_current_user, name, action, callback, *, model=dict,
-         arguments=None, body_transform=None, project_result=None, validator=None, dependencies=None):
+         arguments=None, body_transform=None, project_result=None, validator=None, dependencies=None,
+         reconcile=None, claim_record=None, recovery_authorize=None, repair=None):
     """An explicit callback and explicit parameter map; no URL dispatch."""
     import inspect
     params = inspect.signature(callback).parameters
@@ -244,7 +247,8 @@ def bind(router, db, get_current_user, name, action, callback, *, model=dict,
             kwargs[key] = context[source] if isinstance(source, str) else source(parsed, context)
         return await callback(**kwargs)
     register(router, db, get_current_user, name, action, execute, model=model,
-             project_result=project_result, validator=validator, dependencies=dependencies)
+             project_result=project_result, validator=validator, dependencies=dependencies,
+             reconcile=reconcile, claim_record=claim_record, recovery_authorize=recovery_authorize, repair=repair)
 
 
 NOT_YOURS_TO_RAISE = "This one isn't yours to report. Ask your guardian or the barn."

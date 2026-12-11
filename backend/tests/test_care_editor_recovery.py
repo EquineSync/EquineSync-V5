@@ -1,9 +1,11 @@
 """Item 2: actual Mongo private input, domain commands and source CAS."""
 import asyncio
+import json
 import os
 from uuid import uuid4
 import pytest
 import httpx
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from motor.motor_asyncio import AsyncIOMotorClient
 from fastapi import FastAPI
 from core import audit, input_recovery, recovery_care_editors as registry, care_editor_commands as commands
@@ -283,4 +285,58 @@ def test_a_removed_custodian_cannot_open_or_acknowledge_a_miss_on_that_horse_thr
             body = {**body, 'request_id': 'fd27-miss-2', 'base_version': source.json()['source_version']}
             response = await client.post('/editor-commands/care_editor_miss/acknowledge', json=body)
             assert response.status_code == 200 and response.json()['state'] == 'completed', response.text
+    run_db(check)
+
+
+# #1888, Question 1 (approved 9 Dec 2026): a held care-plan save keeps its exact input on its attempt in the private draft,
+# so the editor can send the identical command again once its receipt read finds the claim. Only the save's own fields,
+# with their kinds, are kept; no other care editor keeps an input on its attempt.
+PLAN_DATA = {'sections': {'turnout': {'turnout_group': 'Quiet paddock'}}, 'reason': 'Bullied in the big group', 'effective_date': None,
+             'notify_owner': True, 'owner_copy': 'Care plan updated (turnout)', 'owner_reviewed_version': 'v7', 'owner_audience_user_ids': ['own']}
+NO_INPUT = object()
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize('name,data,status', [
+    ('plan_change', PLAN_DATA, 200),
+    ('plan_change', {'sections': {'feeding': {'grain_feed_type': 'Senior'}}, 'reason': 'Vet advised', 'effective_date': '2026-12-10', 'notify_owner': False}, 200),
+    ('plan_change', NO_INPUT, 200),
+    ('plan_change', {**PLAN_DATA, 'unregistered': 'x'}, 422),
+    ('plan_change', 'not an object', 422),
+    ('plan_change', {**PLAN_DATA, 'notify_owner': 'yes'}, 422),
+    ('plan_change', {**PLAN_DATA, 'owner_audience_user_ids': 'own'}, 422),
+    ('plan_change', {**PLAN_DATA, 'owner_audience_user_ids': ['own', 7]}, 422),
+    ('plan_change', {**PLAN_DATA, 'sections': ['turnout']}, 422),
+    ('plan_change', {**PLAN_DATA, 'sections': {'turnout': 'Quiet paddock'}}, 422),
+    ('plan_change', {**PLAN_DATA, 'sections': {'turnout': {'turnout_group': {'nested': 'Quiet paddock'}}}}, 422),
+    ('plan_change', {**PLAN_DATA, 'sections': {'turnout': {'buddies': ['Bo', 'Lark']}}}, 200),
+    ('plan_change', {**PLAN_DATA, 'reason': 7}, 422),
+    ('plan_change', {**PLAN_DATA, 'effective_date': 20261210}, 422),
+    ('passport', {'passport_number': 'P-1'}, 422),
+    ('passport', PLAN_DATA, 422),
+    ('passport', NO_INPUT, 200),
+], ids=['told', 'plain', 'no_input', 'unregistered_field', 'not_an_object', 'notify_not_a_choice', 'audience_not_a_list',
+        'audience_not_ids', 'sections_not_an_object', 'section_not_an_object', 'field_not_a_value', 'field_a_list_of_values', 'reason_not_text', 'date_not_text', 'another_editor', 'another_editor_with_a_plan_input', 'another_editor_no_input'])
+def test_only_a_held_care_plan_save_keeps_its_exact_input_on_its_attempt(_require_mongo, name, data, status):
+    async def check(db):
+        await seed(db)
+        user = {'id': 'manager', 'barn_id': 'barn', 'role': 'barn_manager'}
+        descriptor = {'adapter': 'care_editor_' + name, 'subject_id': 'horse', 'record_id': None, 'source_version': registry.SOURCE_VERSION}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
+            opened = await client.post('/recovery-drafts/open', json=descriptor)
+            assert opened.status_code == 200, opened.text
+            pending = {'request_id': 'care-request-1', 'action': 'save', 'state': 'unknown', **({} if data is NO_INPUT else {'data': data})}
+            payload = {'form': {}, 'baseVersion': 'source-1', 'pendingCreate': pending, 'acknowledged': None, 'submittedAction': None}
+            saved = await client.put('/recovery-drafts/' + opened.json()['draft_id'], json=encrypted(opened.json(), payload))
+            assert saved.status_code == status, saved.text
+            if status == 200:   # the attempt reads back exactly as kept
+                reopened = (await client.post('/recovery-drafts/open', json=descriptor)).json()
+                snap = reopened['snapshot']
+                plain = AESGCM(input_recovery.unb64(reopened['key_b64'])).decrypt(
+                    input_recovery.unb64(snap['nonce_b64']), input_recovery.unb64(snap['ciphertext_b64']),
+                    input_recovery.canonical({**reopened['binding'], 'revision': reopened['revision']}))
+                assert json.loads(plain)['pendingCreate'] == pending
+            stored = await db.private_input_recovery.find_one({})
+            assert 'Quiet paddock' not in str(stored) and 'Care plan updated' not in str(stored)
+            assert await db.registered_editor_command_receipts.count_documents({}) == 0
     run_db(check)

@@ -124,7 +124,8 @@ def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
     migration can run again, keeping a row's own date, so a pre-sale row can land in a digest window after the
     sale. care_update_audience therefore applies the same rule."""
     from core import owner_update_email as oue
-    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}), barn_id="b")
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"], "to_owner_user_id": "buyer"}),
+             barn_id="b")   # the sale names its buyer, as every writer records it
     db.seed("users", [{"id": "buyer", "role": "horse_owner", "barn_id": "b", "account_status": "active"}])
     base = {"horse_id": "h", "barn_id": "b", "status": "published", "visibility": "owner_facing"}
     media_before = {**base, "id": "m1", "kind": "routine", "legacy_source": "owner_media_updates",
@@ -133,7 +134,9 @@ def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
     routine_before = {**base, "id": "r1", "kind": "routine", "created_at": BEFORE, "published_at": BEFORE}
     assert asyncio.run(oue.care_update_audience(db, media_before)) == []
     assert asyncio.run(oue.care_update_audience(db, media_after)) == ["buyer"]
-    assert asyncio.run(oue.care_update_audience(db, routine_before)) == ["buyer"]
+    # FF-11-R005 (the lead, 6 Dec 2026: FF11-1 "rules out showing earlier updates to a later owner"): a routine
+    # update from before the sale is no longer emailed to the buyer either.
+    assert asyncio.run(oue.care_update_audience(db, routine_before)) == []
 
 
 def test_a_horse_that_cannot_be_found_hides_every_fenced_row():

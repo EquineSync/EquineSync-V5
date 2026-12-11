@@ -161,6 +161,8 @@ export const BARN_OWNER_NAVIGATION = [
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/today", "Tasks", "tasks"),
       item("/incidents", "Incidents", "shield"),
+      // B12: a Barn Owner reviews and publishes ordinary owner updates in the active barn (ROLE_GROUPS.ownerUpdates).
+      item("/review-queue", "Owner Requests", "requests", { reviewBadge: true }),
       item("/barn-locations", "Facility", "map"),
       item("/stall-map", "Stalls & Locations", "map"),
       item("/arena-schedule", "Schedule", "calendar"),

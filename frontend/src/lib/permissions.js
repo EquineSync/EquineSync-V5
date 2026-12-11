@@ -30,6 +30,10 @@ export const ROLE_GROUPS = {
   financial: ADMIN_ROLES,
   training: STAFF_ROLES,
   communication: STAFF_ROLES,
+  // Ordinary owner updates (create, review, publish, archive): barn management, a Barn Owner within their active barn
+  // included (B12 ruling), and trainers. The review queue page, its menu entry and waiting count, and the horse's
+  // Updates tab. The server decides each action (owner_update:* capabilities).
+  ownerUpdates: ["admin", "barn_owner", "barn_manager", "trainer"],
   // Forms and signatures are management's work, so a facility owner's too. Its own group: `communication` opens more.
   documents: [...STAFF_ROLES, "barn_owner"],
   operations: STAFF_ROLES,

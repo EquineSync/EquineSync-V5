@@ -8,11 +8,13 @@ import { useAuth } from "../context/AuthContext";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { OwnerUpdateEditor } from "./OwnerUpdateEditors";
 import CitedSummary, { useSummaryOffered } from "./CitedSummary";
+import { PublicationConfirm, asReviewed, loadPublication, publishedNotice } from "./OwnerUpdatePublication";
 
 /**
  * Phase 7C-2 — staff composer for Owner Updates, scoped to one horse.
  *
- * Rendered on the HorseProfile "Updates" tab for {admin, barn_manager, trainer}.
+ * Rendered on the HorseProfile "Updates" tab for {admin, barn_owner, barn_manager, trainer} (ROLE_GROUPS.ownerUpdates;
+ * B12: a Barn Owner is barn management in the active barn for ordinary owner updates).
  * Drives the author lifecycle only: create draft -> edit -> publish (non-sensitive)
  * / submit (sensitive) -> archive. Review actions (approve / request-changes) are
  * intentionally NOT here — those belong to 7C-3 (manager review queue).
@@ -23,6 +25,7 @@ const STATUS_TONE = {
   published: "success",
   archived: "neutral",
 };
+const without = (rows, id) => Object.fromEntries(Object.entries(rows).filter(([key]) => key !== id));
 
 export default function HorseOwnerUpdates({ horseId }) {
   const { user } = useAuth();
@@ -33,29 +36,79 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
   const requestContext = useMemo(() => ({ _expectedUser: user?.id, _expectedBarn: barnId }), [user?.id, barnId]);
   const [items, setItems] = useState(null);
   const generation = useRef(0);
+  const loads = useRef(0);   // #1888 review: only the latest list reload's answer is applied
   useEffect(() => {
-    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setBusyId(null); setEditing({}); return true; } });
+    const remove = registerRecoveryLifecycle({ seal: () => { generation.current += 1; setItems([]); setBusyRows({}); setEditing({}); setConfirm({}); return true; } });
     return () => { generation.current += 1; remove(); };
   }, []);
   const retained = useOwnerUpdateRecoveryContexts("owner_update_edit", horseId);
-  const [busyId, setBusyId] = useState(null);
+  const [busyRows, setBusyRows] = useState({});   // row id -> the request that row is waiting on
   const [editing, setEditing] = useState({});
+  const [confirm, setConfirm] = useState({});   // FF-11-R005: row id -> the publication preview being confirmed
+  // B12 review E: each row's busy state and confirmation are its own, and a request ends only what it started, so one
+  // update's publication finishing never closes or frees a preview opened meanwhile for another update.
+  const begin = (id) => { const request = {}; setBusyRows((rows) => ({ ...rows, [id]: request })); return request; };
+  const end = (id, request) => setBusyRows((rows) => (rows[id] === request ? without(rows, id) : rows));
+  const close = (id, shown) => setConfirm((open) => (!shown || open[id] === shown ? without(open, id) : open));
   // FF-38-R011 T3: an owner update drafted from this week's shared training, for trainers.
   const draftOffered = useSummaryOffered("owner-update", user?.role === "trainer");
   const [seed, setSeed] = useState(null);
 
   const load = useCallback(() => {
     const version = generation.current;
-    api
+    const mine = ++loads.current;
+    const latest = () => version === generation.current && mine === loads.current;
+    return api
       .get(`/owner-updates?horse_id=${horseId}`, requestContext)
-      .then((r) => { if (version === generation.current) setItems(Array.isArray(r.data) ? r.data : []); })
-      .catch(() => { if (version === generation.current) setItems([]); });
+      .then((r) => { if (latest()) setItems(Array.isArray(r.data) ? r.data : []); })
+      .catch(() => { if (latest()) setItems([]); });
   }, [horseId, requestContext]);
-  useEffect(load, [load]);
+  useEffect(() => { load(); }, [load]);
+
+  // FF-11-R005: Publish shows the exact copy and who will read it first; confirming sends exactly that.
+  const review = async (u) => {
+    const version = generation.current;
+    const request = begin(u.id);
+    try {
+      const shown = await loadPublication(api, u.id, requestContext);
+      if (version !== generation.current) return;
+      // B12 review D: a preview of another version than the row on screen (saved elsewhere since this list loaded) brings
+      // the list up to date first. The confirmation shows only while the row and the copy are the same version.
+      if (shown.reviewed_version !== u.updated_at) await load();
+      if (version === generation.current) setConfirm((open) => ({ ...open, [u.id]: shown }));
+    } catch (err) {
+      if (version !== generation.current) return;
+      toast.error(err?.response?.data?.detail || "Could not show what the owner will read.");
+    } finally {
+      if (version === generation.current) end(u.id, request);
+    }
+  };
+  const publish = async (id) => {
+    const version = generation.current;
+    const shown = confirm[id];
+    if (!shown) return;
+    const request = begin(id);
+    try {
+      await api.post(`/owner-updates/${id}/publish`, asReviewed(shown), requestContext);
+      if (version !== generation.current) return;
+      toast.success(publishedNotice(shown, "publish"));
+      close(id, shown);
+      load();
+    } catch (err) {
+      if (version !== generation.current) return;
+      if (err?.response?.status === 409) {   // changed since the preview: reload it, to be reviewed again
+        close(id, shown);
+        load();
+      }
+      toast.error(err?.response?.data?.detail || "Action failed.");
+    } finally {
+      if (version === generation.current) end(id, request);
+    }
+  };
 
   const act = async (id, verb, label) => {
     const version = generation.current;
-    setBusyId(id);
+    const request = begin(id);
     try {
       await api.post(`/owner-updates/${id}/${verb}`, undefined, requestContext);
       if (version !== generation.current) return;
@@ -66,7 +119,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
       const detail = err?.response?.data?.detail;
       toast.error(detail || "Action failed.");
     } finally {
-      if (version === generation.current) setBusyId(null);
+      if (version === generation.current) end(id, request);
     }
   };
 
@@ -108,7 +161,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
       {items !== null && items.length > 0 && (
         <div className="space-y-3">
           {items.map((u) => {
-            const busy = busyId === u.id;
+            const busy = Boolean(busyRows[u.id]);
             return (
               <Card key={u.id} hover={false} data-testid={`owner-update-row-${u.id}`}>
                 <div className="flex items-center gap-2 mb-2 flex-wrap">
@@ -128,9 +181,13 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
                   <div className="flex gap-2 mt-3 flex-wrap">
                     <RowBtn testid={`update-submit-${u.id}`} onClick={() => act(u.id, "submit", "Submitted for review.")} icon={Send} label="Submit for review" busy={busy} />
                     {!u.sensitive && (
-                      <RowBtn testid={`update-publish-${u.id}`} onClick={() => act(u.id, "publish", "Published to the owner.")} icon={Upload} label="Publish" busy={busy} primary />
+                      <RowBtn testid={`update-publish-${u.id}`} onClick={() => review(u)} icon={Upload} label="Publish" busy={busy} primary />
                     )}
                   </div>
+                )}
+                {confirm[u.id] && u.status === "draft" && confirm[u.id].reviewed_version === u.updated_at && (
+                  <PublicationConfirm shown={confirm[u.id]} verb="publish" busy={busy} onConfirm={() => publish(u.id)}
+                    onCancel={() => close(u.id)} testid={`update-publish-confirm-${u.id}`} />
                 )}
                 {u.status === "published" && (
                   <div className="flex gap-2 mt-3">

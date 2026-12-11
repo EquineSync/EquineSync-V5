@@ -868,8 +868,19 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                             authorize, execute, preflight=None,
                             project_result=default_projection, reconcile=None,
                             data_fields=None, dependencies=None, protected_receipt_handler=None,
-                            receipt_handler=None, not_applied=None, initialize_guard_revision=False):
+                            receipt_handler=None, not_applied=None, initialize_guard_revision=False,
+                            claim_record=None, recovery_authorize=None, repair=None):
     """A reconciliation callback may read durable proof, never rerun effects.
+
+    claim_record(parsed,user,context) -> dict: what the operation is, stored on its claim as ``operation`` (never
+    the command input itself). recovery_authorize(db,user,row,reading=...): run after authorize whenever a claimed
+    command is recovered (its receipt read, ``reading=True``, which must write nothing, or the identical command sent
+    again), with the stored claim; it raises to refuse.
+    repair(user,row): only on the identical command sent again, after recovery_authorize and the input check, before
+    recovery: it may finish, idempotently, a follow-up of what the claim durably did (never rerun the operation), and
+    raises to answer that it could not. An adapter that registers it has a read-only receipt: the receipt read answers
+    with what durable proof shows and writes nothing; the identical command records it. All three are off unless an
+    adapter registers them (#1888: a saved care-plan change that tells the owner).
 
     authorize(db,user,context); preflight(parsed,user,context,base_version);
     execute(parsed,request,user,context,base_version,request_id). The explicit
@@ -899,6 +910,9 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
     """
     if type(initialize_guard_revision) is not bool or (initialize_guard_revision and receipt_handler is None):
         raise ValueError("Guard revision initialization requires a Boolean domain-protocol registration.")
+    if repair is not None and (not callable(repair) or not callable(reconcile) or not_applied is not None
+            or protected_receipt_handler is not None or receipt_handler is not None):
+        raise ValueError("Repair requires generic read-only reconciliation and no other receipt protocol.")
     if not_applied is not None and (not callable(not_applied) or not callable(reconcile)
             or protected_receipt_handler is not None or receipt_handler is not None):
         raise ValueError("No-effect receipts require strict read-only observers and cannot mix receipt protocols.")
@@ -1022,13 +1036,17 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         except Exception as error:
             raise _held() from error
 
-    async def recover(row, user):
+    async def recover(row, user, *, persist=True):
+        # persist=False (#1888, the receipt read of an adapter with repair): what durable proof shows is answered and
+        # nothing is written; the identical command, sent again, records it.
         if not_applied is not None:
             row = await recover_not_applied(row,user)
         if not_applied is None and row["state"] == "pending" and reconcile:
             proof = await reconcile(user, row["context"], row)
             if proof and proof.get("state") == "completed":
                 result = validate_projection(proof.get("result"))
+                if not persist:
+                    return receipt_view({**row, "state": "completed", "result": result})
                 await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "completed", "result": result, "completed_at": datetime.now(timezone.utc).isoformat(), "reconciled_from_domain_proof": True}})
                 row = await db[COLLECTION].find_one({"_id": row["_id"]})
         # P01-E (R-420-D06, D11): a completed receipt whose audit verification is unknown
@@ -1041,6 +1059,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         if row and row.get("state") == "completed" and "audit_outcome_recorded" in saved and saved.get("audit_outcome_recorded") is None and saved.get("audit_action_id"):
             from core import audit as _audit
             fresh = await _audit.outcome_status(saved["audit_action_id"])
+            if fresh.get("audit_outcome_recorded") is True and not persist:
+                return receipt_view({**row, "result": {**saved, **fresh}})
             if fresh.get("audit_outcome_recorded") is True:
                 result = {**saved, **fresh}
                 await db[COLLECTION].update_one({"_id": row["_id"], "state": "completed"}, {"$set": {"result": result}})
@@ -1060,7 +1080,9 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         if not row:
             raise HTTPException(404, {"code": "editor_receipt_unknown", "message": "The original action has no available receipt. Keep this input held."})
         await authorize(db, user, row["context"])
-        return await recover(row, user)
+        if recovery_authorize is not None:
+            await recovery_authorize(db, user, row, reading=True)
+        return await recover(row, user, persist=repair is None)
 
     async def command(body: Command, request: Request, response: Response, user=Depends(get_current_user)):
         response.headers["Cache-Control"] = "no-store"
@@ -1076,9 +1098,13 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         if prior:
             if protected_receipt_handler is not None:
                 return await protected_read(key, user, fingerprint)
+            if recovery_authorize is not None:
+                await recovery_authorize(db, user, prior)
             if prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, {"code": "editor_command_mismatch", "message": "This request reference belongs to different input."})
             await financial_attempt(user, context, body.request_id, 'receipt_checked')
+            if repair is not None:
+                await repair(user, prior)
             return await recover(prior, user)
         try:
             allowed = set(data_fields) if data_fields is not None else (set(model.model_fields) if model is not dict else None)
@@ -1100,6 +1126,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             raise HTTPException(status, {"code": code, "message": message or "Review the current requirements before trying again.", **extra},
                                 headers={"Retry-After": str(wait)} if extra else None) from error
         row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
+        if claim_record is not None:
+            row["operation"] = dict(claim_record(parsed, user, context) or {})
         try:
             await db[COLLECTION].insert_one(dict(row))
         except DuplicateKeyError:
@@ -1108,6 +1136,10 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             prior = await db[COLLECTION].find_one(key)
             if not prior or prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, {"code": "editor_command_mismatch", "message": "This request reference belongs to different input."})
+            if recovery_authorize is not None:
+                await recovery_authorize(db, user, prior)
+            if repair is not None:
+                await repair(user, prior)
             return await recover(prior, user)
         # Only this new invocation's exact acknowledged zero-match invoice CAS
         # can supply a no-effect witness. Historical pending claims are never

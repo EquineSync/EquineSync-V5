@@ -96,6 +96,23 @@ PROFILE_FIELDS = {'feeding': {'amount_unit',
              'weather_rules'}}
 FORMS["profile"] = set().union(*PROFILE_FIELDS.values())
 FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged", "submittedAction"} for name in FORMS}
+# #1888, Question 1 (approved 9 Dec 2026): a held care-plan save keeps its exact input on its attempt, so the editor can send
+# the identical command again once its receipt read finds the claim (useRegisteredEditor resendOnRecovery). Only the save's
+# own fields are kept, each of its own kind; no other care editor keeps an input on its attempt.
+EXACT_INPUT_ADAPTERS = frozenset({_PREFIX + "plan_change"})
+_PLAN_INPUT = {"sections": dict, "reason": str, "effective_date": (str, type(None)), "notify_owner": bool,
+               "owner_copy": str, "owner_reviewed_version": str, "owner_audience_user_ids": list}
+_VALUE = (str, int, float, bool, type(None))
+
+
+def _plan_sections(sections) -> bool:
+    """Each section an object of its fields' values: a value, or a list of values."""
+    return all(isinstance(fields, dict) and all(isinstance(value, _VALUE) or (isinstance(value, list)
+                                                and all(isinstance(item, _VALUE) for item in value))
+                                                for value in fields.values())
+               for fields in sections.values())
+
+
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
 
@@ -213,6 +230,13 @@ def validate_payload(adapter, payload, context=None):
         if not isinstance(pending, dict) or not isinstance(pending.get("request_id"), str) or not 6 <= len(pending["request_id"]) <= 128:
             deny("Invalid command identity.", 422)
         if pending.get("state") not in {None, "unknown", "pending"}: deny("Invalid command state.", 422)
+        if "data" in pending:
+            data = pending["data"]
+            if (adapter not in EXACT_INPUT_ADAPTERS or not isinstance(data, dict) or set(data) - set(_PLAN_INPUT)
+                    or any(not isinstance(data[key], _PLAN_INPUT[key]) for key in data)
+                    or any(not isinstance(uid, str) for uid in data.get("owner_audience_user_ids") or [])
+                    or not _plan_sections(data.get("sections") or {})):
+                deny("Invalid held input.", 422)
     name = adapter.removeprefix(_PREFIX)
     form = payload.get("form") or {}
     if name == "profile" and context and set(form) - PROFILE_FIELDS.get(context.get("record_id"), set()): deny("These fields belong to another care section.", 422)

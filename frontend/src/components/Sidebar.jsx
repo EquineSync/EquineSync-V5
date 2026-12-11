@@ -42,7 +42,9 @@ const ICONS = {
   users: Users,
 };
 
-const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
+// The review queue's waiting count: the owner-update roles of lib/permissions (ownerUpdates), restated here because the
+// menu reads no permission groups (test_build_next_13b_role_navigation). B12: a Barn Owner included.
+const REVIEW_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 export {
   ARRIVALS_ITEM, GROUP_VISITS_ITEM, OWNER_GROUP_VISITS_ITEM, INSTRUCTION_REVIEWS_ITEM,
   TRAINING_EVENTS_ITEM, RIDER_ASSESSMENTS_ITEM, RIDER_PRACTICE_ROLES, RIDER_PRACTICE_ITEM,

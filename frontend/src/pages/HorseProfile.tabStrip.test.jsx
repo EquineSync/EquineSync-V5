@@ -108,3 +108,35 @@ test("choosing a tab already in view leaves the strip where it is", async () => 
   expect(await screen.findByTestId("stub-feed")).toBeInTheDocument();
   expect(strip.scrollLeft).toBe(120);
 });
+
+// B12 review G: a Barn Owner counts as barn management in the active barn for ordinary owner updates, so they get the
+// Updates tab, and only that one of the management tabs: Leasee access, Ledger access and Relationships stay with
+// admin, barn managers and trainers. Other roles (a groom, a horse owner) get no Updates tab (controls).
+test.each([
+  ["barn_owner", [...BASE, "Identity", "Updates"]],
+  ["groom", BASE],
+  ["horse_owner", BASE],
+])("B12 G: a %s's tabs", async (role, expected) => {
+  mockUser = { id: "u-1", role, barn_id: "barn-a" };
+  mount();
+  await screen.findByText("Bella");
+  expect(tabs().map((b) => b.textContent)).toEqual(expected);
+});
+
+test("B12 G: a barn owner's Updates tab opens the horse's owner updates", async () => {
+  mockUser = { id: "u-1", role: "barn_owner", barn_id: "barn-a" };
+  mount("/horses/h-1?tab=updates");
+  expect(await screen.findByTestId("stub-updates")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+});
+
+// Controls (they held before the change): the other management tabs stay closed to a barn owner, Updates to the rest.
+test.each([
+  ["barn_owner", "leasee"], ["barn_owner", "ledger"], ["barn_owner", "relationships"],
+  ["groom", "updates"], ["horse_owner", "updates"],
+])("B12 G: a %s's link to the %s tab says it isn't theirs and opens nothing of it", async (role, slug) => {
+  mockUser = { id: "u-1", role, barn_id: "barn-a" };
+  mount(`/horses/h-1?tab=${slug}`);
+  expect(await screen.findByTestId("horse-tab-unavailable")).toBeInTheDocument();
+  for (const stubbed of ["updates", "leasee", "ledger", "relationships"]) expect(screen.queryByTestId(`stub-${stubbed}`)).not.toBeInTheDocument();
+});

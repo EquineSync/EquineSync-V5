@@ -29,7 +29,10 @@ async def authorize(db, user, context):
         # and guardian gates run only at explicit send; restoration grants none.
         return
     require(user, "owner_update:review" if adapter == "owner_update_review" else "owner_update:create")
-    horse = await db.horses.find_one(barn_filter(user, {"id": context.get("subject_id")}))
+    # #1888 (carried), FD-27: a horse whose owner removed this person is the horse's own 404 here too, as on the list and
+    # the single read; as a guardian of its minor owner they read only the child's copy there, never a staff draft.
+    from core import horse_scope
+    horse = await db.horses.find_one(horse_scope.horse_read_filter(user, {"id": context.get("subject_id")}))
     if not horse:
         raise HTTPException(404, "This recovery context is unavailable.")
     if adapter == "owner_update_create":
