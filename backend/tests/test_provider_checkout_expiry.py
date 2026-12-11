@@ -134,7 +134,8 @@ _REFUSED = {
     "amount_missing": ("event", lambda s: {"amount_total": None}),
     "currency_differs": ("event", lambda s: {"currency": "eur"}),
     # The invoice: open or overdue, no other change held, nothing authorised, returned, settled or paid on it.
-    "change_held": ("invoice", lambda s: {"financial_effect": {"id": "fx_other", "kind": "refund", "state": "pending"}}),
+    "change_held": ("invoice", lambda s: {"financial_effect": {"id": "fx_other", "kind": "refund",
+                                                              "state": "pending"}}),
     "authorised": ("invoice", lambda s: {"settlement_status": "processing"}),
     "returned": ("invoice", lambda s: {"settlement_status": "returned"}),
     "settled": ("invoice", lambda s: {"settlement_status": "settled"}),
@@ -148,7 +149,7 @@ _REFUSED = {
 @pytest.mark.parametrize("case", sorted(_REFUSED))
 def test_only_the_exact_unpaid_expiry_of_the_recorded_session_releases(monkeypatch, case):
     """Anything but the recorded session's own unpaid expiry, on an invoice holding nothing else, is recorded as failed
-    for reconciliation (so Stripe may replay it) and changes nothing, as the barn webhook answers it."""
+    for reconciliation (so a resend of it is processed again) and changes nothing, as the barn webhook answers it."""
     async def check(c, world):
         db = world.db
         row, session = await _opened(c, world)
@@ -206,7 +207,8 @@ def test_an_expiry_already_applied_is_answered_as_applied_and_changes_nothing(mo
             assert now["last_expired_checkout_session_id"] == session["id"]
             assert now["stripe_checkout_session_id"] != session["id"]
             assert (now["status"] == "paid") == (later == "paid"), now
-            await db.provider_billing_events.update_one({"id": "evt_expired"}, {"$set": {"processing_status": "failed"}})
+            await db.provider_billing_events.update_one({"id": "evt_expired"},
+                                                        {"$set": {"processing_status": "failed"}})
             replay = await c.post(WEBHOOK, json=event)
             assert replay.status_code == 200 and replay.json() == {"ok": True}, replay.text
             assert await _delivery(db) == ("ok", f"invoice_checkout_expired {row['id']}", row["id"])
@@ -255,12 +257,14 @@ class _WriteAfterRead:
 ], ids=["authorised", "claimed", "voided"])
 def test_an_invoice_that_changes_while_the_release_runs_keeps_the_change(monkeypatch, change):
     """The release writes only to the invoice as it read it (`_provider_event_scope`): a write that lands in between is
-    kept, and the delivery is recorded as failed, so Stripe may replay it against the invoice as it is now."""
+    kept, and the delivery is recorded as failed, so a resend of it is processed again against the invoice as it is
+    now (the webhook answers it 200, so Stripe does not retry it by itself: the second review)."""
     async def check(c, world):
         db = world.db
         row, session = await _opened(c, world)
         racing = SimpleNamespace(provider_invoices=_WriteAfterRead(db.provider_invoices, change))
-        status, summary, resource = await spp.expire_provider_checkout(racing, row["id"], _expiry(session, row)["data"]["object"])
+        obj = _expiry(session, row)["data"]["object"]
+        status, summary, resource = await spp.expire_provider_checkout(racing, row["id"], obj)
         assert (status, summary, resource) == ("failed", f"invoice_changed_during_expiry {row['id']}", row["id"])
         stored = await _stored(db, row)
         assert {k: stored.get(k) for k in change} == change
@@ -272,7 +276,11 @@ def test_an_invoice_that_changes_while_the_release_runs_keeps_the_change(monkeyp
 def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch, rail):
     """FF-33-R001 PR 3's bind records the session as the checkout would have, so its expiry releases the invoice the
     same way, a bank transfer's too (the first review). The bind's marker stays as the record of that lookup; a new
-    checkout then pays the invoice as any other."""
+    checkout then pays the invoice as any other. The settle step then answers that the bound checkout was released by
+    its own events, as the barn's does, never that it was not bound (the second review)."""
+    from core import checkout_settle as settle
+    from test_provider_checkout_settle import _settle
+
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
@@ -293,17 +301,34 @@ def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch, rail)
             "last_expired_checkout_session_id": session["id"]}
         assert stored["checkout_lookup_bind"] == marked["checkout_lookup_bind"]
         assert project_provider_invoice(stored)["collectable"]
-        fake.lose_reply = False
-        assert (await _checkout(c, row, rail)).status_code == 200
+        for later in ("released", "checkout_after"):
+            if later == "checkout_after":
+                fake.lose_reply = False
+                assert (await _checkout(c, row, rail)).status_code == 200
+            before = await _stored(db, row)
+            r = await _settle(db, row)
+            assert r.status_code == 409 and r.json()["detail"] == settle.RELEASED, r.text
+            assert await _stored(db, row) == before
     run(check, monkeypatch)
 
 
-def test_an_expiry_ignored_while_the_release_was_off_is_answered_held(monkeypatch):
-    """The first review of PR 4: an expiry delivered while the release was switched off is recorded as ignored, and the
-    ledger answers its resend as a duplicate, so it cannot release the invoice. The lookup that then binds that expired
-    session (with the switch on, as it needs) finds it ignored and says the invoice stays held for manual
-    reconciliation: no release promised, no resend asked, no deadline. A lookup again answers the same."""
+def _never_promised(step):
+    """An answer for a session whose expiry is recorded as ignored: no release promised, no resend asked, no limit or
+    deadline named."""
     from core import invoice_checkout_lookup as shared
+    assert "releases the invoice" not in step and "resend that event" not in step, step
+    assert "resend its events" not in step and "resend them" not in step, step
+    assert shared.RESEND_LIMIT not in step and "30 days" not in step and "settle step" not in step, step
+
+
+@pytest.mark.parametrize("cause", ["switched_off", "before_deployed"])
+def test_an_expired_session_whose_expiry_was_ignored_is_not_bound(monkeypatch, cause):
+    """The first and second reviews of PR 4: an expiry delivered before this release was in effect (while the switch
+    was off, or with it on before this release was deployed, when the webhook ignored every expiry) is recorded as
+    ignored, and the ledger answers its resend as a duplicate, so it cannot release the invoice. Binding that expired
+    session would leave the invoice held with no way out, Q32's reason for not binding a session expired more than 30
+    days ago (`invoice_checkout_lookup`), so the lookup does not bind it: the claim stays held, where the release acts,
+    and the answer says so. A lookup again answers the same."""
     from core import provider_checkout_lookup as plookup
 
     async def check(c, world):
@@ -313,28 +338,170 @@ def test_an_expiry_ignored_while_the_release_was_off_is_answered_held(monkeypatc
         session = fake.sessions[-1]
         await _expired_days_ago(db, row, session, days=1)
         event = _expiry(session, row)
+        if cause == "before_deployed":  # the webhook as it was before this release: every expiry ignored
+            await db.provider_billing_events.insert_one({
+                "id": "evt_expired", "type": "checkout.session.expired", "object_id": session["id"],
+                "processing_status": "ignored", "summary": "ignored checkout.session.expired", "received_at": "x"})
+        else:
+            assert (await c.post(WEBHOOK, json=event)).status_code == 200
+            assert await _delivery(db) == ("ignored", "ignored checkout.session.expired", None)
+            monkeypatch.setenv("FINANCE_FEATURES", "provider_checkout_lookup")
+        held = await _stored(db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        for attempt in ("first", "again"):
+            r = await _lookup(db, row)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert (body["verdict"], body["bound"], body["bound_session"]) == (plookup.EXPIRY_IGNORED, False,
+                                                                                None), body
+            assert body["next_step"] == plookup.EXPIRY_IGNORED_STEP, body["next_step"]
+            assert "stays held" in body["next_step"] and "needs the release" in body["next_step"]
+            _never_promised(body["next_step"])
+            assert await _stored(db, row) == held
+        rows = await db.billing_actions.find({"action": plookup.LEDGER_ACTION}, {"_id": 0}).to_list(10)
+        assert [(x["verdict"], x["session_id"]) for x in rows] == [(plookup.EXPIRY_IGNORED, None)] * 2
+        resent = await c.post(WEBHOOK, json=event)
+        assert resent.json() == {"ok": True, "duplicate": True}, resent.text
+        assert await _stored(db, row) == held
+    run(check, monkeypatch, features="" if cause == "switched_off" else "provider_checkout_lookup")
+
+
+def test_an_expiry_ignored_during_the_bind_is_answered_held(monkeypatch):
+    """An expiry recorded as ignored after the lookup checked for one but before it read the record again (an instance
+    from before this release answering meanwhile): the session is bound, and the bind's answer says the invoice stays
+    held for manual reconciliation, asking for no resend."""
+    from core import provider_checkout_lookup as plookup
+
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        await _expired_days_ago(db, row, session, days=1)
+        real, calls = plookup.expiry_ignored, []
+
+        async def ignored_meanwhile(db_, session_id):
+            calls.append(session_id)
+            if len(calls) == 1:  # the check before the bind: nothing ignored yet
+                return await real(db_, session_id)
+            await db_.provider_billing_events.update_one(
+                {"id": "evt_expired"}, {"$setOnInsert": {
+                    "type": "checkout.session.expired", "object_id": session_id, "processing_status": "ignored",
+                    "summary": "ignored checkout.session.expired", "received_at": "x"}}, upsert=True)
+            return await real(db_, session_id)
+        monkeypatch.setattr(plookup, "expiry_ignored", ignored_meanwhile)
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        step = r.json()["next_step"]
+        assert step == "The session is recorded on the invoice. Stripe reports it expired. " + plookup.IGNORED_EXPIRY
+        _never_promised(step)
+        assert len(calls) == 2
+    run(check, monkeypatch)
+
+
+def test_a_bound_sessions_expiry_ignored_later_is_answered_held(monkeypatch):
+    """A session the lookup bound while it was open, whose expiry then came while the release was not in effect (the
+    switch turned off again, or an instance from before this release still answering): a lookup again finds that
+    expiry recorded as ignored and says the invoice stays held for manual reconciliation, asking for no resend."""
+    from core import provider_checkout_lookup as plookup
+
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        capture_audit(monkeypatch, [])
+        bound = await _lookup(db, row)
+        assert bound.status_code == 200 and bound.json()["verdict"] == "bound", bound.text
+        session = fake.sessions[-1]
+        monkeypatch.setenv("FINANCE_FEATURES", "")
+        event = _expiry(session, row)
         assert (await c.post(WEBHOOK, json=event)).status_code == 200
         assert await _delivery(db) == ("ignored", "ignored checkout.session.expired", None)
         monkeypatch.setenv("FINANCE_FEATURES", "provider_checkout_lookup")
+        held = await _stored(db, row)
+        again = await _lookup(db, row)
+        assert again.status_code == 409, again.text
+        detail = again.json()["detail"]
+        assert detail["code"] == "already_bound_by_lookup" and detail["events_to_resend"] == [], detail
+        step = detail["next_step"]
+        assert step == "Stripe expired this session unpaid. " + plookup.IGNORED_EXPIRY, step
+        assert "stays held" in step and "manual reconciliation" in step
+        _never_promised(step)
+        assert await _stored(db, row) == held
+        assert project_provider_invoice(held)["collection_hold"] == HELD
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("where", ["before_the_bind", "after_the_bind", "lookup_again"])
+def test_a_webhook_record_that_cannot_be_read_is_never_taken_for_none_ignored(monkeypatch, where):
+    """The second review: the record is read for an ignored expiry at three points. Before binding an expired session,
+    a failure answers 503 and writes nothing (the lookup is run again). After the bind, and on a lookup again, the
+    answer says the record could not be read and what a resend of an ignored expiry does."""
+    from core import provider_checkout_lookup as plookup
+
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        await _expired_days_ago(db, row, session, days=1)
         capture_audit(monkeypatch, [])
-        bound = await _lookup(db, row)
-        assert bound.status_code == 200, bound.text
-        body = bound.json()
-        assert body["verdict"] == "bound" and body["events_to_resend"] == [], body
-        for step in (body["next_step"], None):
-            if step is None:  # the lookup again, as after a lost answer
-                again = await _lookup(db, row)
-                assert again.status_code == 409, again.text
-                step = again.json()["detail"]["next_step"]
-            assert plookup.IGNORED_EXPIRY in step and "stays held" in step, step
-            assert "releases the invoice" not in step and "resend that event" not in step, step
-            assert shared.RESEND_LIMIT not in step and "30 days" not in step, step
-        resent = await c.post(WEBHOOK, json=event)
-        assert resent.json() == {"ok": True, "duplicate": True}, resent.text
-        stored = await _stored(db, row)
-        assert stored["stripe_checkout_session_id"] == session["id"]
-        assert project_provider_invoice(stored)["collection_hold"] == HELD
-    run(check, monkeypatch, features="")
+        real = plookup.expiry_ignored
+        calls = []
+
+        async def failing(db_, session_id):
+            calls.append(session_id)
+            if (where == "before_the_bind" and len(calls) == 1) or (where == "after_the_bind" and len(calls) == 2) \
+                    or where == "lookup_again" and len(calls) == 3:
+                raise RuntimeError("webhook record unreadable")
+            return await real(db_, session_id)
+        monkeypatch.setattr(plookup, "expiry_ignored", failing)
+        held = await _stored(db, row)
+        r = await _lookup(db, row)
+        if where == "before_the_bind":
+            assert r.status_code == 503 and r.json()["detail"] == plookup.RECORD_UNREADABLE, r.text
+            assert await _stored(db, row) == held and await db.billing_actions.count_documents({}) == 0
+            return
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        if where == "after_the_bind":
+            body = r.json()
+            assert body["events_to_resend"] is None and "could not be read" in body["next_step"], body
+            assert plookup.IGNORED_UNREAD in body["next_step"], body["next_step"]
+            return
+        again = await _lookup(db, row)
+        assert again.status_code == 409, again.text
+        detail = again.json()["detail"]
+        assert detail["events_to_resend"] is None and "could not be read" in detail["next_step"], detail
+        assert plookup.IGNORED_UNREAD in detail["next_step"], detail["next_step"]
+    run(check, monkeypatch)
+
+
+def test_only_this_sessions_ignored_expiry_counts(monkeypatch):
+    """The second review: the record is read for this session's own expiry recorded as ignored. Another session's
+    ignored expiry, or another event of this session recorded as ignored, does not stop the bind."""
+    from core import provider_checkout_lookup as plookup
+
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        await _expired_days_ago(db, row, session, days=1)
+        await db.provider_billing_events.insert_many([
+            {"id": "evt_other_session", "type": "checkout.session.expired", "object_id": "cs_other",
+             "processing_status": "ignored", "received_at": "x"},
+            {"id": "evt_other_type", "type": "checkout.session.async_payment_failed", "object_id": session["id"],
+             "processing_status": "ignored", "received_at": "x"},
+            {"id": "evt_not_ignored", "type": "checkout.session.expired", "object_id": session["id"],
+             "processing_status": "ok", "received_at": "x"}])
+        assert not await plookup.expiry_ignored(db, session["id"])
+        capture_audit(monkeypatch, [])
+        r = await _lookup(db, row)
+        assert r.status_code == 200 and r.json()["verdict"] == "bound", r.text
+        assert plookup.IGNORED_EXPIRY not in r.json()["next_step"]
+    run(check, monkeypatch)
 
 
 def test_an_expiry_delivered_before_the_bind_releases_the_invoice_when_resent(monkeypatch):
@@ -363,6 +530,7 @@ def test_an_expiry_delivered_before_the_bind_releases_the_invoice_when_resent(mo
         assert resent.status_code == 200 and resent.json() == {"ok": True}, resent.text
         assert await _delivery(db) == ("ok", f"invoice_checkout_expired {row['id']}", row["id"])
         stored = await _stored(db, row)
-        assert (stored["stripe_checkout_session_id"], stored["last_expired_checkout_session_id"]) == (None, session["id"])
+        assert stored["stripe_checkout_session_id"] is None
+        assert stored["last_expired_checkout_session_id"] == session["id"]
         assert project_provider_invoice(stored)["collectable"]
     run(check, monkeypatch)

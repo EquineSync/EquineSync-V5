@@ -400,9 +400,12 @@ async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
     as the barn webhook releases a barn invoice's. Only exactly the recorded session, for the amount and currency the
     invoice was charged, on an open or overdue invoice holding no other change and recording nothing authorised,
     returned, settled or paid. The session is cleared and its expiry recorded; every other field stays as it was,
-    written only to the invoice as read. Returns (ledger status, summary, invoice id). A replay of an expiry already
+    written only to the invoice as read. Returns (ledger status, summary, invoice id). A replay of the expiry last
     applied is answered as applied and writes nothing, and so is a delivery that a concurrent delivery of the same
-    expiry beat to the write. The webhook calls it only with FINANCE_FEATURES=provider_checkout_lookup on.
+    expiry beat to the write; a replay of an earlier session's expiry, once a later one's is recorded, is answered as
+    failed and also writes nothing (the second review). Anything recorded as failed is answered 200, so Stripe does
+    not retry it by itself: a resend processes it again. The webhook calls it only with
+    FINANCE_FEATURES=provider_checkout_lookup on.
 
     Unlike the barn webhook, which clears a recorded PaymentIntent with the session, this refuses an invoice that
     records one: the provider webhook records a PaymentIntent only once the session's payment was made, authorised or

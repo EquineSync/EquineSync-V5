@@ -2424,6 +2424,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
         if too_old:
             verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left held, for the release
+        if verdict == lookup.BOUND and session.get("status") == "expired":
+            # Q32's reason holds for an expiry recorded as ignored, whose resend is a duplicate: not bound, and left
+            # held for the release (the second review of FF-33-R001 PR 4). Unread, nothing is bound or written.
+            try:
+                ignored_before = await plookup.expiry_ignored(db, session["id"])
+            except Exception:
+                logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
+                raise HTTPException(503, plookup.RECORD_UNREADABLE)
+            if ignored_before:
+                verdict, session = plookup.EXPIRY_IGNORED, None
         record, projection, basis = None, None, None
         if verdict == lookup.BOUND:
             projection = project_provider_invoice({**invoice, "financial_effect": None})
@@ -2561,6 +2571,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") in settle_paid:
             raise HTTPException(409, settle.already(invoice.get("stripe_payment_intent_id")))
         bind, session_id = invoice.get("checkout_lookup_bind") or {}, invoice.get("stripe_checkout_session_id")
+        if bind.get("session_id") and bind["session_id"] != session_id:
+            # Bound once, then released by its own expiry, the only write that clears a provider invoice's session
+            # (FF-33-R001 PR 4), perhaps with a later checkout's session recorded since: as the barn answers it (the
+            # second review of PR 4).
+            raise HTTPException(409, settle.RELEASED)
         if not bind or not session_id or bind.get("session_id") != session_id:
             raise HTTPException(409, settle.NOT_BOUND)
         if invoice.get("financial_effect"):  # bound, and another claim holds it now (the eleventh review)
