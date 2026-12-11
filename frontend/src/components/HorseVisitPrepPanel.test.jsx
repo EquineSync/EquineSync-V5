@@ -148,11 +148,12 @@ describe("a server error in answer to a save", () => {
     expect(within(form).getByLabelText("Done")).toBeChecked();   // what was chosen stays
   });
 
-  // Not sent by this route today: the body is the one core/limited_trial sends with its 503 on other routes. A server
+  // The record route answers 503 with these words when the provider's grants cannot be read
+  // (core/provider_access.provider_grants, reached through _granted), which is before anything is written. A server
   // error that has the app's words says what happened itself, so those are what the reader is shown.
-  test("one that carries the app's own words (not sent by this route today) shows those words alone", async () => {
-    const words = "We couldn't check your plan just now. Nothing was changed; please try again in a moment.";
-    const form = await save(refused(503, { code: "plan_check_unavailable", message: words }));
+  test("a 503 that says provider access is unavailable shows those words alone, and the list is not read again", async () => {
+    const words = "Provider access is temporarily unavailable";
+    const form = await save(refused(503, words));
     expect((await within(form).findByRole("alert")).textContent).toBe(words);
     expect(reads()).toBe(1);
   });
@@ -265,8 +266,10 @@ describe("an answer the server refuses", () => {
   });
 });
 
-// A task's own refusal is not read as more than it says: it shows in that form, in the server's words. Only a refused
-// answer is known to cover the person's task as well (the checks an answer fails come before the task's own).
+// A task's refusal shows in that task's form, in the server's words, and the panel reads nothing more from it. The
+// sentence seeded here is the one record() sends when the person is not connected to the horse, and that covers their
+// answers as well: an answer stays offered here, and the first one saved gets the same sentence and withdraws the rest
+// (the tests above).
 test("a task the server refuses says so in its own form, in the server's words, and nothing else on the panel changes", async () => {
   serveLists([list()]);
   api.post.mockRejectedValueOnce(refused(403, "You are not connected to this horse."));
@@ -331,9 +334,16 @@ describe("who the panel offers answers to, as the server decides it", () => {
         { barn_id: "b3", role: "groom", home: false, name: "River Farm", active: false }] }, true],
     ["another trainer at its barn", { id: "t2", role: "trainer", barn_id: "b1" }, false],
     ["an owner who is a minor", { id: "o1", role: "horse_owner", minor_status: "minor_13_to_17" }, false],
-    // A rider account with no age of its own: /auth/me marks it as asked for its date of birth (needs_birthdate), and
-    // with no age in a barn's records either the server treats it as a minor's (core/minor_communication).
-    ["an owner on a rider account that is asked for its date of birth", { id: "o1", role: "rider", barn_id: "b9", needs_birthdate: true }, false],
+    ["an owner on a rider account that holds a 16-year-old's date of birth", { id: "o1", role: "rider", barn_id: "b9", birthdate: `${new Date().getFullYear() - 16}-01-01`, minor_status: "minor_13_to_17" }, false],
+    // Only the account's own age withholds an answer. /auth/me's needs_birthdate is not part of the rule: with the
+    // date-of-birth step off it follows the role in the barn being worked in, and the server reads the stored role and
+    // a barn's records, neither of which this screen can see. These two are offered the answer and the server decides.
+    ["an owner on a rider account that is asked for its date of birth (the server refuses one with no age anywhere, in its own words)",
+      { id: "o1", role: "rider", barn_id: "b9", needs_birthdate: true }, true],
+    ["an owner whose stored role is not rider, working in a second barn as a rider and so asked for a date of birth (the server takes the answer)",
+      { id: "o1", role: "rider", barn_id: "b9", home_barn_id: "b7", workspace: "barn", needs_birthdate: true, barns: [
+        { barn_id: "b7", role: "horse_owner", home: true, name: "Home Farm", active: false },
+        { barn_id: "b9", role: "rider", home: false, name: "River Farm", active: true }] }, true],
     ["an owner on a rider account that holds an adult's date of birth", { id: "o1", role: "rider", barn_id: "b9", birthdate: "1990-05-01", minor_status: "adult" }, true],
     ["nobody signed in", null, false],
   ])("%s", (_, user, expected) => {
@@ -370,7 +380,7 @@ describe("where the page does not say who may answer, the panel reads the horse 
     ["the horse's trainer is offered answers", { id: "t1", role: "trainer", barn_id: "b1" }, () => Promise.resolve({ data: horse }), true],
     ["a reader the horse does not name as owner or trainer (an active leasee reads, but the server takes no answer) is not", { id: "l1", role: "rider", barn_id: "b1" }, () => Promise.resolve({ data: horse }), false],
     ["an owner who is a minor is not", { id: "o1", role: "horse_owner", barn_id: "b1", minor_status: "minor_13_to_17" }, () => Promise.resolve({ data: horse }), false],
-    ["an owner on a rider account that is asked for its date of birth is not", { id: "o1", role: "rider", barn_id: "b1", needs_birthdate: true }, () => Promise.resolve({ data: horse }), false],
+    ["an owner on a rider account that is asked for its date of birth is offered answers (the server decides)", { id: "o1", role: "rider", barn_id: "b1", needs_birthdate: true }, () => Promise.resolve({ data: horse }), true],
     ["nobody is, when the horse cannot be read", { id: "o1", role: "horse_owner", barn_id: "b1" }, () => Promise.reject(refused(404, "Horse not found")), false],
   ])("%s", async (_, user, horseAnswer, offered) => {
     mockUser = user;

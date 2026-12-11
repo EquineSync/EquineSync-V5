@@ -48,14 +48,18 @@ function homeBarnAndRole(user) {
 // Who the server lets answer a question about the horse (core/provider_visit_prep._still_connected): its owner, its
 // trainer, or someone whose home barn is the horse's and who is an admin or manager there. Used to decide whether to
 // offer an answer; the server still decides.
-// It takes no answer from a minor, and it reads the age from more than the account
-// (core/minor_communication.resolve_minor_recipients): a rider account with no age of its own and none in a barn's
-// records is of unknown age, which it treats as a minor's. /auth/me marks an account that is asked for its date of
-// birth (needs_birthdate, routes/auth.py), so no answer is offered to one. An age that only a barn's record holds is
-// not sent to this screen.
+// It takes no answer from a minor either, and it reads the age from more than this screen is sent
+// (core/minor_communication.resolve_minor_recipients): the stored account's own status and date of birth, a student
+// profile linked to it, a barn's student or rider row that names it, and, for a stored role of rider with none of
+// those, unknown age, which it treats as a minor's. This screen is sent only the account's own status and date of
+// birth, so those alone withhold an answer here (isMinorAccount: a status other than adult, or a date of birth under
+// 18). Anyone else who is connected is offered the answer, and a refusal comes back in the server's words with what
+// was typed kept. /auth/me's needs_birthdate is not part of the rule: with the date-of-birth step off it follows the
+// role in the barn being worked in, where the server reads the stored role, and it takes no account of a barn's
+// records.
 export function mayAnswerVisitPrep(user, horse) {
   const uid = user?.id;
-  if (!uid || !horse || isMinorAccount(user) || user?.needs_birthdate) return false;
+  if (!uid || !horse || isMinorAccount(user)) return false;
   if (OWNER_FIELDS.some((f) => horse[f] === uid) || OWNER_LIST_FIELDS.some((f) => (horse[f] || []).includes(uid))) return true;
   if (TRAINER_FIELDS.some((f) => horse[f] === uid)) return true;
   const [barn, role] = homeBarnAndRole(user);

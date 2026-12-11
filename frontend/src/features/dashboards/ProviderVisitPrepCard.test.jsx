@@ -247,7 +247,7 @@ describe("a server error with no words of the app's does not say whether the sav
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  test("an apply that gets a gateway's page says it may have been added, and reads the card again", async () => {
+  test("an apply that gets a gateway's page says it may have been saved, and reads the card again", async () => {
     serve({ templates: [template({ items: [{ key: "i1", label: "Any lameness?", kind: "readiness" }] })], lists: [] });
     api.post.mockRejectedValueOnce(refused(502));
     show();
@@ -262,18 +262,20 @@ describe("a server error with no words of the app's does not say whether the sav
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  // Not sent by these routes today: the body is the one core/limited_trial sends with its 503 on other routes.
-  test("a server error that carries the app's own words (not sent by these routes today) shows those words, and the card is not read again", async () => {
-    const words = "We couldn't check your plan just now. Nothing was changed; please try again in a moment.";
-    serve({ templates: [], lists: [] });
-    api.post.mockRejectedValueOnce(refused(503, { code: "plan_check_unavailable", message: words }));
+  // The apply route answers 503 with these words when the provider's grants cannot be read
+  // (core/provider_access.provider_grants, reached through recipients_for_horse), which is before anything is written.
+  test("an apply that gets a 503 saying provider access is unavailable shows those words, and the card is not read again", async () => {
+    const words = "Provider access is temporarily unavailable";
+    serve({ templates: [template({ items: [{ key: "i1", label: "Any lameness?", kind: "readiness" }] })], lists: [] });
+    api.post.mockRejectedValueOnce(refused(503, words));
     show();
-    const form = await screen.findByTestId("provider-visit-prep-template-form");
-    fireEvent.change(within(form).getByLabelText("Template name"), { target: { value: "Dentist" } });
-    fireEvent.change(within(form).getByLabelText("Item 1"), { target: { value: "Halter on" } });
+    const form = await screen.findByTestId("provider-visit-prep-apply-form");
+    fireEvent.change(within(form).getByLabelText("Template"), { target: { value: "pvpt1" } });
+    fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
+    fireEvent.change(within(form).getByLabelText("Day of the visit"), { target: { value: "2026-12-01" } });
     const before = templateReads();
-    fireEvent.click(within(form).getByTestId("provider-visit-prep-template-save"));
-    await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-template-error").textContent).toBe(words));
+    fireEvent.click(within(form).getByTestId("provider-visit-prep-apply"));
+    await waitFor(() => expect(within(form).getByTestId("provider-visit-prep-apply-error").textContent).toBe(words));
     await settle();
     expect(templateReads()).toBe(before);
   });
