@@ -176,14 +176,40 @@ def _owners_now(horse: Dict[str, Any]) -> Set[str]:
     return out
 
 
+async def _owning_now(db, horse: Dict[str, Any], owners: Set[str], people: FrozenSet[str]) -> FrozenSet[str]:
+    """Which of ``people`` own the horse now: named on its owner fields, or linked now to an owner record named there,
+    as the readers of an owner update read a record (core/leasee_grants.people_named_here: a record of the horse's own
+    barn, by ``RECORD_PEOPLE_FIELDS``; a record of another barn, or a horse of none, names no one). Saying who owns now
+    is all a link does here: it never exempts anyone (``cut_for``)."""
+    from core.leasee_grants import RECORD_PEOPLE_FIELDS
+    direct = people & owners
+    rest = sorted(people - direct)
+    barn_id = horse.get("barn_id")
+    if not rest or not owners or not isinstance(barn_id, str) or not barn_id:
+        return frozenset(direct)
+    linked: Set[str] = set()
+    records = await db.owners.find(
+        {"id": {"$in": sorted(owners)}, "barn_id": barn_id, "$or": [{f: {"$in": rest}} for f in RECORD_PEOPLE_FIELDS]},
+        {"_id": 0, **{f: 1 for f in RECORD_PEOPLE_FIELDS}}).to_list(None)
+    for record in records:
+        for field in RECORD_PEOPLE_FIELDS:
+            value = record.get(field)
+            linked.update(v for v in (value if isinstance(value, list) else [value]) if v in rest)
+    return frozenset(direct | linked)
+
+
 async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[Cache] = None, *,
                   owner_links: Iterable[str] = (), wards: Iterable[str] = ()) -> Optional[str]:
     """The instant before which these readers (people: a reader, or the minors a guardian reads for) do not read the
     horse's fenced-kind rows, or None for no fence.
-    - Only an owner is fenced: a reader named on none of the horse's owner fields (a lessee, FD-08) reads as before.
-      ``owner_links`` (owner records linked to the reader now) count towards that, and towards nothing else.
+    - Only an owner is fenced: a reader who owns the horse now neither directly (named on its owner fields) nor through
+      an owner record (``_owning_now``) reads as before (a lessee, FD-08). The record link is resolved here, where the
+      fence is decided, for each person judged, so no caller can leave it out (#1888, the lead's ruling on 4015cd75,
+      item 1). ``owner_links`` (owner records a caller found linked to the reader now) count as well, towards that and
+      towards nothing else.
     - A reader who owns the horse now is judged as themselves. Otherwise ``wards`` (the minors a verified guardian
-      reads for) who own it now are judged in their place; the ward list is candidates, so only owning wards count.
+      reads for) who own it now, directly or through an owner record, are judged in their place; the ward list is
+      candidates, so only owning wards count.
     - Exemption is plain membership of ``reader_ids`` in the list recorded on the transfer row, never through a
       link: who stands behind a record now is not who owned the horse at the sale (lead, 16 Nov 22:03Z)."""
     given = list(reader_ids)
@@ -196,13 +222,15 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
     if cache is not None and key in cache:
         return cache[key]
     try:
-        horse = await db.horses.find_one({"id": key[0]}, {"_id": 0, "ownership_transfer_last_id": 1, MERGE_FENCE: 1,
-                                                          "ownership_transfer_last_at": 1, **{f: 1 for f in OWNER_FIELDS}})
+        horse = await db.horses.find_one({"id": key[0]}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1,
+                                                          MERGE_FENCE: 1, "ownership_transfer_last_at": 1,
+                                                          **{f: 1 for f in OWNER_FIELDS}})
         if horse is None:
             cut: Optional[str] = EVERY_ROW
         else:
             owners = _owners_now(horse)
-            judged = readers if (readers | links) & owners else minors & owners
+            owning = await _owning_now(db, horse, owners, readers | minors)
+            judged = readers if readers & owning or links & owners else minors & owning
             stamp = horse.get("ownership_transfer_last_at")
             if not judged and not minors:
                 cut = None   # not an owner now (a lessee, FD-08)

@@ -28,6 +28,17 @@ class OpenRecovery(BaseModel):
         return self
 
 
+class HeldSave(BaseModel):
+    """#1888, the lead's ruling on 4015cd75 (item 2): the held-save exit, asked by the care-plan form's own context (the
+    one it opens its draft in), and whether to clear the held save."""
+    model_config = ConfigDict(extra="forbid")
+    adapter: str = Field(..., min_length=1, max_length=60)
+    subject_id: Optional[str] = Field(None, max_length=200)
+    record_id: Optional[str] = Field(None, max_length=200)
+    source_version: Optional[str] = Field(None, max_length=200)
+    clear: bool = Field(False, strict=True)
+
+
 class SaveRecovery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(..., ge=0, le=2**53 - 2, strict=True)
@@ -84,6 +95,14 @@ def build_router(*, db, get_current_user):
     async def open_recovery(body: OpenRecovery, response: Response, user=Depends(get_current_user)):
         await _only_a_transfer_draft(user, body.adapter)
         return await respond(response, store.open(user, body.model_dump(mode="json")))
+
+    @router.post("/held-save")
+    async def held_save(body: HeldSave, response: Response, user=Depends(get_current_user)):
+        """#1888, the lead's ruling on 4015cd75 (item 2): whether a held care-plan save that tells the owner was saved,
+        for someone who may no longer tell the owner, and, with ``clear``, clearing it (core/input_recovery.held_save)."""
+        await _only_a_transfer_draft(user, body.adapter)   # as a discard: a read-only barn clears nothing
+        context = body.model_dump(mode="json", exclude={"clear"})
+        return await respond(response, store.held_save(user, context, clear=body.clear))
 
     @router.get("")
     async def discover_recovery(response: Response, adapter: str = Query(...), after: Optional[UUID] = Query(None), subject_id: Optional[str] = Query(None, min_length=1, max_length=256), device_check: bool = Query(False), user=Depends(get_current_user)):

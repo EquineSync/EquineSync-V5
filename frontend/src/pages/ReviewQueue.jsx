@@ -77,7 +77,6 @@ function ReviewQueueWorkspace({ user }) {
   if (!canReview) return <Navigate to="/" replace />;
 
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "Horse";
-  // #1888 item 4: the queue lists only the updates the server says this person may approve.
   // #1888 item 4: Approve follows the server's per-row may_publish. Sending an update back needs only the review
   // capability, so every row stays listed with Request changes (the review of this successor, finding 6).
   const rows = items;

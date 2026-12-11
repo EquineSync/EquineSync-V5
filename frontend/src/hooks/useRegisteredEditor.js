@@ -361,7 +361,11 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       return null;
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
-  return { ...scope, capture, locked, recovery, requestConfig: scope.requestConfig,
+  // #1888, the lead's ruling on 4015cd75 (item 2): the protected draft's own context, for an exit asked by it (the care
+  // plan's held-save exit), and a way to open the draft again once that exit has cleared it.
+  const recoveryContext = { adapter, subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion };
+  const reopen = () => setEpoch(n => n + 1);
+  return { ...scope, capture, locked, recovery, recoveryContext, reopen, requestConfig: scope.requestConfig,
     pending: hasPending(pendingCreate), pendingAttempt: pendingCreate, busy, error, execute, check, setError, auditNotice,
     guardLeave: recovery.guardLeave, disabled: locked || busy || hasPending(pendingCreate) || !recovery.ready || baseVersion === REVIEW_REQUIRED };
 }

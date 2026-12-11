@@ -41,6 +41,46 @@ export function changeNotice(ack, notify) {
   return notify ? "Care plan changed; the owner was not told" : "Care plan changed";
 }
 
+// #1888, the lead's ruling on 4015cd75 (item 2): the form holds a save that tells the owner, and the person may no longer
+// tell the owner, so the form does not open (plan_fields_only) and Check saved action is refused. This asks, by the
+// form's own context, only whether their change was saved, then clears the held save when they choose, and the form
+// opens again for a plain change. It never shows the owner's copy, its readers or the held input.
+const HELD_SAVE = "/recovery-drafts/held-save";
+function HeldTellExit({ editor }) {
+  const [answer, setAnswer] = useState(null);
+  const [working, setWorking] = useState(false);
+  const [failure, setFailure] = useState("");
+  const ask = async (clear) => {
+    setWorking(true); setFailure("");
+    try {
+      const { data } = await api.post(HELD_SAVE, { ...editor.recoveryContext, clear }, editor.requestConfig);
+      setAnswer(data);
+      if (data?.cleared) {
+        toast.success(data.change_saved ? "Held save cleared. Your change stays on the care plan; you can record a plain change."
+          : "Held save cleared. That change was not saved; you can record a plain change.");
+        editor.reopen();
+      }
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      setFailure(detail?.message || "The held save could not be checked. Try again.");
+    } finally { setWorking(false); }
+  };
+  return (
+    <div className="rounded-lg border border-equine-hairline p-3 mb-3 text-[13px]" data-testid="care-plan-held-save">
+      <div className="label-eyebrow mb-1">Held save: tells the owner</div>
+      <p className="text-equine-ink">This form holds a save that tells the owner, and you can no longer tell the owner, so the form can't open with it. Check whether your change was saved, then clear the held save to record a plain change.</p>
+      {answer && <p className="text-equine-ink mt-2" data-testid="care-plan-held-save-outcome">{answer.change_saved
+        ? "Saved: your change is on the care plan. Clearing the held save keeps it."
+        : "Not saved: your change is not on the care plan. Clearing the held save discards it."}</p>}
+      {failure && <p role="alert" className="text-equine-ink mt-2" data-testid="care-plan-held-save-failure">{failure}</p>}
+      <div className="flex gap-2 mt-2">
+        <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(false)}>Check held save</button>
+        {answer && <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(true)}>Clear held save</button>}
+      </div>
+    </div>
+  );
+}
+
 // Visits already landed on #care-plan-changes, kept outside the component so a remount remembers (one entry per link).
 const LANDED_VISITS = new Set();
 
@@ -175,6 +215,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
       <p className="text-[12.5px] text-equine-inkMuted mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
       <CareEditorStatus editor={editor} />
+      {canEdit && !ownerView && editor.recovery?.openFailed && editor.recovery?.code === "plan_fields_only" && <HeldTellExit editor={editor} />}
       {canEdit && !ownerView && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="care-plan-change-form">
           <label className="block"><div className="label-eyebrow mb-1.5">Section</div><select disabled={editor.busy || editor.pending || editor.locked} value={section} onChange={(e) => { revise(); setSection(e.target.value); setField((FIELDS[e.target.value] || [])[0]); }} data-testid="care-plan-section" className={input}>{Object.entries(SECTIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>

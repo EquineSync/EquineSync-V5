@@ -583,6 +583,17 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             await _check_experience(db, user, subject, kind)
 
 
+CARE_PLAN_CHANGE = "care_editor_plan_change"
+
+
+def held_tell(payload):
+    """The care-plan save held in a protected draft's snapshot when it tells the owner (its exact input carries
+    ``notify_owner`` or an ``owner_*`` field: the owner's copy, the version it was reviewed at, its readers), or None."""
+    held = payload.get("pendingCreate") if isinstance(payload.get("pendingCreate"), dict) else {}
+    data = held.get("data") if isinstance(held.get("data"), dict) else {}
+    return held if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data) else None
+
+
 async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
@@ -597,14 +608,12 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
         if not horse or is_removed_custodian(user, horse):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
-    if adapter == "care_editor_plan_change":
+    if adapter == CARE_PLAN_CHANGE:
         # The B12 recheck of 93696836, correction 2: a held care-plan save that tells the owner keeps the owner's copy,
         # its reviewed version and its readers in its exact input. Its snapshot, its key and its export are released
         # only to someone who may tell the owner now, read as the save and its recovery read them (a manager demoted
         # to plan-only authority on the same account is refused, plan_fields_only); a plain draft, as before.
-        held = payload.get("pendingCreate") if isinstance(payload.get("pendingCreate"), dict) else {}
-        data = held.get("data") if isinstance(held.get("data"), dict) else {}
-        if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data):
+        if held_tell(payload) is not None:
             from core import owner_update_publication as publication
             await publication.confirm_publisher(db, user, row.get("subject_id"), may=publication.may_tell_the_owner,
                                                 hold=False)
@@ -749,6 +758,13 @@ class RecoveryStore:
                 "snapshot_write_id": snapshot_write_id,
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
+    @staticmethod
+    def _scope(user, context):
+        """The exact protected context a form opens its default draft in, and its key."""
+        scope = {k: context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")}
+        scope.update(user_id=user["id"], barn_id=resolve_barn_id(user))
+        return scope, hashlib.sha256(canonical(scope)).hexdigest()
+
     async def open(self, user, context):
         active, keys, policy = configuration()
         await authorize(self.db, user, context)
@@ -759,9 +775,7 @@ class RecoveryStore:
             return await self._response(row, user, keys)
         if context["adapter"] == comms_features.PAPERWORK_RENEWAL and not comms_features.enabled(comms_features.PAPERWORK_RENEWAL):
             fail(404, "recovery_not_offered", "Paperwork renewal changes are unavailable.")
-        scope = {k: context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")}
-        scope.update(user_id=user["id"], barn_id=resolve_barn_id(user))
-        scope_key = hashlib.sha256(canonical(scope)).hexdigest()
+        scope, scope_key = self._scope(user, context)
         # One active default draft per exact protected context. Concurrent
         # tab updates are revision fenced; a discarded row remains separate.
         await self.rows.create_index([("scope_key", 1)], unique=True, partialFilterExpression={"state": "active"}, name="active_recovery_scope")
@@ -782,6 +796,65 @@ class RecoveryStore:
                 if row is None:
                     fail(409, "recovery_conflict", "The recovery context changed. Reopen this form.")
         return await self._response(row, user, keys)
+
+    async def held_save(self, user, context, *, clear=False):
+        """#1888, the lead's ruling on 4015cd75 (item 2): the way out for someone whose care-plan form holds a save that
+        tells the owner once they may no longer tell the owner. The form does not open for them (its snapshot and key
+        are the owner's copy, ``validate_subject_fields``), Check saved action is refused and discarding waits on the
+        save. Asked by the form's own context, this says only whether their change was saved; with ``clear`` it also
+        tombstones the held draft, as a discard does, so that the form opens empty for a plain change. It releases
+        nothing of the owner's copy, the version it was reviewed at, its readers or the held input, and it neither
+        completes, repeats nor publishes anything: an owner update already published stays published and readable in
+        the app, and its email, if it was not queued, is not queued by this. Refused (409) to someone who may still
+        tell the owner (their way is Check saved action) and for a held save that tells no owner (the form opens)."""
+        _, keys, _ = configuration()
+        if context.get("adapter") != CARE_PLAN_CHANGE:
+            fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
+        await authorize(self.db, user, context)
+        _, scope_key = self._scope(user, context)
+        row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
+        if row is None:
+            fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
+        from core.recovery_disposition import require_current_policy
+        require_current_policy(row)
+        held = held_tell(self._decrypt_snapshot(row, _unwrap(row, keys)))
+        if held is None or not isinstance(held.get("request_id"), str) or not held["request_id"]:
+            fail(409, "held_save_not_told", "This form holds no save that tells the owner. Open the form to continue.")
+        from core import owner_update_publication as publication
+        try:
+            await publication.confirm_publisher(self.db, user, row.get("subject_id"), may=publication.may_tell_the_owner,
+                                                hold=False)
+        except HTTPException as refused:
+            if refused.status_code != 403:
+                raise
+        else:
+            fail(409, "held_save_still_yours", "You may still tell the owner. Open the form and use Check saved action.")
+        saved = await self._held_change_saved(user, row, held)
+        if clear:
+            updated = await self.rows.find_one_and_update(
+                {"_id": row["_id"], "state": "active", "revision": row["revision"]},
+                {"$set": {"state": "discarded", "discarded_at": now(), "discarded_revision": row["revision"]},
+                 "$inc": {"revision": 1}},
+                return_document=ReturnDocument.AFTER)
+            if updated is None:
+                fail(409, "recovery_conflict", "This draft changed before it could be cleared.")
+        return {"change_saved": saved, "cleared": bool(clear)}
+
+    async def _held_change_saved(self, user, row, held):
+        """Whether the held save's change is on the plan: a care-plan change of this horse and barn made by its command
+        (as the receipt read finds it, routes/horse_ledger._claimed_change), or named by its completed result."""
+        from core import editor_commands
+        claim = await self.db[editor_commands.COLLECTION].find_one(
+            editor_commands.identity(user, CARE_PLAN_CHANGE, held.get("action") or "save", held["request_id"]),
+            {"_id": 1, "state": 1, "result": 1})
+        if claim is None:
+            return False
+        scope = {"horse_id": row.get("subject_id"), "barn_id": resolve_barn_id(user)}
+        if await self.db.care_plan_changes.find_one({**scope, "editor_command_id": claim["_id"]}, {"_id": 1}):
+            return True
+        named = (claim.get("result") or {}).get("id") if isinstance(claim.get("result"), dict) else None
+        return bool(claim.get("state") == "completed" and isinstance(named, str) and named
+                    and await self.db.care_plan_changes.find_one({**scope, "id": named}, {"_id": 1}))
 
     async def _holds_input(self, row):
         """Whether the server itself knows of input on this row: text, a completion marker, a preserved file, or a device

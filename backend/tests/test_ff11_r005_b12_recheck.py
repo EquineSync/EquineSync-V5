@@ -244,7 +244,9 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
             reopened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
             assert reopened.status_code == 200, reopened.text
             assert reopened.json()["snapshot"] is None and reopened.json()["draft_id"] != draft_id
-            plain = await client.post(SAVE, json=await care._editor_body(client, "care-plain-after", dict(PLAIN)))
+            # A plain change of its own: after a saved held save, its paddock is already the plan's.
+            after = {**PLAIN, "sections": {"turnout": {"pasture_paddock_assignment": "South paddock"}}}
+            plain = await client.post(SAVE, json=await care._editor_body(client, "care-plain-after", after))
             assert plain.status_code == 200 and plain.json()["state"] == "completed", plain.text
         for answer in (learned, cleared):
             for private in (data["owner_copy"], data["owner_reviewed_version"] or "never", "owner_audience_user_ids",

@@ -377,18 +377,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return clean(existing)
         return clean(doc)
 
-    async def _owner_links(user, cache: dict) -> list:
-        """#1888, r4866141555: the owner records of this barn linked to the reader now (core/leasee_grants
-        RECORD_PEOPLE_FIELDS), read once per request (``cache``). The previous owner's fence counts them towards the
-        reader being an owner now, judged as one, and towards nothing else (core/ownership_period.cut_for)."""
-        key = ("owner_links", user["id"])
-        if key not in cache:
-            rows = await db.owners.find(
-                barn_filter(user, {"$or": [{field: user["id"]} for field in fd08.RECORD_PEOPLE_FIELDS]}),
-                {"_id": 0, "id": 1}).to_list(None)
-            cache[key] = sorted({row["id"] for row in rows if isinstance(row.get("id"), str) and row["id"]})
-        return cache[key]
-
     async def _owner_copy(doc, user, direct: bool, guarded, proof: dict, cuts: dict):
         """FF-11-R005, FF11-1: what an owner-side reader gets of a published update, or None. ``direct``: the horse is
         theirs and the minor-sender rule lets them read it (C47). Their own copy if it was published to them; failing
@@ -399,8 +387,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import owner_update_readers as readers
         from core import ownership_period
         hid = doc.get("horse_id")
-        if direct and await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], cache=cuts,
-                                                                   owner_links=await _owner_links(user, cuts)) \
+        if direct and await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], cache=cuts) \
                 and await publication.reaches(db, doc, [user["id"]], proof):
             return readers.owner_view(doc)
         if hid in guarded:
