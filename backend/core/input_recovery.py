@@ -829,9 +829,9 @@ class RecoveryStore:
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         held = held_tell(self._decrypt_snapshot(row, _unwrap(row, keys)))
-        # The same test the form's open applies (validate_subject_fields), so a save the form will not open is one the
-        # exit answers (the fresh review of 21ec116f, finding 6); one with no request id is answered not saved.
-        if held is None:
+        # A held save always carries its request id: the draft refuses one without (recovery_care_editors.validate_payload,
+        # 422 "Invalid command identity"), so the form's open and this exit judge the same saves.
+        if held is None or not isinstance(held.get("request_id"), str) or not held["request_id"]:
             fail(409, "held_save_not_told", "This form holds no save that tells the owner. Open the form to continue.")
         from core import owner_update_publication as publication
         try:
@@ -867,11 +867,8 @@ class RecoveryStore:
         """Whether the held save's change is on the plan: a care-plan change of this horse and barn made by its command
         (as the receipt read finds it, routes/horse_ledger._claimed_change), or named by its completed result."""
         from core import editor_commands
-        request_id = held.get("request_id")
-        if not isinstance(request_id, str) or not request_id:
-            return False   # no command can have been sent for it
         claim = await self.db[editor_commands.COLLECTION].find_one(
-            editor_commands.identity(user, CARE_PLAN_CHANGE, held.get("action") or "save", request_id),
+            editor_commands.identity(user, CARE_PLAN_CHANGE, held.get("action") or "save", held["request_id"]),
             {"_id": 1, "state": 1, "result": 1})
         if claim is None:
             return False

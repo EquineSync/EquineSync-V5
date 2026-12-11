@@ -398,28 +398,30 @@ def test_two_clears_at_once_are_both_answered_cleared(mongo, monkeypatch):
 
 
 @pytest.mark.requires_mongo
-def test_a_told_save_without_its_request_id_is_not_saved_and_can_be_cleared(mongo, monkeypatch):
-    """The fresh review of 21ec116f (finding 6). A held save that tells the owner but carries no request id (only a
-    malformed snapshot does) is refused to the demoted holder when the form opens (plan_fields_only), as any told save
-    is. The exit treats it the same way: no command can have saved it, so it answers not saved, and it clears, so the
-    form opens. Before, the exit answered that the draft held no told save while the form still refused to open."""
+def test_a_told_save_cannot_be_held_without_its_request_id_so_the_form_and_the_exit_agree(mongo, monkeypatch):
+    """The fresh review of 21ec116f (finding 6) asked about a held save that tells the owner but carries no request id:
+    the form's open would refuse it (plan_fields_only) while the exit answered that it held no told save. No such draft
+    can be written: the draft refuses a held save without its request id (422, recovery_care_editors.validate_payload,
+    there since the care editors' recovery began). Afterwards the form opens for the demoted holder and the exit, asked,
+    says the form holds no told save: they agree."""
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
     planner = {**care.MANAGER, "role": "trainer"}
 
     async def check(db):
         await care.seed(db)
         async with _drafts_client(db, care.MANAGER) as client:
-            await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")), request_id=None)
+            data = await care._tell(client, dict(care.MOVED, effective_date="2026-12-10"))
+            opened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
+            payload = {"form": {}, "baseVersion": "source-1", "acknowledged": None, "submittedAction": None,
+                       "pendingCreate": {"action": "save", "state": "unknown", "data": data}}
+            refused = await client.put("/recovery-drafts/" + opened.json()["draft_id"], json=encrypted(opened.json(), payload))
+            assert refused.status_code == 422 and refused.json()["detail"]["message"] == "Invalid command identity.", refused.text
         await care._now_only_a_turnout_plan_editor(db, planner)
         async with _drafts_client(db, planner) as client:
-            refused = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
-            assert refused.status_code == 403 and refused.json()["detail"] == PLAN_ONLY, refused.text
-            learned = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
-            assert learned.status_code == 200 and learned.json() == {"change_saved": False, "cleared": False}, learned.text
-            cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
-            assert cleared.status_code == 200 and cleared.json() == {"change_saved": False, "cleared": True}, cleared.text
-            opened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
-            assert opened.status_code == 200 and opened.json()["snapshot"] is None, opened.text
+            reopened = await client.post("/recovery-drafts/open", json=DESCRIPTOR)
+            assert reopened.status_code == 200 and reopened.json()["snapshot"] is None, reopened.text
+            asked = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            assert asked.status_code == 409 and asked.json()["detail"]["code"] == "held_save_not_told", asked.text
     care.run_db(check)
 
 
