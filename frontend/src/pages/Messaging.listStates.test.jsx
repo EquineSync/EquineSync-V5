@@ -72,6 +72,7 @@ test("Retry reads the inbox again and shows what arrives", async () => {
   expect(await screen.findByTestId("message-row-m1")).toBeInTheDocument();
   expect(reads()).toBe(2);
   expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
+  expect(within(inbox()).queryByRole("status")).not.toBeInTheDocument();
 });
 
 test("while Retry reads, the inbox says it is loading, not the old failure", async () => {
