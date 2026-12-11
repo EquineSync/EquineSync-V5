@@ -168,16 +168,54 @@ test("picking several files at once never takes the draft past 20", async () => 
   expect(screen.queryByText(/y\.pdf/)).not.toBeInTheDocument();
 });
 
-test("a file removed from the message that comes back is not sent, and says so", async () => {
+async function leftOut() {
+  // f2 is removed from the message while it is unavailable, then comes back (back online, say).
   mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f2"] };
   mockFiles.initial = [row("f1", "report.pdf")];
   await open();
   fireEvent.click(within(await screen.findByTestId("message-attachments-unavailable")).getByRole("button", { name: "Remove the unavailable file from this message" }));
-  await act(async () => { mockFiles.setFiles([row("f1", "report.pdf"), row("f2", "xray.png")]); });   // back online, say
+  await act(async () => { mockFiles.setFiles([row("f1", "report.pdf"), row("f2", "xray.png")]); });
+}
+
+test("a file in the draft that isn't part of the message holds Send until the author decides", async () => {
+  await leftOut();
   expect(screen.getByTestId("message-attachment-names")).toHaveTextContent("xray.png · Not part of this message");
+  const held = screen.getByTestId("message-attachments-unavailable");
+  expect(within(held).getByRole("alert")).toHaveTextContent("1 file in this draft isn't part of the message. Add it to the message or remove it before sending.");
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { fireEvent.submit(screen.getByTestId("message-form")); });
+  expect(sends()).toEqual([]);
+});
+
+test("removing the left-out file sends the rest, and nothing is left to go with the next message", async () => {
+  await leftOut();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Remove xray.png" })); });
+  expect(mockFiles.calls).toEqual([["remove", "f2"]]);
+  expect(sendButton()).not.toBeDisabled();
   fireEvent.click(sendButton());
   await waitFor(() => expect(sends()).toHaveLength(1));
-  expect(mockFiles.calls).toEqual([["messageAttachment", "f1"]]);
+  expect(mockFiles.calls).toEqual([["remove", "f2"], ["messageAttachment", "f1"]]);
+});
+
+test("a left-out file can be added back to the message", async () => {
+  await leftOut();
+  fireEvent.click(screen.getByRole("button", { name: "Add xray.png to this message" }));
+  expect(mockSaved.value.form.draft_attachment_ids).toEqual(["f1", "f2"]);
+  expect(sendButton()).not.toBeDisabled();
+  fireEvent.click(sendButton());
+  await waitFor(() => expect(sends()).toHaveLength(1));
+  expect(mockFiles.calls).toEqual([["messageAttachment", "f1"], ["messageAttachment", "f2"]]);
+});
+
+test("the cap counts every file the draft holds, as the server does", async () => {
+  // 19 chosen and one left out: the draft holds 20 active files, so a 21st isn't preserved.
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: Array.from({ length: 19 }, (_, i) => `f${i}`) };
+  mockFiles.initial = [...Array.from({ length: 19 }, (_, i) => row(`f${i}`, `f${i}.pdf`)), row("left", "left.pdf")];
+  const { toast } = require("sonner");
+  await open();
+  await act(async () => { fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: [new File(["%PDF"], "extra.pdf", { type: "application/pdf" })] } }); });
+  expect(toast.error).toHaveBeenCalledWith("A message can carry at most 20 files.");
+  expect(screen.queryByText(/extra\.pdf/)).not.toBeInTheDocument();
 });
 
 test("while a sent message is being checked, files it used up don't hold Check message", async () => {
