@@ -69,8 +69,8 @@ def _limit_setting(name: str, production: str, development: str, env: Optional[M
     explicit = (e.get(name) or "").strip()
     if explicit:
         return explicit
-    from core.config import is_production
-    return production if is_production(e) else development
+    from core.config import public_auth_service
+    return production if public_auth_service(e) else development
 
 
 def _fallback(name: str, production: str, development: str) -> str:

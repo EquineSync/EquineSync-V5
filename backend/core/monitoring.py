@@ -7,6 +7,7 @@ turn monitoring on through environment variables only.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
@@ -98,28 +99,66 @@ def _is_no_data_request(event: dict[str, Any]) -> bool:
     return any(name == p or name.startswith(p + "/") for name in names for p in _NO_DATA_PATHS)
 
 
-def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
-    # An assist read's frames hold its reason (route locals, the ASGI scope's raw headers and
-    # query string), so an error during one keeps no frame variables at all; nor does a request
-    # that can carry rider-health readings.
-    assist = _ASSIST_PATH in str((event.get("request") or {}).get("url") or "")
-    every_frame = assist or _is_no_data_request(event)
+def _credential_operation(event: dict[str, Any], frames: list) -> bool:
+    # Framework frames can hold parsed inputs and serialized responses. Match the
+    # concrete URL, the route template, or the active request when available.
+    for raw in ((event.get("request") or {}).get("url"), event.get("transaction"), request_path_var.get()):
+        if not isinstance(raw, str):
+            continue
+        path = urlsplit(raw.split(" ", 1)[-1]).path.rstrip("/")
+        if path.startswith("/api/auth/") or (
+                path.startswith("/api/student-profiles/") and path.endswith("/issue-login")):
+            return True
+
+    # BackgroundTasks may have no request. A mail send can run in a worker
+    # thread with only provider and executor frames, both holding its payload.
+    for frame in frames:
+        module = frame.get("module") or ""
+        function = (frame.get("function") or "").rsplit(".", 1)[-1]
+        if module in ("routes.auth", "core.auth_tokens") or module.startswith("resend."):
+            return True
+        if (module, function) in {
+            ("routes.student_guardians", "issue_student_login"),
+            ("auth_security", "rotate_refresh_token"), ("auth_security", "issue_refresh_token"),
+            ("auth_security", "_refresh_candidate"), ("auth_security", "consume_refresh_token"),
+            ("auth_security", "revoke_refresh_token"), ("auth_security", "_hash_token"),
+            ("mailer", "send"), ("mailer", "render"),
+        }:
+            return True
+    return False
+
+
+def _event_frames(event):
     for section in ("exception", "threads"):
         for value in (event.get(section) or {}).get("values") or []:
-            for frame in ((value or {}).get("stacktrace") or {}).get("frames") or []:
-                module = str(frame.get("module") or "")
-                if every_frame or any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
-                    frame.pop("vars", None)
+            yield from ((value or {}).get("stacktrace") or {}).get("frames") or []
 
 
 _NO_BODY_LOGGERS = ("core.provider_messaging", "core.communication_commands")
 
 
-def _drop_request_body(event: dict[str, Any]) -> None:
+def _scrub_sensitive_data(event: dict[str, Any]) -> None:
+    # An assist read's frames hold its reason (route locals, the ASGI scope's raw headers and
+    # query string), so an error during one keeps no frame variables at all; nor does a request
+    # that can carry rider-health readings.
+    assist = _ASSIST_PATH in str((event.get("request") or {}).get("url") or "")
+    frames = list(_event_frames(event))
+    credential_operation = _credential_operation(event, frames)
+    no_data = _is_no_data_request(event) or credential_operation
+    every_frame = assist or no_data
+    for frame in frames:
+        module = str(frame.get("module") or "")
+        if every_frame or any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
+            frame.pop("vars", None)
+
     request = event.get("request")
     if isinstance(request, dict) and "data" in request and (
-            _is_no_data_request(event) or str(event.get("logger") or "") in _NO_BODY_LOGGERS):
+            no_data or str(event.get("logger") or "") in _NO_BODY_LOGGERS):
         request["data"] = "[Filtered]"
+    if credential_operation:
+        response = (event.get("contexts") or {}).get("response")
+        if isinstance(response, dict) and "data" in response:
+            response["data"] = "[Filtered]"
 
 
 _GOOGLE_HOSTS = ("googleapis.com", "accounts.google.com")
@@ -135,15 +174,50 @@ def _scrub_google_http(data: Any) -> None:
             data[key] = "[Filtered]"
 
 
+# A verification or reset link carries its proof as the ``token`` query parameter (routes/auth.py builds
+# ``<origin>/verify-email?token=...`` and ``<origin>/reset-password?token=...``). Frame variables and bodies are
+# dropped for these operations, but a mail provider or HTTP client can quote the message it was handed in the error
+# it raises, and a breadcrumb can record a URL. So the parameter's value is taken out of an event's text: exception
+# messages, a logged message and its arguments, and breadcrumbs. Only this marked form can be recognised: a proof
+# quoted with nothing naming it is not.
+_TOKEN_QUERY_RE = re.compile(r"(?i)((?:^|[?&])(?:amp;)?token=)[^&#\s\"'<>]+")
+
+
+def _mask_link_proofs(value: Any) -> Any:
+    """``value`` with every ``token`` query value replaced, through lists and dicts; anything not text is kept."""
+    if isinstance(value, str):
+        return _TOKEN_QUERY_RE.sub(r"\1[Filtered]", value)
+    if isinstance(value, list):
+        return [_mask_link_proofs(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _mask_link_proofs(item) for key, item in value.items()}
+    return value
+
+
+def _mask_event_text(event: dict[str, Any]) -> None:
+    """A link's proof never leaves in an exception message or in the logged message that carries one."""
+    for value in (event.get("exception") or {}).get("values") or []:
+        if isinstance(value, dict) and isinstance(value.get("value"), str):
+            value["value"] = _mask_link_proofs(value["value"])
+    logentry = event.get("logentry")
+    if isinstance(logentry, dict):
+        for key in ("message", "formatted", "params"):
+            if key in logentry:
+                logentry[key] = _mask_link_proofs(logentry[key])
+    if isinstance(event.get("message"), str):
+        event["message"] = _mask_link_proofs(event["message"])
+
+
 def _mask_crumb(crumb: dict[str, Any]) -> None:
-    """A share-link token never leaves in a breadcrumb: its message, or any text in its data (FF-31-R006)."""
+    """A share-link token never leaves in a breadcrumb: its message, or any text in its data (FF-31-R006). Nor does
+    a verification or reset link's proof (``_mask_link_proofs``)."""
     if isinstance(crumb.get("message"), str):
-        crumb["message"] = mask_token_paths(crumb["message"])
+        crumb["message"] = _mask_link_proofs(mask_token_paths(crumb["message"]))
     data = crumb.get("data")
     if isinstance(data, dict):
         for key, value in data.items():
             if isinstance(value, str):
-                data[key] = mask_token_paths(value)
+                data[key] = _mask_link_proofs(mask_token_paths(value))
 
 
 def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
@@ -179,15 +253,15 @@ def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dic
     for span in event.get("spans") or []:
         _scrub_google_http(span.get("data"))
     _scrub_request(event)
-    _drop_request_body(event)
+    _scrub_sensitive_data(event)
     return event
 
 
 def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     if _private_oauth_request(event):
         return None
-    _drop_sensitive_frame_vars(event)
-    _drop_request_body(event)
+    _scrub_sensitive_data(event)
+    _mask_event_text(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
         _scrub_google_http(crumb.get("data"))
         _mask_crumb(crumb)
