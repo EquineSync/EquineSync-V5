@@ -17,7 +17,10 @@ const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
 // Only barn management posts a message with no person addressed (it reaches every member).
 const BARN_NOTICE_POSTERS = ["admin", "barn_owner", "barn_manager"];
 const BARN_NOTICE_REFUSED = "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach.";
-const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
+// FF-28-R010 PR 1: draft_attachment_ids are the private draft files the author chose. They stay in the draft, so a chosen
+// file that goes missing holds Send, and they are never sent to POST /messages.
+const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only", draft_attachment_ids: [] };
+const MAX_DRAFT_FILES = 20;
 // FF-28-R012 PR 1: the inbox says in words whether it is loading, couldn't load, or has nothing, so a failed read never
 // reads as "no messages".
 const LIST_FAILED = "Messages couldn't be loaded. Nothing has been changed. Try again.";
@@ -104,13 +107,31 @@ function MessagingWorkspace({ user }) {
   const draft = useCommunicationDraft({ adapter: "message_composer", form, setForm, emptyForm: EMPTY_FORM, label: "Message",
     validate: () => !form.subject.trim() || !form.body.trim() ? "Add a subject and message before sending." : !form.horse_id && !BARN_NOTICE_POSTERS.includes(user?.role) ? BARN_NOTICE_REFUSED : (form.horse_id || form.selected_recipient_ids?.length) && !recipientsReady ? "Review current care recipients before sending. Your draft remains held." : null,
     onLeaveSubmit: () => send(),
-    command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
+    command: (request_id, requestContext) => {
+      const { draft_attachment_ids: _chosen, ...fields } = form;   // the draft's own record, never part of the send
+      return api.post("/messages", { ...fields, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext);
+    },
     receiptPath: id => `/messages/send-receipts/${id}`,
     onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); locked.current = true; setListState("locked"); setSealed(n => n + 1); },
     onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : [detail?.message || "The message could not be sent.", detail?.hint].filter(Boolean).join(" ")); },
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
   const sending = uploading || draft.busy;
+  // FF-28-R010 PR 1: a file the draft chose that isn't in its file list is unavailable, and holds Send until removed.
+  // While the list can't be read, none of the chosen files can be confirmed.
+  const fileNames = useRef(new Map());
+  for (const f of files) fileNames.current.set(f.attachment_id, f.name);
+  const chosenFiles = Array.isArray(form.draft_attachment_ids) ? form.draft_attachment_ids : [];
+  const listedFiles = new Set(files.map((f) => f.attachment_id));
+  const unavailableFiles = attachments.ready ? chosenFiles.filter((id) => !listedFiles.has(id)) : chosenFiles;
+  const filesHeld = unavailableFiles.length > 0;
+  const forgetChosenFile = (id) => setForm((current) => ({ ...current, draft_attachment_ids: (current.draft_attachment_ids || []).filter((x) => x !== id) }));
+  const addFile = async (file) => {
+    if (chosenFiles.length >= MAX_DRAFT_FILES) throw new Error("A message can carry at most 20 files.");
+    const added = await attachments.preserve(file);
+    setForm((current) => ({ ...current, draft_attachment_ids: [...(current.draft_attachment_ids || []).filter((x) => x !== added.attachment_id), added.attachment_id] }));
+  };
+  const removeFile = (id) => attachments.remove(id).then(() => forgetChosenFile(id)).catch((error) => toast.error(error.message));
   // O2: a drafted message joins the compose box only while no send is held (its input stays exactly as sent),
   // adds to what is already written, and sets the subject only when it is empty. Recipients are never touched.
   const held = useRef(false);
@@ -154,6 +175,7 @@ function MessagingWorkspace({ user }) {
     if (sending) return;
     if (draft.pending) return draft.check();
     if (!form.subject.trim() || !form.body.trim()) { toast.error("Add a subject and message before sending."); return false; }
+    if (filesHeld) return false;   // the notice by the files says why
     setBlocked(null); setUploading(true);
     const version = generation.current;
     const current = () => version === generation.current;
@@ -273,12 +295,24 @@ function MessagingWorkspace({ user }) {
               <option value="admin_only">Admin Only</option>
             </select>
             <label className="block text-[11px] text-equine-inkMuted">Attachments (PDF, JPEG, PNG)
-              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!attachments.ready || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await attachments.preserve(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-[12px] mt-1" data-testid="message-attachments" />
+              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!attachments.ready || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await addFile(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-[12px] mt-1" data-testid="message-attachments" />
             </label>
-            {files.length > 0 && <div className="text-[12px] text-equine-inkMuted" data-testid="message-attachment-names">{files.map((f) => <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}<button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => attachments.remove(f.attachment_id).catch(error => toast.error(error.message))}>Remove file</button></div>)}</div>}
+            {files.length > 0 && <div className="text-[12px] text-equine-inkMuted" data-testid="message-attachment-names">{files.map((f) => <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}<button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => removeFile(f.attachment_id)}>Remove file</button></div>)}</div>}
+            {filesHeld && (
+              <div className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
+                <p role="alert">{!attachments.ready
+                  ? (attachments.error ? "The files chosen for this message can't be checked right now, so it can't be sent yet." : "Checking the files chosen for this message…")
+                  : `${unavailableFiles.length} ${unavailableFiles.length === 1 ? "file" : "files"} chosen for this message ${unavailableFiles.length === 1 ? "isn't" : "aren't"} available, so it can't be sent yet.`}</p>
+                {attachments.ready && unavailableFiles.map((id) => {
+                  const name = fileNames.current.get(id);
+                  return <div key={id} className="break-words">{name || "A chosen file"} is no longer available. It may have been removed, already sent, or your access changed.{" "}
+                    <button type="button" className="underline" onClick={() => forgetChosenFile(id)}>{name ? `Remove ${name} from this message` : "Remove the unavailable file from this message"}</button></div>;
+                })}
+              </div>
+            )}
             </fieldset>
             <p className="text-[12px]">Message text and selected file bytes are privately recoverable. Restoring them does not send the message.</p>
-            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
+            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || (!draft.pending && filesHeld)} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
           </form>
           {blocked && (
             <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-[13px] space-y-1.5">
