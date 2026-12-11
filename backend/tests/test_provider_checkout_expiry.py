@@ -186,25 +186,49 @@ def test_an_expiry_for_no_provider_invoice_changes_nothing(monkeypatch):
 
 def test_an_expiry_already_applied_is_answered_as_applied_and_changes_nothing(monkeypatch):
     """A delivery whose write landed but whose record did not finish is replayed by Stripe. The invoice already records
-    that session's expiry, so the replay is answered as applied and writes nothing, also once a later checkout has
-    recorded a session of its own."""
+    that session's expiry, so the replay is answered as applied and writes nothing: just after the release, once a later
+    checkout has recorded a session of its own, and once that session has paid the invoice (the first review)."""
     async def check(c, world):
-        db = world.db
+        db, fake = world.db, world.fake
         row, session = await _opened(c, world)
         event = _expiry(session, row)
         assert (await c.post(WEBHOOK, json=event)).status_code == 200
-        released = await _stored(db, row)
-        assert released["last_expired_checkout_session_id"] == session["id"]
-        for _ in range(2):
+        for later in ("none", "recorded", "paid"):
+            if later == "recorded":
+                assert (await _checkout(c, row)).status_code == 200
+            if later == "paid":
+                fresh = fake.sessions[-1]
+                fake.pay(fresh, "pi_fresh")
+                paid = _event("evt_paid", "checkout.session.completed", fresh, row, payment_status="paid",
+                              payment_intent="pi_fresh")
+                assert (await c.post(WEBHOOK, json=paid)).status_code == 200
+            now = await _stored(db, row)
+            assert now["last_expired_checkout_session_id"] == session["id"]
+            assert now["stripe_checkout_session_id"] != session["id"]
+            assert (now["status"] == "paid") == (later == "paid"), now
             await db.provider_billing_events.update_one({"id": "evt_expired"}, {"$set": {"processing_status": "failed"}})
             replay = await c.post(WEBHOOK, json=event)
             assert replay.status_code == 200 and replay.json() == {"ok": True}, replay.text
             assert await _delivery(db) == ("ok", f"invoice_checkout_expired {row['id']}", row["id"])
-            assert await _stored(db, row) == released
-            if released.get("stripe_checkout_session_id") is None:  # a later checkout records its own session
-                assert (await _checkout(c, row)).status_code == 200
-                released = await _stored(db, row)
-                assert released["stripe_checkout_session_id"] not in (None, session["id"])
+            assert await _stored(db, row) == now
+    run(check, monkeypatch)
+
+
+def test_two_deliveries_of_one_expiry_at_once_are_both_answered_as_applied(monkeypatch):
+    """The ledger lets a delivery still processing be delivered again, so two deliveries of one expiry can both read
+    the invoice before either writes. The one whose write then matches nothing finds the expiry it carries already
+    recorded and is answered as applied, not as failed (the first review)."""
+    async def check(c, world):
+        db = world.db
+        row, session = await _opened(c, world)
+        released = {"stripe_checkout_session_id": None, "settlement_status": None, "payment_attempt_status": "expired",
+                    "last_expired_checkout_session_id": session["id"]}
+        other_delivery = SimpleNamespace(provider_invoices=_WriteAfterRead(db.provider_invoices, released))
+        obj = _expiry(session, row)["data"]["object"]
+        assert (await spp.expire_provider_checkout(other_delivery, row["id"], obj)
+                == ("ok", f"invoice_checkout_expired {row['id']}", row["id"]))
+        stored = await _stored(db, row)
+        assert {k: stored.get(k) for k in RELEASED} == released
     run(check, monkeypatch)
 
 
@@ -244,28 +268,73 @@ def test_an_invoice_that_changes_while_the_release_runs_keeps_the_change(monkeyp
     run(check, monkeypatch)
 
 
-def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch):
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch, rail):
     """FF-33-R001 PR 3's bind records the session as the checkout would have, so its expiry releases the invoice the
-    same way. The bind's marker stays as the record of that lookup; a new checkout then pays the invoice as any other."""
+    same way, a bank transfer's too (the first review). The bind's marker stays as the record of that lookup; a new
+    checkout then pays the invoice as any other."""
     async def check(c, world):
         db, fake = world.db, world.fake
         row = await _issue(c, world)
-        await _lose_reply(c, world, row)
+        await _lose_reply(c, world, row, rail)
         capture_audit(monkeypatch, [])
         bound = await _lookup(db, row)
         assert bound.status_code == 200 and bound.json()["verdict"] == "bound", bound.text
         assert "an expiry releases the invoice" in bound.json()["next_step"]
         session = fake.sessions[-1]
         marked = await _stored(db, row)
+        assert marked["settlement_status"] == ("awaiting_authorization" if rail == "bank_transfer" else None)
         r = await c.post(WEBHOOK, json=_expiry(session, row))
         assert r.status_code == 200, r.text
         assert await _delivery(db) == ("ok", f"invoice_checkout_expired {row['id']}", row["id"])
         stored = await _stored(db, row)
-        assert stored["stripe_checkout_session_id"] is None and stored["payment_attempt_status"] == "expired"
+        assert {k: stored.get(k) for k in RELEASED} == {
+            "stripe_checkout_session_id": None, "settlement_status": None, "payment_attempt_status": "expired",
+            "last_expired_checkout_session_id": session["id"]}
         assert stored["checkout_lookup_bind"] == marked["checkout_lookup_bind"]
+        assert project_provider_invoice(stored)["collectable"]
         fake.lose_reply = False
-        assert (await _checkout(c, row)).status_code == 200
+        assert (await _checkout(c, row, rail)).status_code == 200
     run(check, monkeypatch)
+
+
+def test_an_expiry_ignored_while_the_release_was_off_is_answered_held(monkeypatch):
+    """The first review of PR 4: an expiry delivered while the release was switched off is recorded as ignored, and the
+    ledger answers its resend as a duplicate, so it cannot release the invoice. The lookup that then binds that expired
+    session (with the switch on, as it needs) finds it ignored and says the invoice stays held for manual
+    reconciliation: no release promised, no resend asked, no deadline. A lookup again answers the same."""
+    from core import invoice_checkout_lookup as shared
+    from core import provider_checkout_lookup as plookup
+
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        session = fake.sessions[-1]
+        await _expired_days_ago(db, row, session, days=1)
+        event = _expiry(session, row)
+        assert (await c.post(WEBHOOK, json=event)).status_code == 200
+        assert await _delivery(db) == ("ignored", "ignored checkout.session.expired", None)
+        monkeypatch.setenv("FINANCE_FEATURES", "provider_checkout_lookup")
+        capture_audit(monkeypatch, [])
+        bound = await _lookup(db, row)
+        assert bound.status_code == 200, bound.text
+        body = bound.json()
+        assert body["verdict"] == "bound" and body["events_to_resend"] == [], body
+        for step in (body["next_step"], None):
+            if step is None:  # the lookup again, as after a lost answer
+                again = await _lookup(db, row)
+                assert again.status_code == 409, again.text
+                step = again.json()["detail"]["next_step"]
+            assert plookup.IGNORED_EXPIRY in step and "stays held" in step, step
+            assert "releases the invoice" not in step and "resend that event" not in step, step
+            assert shared.RESEND_LIMIT not in step and "30 days" not in step, step
+        resent = await c.post(WEBHOOK, json=event)
+        assert resent.json() == {"ok": True, "duplicate": True}, resent.text
+        stored = await _stored(db, row)
+        assert stored["stripe_checkout_session_id"] == session["id"]
+        assert project_provider_invoice(stored)["collection_hold"] == HELD
+    run(check, monkeypatch, features="")
 
 
 def test_an_expiry_delivered_before_the_bind_releases_the_invoice_when_resent(monkeypatch):
@@ -279,6 +348,7 @@ def test_an_expiry_delivered_before_the_bind_releases_the_invoice_when_resent(mo
         session = fake.sessions[-1]
         await _expired_days_ago(db, row, session, days=1)
         held = await _stored(db, row)
+        assert "last_expired_checkout_session_id" not in held
         event = _expiry(session, row)
         assert (await c.post(WEBHOOK, json=event)).status_code == 200
         assert await _delivery(db) == ("failed", f"invoice_expiry_requires_reconciliation {row['id']}", row["id"])

@@ -56,9 +56,10 @@ an answer that binds nothing, it lands as it would have.
 
 A bound session's unpaid expiry releases the provider invoice, as any recorded session's does (FF-33-R001 PR 4,
 `routes.service_provider_payments.expire_provider_checkout`), behind this lookup's switch, so the next step says so, as
-the barn lookup's does. An expiry delivered while that switch was off was recorded as ignored, and Stripe's resend of it
-is answered as a duplicate, so the next step for a session already expired at the bind says that too. Behind its own
-switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714).
+the barn lookup's does. An expiry delivered while that switch was off is recorded as ignored, and Stripe's resend of it
+is answered as a duplicate, so it cannot release the invoice: the lookup reads the webhook record for one
+(`deliveries`), and a session whose expiry is recorded so is answered as held for manual reconciliation (the first
+review of PR 4). Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714).
 """
 from __future__ import annotations
 
@@ -74,12 +75,29 @@ AUDIT_ACTION = "admin.billing.provider_invoice.checkout_lookup"
 EVENTS = "provider_billing_events"
 RAILS = {tuple(types): rail for rail, types in psf.STRIPE_PAYMENT_METHOD_TYPES.items()}
 
-# FF-33-R001 PR 4: the release acts on expiries delivered while it is switched on. The webhook recorded one delivered
-# while it was off as ignored, and the ledger answers a resend of an ignored event as a duplicate
-# (`connect_webhook_ledger.claim`), so that expiry cannot release the invoice.
-IGNORED_BEFORE_RELEASE = (" An expiry delivered before this release was switched on (FINANCE_FEATURES="
-                          "provider_checkout_lookup) was recorded as ignored, and Stripe's resend of it is answered as a "
-                          "duplicate.")
+# FF-33-R001 PR 4: the release acts on expiries delivered while it is switched on. The webhook records one delivered
+# while it is off as ignored, and the ledger answers a resend of an ignored event as a duplicate
+# (`connect_webhook_ledger.claim`), so that expiry cannot release the invoice. The first review of PR 4: where the
+# webhook record shows the session's expiry so, the answer says the invoice stays held and asks for no resend
+# (releasing it is FF-33-R001 PR 5's); where the record could not be read, it says what a resend of such an expiry does.
+IGNORED_WHILE_OFF = (" An expiry delivered while this release was switched off (FINANCE_FEATURES="
+                     "provider_checkout_lookup) is recorded as ignored, and Stripe's resend of it is answered as a "
+                     "duplicate, so it cannot release the invoice.")
+IGNORED_EXPIRY = ("Its expiry event was delivered while this release was switched off (FINANCE_FEATURES="
+                  "provider_checkout_lookup), so it is recorded as ignored: Stripe's resend of it is answered as a "
+                  "duplicate and cannot release the invoice. The invoice stays held; it needs manual reconciliation.")
+EXPIRED = "checkout.session.expired"
+
+
+async def deliveries(db, session_id: str) -> Tuple[List[Dict[str, Any]], bool]:
+    """What the webhook record shows of this session's deliveries: those not recorded as applied that reached us
+    before now (`invoice_checkout_lookup.events_to_resend`), and whether its expiry is recorded as ignored. A session
+    the lookup binds names this invoice in its metadata, so the webhook ignores its expiry only while the release is
+    switched off. Raises if the record cannot be read."""
+    resend = await shared.events_to_resend(db, session_id, before=shared.now_iso(), collection=EVENTS)
+    ignored = await db[EVENTS].find_one({"object_id": session_id, "type": EXPIRED, "processing_status": "ignored"},
+                                        {"_id": 0, "id": 1})
+    return resend, ignored is not None
 
 
 def refusal(invoice: Dict[str, Any]) -> Optional[str]:
@@ -390,25 +408,30 @@ def _past_limits(*, paid: bool, expired: bool, transfer: bool) -> str:
     return shared.SETTLE_STEP_IF_PAID + (shared.RETURNED_PAST_LIMIT if transfer else shared.UNPAID_PAST_LIMIT)
 
 
-def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *,
+                  ignored: Optional[bool] = False) -> Dict[str, Any]:
     """The 409 answer to a lookup of a checkout an earlier lookup bound, from that lookup's row. Its own webhooks finish
     it: a payment, or an expiry, which releases the invoice (FF-33-R001 PR 4). A session that was paid when it was
     bound is answered as the bind was (Q33 on #1670), and so is one whose destination was inferred. Every answer asks
-    for a resend where one can help, so each names Stripe's limits and what follows them."""
+    for a resend where one can help, so each names Stripe's limits and what follows them. `ignored`: the record shows
+    the session's expiry recorded as ignored (`deliveries`); then nothing releases the invoice and no resend is asked."""
     status = row.get("session_status")
     paid, expired = row.get("session_payment_status") == "paid", status == "expired"
+    transfer = status == "complete" and not paid  # a bank transfer, which cannot expire
+    answer = {"code": shared.ALREADY_BOUND,
+              "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
+                          "looked up again."),
+              "action": row, "events_to_resend": resend}
+    if ignored and resend is not None and not paid and not transfer:
+        return {**answer, "next_step": "Stripe expired this session unpaid. " + IGNORED_EXPIRY}
     then, advice = _AT_BIND["paid" if paid else status if status in _AT_BIND else None]
-    # An expired session gets no payment webhook to confirm an inferred destination (the ninth independent review), and
-    # its expiry may have come while the release was switched off.
+    # An expired session gets no payment webhook to confirm an inferred destination (the ninth independent review). With
+    # the record unread, one that can have expired may have done so while the release was switched off.
     notes = ((INFERRED_STEP if row.get("destination_basis") == INFERRED and not expired else "")
-             + (IGNORED_BEFORE_RELEASE if expired and not resend else ""))
-    return {"code": shared.ALREADY_BOUND,
-            "message": (f"An earlier lookup recorded this checkout's Stripe session {row['session_id']}; nothing was "
-                        "looked up again."),
-            "action": row, "events_to_resend": resend,
+             + (IGNORED_WHILE_OFF if resend is None and not paid and not transfer else ""))
+    return {**answer,
             "next_step": (_record_part(resend) + " " + then + (advice if resend == [] else "") + notes
-                          + shared.RESEND_LIMIT
-                          + _past_limits(paid=paid, expired=expired, transfer=status == "complete" and not paid)
+                          + shared.RESEND_LIMIT + _past_limits(paid=paid, expired=expired, transfer=transfer)
                           + shared.resend_deadline(status, row.get("session_expires_at")))}
 
 
@@ -418,16 +441,19 @@ INFERRED_STEP = (" Its destination is the account the checkout would have paid, 
 
 
 def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any]]], *, now: datetime,
-                    basis: Optional[str] = None) -> str:
+                    basis: Optional[str] = None, ignored: Optional[bool] = False) -> str:
     """The next step a bind's answer gives, worded by what the session can still do (the tenth independent review
     read every combination): a record that could not be read is never called empty, a bank transfer still to settle
     is named as one, and an expired session, which its expiry event releases (FF-33-R001 PR 4), is asked for that
-    event."""
+    event, unless the record shows that event ignored while the release was switched off (`ignored`, the first review
+    of PR 4): then nothing releases the invoice and no resend is asked."""
     status, expires = session.get("status"), session.get("expires_at")
     paid, expired = session.get("payment_status") == "paid", status == "expired"
     transfer = status == "complete" and not paid
     unread = resend is None
     text = "The session is recorded on the invoice."
+    if ignored and expired and not unread:
+        return text + " Stripe reports it expired. " + IGNORED_EXPIRY
     asks = False  # whether the answer asks for a resend, and so names Stripe's resend limits
     if resend:
         reported = (shared.BANK_TRANSFER_PENDING if transfer else
@@ -472,8 +498,8 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         asks = True
     if basis == INFERRED and not expired:  # no payment webhook comes to confirm it
         text += INFERRED_STEP
-    if expired and not resend:  # its expiry came before the bind, perhaps while the release was switched off
-        text += IGNORED_BEFORE_RELEASE
+    if expired and unread:  # the record cannot show whether its expiry came while the release was switched off
+        text += IGNORED_WHILE_OFF
     # Not paid at the bind, it may be paid yet (Q33 on #1670, CodeRabbit on #1714). The settle step follows the
     # resend limits, never before them (the review of the settle PR).
     if asks:

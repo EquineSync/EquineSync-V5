@@ -2391,13 +2391,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, refused)
             # An earlier lookup bound this checkout and its answer may have been lost: answer again from
             # its row, with the deliveries to resend. Stripe is not read and nothing is written.
-            try:
-                resend = await lookup.events_to_resend(db, earlier["session_id"], before=lookup.now_iso(),
-                                                       collection=plookup.EVENTS)
+            try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                resend, ignored = await plookup.deliveries(db, earlier["session_id"])
             except Exception:
                 logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
-                resend = None
-            raise HTTPException(409, plookup.already_bound(earlier, resend))
+                resend = ignored = None
+            raise HTTPException(409, plookup.already_bound(earlier, resend, ignored=ignored))
         effect = invoice["financial_effect"]
         young = lookup.too_recent(effect["started_at"], datetime.now(timezone.utc))
         if young:
@@ -2465,7 +2464,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         candidate = session["id"] if record is not None else None
         before = {"claim_state": effect.get("state"), "session_id": None}
         sessions_seen = [s["id"] for s in listed]
-        bound, resend, entry, refused_detail = False, [], None, None
+        bound, resend, ignored, entry, refused_detail = False, [], False, None, None
         # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row before
         # anything is written, and an outcome row after ("uncertain" if its transaction cannot be confirmed).
         async with audit.required_action(
@@ -2510,13 +2509,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
                 bound = True
-                try:
-                    resend = await lookup.events_to_resend(db, candidate, before=lookup.now_iso(),
-                                                           collection=plookup.EVENTS)
+                try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                    resend, ignored = await plookup.deliveries(db, candidate)
                 except Exception:
                     logger.exception("provider checkout lookup %s: the webhook record could not be read",
                                      act.action_id)
-                    resend = None
+                    resend = ignored = None
                 act.note(verdict=verdict, session_id=candidate, billing_action_id=entry["id"], before=before,
                          after={"claim_state": "completed", "session_id": candidate})
         if refused_detail is not None:
@@ -2535,7 +2533,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "sessions": listed,
             "bound_session": plookup.shown(session, []) if bound else None,
             "events_to_resend": resend,
-            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis) if bound
+            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis,
+                                                  ignored=ignored) if bound
                           else plookup.next_step(verdict, projection)),
             "action": entry,
         }

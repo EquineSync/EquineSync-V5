@@ -401,15 +401,19 @@ async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
     invoice was charged, on an open or overdue invoice holding no other change and recording nothing authorised,
     returned, settled or paid. The session is cleared and its expiry recorded; every other field stays as it was,
     written only to the invoice as read. Returns (ledger status, summary, invoice id). A replay of an expiry already
-    applied is answered as applied and writes nothing. The webhook calls it only with
-    FINANCE_FEATURES=provider_checkout_lookup on."""
+    applied is answered as applied and writes nothing, and so is a delivery that a concurrent delivery of the same
+    expiry beat to the write. The webhook calls it only with FINANCE_FEATURES=provider_checkout_lookup on.
+
+    Unlike the barn webhook, which clears a recorded PaymentIntent with the session, this refuses an invoice that
+    records one: the provider webhook records a PaymentIntent only once the session's payment was made, authorised or
+    returned (a card paid; a bank transfer `processing`, settled or `returned`), and Stripe expires only a session never
+    completed, so a recorded one is not this session's expiry to clear."""
     existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
     if existing is None:
         return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
     if obj.get("status") != "expired" or obj.get("payment_status") != "unpaid":
         return ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
-    if (obj.get("id") and existing.get("last_expired_checkout_session_id") == obj["id"]
-            and existing.get("stripe_checkout_session_id") != obj["id"]):
+    if _provider_expiry_applied(existing, obj):
         return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
     if (not _provider_session_matches(existing, obj) or existing.get("status") not in {"open", "overdue"}
             or existing.get("settlement_status") not in (None, "awaiting_authorization")
@@ -422,8 +426,19 @@ async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
         "last_expired_checkout_session_id": obj["id"],
     }})
     if changed.matched_count != 1:
+        # The ledger lets a delivery still processing be delivered again (the first review): one whose write matched
+        # nothing because the other delivery of this expiry wrote first is applied, not failed.
+        again = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if again is not None and _provider_expiry_applied(again, obj):
+            return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
         return ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id
     return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+
+
+def _provider_expiry_applied(row, obj) -> bool:
+    """Whether the invoice already records this session's expiry, and no longer holds the session."""
+    return bool(obj.get("id") and row.get("last_expired_checkout_session_id") == obj["id"]
+                and row.get("stripe_checkout_session_id") != obj["id"])
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -1401,6 +1416,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if invoice_id:
                     outcome, summary, resource_id = await expire_provider_checkout(db, invoice_id, obj)
                 else:
+                    # Ignored, as this endpoint answers its other checkout events with no provider invoice named:
+                    # the platform's other checkout sessions reach it too (the barn webhook records its own failed).
                     summary = "checkout_without_invoice_metadata"
 
             elif event_type == "account.updated":
