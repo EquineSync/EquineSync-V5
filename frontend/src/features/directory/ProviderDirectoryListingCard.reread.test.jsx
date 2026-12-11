@@ -11,8 +11,8 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDate: (d) => `date:${d}` }));
 const mockConfig = {};
 // The context is mocked, as in this folder's other test files: mockCurrent = false makes a late answer find the
-// sign-in changed while the card is still on screen. In the app the card is emptied in that same commit; the test
-// that uses it pins that a late answer changes nothing it finds: no notice, and the listing as it was shown.
+// sign-in changed while the card is still on screen. In the app the card is emptied in that same commit; the two
+// tests that use it pin that a late answer changes nothing it finds: no notice, and the listing as it was shown.
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;
 const mockContext = { capture: mockCapture, requestConfig: mockConfig };
@@ -167,8 +167,9 @@ test("a read that was already out when the save was refused does not make the no
   await refusedSave();
   expect(await screen.findByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
   expect(reads()).toBe(4);
-  // What the earlier read brings is the listing as it was before the refusal.
-  await act(async () => { earlier(DRAFTED); });
+  // What the earlier read brings is the listing as it was before the refusal: the draft as the good save left it.
+  const saved = { ...draft, fields: { ...draft.fields, phone: { value: "555-0111", public: false } }, updated_at: "2026-12-01T10:05:00+00:00" };
+  await act(async () => { earlier({ data: { listing, versions: [saved] } }); });
   await settle();
   const notice = screen.getByTestId("provider-directory-notice");
   expect(notice).toHaveTextContent(NOT_READ);

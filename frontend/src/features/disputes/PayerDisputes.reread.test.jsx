@@ -14,7 +14,7 @@ jest.mock("../../lib/api", () => {
   return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
 });
 const mockConfig = { _expectedUser: "payer-1", _expectedBarn: "barn-1" };
-// The context is mocked, as in this folder's other test files: mockCurrent = false makes a late answer find the
+// The context is mocked, as in PayerDisputes.test.jsx: mockCurrent = false makes a late answer find the
 // sign-in changed while the card is still on screen. In the app the card is emptied in that same commit; the test
 // that uses it pins that a late answer changes nothing it finds: no notice, the open form, the step in flight.
 let mockCurrent = true;

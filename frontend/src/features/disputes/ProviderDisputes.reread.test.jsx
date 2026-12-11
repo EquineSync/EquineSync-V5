@@ -29,6 +29,7 @@ const caseRow = (over = {}) => ({
   outcome: null, outcome_history: [], treatment: null, events: [], created_at: "2026-12-01T10:00:00Z", closed_at: null, ...over,
 });
 const refused = (status, detail) => ({ response: { status, data: { detail } } });
+const KINDS = ["invoice_dispute", "payment_dispute", "unauthorized_payment_report", "chargeback", "service_complaint", "contractual_dispute"];   // core KINDS
 // The payer withdrew the case (core withdraw()); the provider, who has not reloaded, acknowledges it.
 const WITHDRAWN = caseRow({ status: "withdrawn", version: 3, protective_hold: false, closed_at: "2026-12-05T10:00:00Z" });
 const STALE = "The case is withdrawn; that step does not apply now.";
@@ -42,7 +43,7 @@ const listReads = () => api.get.mock.calls.filter(([url]) => url === "/disputes"
 beforeEach(() => {
   jest.clearAllMocks();
   api.post.mockReset();
-  listAnswer = () => Promise.resolve({ data: { items: [caseRow()], kinds: ["invoice_dispute", "service_complaint"] } });
+  listAnswer = () => Promise.resolve({ data: { items: [caseRow()], kinds: KINDS } });
   api.get.mockImplementation((url) => {
     if (url.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-v1" } });
     if (url === "/service-provider/operating-center") return Promise.resolve({ data: { shared_horses: [{ id: "h1", name: "Bella" }], grants: [], entitlements: { capabilities: { recurring_invoices: "locked" } } } });
@@ -71,14 +72,16 @@ test("a re-read that fails says the case could not be read again, until Read the
   const notice = await screen.findByTestId("dispute-notice-dsp-1");
   expect(notice).toHaveTextContent(`${STALE} ${NOT_READ}`);
   expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(caseRow(), "provider"));   // still as it was shown
-  listAnswer = () => Promise.resolve({ data: { items: [WITHDRAWN], kinds: ["invoice_dispute", "service_complaint"] } });
+  listAnswer = () => Promise.resolve({ data: { items: [WITHDRAWN], kinds: KINDS } });
   fireEvent.click(screen.getByTestId("provider-disputes-reload"));
   await waitFor(() => expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(WITHDRAWN, "provider")));
   expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(READ_AGAIN);
 });
 
-test("a re-read the server answers 404 takes the case off the provider's list and says nothing", async () => {
-  caseAnswer = () => Promise.reject(refused(404, "Case not found"));
+// A respondent stays a party to a case that is past draft, so the only 404 this re-read can meet is the routes' own:
+// disputes switched off between the refused step and the re-read (routes/dispute_cases.py, "Not found").
+test("a re-read answered 404, disputes having been switched off meanwhile, takes the case off the provider's list", async () => {
+  caseAnswer = () => Promise.reject(refused(404, "Not found"));
   await openCase();
   acknowledgeRefused();
   await waitFor(() => expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull());
@@ -104,7 +107,7 @@ describe("a list read that was already out when the step was refused", () => {
 
   test("does not make the notice say the case was read again", async () => {
     // What it brings is the list as it was before the withdrawal: the case still as the provider saw it.
-    await act(async () => { earlier.resolve({ data: { items: [caseRow()], kinds: ["invoice_dispute", "service_complaint"] } }); });
+    await act(async () => { earlier.resolve({ data: { items: [caseRow()], kinds: KINDS } }); });
     await flush();
     const notice = screen.getByTestId("dispute-notice-dsp-1");
     expect(notice).toHaveTextContent(`${STALE} ${NOT_READ}`);
@@ -112,9 +115,9 @@ describe("a list read that was already out when the step was refused", () => {
   });
 
   test("a list read sent after the refusal does", async () => {
-    await act(async () => { earlier.resolve({ data: { items: [caseRow()], kinds: ["invoice_dispute", "service_complaint"] } }); });
+    await act(async () => { earlier.resolve({ data: { items: [caseRow()], kinds: KINDS } }); });
     await flush();
-    listAnswer = () => Promise.resolve({ data: { items: [WITHDRAWN], kinds: ["invoice_dispute", "service_complaint"] } });
+    listAnswer = () => Promise.resolve({ data: { items: [WITHDRAWN], kinds: KINDS } });
     fireEvent.click(screen.getByTestId("provider-disputes-reload"));
     await waitFor(() => expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(WITHDRAWN, "provider")));
     expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(READ_AGAIN);

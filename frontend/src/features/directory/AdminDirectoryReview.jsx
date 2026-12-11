@@ -27,9 +27,11 @@ const STEP_UP = (verb) => `Enter your authenticator code in the box that opened,
 const EMPTY_DECISION = { decision: null, reason: "" };
 const EMPTY_TOOL = { action: null, reason: "", notice: "" };
 const DIRECTORY_OFF = "The provider directory is switched off in this environment.";
-// After a 409 the queue is read again, and the notice ends with how that read went. It is said from `failed`, the
-// queue's latest read, and only once that read has answered: so it never says "read again" over a queue that was
-// not, and it stops saying "could not be read again" once Try again has read it.
+// After a 409 the queue is read again, and the notice ends with how the queue's read went. It is said from `failed`
+// (the last read that was heard) once the re-read has come back: so it never says "read again" over a queue that
+// was not, and it stops saying "could not be read again" once Try again has read it. If Try again is pressed while
+// the re-read is out, the re-read's answer is not heard (load: only the latest read sent is), so the notice shows
+// with the `failed` of before until that later read answers, and is then its.
 const NOT_READ_AGAIN = "The queue could not be read again, so what is listed may be out of date.";
 const REREAD = {
   decision: (failed) => (failed ? NOT_READ_AGAIN : "The queue was read again."),
