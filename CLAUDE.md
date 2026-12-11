@@ -46,7 +46,8 @@ Run the API with `cd backend && uvicorn server:app` (the same start command
 ## Local MongoDB
 
 Most backend tests need a real, reachable MongoDB, and it must be a replica
-set: two things run in a transaction, and a standalone server refuses one.
+set: many writes run in a transaction (dozens of backend modules use one),
+and a standalone server refuses one. Two examples:
 
 - A send with files stores its files' claim and the message in one
   transaction (FF-31-R002, `_store_with_attachments` in
