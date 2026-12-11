@@ -100,6 +100,20 @@ test("item 2: an exit that could not be reached stays, says so and clears nothin
   expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
 });
 
+// A refusal that does not end the exit (the draft changed while it was being cleared) is shown in the exit, which stays.
+test("item 2: a refusal that does not end the exit is shown there and the exit stays", async () => {
+  drafts();
+  api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
+    : body.clear ? Promise.reject({ response: { status: 409, data: { detail: { code: "recovery_conflict", message: "This draft changed before it could be cleared." } } } })
+      : Promise.resolve({ data: { change_saved: false, cleared: false } })));
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  await userEvent.click(await screen.findByText("Check held save"));
+  await userEvent.click(await screen.findByText("Clear held save"));
+  expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("This draft changed before it could be cleared.");
+  expect(screen.getByTestId("care-plan-held-save")).toBeInTheDocument();
+  expect(useProtectedDraft).not.toHaveBeenCalledWith(expect.objectContaining({ resetToken: 1 }));
+});
+
 // Findings 7 and 8: the outcome is announced, and a later Check that fails leaves no earlier outcome or Clear beside it.
 test("item 2: the outcome is announced, and a failed second Check removes it and the Clear", async () => {
   drafts();
