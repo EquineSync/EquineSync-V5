@@ -39,6 +39,8 @@ const SAVE_409 = "The draft was submitted meanwhile; reload it.";
 const READ = `${SAVE_409} Your listing was read again; this is where it stands now.`;
 const NOT_READ = `${SAVE_409} Your listing could not be read again, so what is shown may be out of date.`;
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+// The element's whole text, spaces folded as toHaveTextContent folds them: for a notice that must say this and no more.
+const wholeText = (element) => element.textContent.replace(/\s+/g, " ").trim();
 
 let laterReads;
 const reads = () => api.get.mock.calls.length;
@@ -63,7 +65,7 @@ describe("a save refused with 409", () => {
     laterReads = [answer];
     await refusedSave();
     const notice = await screen.findByTestId("provider-directory-notice");
-    expect(notice).toHaveTextContent(new RegExp(`^${NOT_READ.replace(/[.;,]/g, "\\$&")}$`));
+    expect(wholeText(notice)).toBe(NOT_READ);
     expect(notice).not.toHaveTextContent("was read again");
     expect(reads()).toBe(2);
     expect(screen.getByTestId("provider-directory-listing-failed")).toHaveTextContent("Your listing could not be loaded. Try again");
@@ -78,7 +80,7 @@ describe("a save refused with 409", () => {
     await settle();
     expect(screen.queryByTestId("provider-directory-notice")).toBeNull();
     await act(async () => { answer(SENT); });
-    expect(await screen.findByTestId("provider-directory-notice")).toHaveTextContent(new RegExp(`^${READ.replace(/[.;,]/g, "\\$&")}$`));
+    expect(wholeText(await screen.findByTestId("provider-directory-notice"))).toBe(READ);
     expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull();
     expect(screen.getByTestId("provider-directory-submitted")).toBeInTheDocument();
   });

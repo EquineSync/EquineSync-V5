@@ -43,6 +43,8 @@ let secondRead;
 const queueReads = () => api.get.mock.calls.filter(([url]) => url === QUEUE).length;
 const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+// The element's whole text, spaces folded as toHaveTextContent folds them: for a notice that must say this and no more.
+const wholeText = (element) => element.textContent.replace(/\s+/g, " ").trim();
 beforeEach(() => {
   jest.clearAllMocks(); mockCurrent = true; secondRead = null;
   let reads = 0;
@@ -78,7 +80,7 @@ describe("a decision refused with 409", () => {
     secondRead = answer;
     await refusedDecision();
     const notice = await screen.findByTestId("admin-directory-decision-notice");
-    expect(notice).toHaveTextContent(new RegExp(`^${DECISION_409.replace(/[.;,]/g, "\\$&")} ${NOT_READ.replace(/[.,]/g, "\\$&")}$`));
+    expect(wholeText(notice)).toBe(`${DECISION_409} ${NOT_READ}`);
     expect(notice).not.toHaveTextContent("was read again");
     expect(queueReads()).toBe(2);
     expect(screen.getByTestId("admin-directory-failed")).toHaveTextContent("The queue could not be loaded. Try again");
