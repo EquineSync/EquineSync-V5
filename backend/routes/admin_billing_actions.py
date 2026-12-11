@@ -2366,10 +2366,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                                      user=Depends(get_current_user)):
         """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
-        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
-        webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
-        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind its own switch,
-        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it.
+        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own webhooks
+        finish it (a payment, or an expiry, which releases a provider invoice behind the same switch, FF-33-R001
+        PR 4). Reads Stripe, never writes to it; no money moves. Every answer but a bind leaves the invoice held.
+        Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's
+        checkout_lookup does not open it.
         Its gate is H3's, born matching its matrix row: the billing set while IDENTITY_FEATURES=platform_role_matrix
         is off, the founder alone while it is on (PA BA eligible only under a D-04 delegation, so they run nothing)."""
         _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
