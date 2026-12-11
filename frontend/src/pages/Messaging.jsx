@@ -79,8 +79,10 @@ function MessagingWorkspace({ user }) {
   const [sealed, setSealed] = useState(0);
   const [messages, setMessages] = useState([]);
   // loading → ready; a failed read is "error" before any list and "stale" after one (the list stays, said to be out of
-  // date); "locked" once the session locks, when the list is hidden.
+  // date); Retry reads again as "loading" or "refreshing"; "locked" once the session locks, when the list is hidden.
   const [listState, setListState] = useState("loading");
+  const latestRead = useRef(0);   // only the newest read may say what the inbox holds
+  const inboxHeading = useRef(null);
   const subjectField = useRef(null);
   const fieldId = useId();
   const [form, setForm] = useState(EMPTY_FORM);
@@ -122,16 +124,20 @@ function MessagingWorkspace({ user }) {
   const requestContext = draft.requestContext;
   const load = useCallback(() => {
     const version = generation.current;
+    const read = ++latestRead.current;
+    const current = () => version === generation.current && read === latestRead.current;
+    const failed = () => setListState(state => ["ready", "stale", "refreshing"].includes(state) ? "stale" : "error");
     return api.get("/messages", requestContext).then(r => {
-      if (version !== generation.current) return;
-      setMessages(Array.isArray(r.data) ? r.data : []);
+      if (!current()) return;
+      if (!Array.isArray(r.data)) { failed(); return; }   // an answer that isn't a list is no proof the inbox is empty
+      setMessages(r.data);
       setListState("ready");
-    }, () => {
-      if (version === generation.current) setListState(current => current === "ready" || current === "stale" ? "stale" : "error");
-    });
+    }, () => { if (current()) failed(); });
   }, [requestContext]);
   useEffect(() => { load(); }, [load]);
-  const retry = () => { setListState(current => current === "stale" ? current : "loading"); load(); };
+  // Retry's button goes while it reads, so focus moves to the inbox heading instead of falling to the page.
+  const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); inboxHeading.current?.focus(); load(); };
+  const listStatus = { loading: "Loading messages…", refreshing: "Refreshing messages…", locked: "Messages are hidden while this session is locked." }[listState] || "";
   // After an acknowledgment or a correction, the open conversation reads again too.
   const reload = useCallback(() => { setRefresh(n => n + 1); return load(); }, [load]);
 
@@ -213,7 +219,7 @@ function MessagingWorkspace({ user }) {
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
       {(m.attachments || []).length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
-          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
       {Array.isArray(m.opened_by) && (
@@ -222,7 +228,7 @@ function MessagingWorkspace({ user }) {
         </div>
       )}
       <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
-        <div className="text-[12px] text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
+        <div className="min-w-0 max-w-full break-words text-[12px] text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
           {(m.read_by || []).length > 0 ? `Acknowledged by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
         </div>
         {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`${scope}message-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Acknowledge</button>}
@@ -283,9 +289,9 @@ function MessagingWorkspace({ user }) {
         </Card>
 
         <Card className="lg:col-span-2 min-w-0" data-testid="messaging-inbox">
-          <h2 className="font-display text-2xl mb-4">Inbox</h2>
-          {listState === "loading" && <p role="status" className="text-[13px] text-equine-inkMuted">Loading messages…</p>}
-          {listState === "locked" && <p role="status" className="text-[13px] text-equine-inkMuted">Messages are hidden while this session is locked.</p>}
+          <h2 ref={inboxHeading} tabIndex={-1} className="font-display text-2xl mb-4 focus:outline-none">Inbox</h2>
+          {/* Always on the page, so what is written into it is announced. */}
+          <p role="status" className="text-[13px] text-equine-inkMuted empty:hidden">{listStatus}</p>
           {(listState === "error" || listState === "stale") && (
             <div role="alert" className="text-[13px] text-equine-ink mb-3 flex flex-wrap items-center gap-3">
               <span>{listState === "error" ? LIST_FAILED : LIST_STALE}</span>

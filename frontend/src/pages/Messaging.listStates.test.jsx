@@ -2,7 +2,7 @@
 // empty, in words, so a failed load never reads as "no messages"; Retry reads it again; the draft being written
 // survives a load error; the composer's fields are labelled; and it all works by keyboard at 320 px.
 import React from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -72,7 +72,7 @@ test("Retry reads the inbox again and shows what arrives", async () => {
   expect(await screen.findByTestId("message-row-m1")).toBeInTheDocument();
   expect(reads()).toBe(2);
   expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
-  expect(within(inbox()).queryByRole("status")).not.toBeInTheDocument();
+  expect(within(inbox()).getByRole("status")).toHaveTextContent(/^$/);
 });
 
 test("while Retry reads, the inbox says it is loading, not the old failure", async () => {
@@ -98,7 +98,7 @@ test("a loaded inbox shows its messages and no state line", async () => {
   expect(screen.getByTestId("message-row-m2")).toBeInTheDocument();
   expect(inbox()).not.toHaveTextContent(EMPTY);
   expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
-  expect(within(inbox()).queryByRole("status")).not.toBeInTheDocument();
+  expect(within(inbox()).getByRole("status")).toHaveTextContent(/^$/);
 });
 
 test("a refresh that fails keeps the list but says it may be out of date, and Retry clears that", async () => {
@@ -146,9 +146,12 @@ test("a locked session hides the list without claiming it is empty", async () =>
   serve([message("m1")]);
   await open();
   await screen.findByTestId("message-row-m1");
+  // The status region is already on the page, so screen readers announce what is written into it.
+  const region = within(inbox()).getByRole("status");
   await act(async () => { mockDraft.onLock(); });
   expect(screen.queryByTestId("message-row-m1")).not.toBeInTheDocument();
-  expect(inbox()).toHaveTextContent("Messages are hidden while this session is locked.");
+  expect(within(inbox()).getByRole("status")).toBe(region);
+  expect(region).toHaveTextContent("Messages are hidden while this session is locked.");
   expect(inbox()).not.toHaveTextContent(EMPTY);
 });
 
@@ -162,9 +165,8 @@ test("an answer that arrives after a lock shows nothing", async () => {
   expect(inbox()).not.toHaveTextContent(EMPTY);
 });
 
-test("at 320 px the form and Retry are reached and used by keyboard", async () => {
-  global.innerWidth = 320;
-  fireEvent(window, new Event("resize"));
+// jsdom lays nothing out, so the 320 px width is checked in Chromium (see the PR); this is the keyboard path.
+test("the form and Retry are reached and used by keyboard", async () => {
   serve(new Error("down"), [message("m1")]);
   await open();
   const user = userEvent.setup();
@@ -189,4 +191,77 @@ test("long words in a message wrap instead of widening the page", async () => {
   const row = screen.getByTestId("message-row-m1");
   expect(row.className).toMatch(/\bmin-w-0\b/);
   expect(row.className).toMatch(/\bbreak-words\b/);
+});
+
+function deferredReads(first) {
+  const pending = [];
+  let served = false;
+  api.get.mockImplementation((path) => {
+    if (path !== "/messages") return Promise.resolve({ data: [] });
+    if (!served) { served = true; return Promise.resolve({ data: first }); }
+    return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+  });
+  return pending;
+}
+
+test("an older read that finishes last never overrides a newer one", async () => {
+  const pending = deferredReads([message("m1")]);
+  await open();
+  await screen.findByTestId("message-row-m1");
+  await act(async () => { screen.getByTestId("message-ack-m1").click(); });   // read A
+  await act(async () => { screen.getByTestId("message-ack-m1").click(); });   // read B
+  expect(pending).toHaveLength(2);
+  await act(async () => { pending[1].resolve({ data: [message("m1"), message("m2")] }); });
+  await act(async () => { pending[0].reject(new Error("timed out")); });
+  expect(screen.getByTestId("message-row-m2")).toBeInTheDocument();
+  expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a newer read that failed isn't hidden by an older one that succeeds afterwards", async () => {
+  const pending = deferredReads([message("m1")]);
+  await open();
+  await screen.findByTestId("message-row-m1");
+  await act(async () => { screen.getByTestId("message-ack-m1").click(); });
+  await act(async () => { screen.getByTestId("message-ack-m1").click(); });
+  await act(async () => { pending[1].reject(new Error("down")); });
+  await act(async () => { pending[0].resolve({ data: [message("m1"), message("old")] }); });
+  expect(within(inbox()).getByRole("alert")).toHaveTextContent(STALE);
+  expect(screen.queryByTestId("message-row-old")).not.toBeInTheDocument();
+});
+
+test("Retry keeps keyboard focus in the inbox", async () => {
+  serve(new Error("down"), "pending");
+  await open();
+  await userEvent.click(within(inbox()).getByRole("button", { name: "Retry" }));
+  expect(within(inbox()).getByRole("heading", { name: "Inbox" })).toHaveFocus();
+});
+
+test("Retry on a list that may be out of date says it is refreshing, keeps the list, and offers no second Retry", async () => {
+  serve([message("m1")], new Error("down"), "pending");
+  await open();
+  await screen.findByTestId("message-row-m1");
+  await act(async () => { screen.getByTestId("message-ack-m1").click(); });
+  await userEvent.click(within(inbox()).getByRole("button", { name: "Retry" }));
+  expect(within(inbox()).getByRole("status")).toHaveTextContent("Refreshing messages…");
+  expect(within(inbox()).queryByRole("alert")).not.toBeInTheDocument();
+  expect(within(inbox()).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  expect(screen.getByTestId("message-row-m1")).toBeInTheDocument();
+});
+
+test("an answer that isn't a list is a failed load, not an empty inbox", async () => {
+  serve({ not: "a list" });
+  await open();
+  expect(within(inbox()).getByRole("alert")).toHaveTextContent(FAILED);
+  expect(inbox()).not.toHaveTextContent(EMPTY);
+});
+
+test("long file names and names in the acknowledgment line wrap too", async () => {
+  const long = "Farrier_invoice_" + "x".repeat(300) + ".pdf";
+  serve([message("m1", { attachments: [{ id: "a1", filename: long }], read_by: [{ user_id: "u", name: long, at: "x" }] })]);
+  await open();
+  for (const element of [screen.getByTestId("message-attachment-a1"), screen.getByTestId("message-read-by-m1")]) {
+    expect(element.className).toMatch(/\bmin-w-0\b/);
+    expect(element.className).toMatch(/\bmax-w-full\b/);
+    expect(element.className).toMatch(/\bbreak-words\b/);
+  }
 });
