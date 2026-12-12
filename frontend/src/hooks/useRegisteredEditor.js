@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import useProtectedDraft from "./useProtectedDraft";
 import { operationError, useOperationalContext } from "./useOperationalRecovery";
+import { RECEIPT_NOT_RETURNED, isAuditUnavailable } from "../lib/adminErrorText";
 
 export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
 
@@ -272,7 +273,12 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if (!current()) return null;
       return await finish(response.data, attempt, current, generation);
     } catch (failure) {
-      if (current() && (!domainProtocol || pendingRef.current === attempt)) setError(operationError(failure));
+      // A receipt check refused because its own record could not be saved (audit_unavailable) says
+      // nothing about the change. The server's sentence for that code is about actions ("so it was
+      // not performed"), which would read as the change having failed; the attempt stays held.
+      if (current() && (!domainProtocol || pendingRef.current === attempt)) {
+        setError(isAuditUnavailable(failure) ? RECEIPT_NOT_RETURNED : operationError(failure));
+      }
       return null;
     }
     finally { if (current()) { gate.current = false; setBusy(false); } }

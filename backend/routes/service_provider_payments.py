@@ -56,6 +56,7 @@ from core import platform_authority
 from core import privileged_session
 from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
+from core import finance_features
 from core import platform_service_fee as psf
 from core import provider_recurring_invoices as prec
 from core import dispute_cases
@@ -391,6 +392,62 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
         if operator_checkout is not None or not checked:
             break
     return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
+
+
+async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
+    """FF-33-R001 PR 4: Stripe expired the provider invoice's Checkout Session `obj` unpaid, so the hold its recorded
+    session puts on the invoice (`project_provider_invoice`: "A prior payment attempt needs confirmation.") is released,
+    as the barn webhook releases a barn invoice's. Only exactly the recorded session, for the amount and currency the
+    invoice was charged, on an open or overdue invoice holding no other change and recording nothing authorised,
+    returned, settled or paid. The session is cleared, its expiry recorded and the expired attempt's payer removed
+    (the fourth review); every other field stays as it was, written only to the invoice as read. Returns (ledger
+    status, summary, invoice id). A replay of the expiry last applied is answered as applied and writes nothing, and so
+    is a delivery that a concurrent delivery of the same expiry beat to the write; a replay of an earlier session's
+    expiry, once a later one's is recorded, is answered as failed and also writes nothing (the second review): the
+    invoice records only the last expiry, so it cannot tell an earlier one that applied from one that never matched,
+    and asks for a look. Anything recorded as failed is answered 200, so Stripe does
+    not retry it by itself: a resend processes it again. The webhook calls it only with
+    FINANCE_FEATURES=provider_checkout_lookup on.
+
+    Unlike the barn webhook, which clears a recorded PaymentIntent with the session, this refuses an invoice that
+    records one: the provider webhook records a PaymentIntent only once the session's payment was made, authorised or
+    returned (a card paid; a bank transfer `processing`, settled or `returned`), and Stripe expires only a session never
+    completed, so a recorded one is not this session's expiry to clear."""
+    existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+    if existing is None:
+        return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+    if obj.get("status") != "expired" or obj.get("payment_status") != "unpaid":
+        return ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
+    if _provider_expiry_applied(existing, obj):
+        return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+    if (not _provider_session_matches(existing, obj) or existing.get("status") not in {"open", "overdue"}
+            or existing.get("settlement_status") not in (None, "awaiting_authorization")
+            or existing.get("stripe_payment_intent_id")):
+        # A bank transfer's session records `awaiting_authorization` until the payer authorises it; Stripe expires
+        # only a session never completed, so an authorised (`processing`) or later state is not this session's expiry.
+        return ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
+    changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": {
+        "stripe_checkout_session_id": None, "settlement_status": None, "payment_attempt_status": "expired",
+        "last_expired_checkout_session_id": obj["id"],
+    }, "$unset": {
+        # Who opened the expired attempt (FF-27-R010): a later checkout records its own payer only with payer
+        # designation on, so a later attempt's returned transfer must not reach this one's (the fourth review).
+        "checkout_payer": "",
+    }})
+    if changed.matched_count != 1:
+        # The ledger lets a delivery still processing be delivered again (the first review): one whose write matched
+        # nothing because the other delivery of this expiry wrote first is applied, not failed.
+        again = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if again is not None and _provider_expiry_applied(again, obj):
+            return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+        return ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id
+    return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+
+
+def _provider_expiry_applied(row, obj) -> bool:
+    """Whether the invoice already records this session's expiry, and no longer holds the session."""
+    return bool(obj.get("id") and row.get("last_expired_checkout_session_id") == obj["id"]
+                and row.get("stripe_checkout_session_id") != obj["id"])
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -1358,6 +1415,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if invoice_id:
                     outcome, summary, resource_id = await _mark_provider_invoice_returned(invoice_id, obj)
                 else:
+                    summary = "checkout_without_invoice_metadata"
+
+            elif (event_type == "checkout.session.expired"
+                  and finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP)):
+                # FF-33-R001 PR 4: the recorded session's unpaid expiry releases the invoice's hold, behind the provider
+                # lookup's switch (Q36 on #1714). Switched off, the event is ignored as before.
+                invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
+                if invoice_id:
+                    outcome, summary, resource_id = await expire_provider_checkout(db, invoice_id, obj)
+                else:
+                    # Ignored, as this endpoint answers its other checkout events with no provider invoice named:
+                    # the platform's other checkout sessions reach it too (the barn webhook records its own failed).
                     summary = "checkout_without_invoice_metadata"
 
             elif event_type == "account.updated":

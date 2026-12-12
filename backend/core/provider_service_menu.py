@@ -250,21 +250,40 @@ def _snapshot(service: Dict[str, Any]) -> Dict[str, Any]:
     return {k: view.get(k) for k in keys}
 
 
-async def request_service(db, user, provider_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    uid = user.get("id")
+# Who may request, in two steps that request_service runs in this order with its replay and provider lookup
+# between them, and that request_eligibility runs together for the screen: each check is written once.
+async def _requester_allowed(db, user) -> None:
     if is_provider_user(user):
         raise HTTPException(403, "A provider does not request a provider's services here.")
-    if await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[uid]):
+    if await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[user.get("id")]):
         raise HTTPException(403, "A minor's request is made by a guardian, which is not built yet.")
+
+
+async def _requester_horse(db, user, horse_id: Any) -> Dict[str, Any]:
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse or not _owns(user, horse):
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+async def request_eligibility(db, user, horse_id: Any) -> Dict[str, Any]:
+    """Whether this person may request a provider's service for this horse: the same checks, statuses and words
+    as request_service. Read-only; a refusal is raised exactly as a request would be refused."""
+    await _requester_allowed(db, user)
+    horse = await _requester_horse(db, user, horse_id)
+    return {"horse_id": horse["id"], "may_request": True}
+
+
+async def request_service(db, user, provider_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    uid = user.get("id")
+    await _requester_allowed(db, user)
     operation_id = _text(body.get("operation_id"), 120, "operation_id")
     if operation_id:
         earlier = await db[REQUESTS].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
             return _replay(earlier, provider_user_id, body)
     provider = await _current_provider(db, provider_user_id)
-    horse = await db.horses.find_one({"id": body.get("horse_id")}, {"_id": 0})
-    if not horse or not _owns(user, horse):
-        raise HTTPException(404, "Horse not found")
+    horse = await _requester_horse(db, user, body.get("horse_id"))
     details = _text(body.get("details"), 4000, "details")
     service_id = body.get("service_id")
     if service_id:

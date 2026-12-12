@@ -71,7 +71,13 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
   );
 }
 
-export default function OwnerProviderVisitsPanel({ horseId }) {
+// The providers on these visits, once each, for the service menus (FF-46-R002); never shown as an id.
+const providersOf = (items) => [...new Map(items.filter((visit) => visit.provider_user_id)
+  .map((visit) => [visit.provider_user_id, { id: visit.provider_user_id, name: visit.provider_name || visit.attribution?.name || null }])).values()];
+
+// ``onProviders``: told the providers on this horse's visits (none until the read answers, or while it is off), so the
+// owner side's service requests (FF-46-R002, their own section beside this one) can offer each one's menu.
+export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   const [items, setItems] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -96,6 +102,9 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   useEffect(() => { load(); }, [load, landing]);
 
   const ready = Boolean(items?.length);
+  const report = useRef(onProviders);
+  report.current = onProviders;
+  useEffect(() => { report.current?.(providersOf(items || [])); }, [items]);
   useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
 
   const act = async (visit, send, done) => {

@@ -40,6 +40,9 @@ REPORT_SETTINGS = "report_settings"
 PAPERWORK_RENEWAL = "paperwork_renewal"
 # FF-28-R009 PR 1: a person's first open of each wording of a message, on an explicit open only. See core/message_opens.py.
 OPENED_STATE = "opened_state"
+# FF-29-R012 PR 1: a care instruction review notice needs action while the reader's own need for its change is open.
+# See core/notification_actions.py. Turned on only once Care's V1-history test is on main (Q8).
+INSTRUCTION_REVIEW_ACTIONS = "instruction_review_actions"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
