@@ -116,16 +116,22 @@ test("a case that left the list after a 409 says nothing if a later list brings 
   send();
   await waitFor(() => expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull());
   // The reader is a party to it again (who pays was changed back), and the list is read afresh after a refused intake.
-  listAnswer = () => Promise.resolve({ data: { items: [draft], kinds: KINDS } });
+  // The intake is refused because the case that comes back holds the line asked for: it had been sent from another
+  // screen (which is why this screen's Send was told the case changed), and only a sent case holds its lines
+  // (core.dispute_cases._refuse_held_lines reads disputed_amounts, the lines of cases with protective_hold).
+  const sent = caseRow({ status: "submitted", version: 2, protective_hold: true });
+  listAnswer = () => Promise.resolve({ data: { items: [sent], kinds: KINDS } });
   api.post.mockRejectedValueOnce(refused(409, "An open dispute already covers one of these invoice lines."));
   fireEvent.click(screen.getByTestId("owner-provider-invoice-raise-pinv-1"));
-  fireEvent.click(screen.getByTestId("dispute-intake-line-1-pinv-1"));
+  fireEvent.click(screen.getByTestId("dispute-intake-line-0-pinv-1"));
   fireEvent.change(screen.getByTestId("dispute-intake-summary-pinv-1"), { target: { value: "Wrong charge" } });
   fireEvent.click(screen.getByTestId("dispute-intake-send-pinv-1"));
   expect(await screen.findByTestId("dispute-case-dsp-1")).toBeInTheDocument();   // it was open when it left, so it comes back open
   await flush();
   expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
-  expect(screen.getByTestId("dispute-submit-dsp-1")).toBeEnabled();   // and its steps are offered again
+  expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(sent, "payer"));
+  expect(screen.queryByTestId("dispute-submit-dsp-1")).toBeNull();   // it is sent already
+  expect(screen.getByTestId("dispute-evidence-open-dsp-1")).toBeEnabled();   // and its steps are offered again
 });
 
 describe("after an answer that never arrived", () => {
@@ -173,12 +179,13 @@ test("a re-read answered after the sign-in or barn changed says nothing and chan
 });
 
 // The list is read afresh when an intake is refused with 409 (DisputeIntakeForm): every case is then as the server has it.
+// That 409 means a sent case holds a line the intake asked for, so the line ticked is the one the fresh list's case covers.
 describe("a notice that the case could not be read again, once the list is read afresh", () => {
   const refreshList = async (fresh) => {
     listAnswer = () => Promise.resolve({ data: { items: [fresh], kinds: KINDS } });
     api.post.mockRejectedValueOnce(refused(409, "An open dispute already covers one of these invoice lines."));
     fireEvent.click(screen.getByTestId("owner-provider-invoice-raise-pinv-1"));
-    fireEvent.click(screen.getByTestId("dispute-intake-line-1-pinv-1"));
+    fireEvent.click(screen.getByTestId("dispute-intake-line-0-pinv-1"));
     fireEvent.change(screen.getByTestId("dispute-intake-summary-pinv-1"), { target: { value: "Wrong charge" } });
     fireEvent.click(screen.getByTestId("dispute-intake-send-pinv-1"));
     await screen.findByTestId("dispute-intake-notice-pinv-1");
@@ -208,9 +215,10 @@ describe("a notice that the case could not be read again, once the list is read 
     send();
     expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent(NOT_READ);
     listAnswer = () => Promise.reject(new Error("Network Error"));
+    // The case changed because it was sent from another screen, so it now holds its line: an intake on that line is refused.
     api.post.mockRejectedValueOnce(refused(409, "An open dispute already covers one of these invoice lines."));
     fireEvent.click(screen.getByTestId("owner-provider-invoice-raise-pinv-1"));
-    fireEvent.click(screen.getByTestId("dispute-intake-line-1-pinv-1"));
+    fireEvent.click(screen.getByTestId("dispute-intake-line-0-pinv-1"));
     fireEvent.change(screen.getByTestId("dispute-intake-summary-pinv-1"), { target: { value: "Wrong charge" } });
     fireEvent.click(screen.getByTestId("dispute-intake-send-pinv-1"));
     expect(await screen.findByTestId("payer-disputes-failed")).toBeInTheDocument();
