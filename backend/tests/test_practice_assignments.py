@@ -1402,6 +1402,76 @@ def test_report_row_gives_the_words_as_reported_only_where_they_are_stored(clien
     assert all("item_text_at_report" not in row and row["item_changed_since"] is True for row in rows())
 
 
+def test_held_consent_is_labelled_with_the_words_its_photo_was_reported_on(client, db, media_case, monkeypatch, caplog):
+    from fastapi import HTTPException
+    from core import practice_media
+
+    item, content, terms = media_case
+    listing = "/api/my-practice-photo-consents"
+    held, saved = _saved_photo(client, item, content, terms)
+    loose = ok(_grant(client, item, {**terms, "report_request_id": "never-reported"}))
+    # Bound by a report whose insert then failed: no saved report holds it.
+    orphan = ok(_grant(client, item, {**terms, "report_request_id": "bound-not-saved"}))
+    assert _upload(client, orphan["consent_id"], content).status_code == 204
+    bind = practice_media.bind_report
+
+    async def bind_then_fail(*args):
+        await bind(*args)
+        raise HTTPException(503, "Synthetic failure between the bind and the report's insert")
+    with monkeypatch.context() as patch:
+        patch.setattr(practice_media, "bind_report", bind_then_fail)
+        assert report(client, item, "bound-not-saved", "guardian_pa", evidence=orphan).status_code == 503
+    assert db.private_practice_media.find_one({"_id": orphan["consent_id"]})["bound_body_hash"]
+    # A second item with long words, reported with a photo of its own.
+    long_item = ok(add(client, rider="r_minor", rid="label-long",
+                       text="Walk to trot transitions on a twenty metre circle, keeping an even contact throughout"))
+    long_held, _ = _saved_photo(client, long_item, content,
+                                {**terms, "version": long_item["version"], "report_request_id": "long-report"})
+    shortened = "Walk to trot transitions on a twenty metre circle, keeping…"
+    ids = [held["consent_id"], loose["consent_id"], orphan["consent_id"], long_held["consent_id"]]
+
+    def texts():
+        rows = {row["consent_id"]: row for row in ok(client.get(listing, headers=h("guardian_pa")))}
+        assert sorted(rows) == sorted(ids)
+        return [rows[consent].get("item_text") for consent in ids]
+    as_reported = item["text"]
+    assert texts() == [as_reported, as_reported, as_reported, shortened]
+    # Reworded: the held consent keeps the words its photo was reported on. The others follow the item.
+    reworded = ok(change(client, item, "label-reword", text="Sitting trot, 2 x 2 minutes"))
+    assert texts() == [as_reported, reworded["text"], reworded["text"], shortened]
+    # Those are the words the family's practice view shows with that report.
+    [shown] = [r for r in ok(client.get(FAMILY_VIEW, headers=h("guardian_pa")))["self_reports"] if r["id"] == saved["id"]]
+    assert shown["item_text_at_report"] == as_reported
+    [row] = [r for r in ok(client.get(listing, headers=h("guardian_pa"))) if r["consent_id"] == held["consent_id"]]
+    assert row["reviewer_name"] == "trainer_pa"
+    # A held consent whose report was stored without its words keeps only its date. It does not fall back to
+    # what the item reads now. (No write path stores a report without its words; this pins the rule.)
+    db.practice_reports.update_one({"id": saved["id"]}, {"$unset": {"item_text_at_report": ""}})
+    assert texts() == [None, reworded["text"], reworded["text"], shortened]
+    db.practice_reports.update_one({"id": saved["id"]}, {"$set": {"item_text_at_report": as_reported}})
+    assert texts() == [as_reported, reworded["text"], reworded["text"], shortened]
+    # Archived: the family view still shows each report with its words, so a held consent keeps its label,
+    # shortened like any other. A consent no report holds is left with its date.
+    ok(change(client, reworded, "label-archive", status="archived"))
+    ok(change(client, long_item, "label-archive-long", status="archived"))
+    assert texts() == [as_reported, None, None, shortened]
+    # The switch and the rider rule still decide whether anything is named.
+    monkeypatch.setenv("TRAINING_FEATURES", "practice_media")
+    assert texts() == [None] * 4
+    monkeypatch.setenv("TRAINING_FEATURES", "practice,practice_media")
+    assert texts() == [as_reported, None, None, shortened]
+    _revoke_link(db)
+    assert texts() == [None] * 4
+    # None of the lists above was the answer to a label failure, which also gives dates only, and logs.
+    failure = "photo consent labels unavailable"
+    assert failure not in caplog.text
+
+    async def no_labels(*args):
+        raise RuntimeError("stand-in for a label failure")
+    monkeypatch.setattr(practice_media, "_labels", no_labels)
+    assert texts() == [None] * 4 and failure in caplog.text
+
+
 @pytest.fixture
 def primary_owner_photo(request, monkeypatch):
     """Seed the ordinary signed journey in the barn used by the legacy tenancy fallback."""
