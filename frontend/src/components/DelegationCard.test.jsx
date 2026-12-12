@@ -354,8 +354,9 @@ const queued = (first) => {  // the first read of the list answers at once; each
   return reads;
 };
 const answered = (id = "d2") => offer({ id, status: "active", live: true, can_respond: false });
-// An answer on its way while a command (an Offer or a withdrawal) is: since the review of #1911 an accept and a command
-// are never on their way together, so these overlaps send a decline, which reads nothing of the signed-in user.
+// An answer on its way while a command (an Offer or a withdrawal) is: since the review of #1911 an accept is not sent
+// while a command is out, and a command is held while an accept is (its request, then its reads, ME_WAIT_MS at most for
+// those), so these overlaps send a decline, which reads nothing of the signed-in user.
 const declined = (id = "d2") => offer({ id, status: "declined", can_respond: false });
 const declineNow = () => { fireEvent.click(screen.getByTestId("delegation-decline-d2")); fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2")); };
 // Fails every read of the list from `from` on, and each read a failure leads to: a grant reloads the list twice, one
@@ -1564,7 +1565,8 @@ test.each([
 });
 
 // The lead's follow-up to #1870 (its known limit 2): a grant sent while the card's read of the signed-in user is out has
-// its response refused when that read lands. Offer is held while an accept waits for that read, ME_WAIT_MS at most.
+// its response refused when that read lands. Offer is held from the moment an accept is sent until it is done: while its
+// request is out (the client sets no time limit on it), then while its reads are, ME_WAIT_MS at most for those.
 const offerForm = () => {
   fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
   fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
@@ -1640,9 +1642,11 @@ test("the card goes by the client's mark on an error it refused on return, not b
 
 // The review of #1911: the read of the signed-in user an accept is followed by moves the session's identity version, so
 // the client refuses the response to any request still on its way when it lands. An accept and the editor's commands
-// (Offer, Confirm revoke, Confirm withdraw) are never on their way together: those are held from the moment an accept is
-// sent until its reads are done, and Accept is held while one of them is on its way. Clicks read this from refs, as they
-// are when the click lands: in one act, a second click lands before the render of the first.
+// (Offer, Confirm revoke, Confirm withdraw) are not sent together: those are held from the moment an accept is sent
+// until it is done (its request, then its reads, ME_WAIT_MS at most for those), and Accept is held while any of them is
+// on its way. A read that lands after the hold can still have a command's response refused (DelegationCard.jsx says
+// when). Clicks read this from refs, as they are when the click lands: in one act, a second click lands before the
+// render of the first.
 const deferredFailure = () => { let reject; const promise = new Promise((_, no) => { reject = no; }); return { promise, reject }; };
 
 test("Offer is held from the moment an accept is sent: an Offer in the same frame as the Accept click sends nothing", async () => {
@@ -1746,17 +1750,25 @@ test("Accept is held while a revoke is on its way: an Accept in the same frame a
 
 test("Accept stays held while one command is on its way though another sent with it is back", async () => {
   // The review of fd78e2e5: Accept is held while any Offer, revoke or withdrawal is out, not only the last one sent.
+  // The revoke comes back with nothing, as the editor answers a second command sent in the same frame as the first
+  // (useCareEditor returns null while it is still preparing the first).
   delegatorWithBoth();
-  const grant = deferred();
-  mockAccessExecute.mockImplementation((action) => (action === "grant" ? grant.promise : Promise.resolve(null)));
+  const grant = deferred(); const revoked = deferred();
+  mockAccessExecute.mockImplementation((action) => (action === "grant" ? grant.promise : revoked.promise));
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
   render(<DelegationCard />);
   fireEvent.click(await screen.findByTestId("delegation-revoke-d1"));
   fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Cover ended" } });
   offerForm();
   act(() => { fireEvent.submit(screen.getByTestId("delegation-form")); fireEvent.click(screen.getByText("Confirm revoke")); });
   await act(async () => {});
-  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["grant", "revoke"]);   // the revoke is back
-  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();   // the Offer is not
+  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["grant", "revoke"]);
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  await act(async () => { revoked.resolve(null); });
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();   // the revoke is back, the Offer is not
   await act(async () => { grant.resolve({ data: { id: "d9" } }); });
   await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));   // and a click is sent, not only shown as free
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][0]).toBe("/delegations/d2/respond");
 });
