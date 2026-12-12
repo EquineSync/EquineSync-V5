@@ -1295,6 +1295,10 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                           "what a resend of an ignored expiry does is said where it does not apply, or omitted"))
         if plookup.IGNORED_UNREAD in text and "releases the invoice." + plookup.IGNORED_UNREAD not in text:
             wrong.append((fn, case, "the exception to the release is not said where the release is"))
+        # FF-33-R001 PR 5: that exception names the checkout release step, written out.
+        if plookup.IGNORED_UNREAD in text and ("so it cannot release the invoice; release it with the checkout release "
+                                               "step (FF-33-R001 PR 5, Q4 on #1670).") not in text:
+            wrong.append((fn, case, "the exception to the release does not name the checkout release step"))
         if status == "open" and not resend and not released.search(low):
             wrong.append((fn, case, "an open session's answer does not say an expiry releases the invoice"))
         if status == "open" and resend == []:
