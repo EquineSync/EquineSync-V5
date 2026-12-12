@@ -6,10 +6,10 @@
  * at once and no reassignment record (only the task's event log notes the move), so nothing is offered (the lead's
  * ruling C, B22).
  *
- * - The move names the person the task had when the form opened (expected_assignee_user_id, which the server's stale
- *   check compares). A board read while the form is open never changes it, so if the task's person changed meanwhile
- *   the move is refused (409). Only the person is checked against the form; the move replaces whatever role the server
- *   reads.
+ * - The move names the person and the staff role the task had when the form opened (expected_assignee_user_id and
+ *   expected_assignee_role, which the server's stale check compares). A board read while the form is open never
+ *   changes them, so if the task's person or role changed meanwhile the move is refused (409). A task held by a role
+ *   has no person, so the role is what shows that another lead moved it.
  *   After a 409 the form stays open with the server's words, and only the lead's "Try again" takes the task as the
  *   board now shows it.
  * - client_reassign_id: one id per attempt, kept with the move it was made for. A resend of that same move after no
@@ -37,7 +37,7 @@ const CLOSED = ["completed", "skipped", "cancelled"];
 export const TO_PERSON = "The task moves to this person only; its staff role is cleared.";
 export const TO_ROLE = "The task moves to anyone with this role; its assigned person is cleared.";
 
-const EMPTY = { open: false, expected: null, target: "", reason: "", attempt: null, attemptFor: null,
+const EMPTY = { open: false, expected: null, expectedRole: null, target: "", reason: "", attempt: null, attemptFor: null,
   busy: false, problem: "", done: "", moved: false, refusal: null };
 
 const newAttemptId = () => globalThis.crypto?.randomUUID?.()
@@ -90,9 +90,9 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
 
   const open = (task) => {
     if (locked || get(task.id).busy) return;
-    // The person the task has now: the move expects this, whatever later board reads show.
-    patch(task.id, { open: true, expected: task.assignee_user_id || null, target: "", reason: "", problem: "",
-      done: "", moved: false });
+    // The person and role the task has now: the move expects these, whatever later board reads show.
+    patch(task.id, { open: true, expected: task.assignee_user_id || null, expectedRole: task.assignee_role || null,
+      target: "", reason: "", problem: "", done: "", moved: false });
     readStaff();
   };
 
@@ -113,6 +113,7 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
     if (words.length > REASON_LIMIT) { patch(id, { problem: REASON_TOO_LONG }); return; }
     // After a 409, "Try again" is the lead's choice to move the task from where the board now shows it.
     const expected = form.moved ? (task.assignee_user_id || null) : form.expected;
+    const expectedRole = form.moved ? (task.assignee_role || null) : form.expectedRole;
     const move = JSON.stringify([form.target, words]);
     const attempt = form.attempt && form.attemptFor === move ? form.attempt : newAttemptId();
     const [kind, value] = split(form.target);
@@ -121,7 +122,7 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
       : person ? staffLabel(person) : "the person you chose";
     const current = capture();
     sending.current.add(id);
-    patch(id, { expected, moved: false, refusal: null, attempt, attemptFor: move, busy: true, problem: "" });
+    patch(id, { expected, expectedRole, moved: false, refusal: null, attempt, attemptFor: move, busy: true, problem: "" });
     try {
       const { data } = await api.post(`/tasks/${encodeURIComponent(id)}/reassign`, {
         assignee_user_id: kind === "person" ? value : null,
@@ -129,6 +130,7 @@ export function useReassignForms({ capture, requestConfig, locked, onChanged }) 
         reason: words,
         client_reassign_id: attempt,
         expected_assignee_user_id: expected,
+        expected_assignee_role: expectedRole,
       }, requestConfig);
       if (!current()) return;
       // Only a governed move answers with its record; any other answer is said as it is.

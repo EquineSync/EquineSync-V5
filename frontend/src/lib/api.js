@@ -126,6 +126,11 @@ const sessionIndependentAuth = config => {
   return /^\/?auth\//.test(url);
 };
 
+// A request stopped here was not sent (or, as the retry after a 401, follows a send the server refused before any
+// handler ran), so nothing it asked for can have been written; `notSent` says so to a caller that must tell "not
+// sent" from "sent, but no usable answer" (CareNeedHelp's settings save). Errors the response interceptor passes on
+// or raises below do not carry it, whether or not their request went: such a caller treats them as possibly written.
+const notSent = (message) => Object.assign(new Error(message), { notSent: true });
 api.interceptors.request.use((config) => {
   const authEndpoint = sessionIndependentAuth(config);
   // Capture authority on the first dispatch, then keep it on every retry.
@@ -137,16 +142,16 @@ api.interceptors.request.use((config) => {
   if (!authEndpoint && currentSessionIdentity && config._expectedSessionVersion === undefined) config._expectedSessionVersion = identityVersion;
   if (!authEndpoint && currentSessionIdentity && !credentialsCurrent()) {
     sealRecovery(); sessionIdentity.invalidate();
-    return Promise.reject(new Error("The signed-in session changed in another tab. Reload to confirm your access."));
+    return Promise.reject(notSent("The signed-in session changed in another tab. Reload to confirm your access."));
   }
-  if (!authEndpoint && identityValidationRequired) return Promise.reject(new Error("Confirm the current signed-in session before continuing."));
-  if (config._expectedSessionVersion !== undefined && config._expectedSessionVersion !== identityVersion) return Promise.reject(new Error("This request belongs to an earlier confirmed session."));
-  if (config._expectedUser && currentSessionIdentity?.userId !== config._expectedUser) return Promise.reject(new Error("This saved work belongs to another session."));
+  if (!authEndpoint && identityValidationRequired) return Promise.reject(notSent("Confirm the current signed-in session before continuing."));
+  if (config._expectedSessionVersion !== undefined && config._expectedSessionVersion !== identityVersion) return Promise.reject(notSent("This request belongs to an earlier confirmed session."));
+  if (config._expectedUser && currentSessionIdentity?.userId !== config._expectedUser) return Promise.reject(notSent("This saved work belongs to another session."));
   const token = tokens.getAccess();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   const barn = activeBarn.get();
   if (config._expectedBarn) {
-    if ((barn || currentSessionIdentity?.barnId) !== config._expectedBarn) return Promise.reject(new Error("The queued work belongs to another active barn."));
+    if ((barn || currentSessionIdentity?.barnId) !== config._expectedBarn) return Promise.reject(notSent("The queued work belongs to another active barn."));
     config.headers["X-Active-Barn"] = config._expectedBarn;
   } else if (barn) config.headers["X-Active-Barn"] = barn;
   return config;

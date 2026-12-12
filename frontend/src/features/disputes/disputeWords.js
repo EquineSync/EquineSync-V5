@@ -4,6 +4,8 @@
 // these only keep the screens from offering a step the server would refuse.
 
 export const ROUTE = "/disputes";
+// useDisputes.refresh answers this when the server says the reader is no longer a party to the case, so it left the list.
+export const GONE = "gone";
 export const LIST_LIMIT = 200;   // GET /disputes takes 1..200 (routes/dispute_cases.py `mine`)
 
 // The five kinds a payer opens here (core OPENED_HERE). A chargeback comes from the
