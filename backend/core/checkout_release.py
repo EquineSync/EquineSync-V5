@@ -124,8 +124,9 @@ def window_open(started_at: str, at: datetime) -> Optional[str]:
     _, lte = lookup.window(started_at)
     closes = datetime.fromtimestamp(lte + 1, tz=timezone.utc)
     if at < closes:
-        return ("Stripe's list for this attempt covers sessions created until an hour after it started, and that hour "
-                "has not ended, so a session its checkout request made may still appear; nothing was read or released. "
+        return ("Stripe's list for this attempt covers sessions created until an hour after it started, and the last "
+                "second it covers has not passed, so a session its checkout request made may still appear; nothing was "
+                "read or released. "
                 f"Run the release again at or after {closes.strftime('%Y-%m-%d %H:%M:%S')} UTC.")
     return None
 

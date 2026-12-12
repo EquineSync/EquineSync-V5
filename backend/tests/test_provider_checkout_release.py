@@ -47,7 +47,7 @@ EXPIRY_FIELDS = ("stripe_checkout_session_id", "settlement_status", "payment_att
 # started): until then a session its checkout request made may still appear (the first review of PR 5). Each case runs
 # the release on a clock an hour ahead of the claim's start, so its window has closed; the cases about an open window
 # set the clock back.
-WINDOW_OPEN = "that hour has not ended, so a session its checkout request made may still appear"
+WINDOW_OPEN = "the last second it covers has not passed, so a session its checkout request made may still appear"
 
 
 @pytest.fixture(autouse=True)

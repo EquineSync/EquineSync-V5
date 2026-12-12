@@ -40,7 +40,7 @@ EXPIRY_FIELDS = ("stripe_checkout_session_id", "stripe_payment_intent_id", "sett
 # started): until then a session its checkout request made may still appear (the first review of PR 5). Each case runs
 # the release on a clock an hour ahead of the claim's start, so its window has closed; the cases about an open window
 # set the clock back.
-WINDOW_OPEN = "that hour has not ended, so a session its checkout request made may still appear"
+WINDOW_OPEN = "the last second it covers has not passed, so a session its checkout request made may still appear"
 AN_HOUR_ON = timedelta(hours=1)
 
 
@@ -363,7 +363,7 @@ _NOT_APPLIED = {
 @pytest.mark.parametrize("case", sorted(_NOT_APPLIED))
 def test_a_late_expiry_the_invoice_does_not_record_as_applied_is_recorded_for_reconciliation(monkeypatch, case):
     """A delivery of the session's expiry after a release is answered applied only while the invoice records that
-    expiry and holds nothing of the session, on an invoice the expiry's rule covers, for a session expired unpaid.
+    expiry and holds nothing of the session, on an invoice that is not program-bound, for a session expired unpaid.
     Otherwise it is recorded for reconciliation, as before, and writes nothing."""
     async def check(c, db, actors, actor):
         fake = _Stripe(lose_reply=False)
@@ -389,18 +389,20 @@ def test_a_late_expiry_the_invoice_does_not_record_as_applied_is_recorded_for_re
     asyncio.run(scenario(check, monkeypatch))
 
 
-class _ReleasedAfterRead:
-    """The invoices collection the barn webhook is given, where the release's write lands just after the webhook reads
-    the invoice and before the webhook writes (the second review of PR 5)."""
+class _WrittenAfterRead:
+    """The invoices collection the barn webhook is given, where another write (the invoice as `meanwhile`) lands just
+    after the webhook reads the invoice and before the webhook writes; it counts the webhook's reads (the second and
+    third reviews of PR 5)."""
 
-    def __init__(self, collection, released):
-        self.collection, self.released = collection, released
+    def __init__(self, collection, meanwhile):
+        self.collection, self.meanwhile, self.reads = collection, meanwhile, 0
 
     async def find_one(self, *args, **kwargs):
+        self.reads += 1
         row = await self.collection.find_one(*args, **kwargs)
-        released, self.released = self.released, None
-        if row is not None and released is not None:
-            await self.collection.replace_one({"id": released["id"]}, released)
+        meanwhile, self.meanwhile = self.meanwhile, None
+        if row is not None and meanwhile is not None:
+            await self.collection.replace_one({"id": meanwhile["id"]}, meanwhile)
         return row
 
     def __getattr__(self, name):
@@ -420,16 +422,29 @@ class _WebhookDb:
         return self._db[name]
 
 
-@pytest.mark.parametrize("switches, recorded", [
-    ("checkout_lookup", ("ok", "invoice_checkout_expired {}")),
-    ("", ("failed", "invoice_changed_during_expiry {}")),
-], ids=["on", "off"])
-def test_a_release_that_lands_while_the_expiry_is_being_applied_is_answered_applied(monkeypatch, switches, recorded):
-    """The release commits between the webhook's read of the invoice and its write, so the webhook's write matches
-    nothing. With the barn switch on the webhook reads the invoice again, and one that now records this expiry and holds
-    nothing of the session is answered applied, as the provider webhook answers it; switched off the answer is as
-    before. Either way the webhook writes nothing."""
+_APPLIED, _CHANGED = ("ok", "invoice_checkout_expired {}"), ("failed", "invoice_changed_during_expiry {}")
+
+
+# What lands between the webhook's read and its write: (the switch, what lands, the answer, the webhook's reads).
+_MEANWHILE = {
+    "on-released": ("checkout_lookup", "released", _APPLIED, 2),
+    "off-released": ("", "released", _CHANGED, 1),
+    # Voided while it still holds the session: nothing applied this expiry.
+    "on-voided": ("checkout_lookup", "voided", _CHANGED, 2),
+    # Another delivery of this expiry wrote its fields but has not released the claim, which still holds the session.
+    "on-half_applied": ("checkout_lookup", "half_applied", _CHANGED, 2),
+}
+
+
+@pytest.mark.parametrize("case", list(_MEANWHILE))
+def test_a_write_that_lands_while_the_expiry_is_being_applied_is_answered_by_what_it_wrote(monkeypatch, case):
+    """Another write lands between the webhook's read of the invoice and its write, so the webhook's write matches
+    nothing. With the barn switch on the webhook reads the invoice again: one that now records this expiry and holds
+    nothing of the session (the release wrote it) is answered applied, as the provider webhook answers it; anything else
+    (a void while it holds the session, another delivery's expiry whose claim is still held) is answered as before.
+    Switched off, the answer is as before with no second read. Either way the webhook writes nothing."""
     async def check(c, db, actors, actor):
+        switches, lands, recorded, reads = _MEANWHILE[case]
         fake = _Stripe(lose_reply=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         assert (await _checkout(c, row)).status_code == 200
@@ -437,17 +452,27 @@ def test_a_release_that_lands_while_the_expiry_is_being_applied_is_answered_appl
         _expire(session, days=31)
         held = await _stored(db, row)
         capture_audit(monkeypatch, [])
-        assert (await _release(db, row)).status_code == 200
-        released = await _stored(db, row)
-        await db.invoices.replace_one({"id": row["id"]}, held)   # as the webhook reads it, before the release's write
+        if lands == "released":
+            assert (await _release(db, row)).status_code == 200
+            meanwhile = await _stored(db, row)
+            await db.invoices.replace_one({"id": row["id"]}, held)   # as the webhook reads it, before the release's write
+        elif lands == "voided":
+            meanwhile = {**held, "status": "void"}
+        else:
+            meanwhile = {**held, "stripe_checkout_session_id": None, "stripe_payment_intent_id": None,
+                         "settlement_status": None, "payment_attempt_status": "expired",
+                         "last_expired_checkout_session_id": session["id"]}
+        assert meanwhile["financial_command"] is None or meanwhile["financial_command"]["session_id"] == session["id"]
         monkeypatch.setenv("FINANCE_FEATURES", switches)
-        async with _hooks(_WebhookDb(db, _ReleasedAfterRead(db.invoices, released))) as hooks:
+        invoices = _WrittenAfterRead(db.invoices, meanwhile)
+        async with _hooks(_WebhookDb(db, invoices)) as hooks:
             late = await hooks.post(WEBHOOK, json=_event("evt_late", "checkout.session.expired", session, row,
                                                          status="expired", payment_status="unpaid"))
         assert late.status_code == 200, late.text
         stored = await db.barn_invoice_billing_events.find_one({"id": "evt_late"}, {"_id": 0})
         assert (stored["processing_status"], stored["summary"]) == (recorded[0], recorded[1].format(row["id"])), stored
-        assert await _stored(db, row) == released
+        assert invoices.reads == reads
+        assert await _stored(db, row) == meanwhile
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -634,6 +659,20 @@ def test_a_hold_the_release_does_not_cover_is_refused_before_stripe_is_read(monk
         assert await _stored(db, row) == held and await _receipts(db, row) == receipts and await _rows(db) == []
         assert _outcomes(sink) == []
     asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("started_at", ["2026-12-01T10:00:00+00:00", "2026-12-01T10:00:00.700000+00:00",
+                                        "2026-12-01T12:00:00.700000+02:00", "2026-12-01T10:00:00.700000"],
+                         ids=["whole_second", "fraction", "another_zone", "no_zone"])
+def test_the_window_of_a_literal_start_closes_at_the_second_after_its_last_listed_second(started_at):
+    """Literal starts (the third review of PR 5): Stripe's list for each ends with the second 11:00:00 UTC, which it
+    takes in whole, so a release is refused until 11:00:01 UTC, named with its date, and not refused from then."""
+    from core.checkout_release import window_open
+    opens = datetime(2026, 12, 1, 11, 0, 1, tzinfo=timezone.utc)
+    refused = window_open(started_at, opens - timedelta(microseconds=1))
+    assert refused and WINDOW_OPEN in refused, refused
+    assert refused.endswith("Run the release again at or after 2026-12-01 11:00:01 UTC."), refused
+    assert window_open(started_at, opens) is None
 
 
 @pytest.mark.parametrize("instant", ["in_the_last_second_listed", "the_next_second"])
