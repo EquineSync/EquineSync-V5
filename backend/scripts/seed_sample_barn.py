@@ -51,6 +51,7 @@ from scripts.sample_barn.driver import StepFailed     # noqa: E402
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
 
 REFUSED, FAILED = 2, 1
+PAYMENT_ASKED = 402      # the app's answer where payment comes before access
 
 
 def _arguments(argv):
@@ -186,6 +187,13 @@ def main(argv=None) -> int:
         return REFUSED
     except StepFailed as failed:
         print(f"Stopped part way: {failed}. Every row written so far is tagged; run the teardown, or the seed again.")
+        if failed.status == PAYMENT_ASKED:
+            print("The app asked for payment before access at that step. Where the target does that for barn "
+                  "owners, a barn made by sign-up cannot be made or managed until it has a plan, and the seed "
+                  "never pays, comps a plan or changes a setting. The gap list says what each sample person "
+                  "meets:")
+            for line in gaps.gate_lines():
+                print(f"  {line}")
         return FAILED
     except cast_file.CastError as wrong:
         print("Stopped before writing anything. The cast file:")

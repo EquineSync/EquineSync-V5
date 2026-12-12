@@ -3,7 +3,9 @@
 Every account comes to exist the way the app makes one:
 
 - the first barn's owner signs up on the public sign-up route and creates the
-  barn; the second barn's manager does the same for the second barn;
+  barn; the second barn's manager does the same for the second barn. One
+  function, ``barn_and_owner``, hands back each barn and its owner's session,
+  and nothing after it depends on how the barn came to exist;
 - everyone else who signs in is invited by the first barn's creator and
   accepts the invitation with the link from the letter the app would have
   mailed (the letter is held in memory, never sent);
@@ -74,10 +76,10 @@ def where(cast, person) -> Tuple[str, str]:
     return cast.country, cast.state
 
 
-def _create_barn(run, person, barn_name: str, address: str, facility_role: str) -> str:
-    """``person`` signs up as a barn's owner and creates ``barn_name``.
-    Every value the sign-up requires is the cast's (``cast.check`` stops the
-    run before any write where the file lacks one)."""
+def sign_up(run, person, barn_name: str, address: str, facility_role: str) -> None:
+    """``person`` signs up on the public route as a barn's owner, naming no plan, and follows the
+    address-confirmation link where the app mails one. Every value the sign-up requires is the cast's
+    (``cast.check`` stops the run before any write where the file lacks one)."""
     cast = run.cast
     country, state = where(cast, person)
     run.driver.call("POST", "/auth/signup", {
@@ -93,12 +95,38 @@ def _create_barn(run, person, barn_name: str, address: str, facility_role: str) 
     else:
         run.note("The app sent no address-confirmation letter in this environment, so the people who signed up "
                  "have unconfirmed addresses.")
-    session = _sign_in(run, person)
-    _quiet(session)
+
+
+def open_barn(run, person, barn_name: str) -> Tuple[str, Any]:
+    """``person``, who has signed up, creates ``barn_name``. Returns the barn's id and the person's session in
+    it. Creating the barn is the first thing the account does: where the target asks for payment before
+    access it is the step the app refuses, so a run that stops names it."""
+    session = run.driver.sign_in(person.key, person.email, run.password(person.key))
     barn = session.post("/barn-access/create", {"name": barn_name, "facility_type": FACILITY_TYPE,
-                                                "timezone": cast.time_zone})
-    _sign_in(run, person)          # the new session carries the barn
-    return barn["barn"]["id"]
+                                                "timezone": run.cast.time_zone})
+    # The new session carries the barn.
+    return barn["barn"]["id"], run.driver.sign_in(person.key, person.email, run.password(person.key))
+
+
+def barn_and_owner(run, person, barn_name: str, address: str, facility_role: str) -> Tuple[str, Any]:
+    """A barn, and its owner signed in to it: the barn's id and the owner's session.
+
+    This is the one place that says how a barn comes to exist. Today the person signs up on the public route
+    and creates the barn, which is the only way the app's own routes make one without a payment, a comp or a
+    platform administrator. Nothing after this function depends on that: ``build`` and every later pack use
+    only the id and the session handed back."""
+    sign_up(run, person, barn_name, address, facility_role)
+    return open_barn(run, person, barn_name)
+
+
+def _barn(run, slot: str, person, barn_name: str, address: str, facility_role: str):
+    """Take a barn and its owner's session from ``barn_and_owner`` and record them for the packs."""
+    barn_id, session = barn_and_owner(run, person, barn_name, address, facility_role)
+    run.driver.hold(person.key, session)
+    run.made["barns"][slot] = barn_id
+    run.made["people"][person.key] = session.user_id
+    _quiet(session)
+    return session
 
 
 def _invite(run, lead, person) -> None:
@@ -135,9 +163,8 @@ def build(run) -> None:
         run.made.setdefault(slot, {})
 
     creator = cast.arriving(casting.CREATES_FIRST_BARN)[0]
-    run.made["barns"]["first"] = _create_barn(run, creator, cast.barn_name, cast.address, FACILITY_ROLE)
+    lead = _barn(run, "first", creator, cast.barn_name, cast.address, FACILITY_ROLE)
     run.made["lead"] = creator.key
-    lead = run.driver.as_(creator.key)
 
     for person in cast.arriving(casting.INVITED):
         _invite(run, lead, person)
@@ -152,5 +179,4 @@ def build(run) -> None:
         _guarded_rider(run, keeper, person)
 
     second = cast.arriving(casting.CREATES_SECOND_BARN)[0]
-    run.made["barns"]["second"] = _create_barn(run, second, cast.second_barn_name, cast.second_address,
-                                               SECOND_FACILITY_ROLE)
+    _barn(run, "second", second, cast.second_barn_name, cast.second_address, SECOND_FACILITY_ROLE)

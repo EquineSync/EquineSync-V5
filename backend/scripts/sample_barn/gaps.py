@@ -15,7 +15,7 @@ Nothing here imports from the app.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 #: A gap that touches every screen a horse or a person appears on.
 EVERY_ROW: Tuple[int, ...] = tuple(range(1, 21))
@@ -42,9 +42,6 @@ GAPS: Tuple[Gap, ...] = (
     Gap((1,), "The first barn's owner sees the manager's dashboard, and the barn's setup is not marked complete.",
         "Creating a barn makes its creator a barn_manager in that barn, and POST /onboarding/complete answers 403 "
         "to that role.", seen=True),
-    Gap(EVERY_ROW, "Where the target gates barn owners on payment, the two barns' management screens answer 402.",
-        "A barn made by sign-up is a self-serve barn; with PAYWALL_GATE_ROLES naming barn_owner it needs a paid or "
-        "comped plan, and a comp is a platform administrator's step-up action."),
     Gap((5,), "The child rider has a profile under the guardian's account and no rider record for lessons.",
         "POST /riders refuses a rider with no age or date of birth, and the cast gives the child none; the staff "
         "route for a rider profile refuses an age under 13.", seen=True),
@@ -95,6 +92,105 @@ GAPS: Tuple[Gap, ...] = (
 )
 
 
+# ---- payment before access ----------------------------------------------------------------------------------
+#
+# Where the target's PAYWALL_GATE_ROLES names barn_owner, the app asks for payment before access
+# (core/paywall_gate). The seed never pays, never comps a plan, never changes a setting and never signs in as a
+# platform administrator, so on such a target the two barns cannot be made by sign-up and the run stops. What
+# follows is what each kind of sample person meets, as tests/test_sample_barn_gate.py measured it with the
+# setting naming barn_owner, horse_owner and trainer; that test holds these lines to the app's answers.
+
+#: The setting that turns the gate on for barn owners.
+GATE_SETTING = "PAYWALL_GATE_ROLES"
+#: The gate's refusal: the status and the code.
+PAYMENT_REQUIRED = (402, "payment_required")
+
+
+@dataclass(frozen=True)
+class GateLine:
+    """One kind of sample person under the gate.
+
+    ``roles`` are the cast roles of that kind. ``from_empty`` is the step the app refuses on a target with no
+    sample barn yet, as (step, status, code), or None when the person is never reached. ``where_the_barn_exists``
+    is what the reads behind their screens answer where the barn was made before the gate went on and has no
+    plan: (status, code), or None when they are let in. ``open_path`` is the way the gate leaves open for that
+    kind of person, and ``seed_can`` says whether the seed makes them that way.
+    """
+    roles: Tuple[str, ...]
+    who: str
+    from_empty: Optional[Tuple[str, int, str]]
+    where_the_barn_exists: Optional[Tuple[int, str]]
+    open_path: str
+    seed_can: str
+
+
+GATE: Tuple[GateLine, ...] = (
+    GateLine(("barn_owner", "second_barn_manager"), "a person who creates a barn (the first barn's owner, the "
+                                                    "second barn's manager)",
+             ("POST /barn-access/create",) + PAYMENT_REQUIRED, PAYMENT_REQUIRED,
+             "None by sign-up alone. The sign-up itself is accepted with no plan named and records the role's own "
+             "paid plan with payment pending; the account can sign in and read its own account and its "
+             "barn-access page. The barn can be made once a plan is in force on the account: a payment, or a "
+             "platform administrator's comp.",
+             "No. The seed stops at this step; it never pays, comps a plan or acts as a platform administrator."),
+    GateLine(("barn_manager",), "a manager the barn invites",
+             None, PAYMENT_REQUIRED,
+             "Invitation: an invited account is not a sign-up the gate covers. But everyone who manages a barn "
+             "made by sign-up is refused until that barn has a plan.",
+             "Yes, by invitation, once the barn exists; their screens stay refused while the barn has no plan."),
+    GateLine(("barn_staff", "trainer", "horse_owner", "provider_vet", "provider_farrier"),
+             "staff, a trainer, an owner and a provider the barn invites",
+             None, None,
+             "Invitation: a person the barn invites is not gated, with or without a plan on the barn.",
+             "Yes, by invitation, which is how the seed makes them; they need the barn to exist to be invited."),
+)
+
+#: What else was measured, beyond the kinds of sample person.
+GATE_NOTES: Tuple[str, ...] = (
+    "Sign-up under the gate, for a barn owner, a horse owner and a trainer alike: naming the free plan answers "
+    "422 (plan_required); naming no plan is accepted. Before anything is paid, every route asked but the "
+    "account's own and its barn-access page answers 402 (payment_required).",
+    "A horse owner or a trainer who signed up cannot create a barn at all while the gate names barn owners: "
+    "POST /barn-access/create answers 403 (horse_owner_cannot_create_barn, trainer_cannot_create_barn). The seed "
+    "signs nobody up in those roles.",
+    "An owner the barn keeps on record and a child rider's profile have no account, so the gate asks them "
+    "nothing; they are made in the manager's session, which is refused where the barn's management is.",
+    "Measured in a test only, never done by the seed: a platform administrator's comp of a barn plan that names "
+    "the barn owner's own workspace before any barn exists answers 404 (comp_target_missing), naming the person "
+    "answers 422 (comp_target), and the barn's creation then still answers 402 (payment_required). Once that "
+    "workspace exists (a checkout or a comp of a person's plan makes it) the comp is accepted, the barn can be "
+    "made, and the plan moves to the barn.",
+)
+
+
+def gate_line(role: str) -> GateLine:
+    """The gate's line for a cast role."""
+    for line in GATE:
+        if role in line.roles:
+            return line
+    raise KeyError(role)
+
+
+def gate_lines() -> List[str]:
+    """Payment before access, one line per kind of sample person, then what else was measured."""
+    out = []
+    for line in GATE:
+        if line.from_empty:
+            step, status, code = line.from_empty
+            empty = f"On a target with no sample barn yet, {step} answers {status} ({code})."
+        else:
+            empty = "On a target with no sample barn yet they are not reached: there is no barn to invite them to."
+        if line.where_the_barn_exists:
+            status, code = line.where_the_barn_exists
+            existing = (f"Where the barn was made before the gate and has no plan, every read behind their "
+                        f"screens answers {status} ({code}).")
+        else:
+            existing = "Where the barn was made before the gate and has no plan, they are let in."
+        out.append(f"{line.who}: {empty} {existing} Path left open: {line.open_path} Can the seed make them that "
+                   f"way: {line.seed_can}")
+    return out + list(GATE_NOTES)
+
+
 def for_row(row: int) -> List[Gap]:
     return [gap for gap in GAPS if row in gap.rows]
 
@@ -106,4 +202,6 @@ def lines() -> List[str]:
         rows = "every row" if gap.rows == EVERY_ROW else "row" + ("s " if len(gap.rows) > 1 else " ") + ", ".join(
             str(row) for row in gap.rows)
         out.append(f"{rows}: {gap.what} {gap.why}" + ("" if gap.seen else " (from reading the routes)"))
+    out.append(f"every row, where the target's {GATE_SETTING} names barn_owner (payment before access):")
+    out.extend(f"  {line}" for line in gate_lines())
     return out

@@ -173,6 +173,35 @@ def test_a_refusal_by_the_server_says_nothing_was_written(monkeypatch, capsys, m
     assert _nothing_written(mongo_db)
 
 
+def test_on_a_target_that_asks_for_payment_first_the_script_stops_names_the_step_and_its_teardown_leaves_nothing(
+        run_script, mongo_db):
+    """Payment before access for barn owners (the app's PAYWALL_GATE_ROLES). The barn's creation is refused, the
+    script says which step and with what answer, and the teardown removes the one account the run had made."""
+    sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    gate = {"PAYWALL_GATE_ROLES": "barn_owner,horse_owner,trainer"}
+
+    code, _, stopped = run_script(["seed", "--cast", str(FIXTURE)], **gate)
+    assert code == 1, stopped[-2000:]
+    assert "Stopped part way: POST /barn-access/create answered 402 (payment_required)." in stopped
+    assert "Every row written so far is tagged; run the teardown, or the seed again." in stopped
+    assert "The app asked for payment before access at that step." in stopped
+    assert "a person who creates a barn" in stopped and "Packs built" not in stopped
+    assert mongo_db.users.count_documents({"sample_barn": True}) == 1 and "barns" not in mongo_db.list_collection_names()
+    assert not [name for name in mongo_db.list_collection_names()
+                if mongo_db[name].count_documents({"sample_barn": {"$ne": True}})], "every row is tagged"
+
+    code, _, removed = run_script(["teardown"], **gate)
+    assert code == 0, removed[-2000:]
+    assert not [name for name in mongo_db.list_collection_names() if mongo_db[name].count_documents({})]
+
+    output = stopped + removed
+    names = {row["name"] for row in sheet["horses"]} | {sheet["barn"]["name"], sheet["barn"]["second_barn"]}
+    for row in sheet["people"]:
+        names |= {row[field] for field in ("display_name", "email", "phone") if row.get(field)}
+    assert not [name for name in names if name in output]
+    assert PASSWORD not in output and "mongodb://" not in output
+
+
 SWITCH = "FACILITY_FEATURES"
 LOCATIONS = "locations"
 
