@@ -28,7 +28,8 @@ test("while handoffs are switched off (the route answers 404) the ledger shows n
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByTestId("staff-document-handoffs")).toBeNull();
   expect(asks()).toBe(1);
-  expect(api.post).not.toHaveBeenCalled();
+  // The ledger's own editors open their drafts with a POST when it is drawn; nothing is sent to a handoff route.
+  expect(api.post.mock.calls.filter(([url]) => String(url).includes("document-handoffs"))).toEqual([]);
 });
 
 test("documents handed to this manager show on the horse's ledger, for this horse only", async () => {
