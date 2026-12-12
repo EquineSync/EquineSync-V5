@@ -25,7 +25,8 @@ for as long as a seed run lasts:
 
 - an insert stores the row with the tag;
 - an upsert stores the tag only when it inserts (``$setOnInsert``), so a row
-  that was already there is never tagged by being updated;
+  that was already there is never tagged by being updated; what the insert
+  hook adds to a row is stored the same way, only when the upsert inserts;
 - a whole-row replace keeps the tag on a row that had it, adds it to a row
   the replace creates, and leaves an untagged row untagged.
 
@@ -89,6 +90,7 @@ class _State:
         self.originals: Dict[str, Any] = {}
         self.tally = Tally()
         self.on_insert: Optional[Any] = None
+        self.on_update: Optional[Any] = None
 
     def applies(self, collection) -> bool:
         return self.database is not None and collection.database.name == self.database
@@ -114,16 +116,37 @@ def _tagged_copy(document: Any, collection: Any = None) -> Dict[str, Any]:
     return copy
 
 
-def _with_set_on_insert(update: Any) -> Any:
-    """An update that also stores the tag if (and only if) it inserts."""
+def _written(update: Mapping[str, Any]) -> List[str]:
+    """The fields an update's other operators write."""
+    return [field for operator, fields in update.items()
+            if operator != "$setOnInsert" and isinstance(fields, Mapping) for field in fields]
+
+
+def _clashes(field: str, written: List[str]) -> bool:
+    return any(field == other or field.startswith(other + ".") or other.startswith(field + ".") for other in written)
+
+
+def _with_set_on_insert(update: Any, collection: Any = None) -> Any:
+    """An update that also stores the tag if (and only if) it inserts. The
+    insert hook is handed what the row would hold if it does; what the hook
+    adds is stored on insert only, and never where the update writes that
+    field itself."""
     if not isinstance(update, Mapping):
         raise UncoveredWrite("an upsert with a pipeline update cannot be tagged")
     on_insert = dict(update.get("$setOnInsert") or {})
+    written = _written(update)
     for field, value in tag_fields().items():
-        for operator, fields in update.items():
-            if operator != "$setOnInsert" and isinstance(fields, Mapping) and field in fields:
-                raise UncoveredWrite("an update already writes a tag field")
+        if field in written:
+            raise UncoveredWrite("an update already writes a tag field")
         on_insert.setdefault(field, value)
+    if _state.on_insert is not None and collection is not None:
+        setting = update.get("$set")
+        would_hold = {**(setting if isinstance(setting, Mapping) else {}), **on_insert}
+        given = set(would_hold)
+        _state.on_insert(collection.name, would_hold)
+        for field in set(would_hold) - given:
+            if not _clashes(field, written):
+                on_insert[field] = would_hold[field]
     return {**update, "$setOnInsert": on_insert}
 
 
@@ -133,11 +156,14 @@ def _argument(args: tuple, kwargs: dict, name: str, position: int, default: Any 
     return args[position] if len(args) > position else default
 
 
-async def _note_foreign(collection, filter: Any, session: Any) -> None:
-    """Count a write about to reach a row that does not carry the tag."""
+async def _note_foreign(collection, filter: Any, session: Any) -> bool:
+    """Count a write about to reach a row that does not carry the tag. Says
+    whether it does."""
     selector = {"$and": [filter or {}, {TAG_FIELD: {"$ne": True}}]}
     if await collection.find_one(selector, {"_id": 1}, session=session) is not None:
         _state.foreign(collection)
+        return True
+    return False
 
 
 def _wrappers() -> Dict[str, Any]:
@@ -167,9 +193,13 @@ def _wrappers() -> Dict[str, Any]:
     def _updating(name: str, upsert_position: int):
         async def update(self, filter, update, *args, **kwargs):
             if _state.applies(self):
-                await _note_foreign(self, filter, kwargs.get("session"))
+                foreign = await _note_foreign(self, filter, kwargs.get("session"))
+                if _state.on_update is not None and not foreign:
+                    # Only an update of the seed's own rows is handed over: one that reaches a row the seed
+                    # did not make runs exactly as the app wrote it.
+                    update = _state.on_update(self.name, update)
                 if _argument(args, kwargs, "upsert", upsert_position, False):
-                    update = _with_set_on_insert(update)
+                    update = _with_set_on_insert(update, self)
             return await original[name](self, filter, update, *args, **kwargs)
         update.__name__ = name
         return update
@@ -236,13 +266,20 @@ WRITE_METHODS = ("insert_one", "insert_many", "update_one", "update_many", "find
 
 
 @contextmanager
-def tagging(database_name: str, on_insert: Optional[Any] = None) -> Iterator[Tally]:
+def tagging(database_name: str, on_insert: Optional[Any] = None, on_update: Optional[Any] = None) -> Iterator[Tally]:
     """Tag every row this process writes to ``database_name`` until the block
     ends. Yields a live ``Tally``.
 
     ``on_insert(collection_name, row)`` is called with each row about to be
-    inserted, tag already on it, and may add to it. The seed uses it for one
-    thing: a queued notice is claimed as it is stored (``sends.claim_new_notice``)."""
+    inserted, tag already on it, and may add to it; for an upsert it is
+    handed what the row would hold if the upsert inserts. The seed uses it
+    for one thing: a queued notice is claimed as it is stored
+    (``sends.claim_new_notice``).
+
+    ``on_update(collection_name, update)`` is called with each update that
+    reaches only rows carrying the tag, and returns the update to run. The
+    seed uses it for one thing: a notice the app's dispatcher puts back
+    unfinished stays claimed (``sends.keep_notice_claim``)."""
     from motor.motor_asyncio import AsyncIOMotorCollection
 
     with _state.lock:
@@ -251,6 +288,7 @@ def tagging(database_name: str, on_insert: Optional[Any] = None) -> Iterator[Tal
         _state.database = database_name
         _state.tally = Tally()
         _state.on_insert = on_insert
+        _state.on_update = on_update
     names: List[str] = []
     try:
         for name in WRITE_METHODS:
@@ -266,6 +304,7 @@ def tagging(database_name: str, on_insert: Optional[Any] = None) -> Iterator[Tal
             _state.database = None
             _state.originals = {}
             _state.on_insert = None
+            _state.on_update = None
 
 
 def tagging_is_on() -> bool:

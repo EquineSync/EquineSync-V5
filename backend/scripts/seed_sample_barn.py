@@ -48,6 +48,7 @@ if str(BACKEND) not in sys.path:
 
 from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
 from scripts.sample_barn.driver import StepFailed     # noqa: E402
+from scripts.sample_barn.run import NotRemoved        # noqa: E402
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
 
 REFUSED, FAILED = 2, 1
@@ -102,7 +103,7 @@ def _seed(env, cast_path) -> int:
     from scripts.sample_barn import driver, run
 
     with driver.open_app(app) as client:
-        report = run.seed(client, database, env, cast, clock.anchor_now())
+        report = run.seed(client, database, env, cast, clock.anchor_now(), delete_file=run.app_file_remover())
     for line in report.lines():
         print(line)
     print("Gaps: what the app cannot produce, so the sample barn does not show it.")
@@ -140,7 +141,7 @@ def _check(env, cast_path) -> int:
 
 def _teardown(env, dry_run: bool) -> int:
     from scripts.sample_barn import run
-    removed = run.remove(_database(env), env, dry_run=dry_run)
+    removed = run.remove(_database(env), env, delete_file=run.app_file_remover(), dry_run=dry_run)
     verb = "Would remove" if dry_run else "Removed"
     print(f"{verb} {sum(removed['rows'].values())} rows in {len(removed['rows'])} collections "
           f"and {removed['files']} files.")
@@ -185,6 +186,9 @@ def main(argv=None) -> int:
     except settings.MissingSetting as missing:
         print(f"Stopped before writing anything: {missing}.")
         return REFUSED
+    except NotRemoved as left:
+        print(f"Stopped before building anything: {left}. Run the teardown again.")
+        return FAILED
     except StepFailed as failed:
         print(f"Stopped part way: {failed}. Every row written so far is tagged; run the teardown, or the seed again.")
         if failed.status == PAYMENT_ASKED:
@@ -200,6 +204,28 @@ def main(argv=None) -> int:
         for problem in wrong.problems:
             print(f"  {problem}")
         return REFUSED
+    except Exception as unexpected:
+        # What an error says can hold a name from the cast, a host or a setting's value, and a traceback prints
+        # it. So an error nobody expected is reported by its kind and by where it was raised, and no more.
+        print(f"Stopped on an error the seed did not expect: {type(unexpected).__name__}, raised at "
+              f"{_raised_at(unexpected)}. What the error said is not shown: it can hold a name, an address or "
+              f"a connection. Any row written so far is tagged; run the teardown, or the seed again.")
+        return FAILED
+
+
+def _raised_at(error: BaseException) -> str:
+    """Where ``error`` was raised: the file (from the repository's backend folder where it is one of its own,
+    by its name alone otherwise), the line and the function. Never a path on this machine."""
+    import traceback
+    frames = traceback.extract_tb(error.__traceback__)
+    if not frames:
+        return "an unknown place"
+    frame = frames[-1]
+    try:
+        place = Path(frame.filename).resolve().relative_to(BACKEND).as_posix()
+    except ValueError:
+        place = Path(frame.filename).name
+    return f"{place} line {frame.lineno} (in {frame.name})"
 
 
 if __name__ == "__main__":

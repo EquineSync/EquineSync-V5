@@ -103,3 +103,67 @@ def test_the_gate_passes_a_local_database_and_the_staging_database_that_exists()
 def test_the_report_says_which_environment_name_the_run_was_given():
     assert "Ran with APP_ENV staging." in running.Report(version="v", anchor="2027-01-31", app_env="staging").lines()
     assert "Ran with APP_ENV not set." in running.Report(version="v", anchor="2027-01-31").lines()
+
+
+# ---- files of a barn that is being replaced ----------------------------------------------------------------
+
+def _local(mongo_url, mongo_db):
+    return {"APP_ENV": "test", "MONGO_URL": mongo_url, "DB_NAME": mongo_db.name, locks.SECOND_SETTING: mongo_db.name,
+            settings.PASSWORD_SETTING: "not-a-real-password"}
+
+
+def test_the_seed_does_not_build_on_files_it_could_not_remove(mongo_url, mongo_db):
+    """A run removes the barn that was there first. A file it cannot remove keeps its row, so the run stops
+    before the app is asked for anything: a new barn is never built on top of what is left."""
+    from scripts.sample_barn import tags
+
+    mongo_db.documents.insert_one({"id": "left", "storage_key": "sample/left.pdf", **tags.tag_fields()})
+    cast = casting.load(FIXTURE)
+    env = _local(mongo_url, mongo_db)
+
+    def stuck(key):
+        raise RuntimeError("the store said no")
+
+    for delete_file in (None, stuck):
+        with pytest.raises(running.NotRemoved) as stopped:
+            running.seed(_Untouchable(), mongo_db, env, cast, clock.anchor_now(), delete_file=delete_file)
+        assert stopped.value.files == 1 and "sample/left.pdf" not in str(stopped.value)
+        assert mongo_db.documents.count_documents({"id": "left"}) == 1
+
+
+def test_the_seed_removes_the_files_of_the_barn_it_replaces(mongo_url, mongo_db):
+    from scripts.sample_barn import tags
+
+    mongo_db.documents.insert_many([{"id": "ours", "storage_key": "sample/ours.pdf", **tags.tag_fields()},
+                                    {"id": "theirs", "storage_key": "theirs/kept.pdf"}])
+    removed = []
+
+    class Stop(Exception):
+        pass
+
+    class Client:
+        """Stands where the app's client would: the first use of it ends the test's run."""
+        def __getattr__(self, name):
+            raise Stop()
+
+    with pytest.raises(Stop):
+        running.seed(Client(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now(),
+                     delete_file=removed.append)
+    assert removed == ["sample/ours.pdf"]
+    assert [row["id"] for row in mongo_db.documents.find({})] == ["theirs"]
+
+
+def test_the_way_to_remove_a_file_is_the_apps_own_store(monkeypatch):
+    import storage
+
+    asked = []
+
+    class Store:
+        async def delete(self, key):
+            asked.append(key)
+
+    monkeypatch.setattr(storage, "get_provider", lambda: Store())
+    remove = running.app_file_remover()
+    assert asked == [], "the store is not asked for until there is a file to remove"
+    remove("sample/one.pdf")
+    assert asked == ["sample/one.pdf"]

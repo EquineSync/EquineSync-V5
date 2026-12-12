@@ -23,9 +23,9 @@ and production apart: what the seed must never touch is the production
 Each lock is asked twice. First of the environment, before anything is
 imported or connected. Then of the server itself, after connecting and before
 the first write (``require_server_unlocked``), because the environment can
-pass both locks and still reach the wrong server: an address that names a
-cluster's member hosts carries no production name, and a port on this machine
-can be forwarded to another server. The server is asked which databases it
+pass both locks and still reach the wrong server: a host can be named by an
+address or an alias that carries no production name, and a port on this
+machine can be forwarded to another server. The server is asked which databases it
 holds: lock one refuses a server that holds a production database, and lock
 two refuses to create the target on a server that is not on this machine.
 
@@ -37,8 +37,10 @@ Nothing here imports from the app.
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from typing import Any, Mapping, Optional, Set
+from urllib.parse import unquote_plus
 
 #: The setting lock two needs. Its value is the database the run is meant for.
 SECOND_SETTING = "SAMPLE_BARN_DATABASE"
@@ -70,13 +72,22 @@ def _clean(env: Mapping[str, str], name: str) -> str:
     return (env.get(name) or "").strip()
 
 
+#: A seed list's name is one plain host name: letters, digits, dots and hyphens.
+_PLAIN_HOST = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.?")
+
+
 def _hosts(url: str) -> Optional[Set[str]]:
-    """The hosts a MongoDB URL names, or None when it cannot be read."""
+    """The hosts a MongoDB URL names, as the driver itself reads them, or
+    None when it cannot be read. The driver reads an escaped character
+    (``%65``) as the character, so a host is judged after the same
+    unescaping, never by how the URL happens to spell it."""
     if url.startswith("mongodb+srv://"):
         rest = url[len("mongodb+srv://"):]
         host = rest.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
+        host = unquote_plus(host)
         host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-        return {_SRV + host} if host else None
+        # A seed list is one host name. Anything else is not read, and so is refused.
+        return {_SRV + host} if _PLAIN_HOST.fullmatch(host) else None
     if not url.startswith("mongodb://"):
         return None
     from pymongo.uri_parser import parse_uri
@@ -106,14 +117,14 @@ def _loopback_address(text: str) -> bool:
 
 
 def _loopback(host: str) -> bool:
-    """A host on this machine: a socket path, a localhost name, a loopback
-    address, or (never for a seed list) a name that resolves only to one."""
+    """A host on this machine: a socket path, a loopback address, or (never
+    for a seed list) a name that leads only to loopback addresses. A name is
+    always looked up, whatever it is called: ``localhost`` and names ending
+    in it are this machine only where this machine's own lookup says so."""
     name = _bare(host)
     if not name:
         return False
     if name.startswith("/") or name.endswith(".sock"):
-        return True
-    if name in ("localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback") or name.endswith(".localhost"):
         return True
     if _loopback_address(name):
         return True
@@ -127,8 +138,13 @@ def _loopback(host: str) -> bool:
 
 
 def _production_cluster(host: str) -> bool:
-    name = _bare(host)
-    return name.startswith(PRODUCTION_HOST_PREFIX) and len(name) > len(PRODUCTION_HOST_PREFIX)
+    """A host of the production cluster: the cluster's own name, or one of
+    its members or endpoints, which carry that name with a suffix
+    (``-shard-00-00``, ``-pl-0``). Read from the first part of the host name
+    only."""
+    cluster = PRODUCTION_HOST_PREFIX.rstrip(".")
+    first, dot, rest = _bare(host).partition(".")
+    return bool(dot and rest) and (first == cluster or first.startswith(cluster + "-"))
 
 
 def production_database_name(name: str) -> bool:

@@ -107,7 +107,10 @@ HOMES: Dict[str, Tuple[Read, ...]] = {
     "horse_owner": (Read("horse_owner", "/owner/horses", present=("items",)),),
     "provider_vet": (Read("provider_vet", "/service-provider/operating-center", present=("provider",)),),
     "provider_farrier": (Read("provider_farrier", "/service-provider/operating-center", present=("provider",)),),
-    "second_barn_manager": (Read("second_barn_manager", "/dashboard/summary"),),
+    # The second barn holds no horse until the transfer, so its summary is all zeros: the summary must answer,
+    # and the barn's own name is the value its manager's home shows.
+    "second_barn_manager": (Read("second_barn_manager", "/dashboard/summary"),
+                            Read("second_barn_manager", "/barn", present=("name",))),
 }
 
 

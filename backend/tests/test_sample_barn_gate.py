@@ -62,6 +62,16 @@ def _untagged(database):
     return teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}})
 
 
+def _emptied(database) -> None:
+    """The app's database with no row in it, the way the suite's own ``isolated_app_database`` leaves it. The
+    session's app keeps its background jobs running (the notice dispatcher every few seconds, the task
+    materializer), and they act on whatever rows earlier tests left behind. A comparison of every collection
+    needs a database nobody else has work in."""
+    for name in database.list_collection_names():
+        if not name.startswith("system."):
+            database[name].delete_many({})
+
+
 def _answer(response):
     """An answer as (status, code): the code of a refusal, or nothing."""
     code = ""
@@ -125,6 +135,7 @@ def gated(app_client, mongo_client):
 
     database = mongo_client[app_db.name]
     cast = casting.load(FIXTURE)
+    _emptied(database)                                   # rows earlier tests left, a barn of an interrupted run
     comp = _administrator(app_client)
     barn_plan = paywall_gate.DEFAULT_PLANS["barn_owner"]
     seen = SimpleNamespace(database=database, cast=cast, barn_plan=barn_plan)
@@ -135,7 +146,6 @@ def gated(app_client, mongo_client):
         patch.setenv("FACILITY_FEATURES", "locations")   # the packs' one switch, on: every pack is built
         seen.covers = paywall_gate.snapshot()
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD}
-        teardown.teardown(database)                      # a barn an earlier, interrupted run left behind
         seen.before = teardown.snapshot(database)
         try:
             # 1. The seed itself, from an empty target.
@@ -152,7 +162,7 @@ def gated(app_client, mongo_client):
             # 2. By hand: a sample person in each role the gate names signs up.
             hands = Driver(app_client, cast.private_words())
             seen.signups = {}
-            with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice):
+            with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):
                 for role in GATED_ROLES:
                     person = (cast.arriving(casting.CREATES_FIRST_BARN)[0] if role == "barn_owner"
                               else next(entry for entry in cast.sign_ins() if entry.role == role))
@@ -205,7 +215,7 @@ def gated(app_client, mongo_client):
             hands = Driver(app_client, cast.private_words())
             reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
             seen.barn_exists = {}
-            with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice):
+            with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):
                 for person in cast.sign_ins():
                     session = hands.sign_in(person.key, person.email, PASSWORD)
                     me = session.get("/auth/me")
@@ -244,6 +254,7 @@ def gated(app_client, mongo_client):
         finally:
             running.remove(database, env)
             seen.at_the_end = teardown.snapshot(database)
+            _emptied(database)
             assert seen.at_the_end == seen.before, "the gate tests left rows behind"
 
 

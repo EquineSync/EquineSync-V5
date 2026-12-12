@@ -189,6 +189,37 @@ def _broken(sheet, case):
     if case == "age that is not a number":
         horses[1]["age"] = MARKER
         return "horses[1].age is not a number or null"
+    if case == "age that is not a finite number":
+        horses[1]["age"] = float("nan")
+        return "horses[1].age is not a number or null"
+    if case == "height that is not a finite number":
+        horses[1]["height_hh"] = float("inf")
+        return "horses[1].height_hh is not a number or null"
+    if case == "guardian is of the second barn":
+        people[guarded]["guardian"] = people[_index(people, role="second_barn_manager")]["key"]
+        return f"people[{guarded}].guardian names a person who is not of the first barn"
+    if case == "owner that is not text":
+        horses[2]["owner"] = [MARKER]
+        return "horses[2].owner does not name a person"
+    if case == "guardian that is not text":
+        people[guarded]["guardian"] = {MARKER: MARKER}
+        return f"people[{guarded}].guardian does not name a person"
+    if case == "an address the app does not take":
+        index = _index(people, role="trainer")
+        people[index]["email"] = f"someone@{MARKER.lower()}.test"
+        return f"people[{index}].email is not an address the app takes"
+    if case == "an address that is not text":
+        index = _index(people, role="trainer")
+        people[index]["email"] = [MARKER]
+        return f"people[{index}].email is not an address the app takes"
+    if case == "an owner on record with an address the app does not take":
+        index = _index(people, role="horse_owner", signs_in=False)
+        people[index]["email"] = f"{MARKER} at nowhere"
+        return f"people[{index}].email is not an address the app takes"
+    if case == "two sign-ins with one address":
+        first, second = _index(people, role="barn_owner"), _index(people, role="trainer")
+        people[second]["email"] = people[first]["email"].upper()
+        return f"people[{second}].email repeats people[{first}].email"
     raise AssertionError(case)
 
 
@@ -200,6 +231,10 @@ WRONG = (
     "horse name repeated", "stall repeated", "stall not in the building", "horse in a stall on hold",
     "another time zone", "nobody creates the first barn", "age that is not a number",
     "barn creator without a phone", "horse owned by a child rider", "horse owned by the second barn's manager",
+    "age that is not a finite number", "height that is not a finite number", "guardian is of the second barn",
+    "owner that is not text", "guardian that is not text", "an address the app does not take",
+    "an address that is not text", "an owner on record with an address the app does not take",
+    "two sign-ins with one address",
 )
 
 
@@ -257,6 +292,47 @@ def test_a_file_that_is_not_a_cast_stops_the_run(tmp_path):
     assert stopped.value.problems == ["the cast is not a JSON object"]
 
 
+def test_a_file_that_is_not_text_stops_the_run(tmp_path):
+    not_text = tmp_path / "cast.json"
+    not_text.write_bytes(b'{"barn": "\xff\xfe' + MARKER.encode() + b'"}')
+    with pytest.raises(cast.CastError) as stopped:
+        cast.load(not_text)
+    assert stopped.value.problems == ["the cast file is not UTF-8 text"] and MARKER not in str(stopped.value)
+
+
+def test_the_addresses_the_seed_accepts_are_the_ones_the_apps_sign_up_takes(sheet):
+    """The file's addresses are judged by the validator the app's own sign-up, invitation and owner-record
+    forms use, so an address is refused before any write and not by the app part way."""
+    import email_validator
+    from pydantic import EmailStr, TypeAdapter, ValidationError
+
+    from routes.auth import UserCreate
+
+    assert UserCreate.model_fields["email"].annotation is EmailStr
+    takes = TypeAdapter(EmailStr)
+    for address in [row["email"] for row in sheet["people"] if row.get("email")] + [
+            "someone@example.test", "no-at-sign.example.com", "two@@example.com", "spaced out@example.com"]:
+        try:
+            takes.validate_python(address)
+            app_takes = True
+        except ValidationError:
+            app_takes = False
+        try:
+            email_validator.validate_email(address, check_deliverability=False)
+            seed_takes = True
+        except email_validator.EmailNotValidError:
+            seed_takes = False
+        assert seed_takes is app_takes
+
+
+def test_a_horse_that_lives_outdoors_may_leave_the_stall_key_out(sheet):
+    """An optional key is absent, not null: a horse that lives outdoors need not say it has no stall."""
+    index = next(i for i, row in enumerate(sheet["horses"]) if row["lives_in"] != layout.STALL)
+    del sheet["horses"][index]["stall"]
+    assert cast.check(sheet) == []
+    assert cast.build(sheet).horses[index].stall is None
+
+
 def test_no_cast_is_written_into_the_package():
     """The cast is input, not source: the package holds no JSON, and no person or horse of the fixture is named in
     its code."""
@@ -282,6 +358,9 @@ def test_the_private_words_cover_every_name_address_and_number(sheet):
         assert all(part in words for part in row["display_name"].split() if len(part) >= 3)
     assert {row["name"] for row in sheet["horses"]} <= words
     assert {sheet["barn"]["name"], sheet["barn"]["second_barn"]} <= words
+    for key in ("address", "second_barn_address"):
+        assert sheet["barn"][key] in words
+        assert all(part in words for part in sheet["barn"][key].replace(",", " ").split() if len(part) >= 3)
 
 
 BARN_PLACE_KEYS = ("address", "state", "country", "second_barn_address", "second_barn_state", "second_barn_country")
@@ -429,6 +508,17 @@ def test_an_outdoor_place_the_building_does_not_have_is_named_when_it_reads_as_o
     assert f"horses[{pastured}].place names an outdoor place the building does not have: {missing}" in cast.check(sheet)
 
 
+def test_a_place_that_holds_a_name_from_the_file_is_not_quoted(sheet):
+    """A person's or a horse's name typed into the wrong field can end in a word a place ends in. It is the
+    file's, so it is not echoed."""
+    pastured = _living(sheet, layout.PASTURE)
+    for name in (sheet["people"][0]["display_name"].split()[-1], sheet["horses"][0]["name"]):
+        sheet["horses"][pastured]["place"] = f"{name} Field"
+        problems = cast.check(sheet)
+        assert f"horses[{pastured}].place is not an outdoor place of the building" in problems
+        assert name not in " ".join(problems)
+
+
 def test_a_horse_that_lives_outdoors_is_not_in_a_stall_on_hold_or_counted_as_one(sheet):
     loaded = cast.build(sheet)
     outdoors = loaded.outdoors()
@@ -461,6 +551,8 @@ def test_only_something_that_reads_as_a_stall_is_quoted(sheet):
 
 
 def test_the_second_barns_manager_has_one_spelling(sheet):
+    """The role is named for what it does. A role named after a barn (the second barn's own name, as the file
+    gives it) is not one the seed knows."""
     index = _index(sheet["people"], role="second_barn_manager")
-    sheet["people"][index]["role"] = "maple_hill_manager"
+    sheet["people"][index]["role"] = "_".join(sheet["barn"]["second_barn"].lower().split()[:2] + ["manager"])
     assert f"people[{index}].role is not a role the seed knows" in cast.check(sheet)

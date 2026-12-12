@@ -35,6 +35,8 @@ from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 
+HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are mailed after the route answers
+
 MONTH_END = dt.date(2027, 1, 31)
 CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
 
@@ -53,6 +55,15 @@ LOOK_ALIKES = {
 def _untagged(database):
     return teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}})
 
+def _emptied(database) -> None:
+    """The app's database with no row in it, the way the suite's own ``isolated_app_database`` leaves it. The
+    session's app keeps its background jobs running (the notice dispatcher every few seconds, the task
+    materializer), and they act on whatever rows earlier tests left behind. A comparison of every collection
+    needs a database nobody else has work in."""
+    for name in database.list_collection_names():
+        if not name.startswith("system."):
+            database[name].delete_many({})
+
 
 @pytest.fixture(scope="module")
 def seeded(app_client, mongo_client):
@@ -70,9 +81,8 @@ def seeded(app_client, mongo_client):
         # The switch the places pack names, on in the app for the whole module; each run is told separately
         # whether it is on in "the target".
         patch.setenv("FACILITY_FEATURES", "locations")
-        teardown.teardown(database)                      # a barn an earlier, interrupted run left behind
+        _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
         for name, rows in LOOK_ALIKES.items():
-            database[name].delete_many({"id": {"$in": [row["id"] for row in rows]}})
             database[name].insert_many([dict(row) for row in rows])
         before = teardown.snapshot(database)
 
@@ -96,6 +106,9 @@ def seeded(app_client, mongo_client):
         after_first.rows = teardown.count_tagged(database)
 
         env_off = {key: value for key, value in env.items() if key != "FACILITY_FEATURES"}
+        # The second run also has the app's invitation hold policy on. An invitation's letter is then composed
+        # after the route has answered, and the seed must still find the link in it.
+        patch.setenv("COMMS_FEATURES", HOLD_POLICY)
         cast = casting.build(second_sheet)
         second = running.seed(app_client, database, env_off, cast, clock.Anchor(CLOCK_CHANGE_DAY))
 
@@ -111,8 +124,7 @@ def seeded(app_client, mongo_client):
             yield state
         finally:
             remove()
-            for name, rows in LOOK_ALIKES.items():
-                database[name].delete_many({"id": {"$in": [row["id"] for row in rows]}})
+            _emptied(database)
 
 
 @pytest.fixture(scope="module")
@@ -473,6 +485,23 @@ def test_a_cast_with_keys_the_seed_does_not_know_still_seeds(seeded):
     """The second run's cast carried an unknown top-level key and an unknown field on a person and on a horse."""
     assert seeded.second.built == [pack.NAME for pack in all_packs()
                                    if pack.NAME not in (places.NAME, outdoors.NAME)]
+
+
+def test_the_seed_gets_through_the_invitations_with_the_apps_hold_policy_on(seeded):
+    """The second run had the invitation hold policy on in the app. Every invitation's send was opened under it
+    (the app marks each such send), every invited person still accepted, and no letter was mailed."""
+    from core import invite_holds
+
+    invited = seeded.cast.arriving(casting.INVITED)
+    invitations = list(seeded.database.invites.find(tags.TAG_FILTER))
+    assert invited and len(invitations) >= len(invited)
+    for row in invitations:
+        sends = row.get("sends") or []
+        assert sends and all(send.get(invite_holds.MARKER) is True for send in sends)
+    accepted = seeded.database.users.count_documents({**tags.TAG_FILTER,
+                                                      "email": {"$in": [person.email for person in invited]}})
+    assert accepted == len(invited)
+    assert seeded.second.held["refused"] == []
 
 
 def test_the_report_names_no_person_horse_or_barn(seeded):

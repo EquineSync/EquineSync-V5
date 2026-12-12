@@ -19,6 +19,7 @@ Nothing here imports from the app.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,7 +169,12 @@ class Cast:
         """Every word of this cast that must never reach a terminal or a log:
         names (whole, and each part of three letters or more), addresses,
         phone numbers, horse and barn names."""
-        words = {self.barn_name, self.second_barn_name}
+        words = {self.barn_name, self.second_barn_name, self.address, self.second_address}
+        # A state or a country is only kept out where it is a word of its own, not a two-letter code that
+        # is part of other words.
+        words.update(value for value in (self.state, self.country, self.second_state, self.second_country)
+                     if value and len(value) >= 3)
+        words.discard("")
         for person in self.people:
             words.update(value for value in (person.display_name, person.email, person.phone, person.practice,
                                              person.business) if value)
@@ -216,7 +222,31 @@ def _text(value: Any) -> Optional[str]:
 
 
 def _number(value: Any) -> Optional[float]:
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A finite number. JSON as Python reads it also admits NaN and Infinity, which are not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def _key(value: Any, keys: Mapping[str, int]) -> bool:
+    """``value`` is one of the people's keys. Anything that is not text is not."""
+    return isinstance(value, str) and value in keys
+
+
+def _address_the_app_takes(value: Any) -> Optional[str]:
+    """The address as the app stores it, or None where the app's own forms
+    would refuse it. Judged by the validator those forms use (sign-up, an
+    invitation and an owner on record all take pydantic's ``EmailStr``), so
+    an address is refused here, before any write, and not by the app part
+    way through."""
+    if not isinstance(value, str):
+        return None
+    import email_validator
+
+    try:
+        return email_validator.validate_email(value, check_deliverability=False).normalized.lower()
+    except email_validator.EmailNotValidError:
+        return None
 
 
 _STALL_NAME = re.compile(r"[A-Za-z]{1,3}[0-9]{1,3}")
@@ -235,14 +265,28 @@ _PLACE_NAME = re.compile(r"[A-Za-z]+(?: [A-Za-z]+){0,2}")
 _PLACE_WORDS = ("Pasture", "Lot", "Paddock", "Field")
 
 
-def _not_an_outdoor_place(where: str, place: Any) -> str:
+def _not_an_outdoor_place(where: str, place: Any, names: Any = ()) -> str:
     """An outdoor place the building does not have. It is named when what
     the file holds reads as one (a word or two ending in Pasture, Lot,
     Paddock or Field): like a stall, it is part of the building. Anything
-    else is not quoted."""
-    if isinstance(place, str) and _PLACE_NAME.fullmatch(place) and place.split()[-1] in _PLACE_WORDS:
+    else is not quoted, and neither is a value that holds a word of one of
+    the file's own names (``names``): a person can be called Field."""
+    if (isinstance(place, str) and _PLACE_NAME.fullmatch(place) and place.split()[-1] in _PLACE_WORDS
+            and not set(place.lower().split()) & set(names)):
         return f"{where} names an outdoor place the building does not have: {place}"
     return f"{where} is not an outdoor place of the building"
+
+
+def _name_words(sheet: Mapping[str, Any]) -> set:
+    """Every word of a person's, a horse's or a barn's name in the file, in lower case."""
+    found = []
+    barn = sheet.get("barn") if isinstance(sheet.get("barn"), Mapping) else {}
+    found.extend(barn.get(field) for field in ("name", "second_barn"))
+    for rows, fields in (("people", ("display_name", "key")), ("horses", ("name", "barn_name"))):
+        for row in sheet.get(rows) if isinstance(sheet.get(rows), list) else []:
+            if isinstance(row, Mapping):
+                found.extend(row.get(field) for field in fields)
+    return {word for value in found if isinstance(value, str) for word in value.lower().replace(",", " ").split()}
 
 
 _KIND_WORDS = {layout.PASTURE: "pasture", layout.DRY_LOT: "dry lot"}
@@ -289,6 +333,7 @@ def check(sheet: Any) -> List[str]:
 
     people = _rows(sheet, "people", problems)
     keys: Dict[str, int] = {}
+    addresses: Dict[str, int] = {}
     for index, row in enumerate(people):
         where = f"people[{index}]"
         key = _text(row.get("key"))
@@ -311,8 +356,18 @@ def check(sheet: Any) -> List[str]:
             problems.append(f"{where}.signs_in is true for a role that has no sign-in")
         if row.get("signs_in") is False and role.no_sign_in is None:
             problems.append(f"{where}.signs_in is false for a role that needs a sign-in")
-        if signs_in and not _text(row.get("email")):
+        email = row.get("email")
+        if signs_in and (email is None or (isinstance(email, str) and not email.strip())):
             problems.append(f"{where}.email is missing for a person who signs in")
+        elif email is not None:
+            address = _address_the_app_takes(email)
+            if address is None:
+                problems.append(f"{where}.email is not an address the app takes")
+            elif signs_in and address in addresses:
+                # An account is its address: two sign-ins cannot share one.
+                problems.append(f"{where}.email repeats people[{addresses[address]}].email")
+            elif signs_in:
+                addresses[address] = index
         if role.no_sign_in == GUARDED_RIDER and not _text(row.get("guardian")):
             problems.append(f"{where}.guardian is missing")
     for index, row in enumerate(people):
@@ -320,14 +375,18 @@ def check(sheet: Any) -> List[str]:
         if guardian is None:
             continue
         where = f"people[{index}].guardian"
-        if guardian not in keys:
+        if not _key(guardian, keys):
             problems.append(f"{where} does not name a person")
         elif keys[guardian] == index:
             problems.append(f"{where} names the person themselves")
         else:
             other = people[keys[guardian]]
-            if other.get("signs_in") is not True or ROLES.get(other.get("role"), Role(None, None)).no_sign_in == GUARDED_RIDER:
+            role = ROLES.get(other.get("role") if isinstance(other.get("role"), str) else None, Role(None, None))
+            if other.get("signs_in") is not True or role.no_sign_in == GUARDED_RIDER:
                 problems.append(f"{where} names a person who does not sign in")
+            elif role.signs_in == CREATES_SECOND_BARN:
+                # A rider's profile is kept by the first barn, under a guardian who belongs to it.
+                problems.append(f"{where} names a person who is not of the first barn")
     for how, what in ((CREATES_FIRST_BARN, "the first barn"), (CREATES_SECOND_BARN, "the second barn")):
         makers = [index for index, row in enumerate(people)
                   if ROLES.get(row.get("role") if isinstance(row.get("role"), str) else None,
@@ -362,7 +421,7 @@ def check(sheet: Any) -> List[str]:
             problems.append(f"{where}.name repeats horses[{names[name]}].name")
         else:
             names[name] = index
-        if row.get("owner") not in keys:
+        if not _key(row.get("owner"), keys):
             problems.append(f"{where}.owner does not name a person")
         else:
             owner = people[keys[row["owner"]]]
@@ -393,7 +452,7 @@ def check(sheet: Any) -> List[str]:
             if "place" not in row or place is None:
                 problems.append(f"{where}.place is missing for a horse that does not live in a stall")
             elif layout.outdoor_kind(place) is None:
-                problems.append(_not_an_outdoor_place(f"{where}.place", place))
+                problems.append(_not_an_outdoor_place(f"{where}.place", place, _name_words(sheet)))
             elif layout.outdoor_kind(place) != lives_in:
                 problems.append(f"{where}.place names {place}, which is not a {_KIND_WORDS[lives_in]}")
         for field in ("age", "height_hh"):
@@ -407,7 +466,7 @@ def check(sheet: Any) -> List[str]:
             where = f"outdoor_places[{index}]"
             kind = layout.outdoor_kind(row.get("name"))
             if kind is None:
-                problems.append(_not_an_outdoor_place(f"{where}.name", row.get("name")))
+                problems.append(_not_an_outdoor_place(f"{where}.name", row.get("name"), _name_words(sheet)))
             elif row.get("kind") != kind:
                 problems.append(f"{where}.kind is not the building's kind for {row['name']}")
 
@@ -436,7 +495,7 @@ def build(sheet: Any) -> Cast:
                practice=_text(row.get("practice")), business=_text(row.get("business")))
         for row in sheet["people"])
     horses = tuple(
-        Horse(name=row["name"].strip(), owner=row["owner"], lives_in=row["lives_in"], stall=row["stall"],
+        Horse(name=row["name"].strip(), owner=row["owner"], lives_in=row["lives_in"], stall=row.get("stall"),
               place=row.get("place"),
               barn_name=_text(row.get("barn_name")), breed=_text(row.get("breed")), colour=_text(row.get("colour")),
               markings=_text(row.get("markings")), age=_number(row.get("age")),
@@ -466,6 +525,8 @@ def load(path: Any) -> Cast:
         text = Path(str(path)).read_text(encoding="utf-8")
     except OSError:
         raise CastError(["the cast file could not be read"]) from None
+    except UnicodeError:
+        raise CastError(["the cast file is not UTF-8 text"]) from None
     try:
         sheet = json.loads(text)
     except ValueError:
