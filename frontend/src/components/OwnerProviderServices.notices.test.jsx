@@ -59,13 +59,14 @@ beforeEach(() => {
 const show = () => render(<OwnerProviderServices horseId={HORSE} providers={PROVIDERS} />);
 const openMenu = async () => { fireEvent.click(await screen.findByTestId("owner-provider-services-open-p1")); return screen.findByTestId("owner-provider-menu"); };
 
-// A 403 before the route is reached: this person is no member of the barn they are signed in to (core/active_barn.py).
-const NOT_A_MEMBER = "You are not a member of that barn";
+// A 403 before the route is reached: the account is held for review, or a platform admin rejected it (core/auth.py,
+// PENDING_REFUSAL). lib/api.js passes this one on to the caller.
+const UNDER_REVIEW = "Your account is awaiting review. You will be able to use this once it is approved.";
 
 describe("when the first list of requests is refused", () => {
   // With service_menu off the routes answer 404 "Not found" (routes/provider_service_menu.py). Either way nothing is
   // drawn and nothing more is asked.
-  test.each([[404, "Not found"], [403, NOT_A_MEMBER]])("the list's %i is the only read: whether this person may ask is not read", async (status, detail) => {
+  test.each([[404, "Not found"], [403, UNDER_REVIEW]])("the list's %i is the only read: whether this person may ask is not read", async (status, detail) => {
     mine = refused(status, detail);
     const { container } = show();
     await waitFor(() => expect(reads(MINE)).toBe(1));
@@ -144,9 +145,9 @@ test("a list read again that is refused with 403 hides the section, as a 404 doe
   mine = [request()];
   const { container } = show();
   const withdraw = await screen.findByTestId("owner-provider-request-withdraw-psr_1");
-  // The membership ended meanwhile: the withdrawal is refused, and so is the list read after it.
-  api.post.mockRejectedValueOnce(refused(403, NOT_A_MEMBER));
-  mine = refused(403, NOT_A_MEMBER);
+  // A platform admin rejected the account meanwhile: the withdrawal is refused, and so is the list read after it.
+  api.post.mockRejectedValueOnce(refused(403, UNDER_REVIEW));
+  mine = refused(403, UNDER_REVIEW);
   fireEvent.click(withdraw);
   await waitFor(() => expect(container).toBeEmptyDOMElement());
   expect(reads(MINE)).toBe(2);
