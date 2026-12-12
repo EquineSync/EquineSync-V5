@@ -1,0 +1,205 @@
+"""The sample barn never runs against production: two independent locks.
+
+Lock one refuses anything that looks like production. Lock two needs a second
+setting that only staging and a local machine carry. Each is tested alone, so
+removing either one fails a named test here:
+
+- lock one removed: ``test_lock_one_alone_refuses_production_when_lock_two_passes``
+- lock two removed: ``test_lock_two_alone_refuses_when_lock_one_passes``
+"""
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from scripts.sample_barn import locks
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+LOCAL = {
+    "APP_ENV": "development",
+    "MONGO_URL": "mongodb://localhost:27017",
+    "DB_NAME": "equinesync_local",
+    locks.SECOND_SETTING: "equinesync_local",
+}
+STAGING = {
+    "APP_ENV": "staging",
+    "MONGO_URL": "mongodb+srv://seed:not-a-real-secret@staging-cluster.example.mongodb.net/?retryWrites=true",
+    "DB_NAME": locks.STAGING_DATABASE,
+    locks.SECOND_SETTING: locks.STAGING_DATABASE,
+}
+PRODUCTION_URL = "mongodb+srv://seed:not-a-real-secret@esproduction.example.mongodb.net/?retryWrites=true"
+
+
+def _with(base, **changes):
+    env = dict(base)
+    for name, value in changes.items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value
+    return env
+
+
+# ---- both locks pass only for a local machine and for staging ------------------------------------------------
+
+def test_a_local_database_passes_both_locks():
+    assert locks.refusal(LOCAL) is None
+    locks.require_unlocked(LOCAL)
+
+
+def test_the_staging_database_passes_both_locks():
+    assert locks.refusal(STAGING) is None
+
+
+# ---- lock one: production is refused, whatever lock two says -------------------------------------------------
+
+LOCK_ONE_CASES = {
+    "environment named production": _with(STAGING, APP_ENV="production"),
+    "environment named prod": _with(STAGING, APP_ENV="prod"),
+    "environment name in capitals": _with(STAGING, APP_ENV=" Production "),
+    "the production database": _with(STAGING, DB_NAME="equinesync_production",
+                                     **{locks.SECOND_SETTING: "equinesync_production"}),
+    "an older production database name": _with(STAGING, DB_NAME="equinesync",
+                                               **{locks.SECOND_SETTING: "equinesync"}),
+    "a database with prod in its name": _with(LOCAL, DB_NAME="copy_of_prod", **{locks.SECOND_SETTING: "copy_of_prod"}),
+    "the production cluster": _with(STAGING, MONGO_URL=PRODUCTION_URL),
+    "the production cluster among several hosts": _with(
+        STAGING, MONGO_URL="mongodb://one.example.net:27017,esproduction.example.net:27017/"),
+    "a live payment key": _with(STAGING, STRIPE_API_KEY="sk_live_not_a_real_key"),
+    "a live restricted payment key": _with(LOCAL, STRIPE_API_KEY="rk_live_not_a_real_key"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LOCK_ONE_CASES))
+def test_lock_one_refuses_production(case):
+    env = LOCK_ONE_CASES[case]
+    assert locks.production_refusal(env) is not None
+    assert locks.refusal(env) is not None
+    with pytest.raises(locks.Refused):
+        locks.require_unlocked(env)
+
+
+def test_lock_one_alone_refuses_production_when_lock_two_passes():
+    """The mutant test for lock one. The second setting is present and fits the staging database, so lock two
+    passes; only lock one stands between this environment and a write."""
+    env = _with(STAGING, APP_ENV="production")
+    assert locks.second_lock_refusal(env) is None
+    assert locks.refusal(env) == "APP_ENV names production"
+    with pytest.raises(locks.Refused):
+        locks.require_unlocked(env)
+
+
+def test_lock_one_says_nothing_about_a_non_production_environment():
+    assert locks.production_refusal(_with(STAGING, **{locks.SECOND_SETTING: None})) is None
+
+
+# ---- lock two: the second setting ----------------------------------------------------------------------------
+
+LOCK_TWO_CASES = {
+    "the second setting absent": _with(STAGING, **{locks.SECOND_SETTING: None}),
+    "the second setting blank": _with(STAGING, **{locks.SECOND_SETTING: "  "}),
+    "the second setting names another database": _with(STAGING, **{locks.SECOND_SETTING: "equinesync_local"}),
+    "a remote database that is not staging": _with(STAGING, DB_NAME="some_other_database",
+                                                   **{locks.SECOND_SETTING: "some_other_database"}),
+    "no database named": _with(LOCAL, DB_NAME=None),
+    "no connection named": _with(LOCAL, MONGO_URL=None),
+    "an unreadable connection": _with(LOCAL, MONGO_URL="postgres://localhost/app"),
+    "this machine mixed with another host": _with(
+        LOCAL, MONGO_URL="mongodb://localhost:27017,db.example.net:27017/"),
+    "a seed list that only looks local": _with(LOCAL, MONGO_URL="mongodb+srv://localhost.example.net/"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LOCK_TWO_CASES))
+def test_lock_two_refuses(case):
+    env = LOCK_TWO_CASES[case]
+    assert locks.production_refusal(env) is None, "this case must be refused by lock two alone"
+    assert locks.second_lock_refusal(env) is not None
+    with pytest.raises(locks.Refused):
+        locks.require_unlocked(env)
+
+
+def test_lock_two_alone_refuses_when_lock_one_passes():
+    """The mutant test for lock two. Nothing here looks like production, so lock one passes; the run is refused
+    only because the second setting is absent."""
+    env = _with(STAGING, **{locks.SECOND_SETTING: None})
+    assert locks.production_refusal(env) is None
+    assert locks.refusal(env) == f"{locks.SECOND_SETTING} is not set"
+    with pytest.raises(locks.Refused):
+        locks.require_unlocked(env)
+
+
+def test_lock_two_refuses_a_production_it_has_never_heard_of():
+    """An allow-list, not a deny-list: a remote database is refused unless it is the staging database, even when
+    nothing about it says production."""
+    env = _with(STAGING, MONGO_URL="mongodb+srv://seed:not-a-real-secret@customers.example.mongodb.net/",
+                DB_NAME="customers", **{locks.SECOND_SETTING: "customers"})
+    assert locks.production_refusal(env) is None
+    assert locks.second_lock_refusal(env) is not None
+
+
+@pytest.mark.parametrize("url", [
+    "mongodb://localhost:27017", "mongodb://127.0.0.1:27017/", "mongodb://[::1]:27017/?replicaSet=rs0",
+    "mongodb://localhost:27017,127.0.0.1:27018/",
+], ids=["name", "ipv4", "ipv6", "two-local-hosts"])
+def test_lock_two_accepts_any_database_on_this_machine(url):
+    assert locks.second_lock_refusal(_with(LOCAL, MONGO_URL=url)) is None
+
+
+# ---- the locks share nothing, and there is no way round them ------------------------------------------------
+
+def test_no_refusal_quotes_a_value():
+    secret = "not-a-real-secret"
+    for env in list(LOCK_ONE_CASES.values()) + list(LOCK_TWO_CASES.values()):
+        reason = locks.refusal(env)
+        assert reason
+        assert secret not in reason and "mongodb" not in reason
+        for name in ("MONGO_URL", "DB_NAME", "STRIPE_API_KEY", locks.SECOND_SETTING):
+            value = (env.get(name) or "").strip()
+            assert not value or value not in reason, name
+
+
+def test_the_connected_database_must_be_the_one_the_locks_checked():
+    locks.require_same_database(LOCAL, "equinesync_local")
+    with pytest.raises(locks.Refused):
+        locks.require_same_database(LOCAL, "equinesync_production")
+
+
+def test_the_staging_database_name_is_the_one_the_app_pins():
+    from core import google_calendar_sync
+    from scripts import migrate_c72_ledger_turnout as migration
+
+    assert locks.STAGING_DATABASE == google_calendar_sync.STAGING_DATABASE == migration.STAGING_DB
+    assert migration.PRODUCTION_DB in locks.PRODUCTION_DATABASES
+    assert locks.PRODUCTION_HOST_PREFIX == migration.PRODUCTION_HOST_PREFIX
+
+
+def test_the_locks_import_nothing_from_the_app():
+    """The locks run before the app is imported (importing the app connects to the database)."""
+    for name in ("__init__.py", "locks.py", "clock.py", "settings.py", "cast.py"):
+        tree = ast.parse((BACKEND / "scripts" / "sample_barn" / name).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            modules = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [node.module or ""]
+            for module in modules:
+                root = module.split(".")[0]
+                assert root not in ("core", "routes", "server", "mailer", "notifications", "motor"), (name, module)
+                assert not module.startswith("scripts.") or module.startswith("scripts.sample_barn"), (name, module)
+
+
+def test_there_is_no_override_flag():
+    """Rule: no flag turns a lock off. The script takes no option that names production or an override, and reads
+    no setting that skips a lock."""
+    script = (BACKEND / "scripts" / "seed_sample_barn.py").read_text(encoding="utf-8")
+    package = "".join(path.read_text(encoding="utf-8")
+                      for path in sorted((BACKEND / "scripts" / "sample_barn").rglob("*.py")))
+    for text in (script, package):
+        lowered = text.lower()
+        for word in ("allow-prod", "allow_prod", "--force", "--override", "skip_lock", "skip-lock", "no_lock"):
+            assert word not in lowered, word

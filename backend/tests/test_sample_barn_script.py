@@ -1,0 +1,149 @@
+"""``scripts/seed_sample_barn.py`` stops before it loads the app, opens a connection or writes anything when a
+lock refuses, the cast is missing or wrong, or a password is missing. What it prints names a setting or a place in
+the cast file, never a value.
+
+Each case runs the script in a process of its own, so "the app was not loaded" is a fact about that process.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+from scripts.sample_barn import locks, settings
+
+BACKEND = Path(__file__).resolve().parents[1]
+FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
+PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
+
+# Runs the script's main(), then says which of the app's modules the process ended up holding and how many
+# database clients it made.
+PROBE = """
+import json, sys
+sys.path.insert(0, {backend!r})
+import pymongo
+clients = []
+make = pymongo.MongoClient.__init__
+def counted(self, *args, **kwargs):
+    clients.append(1)
+    return make(self, *args, **kwargs)
+pymongo.MongoClient.__init__ = counted
+from scripts import seed_sample_barn
+code = seed_sample_barn.main({argv!r})
+held = sorted(name for name in ("server", "core.db", "motor", "mailer", "notifications") if name in sys.modules)
+print("PROBE " + json.dumps({{"code": code, "loaded": held + ["a database client"] * len(clients)}}))
+"""
+
+
+@pytest.fixture
+def run_script(mongo_url, mongo_db):
+    """Run the script against the test's own (empty) database. Returns (exit code, modules loaded, output)."""
+    def run(argv, **changes):
+        env = {
+            "PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
+            "APP_ENV": "test", "MONGO_URL": mongo_url, "DB_NAME": mongo_db.name,
+            locks.SECOND_SETTING: mongo_db.name, settings.PASSWORD_SETTING: PASSWORD,
+            "JWT_SECRET": "test-only-secret-for-the-sample-barn-script",
+            # Set, so a developer's own settings file cannot supply them.
+            "STRIPE_API_KEY": "", "RESEND_API_KEY": "",
+        }
+        env.update(changes)
+        done = subprocess.run([sys.executable, "-c", PROBE.format(backend=str(BACKEND), argv=list(argv))],
+                              env=env, capture_output=True, text=True, timeout=120, cwd=str(BACKEND.parent))
+        output = done.stdout + done.stderr
+        probe = [line for line in done.stdout.splitlines() if line.startswith("PROBE ")]
+        assert probe, output
+        result = json.loads(probe[-1][len("PROBE "):])
+        return result["code"], result["loaded"], output.replace(probe[-1], "")
+    return run
+
+
+def _nothing_written(mongo_db):
+    return mongo_db.list_collection_names() == []
+
+
+REFUSED_BY_A_LOCK = {
+    "production environment": ({"APP_ENV": "production"}, "APP_ENV names production"),
+    "second setting absent": ({locks.SECOND_SETTING: ""}, f"{locks.SECOND_SETTING} is not set"),
+    "second setting names another database": (
+        {locks.SECOND_SETTING: "another_database"}, f"{locks.SECOND_SETTING} does not name the same database"),
+    "live payment key": ({"STRIPE_API_KEY": "sk_live_not_a_real_key"}, "STRIPE_API_KEY is a live key"),
+}
+
+
+@pytest.mark.parametrize("command", [["seed", "--cast", str(FIXTURE)], ["teardown"], ["teardown", "--dry-run"],
+                                     ["status"]], ids=["seed", "teardown", "teardown-dry-run", "status"])
+@pytest.mark.parametrize("case", sorted(REFUSED_BY_A_LOCK))
+def test_a_lock_refuses_every_command_before_anything_is_loaded(run_script, mongo_db, command, case):
+    changes, reason = REFUSED_BY_A_LOCK[case]
+    code, loaded, output = run_script(command, **changes)
+    assert code == 2
+    assert loaded == [], "refused before the app or the database driver was loaded"
+    assert f"Refused: {reason}" in output and "Nothing was read or written." in output
+    assert _nothing_written(mongo_db)
+    for value in changes.values():
+        assert not value or value not in output or value == "production"
+    assert PASSWORD not in output and "mongodb://" not in output
+
+
+def test_without_a_cast_file_the_seed_stops_before_writing(run_script, mongo_db):
+    code, loaded, output = run_script(["seed"])
+    assert code == 2 and loaded == []
+    assert "Stopped before writing anything." in output and "no cast file was named" in output
+    assert _nothing_written(mongo_db)
+
+
+def test_a_wrong_cast_stops_the_seed_and_names_the_place_not_the_value(run_script, mongo_db, tmp_path):
+    sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    sheet["people"][2]["role"] = "a-role-nobody-knows"
+    sheet["horses"][0]["owner"] = "a-key-nobody-has"
+    wrong = tmp_path / "cast.json"
+    wrong.write_text(json.dumps(sheet), encoding="utf-8")
+
+    code, loaded, output = run_script(["seed", "--cast", str(wrong)])
+    assert code == 2 and loaded == []
+    assert "people[2].role is not a role the seed knows" in output
+    assert "horses[0].owner does not name a person" in output
+    assert "a-role-nobody-knows" not in output and "a-key-nobody-has" not in output
+    for row in sheet["people"]:
+        assert row["display_name"] not in output and row.get("email", "no-address") not in output
+    assert _nothing_written(mongo_db)
+
+
+@pytest.mark.parametrize("value, problem", [("", "is not set"), ("short", "is shorter than the app accepts")],
+                         ids=["absent", "too-short"])
+def test_without_a_usable_password_the_seed_stops_before_writing(run_script, mongo_db, value, problem):
+    code, loaded, output = run_script(["seed", "--cast", str(FIXTURE)], **{settings.PASSWORD_SETTING: value})
+    assert code == 2 and loaded == []
+    assert f"Stopped before writing anything: {settings.PASSWORD_SETTING} {problem}." in output
+    assert not value or value not in output.replace("shorter", "")
+    assert _nothing_written(mongo_db)
+
+
+def test_the_script_has_no_option_that_weakens_a_lock(run_script):
+    for option in ("--allow-prod", "--force", "--production", "--yes"):
+        done = subprocess.run([sys.executable, str(BACKEND / "scripts" / "seed_sample_barn.py"), "seed", option],
+                              capture_output=True, text=True, timeout=60,
+                              env={"PATH": os.environ.get("PATH", ""), "APP_ENV": "production"})
+        assert done.returncode == 2 and "unrecognized arguments" in done.stderr, option
+
+
+def test_status_and_teardown_report_counts_only(run_script, mongo_db):
+    mongo_db.horses.insert_many([{"id": "ours", "sample_barn": True, "name": "a-name-that-is-never-printed"},
+                                 {"id": "theirs", "name": "kept"}])
+    code, _, output = run_script(["status"])
+    assert code == 0 and "Tagged rows: 1 in 1 collections." in output and "horses: 1" in output
+
+    code, _, output = run_script(["teardown", "--dry-run"])
+    assert code == 0 and "Would remove 1 rows in 1 collections and 0 files." in output
+    assert mongo_db.horses.count_documents({}) == 2
+
+    code, _, output = run_script(["teardown"])
+    assert code == 0 and "Removed 1 rows in 1 collections and 0 files." in output
+    assert [row["id"] for row in mongo_db.horses.find({})] == ["theirs"]
+    assert "a-name-that-is-never-printed" not in output and PASSWORD not in output and "mongodb://" not in output

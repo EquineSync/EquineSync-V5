@@ -1,0 +1,331 @@
+"""The sample barn is tagged, and removable to the last row.
+
+Every row a seed run stores carries the tag; the teardown removes every tagged row and the files those rows name,
+and nothing else. Mutants of the teardown's filter fail a named test here:
+
+- filter removed (every row matches): ``test_a_look_alike_row_without_the_tag_survives_the_teardown``
+- filter widened to the older seed's field: ``test_rows_of_the_older_demo_seed_survive_the_teardown``
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
+from pymongo import InsertOne
+
+from scripts.sample_barn import VERSION, tags, teardown
+
+# The driver's collection methods that store, change or remove no row.
+NOT_ROW_WRITES = {
+    "aggregate_raw_batches", "count_documents", "create_index", "create_indexes", "create_search_index",
+    "create_search_indexes", "distinct", "drop_index", "drop_indexes", "drop_search_index",
+    "estimated_document_count", "find", "find_one", "find_raw_batches", "get_io_loop", "index_information",
+    "list_indexes", "list_search_indexes", "options", "update_search_index", "watch", "with_options", "wrap",
+}
+
+TAG = {"sample_barn": True, "sample_barn_version": VERSION, "demo_seed": True}
+
+# Rows that look like sample rows and are not: none carries ``sample_barn: True``.
+LOOK_ALIKES = {
+    "barns": [{"id": "barn_lookalike", "name": "A barn with the sample barn's name"}],
+    "users": [
+        {"id": "user_lookalike", "full_name": "The same name as a sample person"},
+        {"id": "user_old_seed", "demo_seed": True, "demo_seed_key": "an-older-seed", "created_by_seed": "older"},
+        {"id": "user_text_tag", "sample_barn": "true"},
+        {"id": "user_number_tag", "sample_barn": 1},
+        {"id": "user_version_only", "sample_barn_version": VERSION},
+        {"id": "user_false_tag", "sample_barn": False, "demo_seed": True},
+    ],
+    "horses": [{"id": "horse_lookalike", "name": "The same name as a sample horse", "storage_key": "kept/photo.jpg"}],
+}
+
+
+@pytest.fixture
+def motor(mongo_url, mongo_db):
+    """Run a coroutine against the test's database with the async driver, as the app's routes write."""
+    def run(work):
+        async def main():
+            client = AsyncIOMotorClient(mongo_url)
+            try:
+                return await work(client[mongo_db.name])
+            finally:
+                client.close()
+        return asyncio.run(main())
+    return run
+
+
+def _plant_look_alikes(database) -> None:
+    for name, rows in LOOK_ALIKES.items():
+        database[name].insert_many([dict(row) for row in rows])
+
+
+def _clean(row):
+    return {key: value for key, value in row.items() if key != "_id"}
+
+
+# ---- the tag ---------------------------------------------------------------------------------------------
+
+def test_every_row_write_of_the_driver_is_covered():
+    """A write the tagger does not know about could store an untagged row. Every public method of the driver's
+    collection is either wrapped while tagging is on, or stores no row."""
+    public = {name for name in dir(AsyncIOMotorCollection)
+              if not name.startswith("_") and callable(getattr(AsyncIOMotorCollection, name))}
+    assert public - NOT_ROW_WRITES == set(tags.WRITE_METHODS)
+    assert not NOT_ROW_WRITES & set(tags.WRITE_METHODS)
+
+
+def test_the_tag_names_the_three_fields():
+    assert tags.tag_fields() == TAG
+    assert tags.TAG_FILTER == {"sample_barn": True}
+    assert tags.is_tagged({"sample_barn": True}) and not tags.is_tagged({"sample_barn": "true"})
+    assert not tags.is_tagged({"demo_seed": True}) and not tags.is_tagged(None)
+
+
+def test_an_insert_is_stored_with_the_tag(motor, mongo_db):
+    async def work(db):
+        one = {"id": "h1", "name": "one"}
+        await db.horses.insert_one(one)
+        many = [{"id": "h2"}, {"id": "h3"}]
+        await db.horses.insert_many(many)
+        return one, many
+
+    with tags.tagging(mongo_db.name) as tally:
+        one, many = motor(work)
+    stored = list(mongo_db.horses.find({}))
+    assert len(stored) == 3
+    for row in stored:
+        assert {key: row[key] for key in TAG} == TAG
+    # As with the driver itself, the caller's row gains its _id, and nothing else.
+    assert set(one) == {"id", "name", "_id"} and all(set(row) == {"id", "_id"} for row in many)
+    assert tally.tagged == {"horses": 3} and tally.foreign == {}
+
+
+def test_an_upsert_is_tagged_only_when_it_inserts(motor, mongo_db):
+    mongo_db.settings.insert_one({"id": "shared", "value": 1})
+
+    async def work(db):
+        await db.settings.update_one({"id": "shared"}, {"$set": {"value": 2}}, upsert=True)      # updates
+        await db.settings.update_one({"id": "new"}, {"$set": {"value": 3}}, upsert=True)         # inserts
+        await db.settings.update_one({"id": "also_new"}, {"$set": {"value": 4}, "$setOnInsert": {"made": True}}, True)
+        await db.settings.update_many({"id": "many_new"}, {"$set": {"value": 5}}, upsert=True)
+        await db.settings.find_one_and_update({"id": "found_new"}, {"$inc": {"value": 1}}, upsert=True)
+        await db.settings.update_one({"id": "new"}, {"$set": {"value": 30}})                     # its own row
+
+    with tags.tagging(mongo_db.name) as tally:
+        motor(work)
+    rows = {row["id"]: row for row in mongo_db.settings.find({})}
+    assert _clean(rows["shared"]) == {"id": "shared", "value": 2}, "a row that was already there is never tagged"
+    for name in ("new", "also_new", "many_new", "found_new"):
+        assert {key: rows[name][key] for key in TAG} == TAG, name
+    assert rows["also_new"]["made"] is True and rows["new"]["value"] == 30
+    assert tally.foreign == {"settings": 1}, "the one write that reached a row the seed did not make is counted"
+
+
+def test_a_replace_keeps_the_tag_and_never_adds_it_to_an_existing_row(motor, mongo_db):
+    mongo_db.profiles.insert_many([{"id": "theirs", "v": 1}, {"id": "ours", "v": 1, **TAG}])
+
+    async def work(db):
+        await db.profiles.replace_one({"id": "theirs"}, {"id": "theirs", "v": 2})
+        await db.profiles.replace_one({"id": "ours"}, {"id": "ours", "v": 2})
+        await db.profiles.replace_one({"id": "made"}, {"id": "made", "v": 2}, upsert=True)
+        await db.profiles.replace_one({"id": "absent"}, {"id": "absent", "v": 2})
+
+    with tags.tagging(mongo_db.name) as tally:
+        motor(work)
+    rows = {row["id"]: _clean(row) for row in mongo_db.profiles.find({})}
+    assert rows == {"theirs": {"id": "theirs", "v": 2}, "ours": {"id": "ours", "v": 2, **TAG},
+                    "made": {"id": "made", "v": 2, **TAG}}
+    assert tally.foreign == {"profiles": 1}
+
+
+def test_a_delete_that_reaches_another_row_is_counted(motor, mongo_db):
+    mongo_db.tokens.insert_many([{"id": "theirs"}, {"id": "ours", **TAG}])
+
+    async def work(db):
+        await db.tokens.delete_one({"id": "ours"})
+        await db.tokens.delete_many({"id": {"$in": ["theirs", "gone"]}})
+        await db.tokens.find_one_and_delete({"id": "nobody"})
+
+    with tags.tagging(mongo_db.name) as tally:
+        motor(work)
+    assert mongo_db.tokens.count_documents({}) == 0
+    assert tally.foreign == {"tokens": 1}
+
+
+def test_a_write_the_tagger_cannot_tag_is_refused(motor, mongo_db):
+    mongo_db.things.insert_one({"id": "t"})
+
+    async def attempt(db, name):
+        if name == "bulk_write":
+            await db.things.bulk_write([InsertOne({"id": "b"})])
+        elif name == "find_one_and_replace":
+            await db.things.find_one_and_replace({"id": "t"}, {"id": "t2"})
+        elif name == "pipeline_upsert":
+            await db.things.update_one({"id": "p"}, [{"$set": {"v": 1}}], upsert=True)
+        elif name == "tag_in_update":
+            await db.things.update_one({"id": "p"}, {"$set": {"sample_barn": False}}, upsert=True)
+        elif name == "drop":
+            await db.things.drop()
+        elif name == "rename":
+            await db.things.rename("other_things")
+        elif name == "aggregate_out":
+            await db.things.aggregate([{"$match": {}}, {"$out": "copied_things"}]).to_list(None)
+
+    for name in ("bulk_write", "find_one_and_replace", "pipeline_upsert", "tag_in_update", "drop", "rename",
+                 "aggregate_out"):
+        with tags.tagging(mongo_db.name):
+            with pytest.raises(tags.UncoveredWrite):
+                motor(lambda db, name=name: attempt(db, name))
+    assert [_clean(row) for row in mongo_db.things.find({})] == [{"id": "t"}]
+    assert sorted(mongo_db.list_collection_names()) == ["things"]
+
+    async def read(db):
+        return await db.things.aggregate([{"$match": {"id": "t"}}, {"$project": {"_id": 0}}]).to_list(None)
+
+    with tags.tagging(mongo_db.name):
+        assert motor(read) == [{"id": "t"}], "an aggregate that only reads is left alone"
+
+
+def test_tagging_touches_one_database_and_ends_with_the_block(motor, mongo_db, mongo_client):
+    other = mongo_client[f"{mongo_db.name}_other"]
+    before = {name: getattr(AsyncIOMotorCollection, name) for name in tags.WRITE_METHODS}
+    try:
+        async def work(db):
+            await db.rows.insert_one({"id": "here"})
+            await db.client[other.name].rows.insert_one({"id": "elsewhere"})
+            await db.client[other.name].rows.bulk_write([InsertOne({"id": "elsewhere_bulk"})])
+
+        assert not tags.tagging_is_on()
+        with tags.tagging(mongo_db.name):
+            assert tags.tagging_is_on()
+            with pytest.raises(RuntimeError):
+                with tags.tagging(mongo_db.name):
+                    pass
+            motor(work)
+        assert not tags.tagging_is_on()
+        assert {name: getattr(AsyncIOMotorCollection, name) for name in tags.WRITE_METHODS} == before
+        assert tags.is_tagged(mongo_db.rows.find_one({"id": "here"}))
+        assert [_clean(row) for row in other.rows.find({})] == [{"id": "elsewhere"}, {"id": "elsewhere_bulk"}]
+
+        motor(lambda db: db.rows.insert_one({"id": "after"}))
+        assert _clean(mongo_db.rows.find_one({"id": "after"})) == {"id": "after"}, "tagging ended with its block"
+    finally:
+        mongo_client.drop_database(other.name)
+
+
+# ---- the teardown ----------------------------------------------------------------------------------------
+
+def _seed_some_rows(motor, mongo_db):
+    """Rows stored the way a seed run stores them: by the async driver, with tagging on."""
+    async def work(db):
+        await db.barns.insert_one({"id": "barn_sample", "name": "A barn with the sample barn's name"})
+        await db.users.insert_many([{"id": f"user_sample_{n}"} for n in range(3)])
+        await db.horses.insert_one({"id": "horse_sample", "storage_key": "sample/photo-1.jpg"})
+        await db.documents.insert_one({"id": "doc_sample", "document_key": "sample/coggins.pdf"})
+        await db.audit_log.update_one({"id": "audit_sample"}, {"$set": {"action": "created"}}, upsert=True)
+
+    with tags.tagging(mongo_db.name) as tally:
+        motor(work)
+    assert tally.foreign == {}
+
+
+def test_the_teardown_puts_every_collection_back(motor, mongo_db):
+    """Every collection, compared row for row: before the seed, and after the teardown."""
+    _plant_look_alikes(mongo_db)
+    before = teardown.snapshot(mongo_db)
+
+    _seed_some_rows(motor, mongo_db)
+    seeded = teardown.snapshot(mongo_db)
+    assert seeded != before
+    assert teardown.count_tagged(mongo_db) == {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3}
+    # Every row that was not there before carries the tag, and no row that was there has changed.
+    for name, rows in seeded.items():
+        earlier = before.get(name, [])
+        assert [row for row in rows if not tags.is_tagged(row)] == earlier, name
+        for row in rows:
+            if tags.is_tagged(row):
+                assert {key: row[key] for key in TAG} == TAG
+
+    deleted = []
+    removed = teardown.teardown(mongo_db, delete_file=deleted.append)
+    assert removed == {"rows": {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3},
+                       "files": 2, "files_failed": 0}
+    assert sorted(deleted) == ["sample/coggins.pdf", "sample/photo-1.jpg"]
+    assert teardown.snapshot(mongo_db) == before
+    assert teardown.count_tagged(mongo_db) == {}
+
+
+def test_a_look_alike_row_without_the_tag_survives_the_teardown(motor, mongo_db):
+    """The mutant test for a filter that is removed. A row with a sample row's name, and no tag, is not a sample
+    row."""
+    _plant_look_alikes(mongo_db)
+    _seed_some_rows(motor, mongo_db)
+    teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert _clean(mongo_db.barns.find_one({"id": "barn_lookalike"})) == LOOK_ALIKES["barns"][0]
+    assert _clean(mongo_db.users.find_one({"id": "user_lookalike"})) == LOOK_ALIKES["users"][0]
+    assert _clean(mongo_db.horses.find_one({"id": "horse_lookalike"})) == LOOK_ALIKES["horses"][0]
+    assert mongo_db.barns.count_documents({}) == 1 and mongo_db.horses.count_documents({}) == 1
+
+
+def test_rows_of_the_older_demo_seed_survive_the_teardown(motor, mongo_db):
+    """The mutant test for a filter that is widened. The older demo seed tags its rows ``demo_seed``; sample rows
+    carry that field too, and it is not what the teardown removes by. Nor is a tag that is only nearly right."""
+    _plant_look_alikes(mongo_db)
+    _seed_some_rows(motor, mongo_db)
+    teardown.teardown(mongo_db, delete_file=lambda key: None)
+    kept = {row["id"]: _clean(row) for row in mongo_db.users.find({})}
+    assert kept == {row["id"]: row for row in LOOK_ALIKES["users"]}
+    assert mongo_db.users.count_documents({"demo_seed": True}) == 2
+
+
+def test_the_teardown_removes_every_version(motor, mongo_db):
+    mongo_db.horses.insert_one({"id": "older", **TAG, "sample_barn_version": "sample-barn-0"})
+    _seed_some_rows(motor, mongo_db)
+    teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert teardown.count_tagged(mongo_db) == {} and mongo_db.horses.count_documents({}) == 0
+
+
+def test_a_dry_run_removes_nothing_and_says_what_would_go(motor, mongo_db):
+    _plant_look_alikes(mongo_db)
+    _seed_some_rows(motor, mongo_db)
+    seeded = teardown.snapshot(mongo_db)
+    deleted = []
+    would = teardown.teardown(mongo_db, delete_file=deleted.append, dry_run=True)
+    assert would == {"rows": {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3},
+                     "files": 2, "files_failed": 0}
+    assert deleted == [] and teardown.snapshot(mongo_db) == seeded
+
+
+def test_a_file_that_cannot_be_removed_keeps_its_row_for_the_next_run(motor, mongo_db):
+    _seed_some_rows(motor, mongo_db)
+
+    def failing(key):
+        if key.endswith(".pdf"):
+            raise OSError("the storage service said no")
+
+    first = teardown.teardown(mongo_db, delete_file=failing)
+    assert first["files"] == 1 and first["files_failed"] == 1
+    assert teardown.count_tagged(mongo_db) == {"documents": 1}, "the row that names the file is still there"
+    assert teardown.stored_file_keys(mongo_db) == ["sample/coggins.pdf"]
+
+    second = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert second == {"rows": {"documents": 1}, "files": 1, "files_failed": 0}
+    assert teardown.count_tagged(mongo_db) == {}
+
+
+def test_without_a_way_to_remove_files_their_rows_are_kept(motor, mongo_db):
+    """A row is the only record of where its file is. It is never removed while the file is still there."""
+    _seed_some_rows(motor, mongo_db)
+    removed = teardown.teardown(mongo_db)
+    assert removed["files"] == 0 and removed["files_failed"] == 2
+    assert teardown.count_tagged(mongo_db) == {"documents": 1, "horses": 1}
+
+
+def test_the_teardown_leaves_no_row_of_its_own(motor, mongo_db):
+    _plant_look_alikes(mongo_db)
+    before = teardown.snapshot(mongo_db)
+    _seed_some_rows(motor, mongo_db)
+    teardown.teardown(mongo_db, delete_file=lambda key: None)
+    teardown.teardown(mongo_db, delete_file=lambda key: None)      # a second run finds nothing and changes nothing
+    assert teardown.snapshot(mongo_db) == before

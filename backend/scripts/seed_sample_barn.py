@@ -1,0 +1,138 @@
+"""Seed, or remove, the sample barn: a fully populated, fictional barn for
+marketing screenshots.
+
+    python backend/scripts/seed_sample_barn.py seed --cast PATH
+    python backend/scripts/seed_sample_barn.py teardown [--dry-run]
+    python backend/scripts/seed_sample_barn.py status
+
+This is not ``seed_demo_account.py`` and shares nothing with it.
+
+It never runs against production, and no option makes it. Two locks are
+checked before the app is imported or a connection is opened
+(``scripts/sample_barn/locks.py``): the environment must not be production,
+and ``SAMPLE_BARN_DATABASE`` must name the same database as ``DB_NAME``, which
+must be the staging database or a database on this machine.
+
+The cast (the people and horses) is input: a JSON file named with ``--cast``.
+None is kept in this repository except a test fixture. Passwords come from
+``SAMPLE_BARN_PASSWORD``. A missing cast or password stops the run before
+anything is written, and the message names what is missing, never a value.
+Nothing is printed about a person, a password or a connection.
+
+``seed`` removes the previous sample barn and builds it again around today's
+date at the barn, so a re-run moves every date to the new day. ``teardown``
+removes every row the seed tagged and the files those rows name, and nothing
+else. ``status`` counts the tagged rows.
+
+Run it with the same feature switches the target service runs with: a pack
+whose switch is off here is not built, and is reported as a gap.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
+from scripts.sample_barn import clock, locks, sends, settings   # noqa: E402
+
+REFUSED, FAILED = 2, 1
+
+
+def _arguments(argv):
+    parser = argparse.ArgumentParser(description="Seed or remove the sample barn. Never production.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    seed = commands.add_parser("seed", help="remove the previous sample barn, then build it around today's date")
+    seed.add_argument("--cast", help="the cast file (JSON): the people and horses to build the barn from")
+    teardown = commands.add_parser("teardown", help="remove every tagged row and the files those rows name")
+    teardown.add_argument("--dry-run", action="store_true", help="count what would be removed; remove nothing")
+    commands.add_parser("status", help="count the tagged rows now in the database")
+    return parser.parse_args(argv)
+
+
+def _load_settings_file() -> None:
+    """Read backend/.env the way the app does: a value already set wins."""
+    from dotenv import load_dotenv
+    load_dotenv(BACKEND / ".env")
+
+
+def _database(env):
+    """The plain (blocking) handle on the database the locks passed."""
+    from pymongo import MongoClient
+    return MongoClient(env["MONGO_URL"], serverSelectionTimeoutMS=15000)[env["DB_NAME"]]
+
+
+def _seed(env, cast_path) -> int:
+    cast = cast_file.load(cast_path)
+    settings.require_passwords([person.key for person in cast.sign_ins()], env)
+
+    # From here the app is loaded. Outside services are blanked first, so the app's own "not configured"
+    # branches run, and its start-up (which would start its background jobs) is never run.
+    sends.quiet_environment(env)
+    env["RATE_LIMIT_ENABLED"] = "false"
+    from core.db import db as app_database
+    locks.require_same_database(env, app_database.name)
+    from server import app
+    from scripts.sample_barn import driver, run
+
+    with driver.open_app(app) as client:
+        report = run.seed(client, _database(env), env, cast, clock.anchor_now())
+    for line in report.lines():
+        print(line)
+    return 0
+
+
+def _teardown(env, dry_run: bool) -> int:
+    from scripts.sample_barn import run
+    removed = run.remove(_database(env), env, dry_run=dry_run)
+    verb = "Would remove" if dry_run else "Removed"
+    print(f"{verb} {sum(removed['rows'].values())} rows in {len(removed['rows'])} collections "
+          f"and {removed['files']} files.")
+    for name, count in sorted(removed["rows"].items()):
+        print(f"  {name}: {count}")
+    if removed["files_failed"]:
+        print(f"{removed['files_failed']} files could not be removed; their rows were kept. Run the teardown again.")
+        return FAILED
+    return 0
+
+
+def _status(env) -> int:
+    from scripts.sample_barn import teardown
+    counts = teardown.count_tagged(_database(env))
+    print(f"Tagged rows: {sum(counts.values())} in {len(counts)} collections.")
+    for name, count in sorted(counts.items()):
+        print(f"  {name}: {count}")
+    return 0
+
+
+def main(argv=None) -> int:
+    arguments = _arguments(sys.argv[1:] if argv is None else argv)
+    _load_settings_file()
+    env = os.environ
+    try:
+        locks.require_unlocked(env)
+        if arguments.command == "seed":
+            return _seed(env, arguments.cast)
+        if arguments.command == "teardown":
+            return _teardown(env, arguments.dry_run)
+        return _status(env)
+    except locks.Refused as refused:
+        print(f"Refused: {refused}. Nothing was read or written.")
+        return REFUSED
+    except settings.MissingSetting as missing:
+        print(f"Stopped before writing anything: {missing}.")
+        return REFUSED
+    except cast_file.CastError as wrong:
+        print("Stopped before writing anything. The cast file:")
+        for problem in wrong.problems:
+            print(f"  {problem}")
+        return REFUSED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

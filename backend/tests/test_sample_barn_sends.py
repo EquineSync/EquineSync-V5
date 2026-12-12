@@ -1,0 +1,177 @@
+"""The seed sends nothing: no mail, no text, no push, no call to any outside service.
+
+These tests prove the guard a seed run works inside. The proof that a whole seed run leaves nothing sent is with
+the seed's own tests.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import smtplib
+import urllib.request
+
+import httpx
+import pytest
+import requests
+
+from scripts.sample_barn import sends
+
+# A closed port on this machine: were a request ever let through, it would be refused by the machine, not sent
+# anywhere.
+NOWHERE = "http://127.0.0.1:9/never"
+
+
+# ---- outside services are blanked before the app is loaded --------------------------------------------------
+
+def test_outside_service_settings_are_blanked_and_only_named():
+    env = {
+        "RESEND_API_KEY": "re_not_a_real_key", "TWILIO_AUTH_TOKEN": "not-a-real-token", "TWILIO_SMS_ENABLED": "true",
+        "FCM_SERVICE_ACCOUNT_FILE": "/not/a/real/file.json", "OPENAI_API_KEY": "sk-not-a-real-key",
+        "STRIPE_API_KEY": "sk_test_not_a_real_key", "STRIPE_WEBHOOK_SECRET": "whsec_not_real",
+        "SENTRY_DSN": "https://not-real.example/1", "GOOGLE_APPLICATION_CREDENTIALS": "/not/real.json",
+        "MONGO_URL": "mongodb://localhost:27017", "DB_NAME": "equinesync_local", "JWT_SECRET": "kept",
+        "STORAGE_BUCKET": "kept-too",
+    }
+    blanked = sends.quiet_environment(env)
+    assert blanked == sorted(["RESEND_API_KEY", "TWILIO_AUTH_TOKEN", "TWILIO_SMS_ENABLED", "FCM_SERVICE_ACCOUNT_FILE",
+                              "OPENAI_API_KEY", "STRIPE_API_KEY", "STRIPE_WEBHOOK_SECRET", "SENTRY_DSN",
+                              "GOOGLE_APPLICATION_CREDENTIALS"])
+    for name in blanked:
+        assert env[name] == ""
+    assert (env["MONGO_URL"], env["DB_NAME"], env["JWT_SECRET"], env["STORAGE_BUCKET"]) == (
+        "mongodb://localhost:27017", "equinesync_local", "kept", "kept-too")
+    assert not any("not" in name.lower() for name in blanked), "names only, never a value"
+
+
+def test_a_blank_setting_cannot_be_filled_in_later_by_the_settings_file(tmp_path):
+    """The app reads its settings file without replacing a value that is already set, a blank one included."""
+    from dotenv import load_dotenv
+
+    env = {}
+    sends.quiet_environment(env)
+    assert env["RESEND_API_KEY"] == "" and env["STRIPE_API_KEY"] == "" and env["TWILIO_SMS_ENABLED"] == ""
+
+    settings_file = tmp_path / ".env"
+    settings_file.write_text("RESEND_API_KEY=re_from_the_file\nSAMPLE_UNRELATED=from_the_file\n", encoding="utf-8")
+    import os
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("RESEND_API_KEY", "")
+        patch.delenv("SAMPLE_UNRELATED", raising=False)
+        load_dotenv(settings_file)
+        assert os.environ["RESEND_API_KEY"] == ""
+        assert os.environ.pop("SAMPLE_UNRELATED") == "from_the_file"
+
+
+# ---- nothing leaves the process ----------------------------------------------------------------------------
+
+def _attempts():
+    def with_httpx():
+        with httpx.Client() as client:
+            client.post(NOWHERE, json={"to": "nobody"})
+
+    def with_async_httpx():
+        async def go():
+            async with httpx.AsyncClient() as client:
+                await client.post(NOWHERE, json={"to": "nobody"})
+        asyncio.run(go())
+
+    def with_requests():
+        requests.post(NOWHERE, json={"to": "nobody"}, timeout=2)
+
+    def with_urllib():
+        urllib.request.urlopen(NOWHERE, timeout=2)
+
+    def with_smtp():
+        smtplib.SMTP("127.0.0.1", 9, timeout=2)
+
+    def with_resend():
+        import resend
+        resend.Emails.send({"from": "a", "to": ["b"], "subject": "c", "html": "d"})
+
+    def with_aiohttp():
+        import aiohttp
+
+        async def go():
+            async with aiohttp.ClientSession() as session:
+                await session.post(NOWHERE, json={"to": "nobody"})
+        asyncio.run(go())
+
+    return {"httpx": with_httpx, "httpx (async)": with_async_httpx, "urllib3": with_requests,
+            "http.client": with_urllib, "smtplib": with_smtp, "resend": with_resend, "aiohttp": with_aiohttp}
+
+
+@pytest.mark.parametrize("path", sorted(_attempts()))
+def test_an_outbound_call_is_refused_and_counted(path):
+    with sends.nothing_leaves() as held:
+        with pytest.raises(sends.SendRefused):
+            _attempts()[path]()
+    assert held.attempts == [path]
+    assert held.summary()["refused"] == [path]
+
+
+def test_the_ways_out_are_put_back_when_the_block_ends():
+    before = [(owner, name, getattr(owner, name)) for owner, name, _, _ in sends._outbound_paths()]
+    with sends.nothing_leaves():
+        assert all(getattr(owner, name) is not original for owner, name, original in before)
+    assert all(getattr(owner, name) is original for owner, name, original in before)
+
+
+def test_a_request_to_the_app_in_this_process_is_not_an_outbound_call(app_client):
+    """The seed reaches the app's routes in-process. That is not a way out, and it must keep working."""
+    with sends.nothing_leaves() as held:
+        response = app_client.get("/api/health")
+    assert response.status_code == 200
+    assert held.attempts == []
+
+
+def test_the_database_is_still_reachable(mongo_db):
+    with sends.nothing_leaves() as held:
+        mongo_db.rows.insert_one({"id": "r"})
+        assert mongo_db.rows.count_documents({}) == 1
+    assert held.attempts == []
+
+
+# ---- the app's mail function ------------------------------------------------------------------------------
+
+def test_the_apps_mail_function_sends_nothing_and_logs_nothing(app, caplog, monkeypatch):
+    """Modules of the app import the mail function under their own names. Every one of them is pointed at a
+    stand-in for the length of the block: the real function is never entered, so nothing is handed to a mail
+    service and no log line carries an address."""
+    import mailer
+    from core import lifespan
+
+    real = mailer.send
+    assert lifespan.send_email is real, "the app holds the mail function under a name of its own"
+    entered = []
+
+    async def spy(*args, **kwargs):          # stands where the real function's body would run
+        entered.append(kwargs.get("to"))
+        return {"status": "sent"}
+
+    monkeypatch.setattr(mailer, "send", spy)
+    monkeypatch.setattr(lifespan, "send_email", spy)
+    address = "someone" + "@" + "example.invalid"
+
+    with caplog.at_level(logging.DEBUG):
+        with sends.nothing_leaves() as held:
+            assert mailer.send is not spy and lifespan.send_email is mailer.send
+            first = asyncio.run(lifespan.send_email(to=address, subject="Welcome", template="welcome", variables={}))
+            second = asyncio.run(mailer.send(address, "An update", html="<p>hello</p>"))
+            from mailer import send as late_import      # a module that imports it only when it sends
+            third = asyncio.run(late_import(to=address, subject="Welcome", template="welcome"))
+    assert first == second == third == sends.NOT_SENT == {"status": "dev_logged", "dev": True}
+    assert entered == []
+    assert held.mail == {"welcome": 2, "untemplated": 1}
+    assert held.summary() == {"mail_not_sent": {"untemplated": 1, "welcome": 2}, "refused": []}
+    assert address not in caplog.text and "Welcome" not in caplog.text
+    assert mailer.send is spy and lifespan.send_email is spy, "put back when the block ends"
+
+
+def test_the_stand_in_answers_what_the_app_answers_with_no_mail_service(monkeypatch, caplog):
+    """The rows a route stores after "sending" are the rows an environment without a mail service stores."""
+    import mailer
+
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    with caplog.at_level(logging.CRITICAL):
+        unconfigured = asyncio.run(mailer.send("nobody" + "@" + "example.invalid", "subject", html="<p>x</p>"))
+    assert unconfigured == sends.NOT_SENT
