@@ -36,10 +36,13 @@ OUT_OF_REACH = ("The training authority delegated to you doesn't reach this hors
 
 
 def horse_ids(*rows: Optional[Dict[str, Any]], also: Iterable[Any] = ()) -> Set[str]:
-    """Every horse the rows name in ``HORSE_FIELDS``, and the ids in ``also`` (a horse a change would add). A value that
-    is not an id (a list or an object stored there) names no horse anyone can check, as in ``require_for_horse_ids``;
-    the route's own checks answer for it."""
-    named = [row.get(field) for row in rows if isinstance(row, dict) for field in HORSE_FIELDS]
+    """Every horse the rows name in ``HORSE_FIELDS``, and the ids in ``also`` (a horse a change would add). A list stored
+    there names the ids in it, as the lessons list's fence reads it (``routes.operations.lesson_horse_fence``: ``$nin``
+    matches a list's elements). Any other value that is not an id (an object) names no horse anyone can check, as that
+    fence matches none either; the route's own checks answer for it."""
+    named = []
+    for value in (row.get(field) for row in rows if isinstance(row, dict) for field in HORSE_FIELDS):
+        named += value if isinstance(value, list) else [value]
     return {i for i in [*named, *also] if isinstance(i, str) and i}
 
 
