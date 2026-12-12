@@ -124,7 +124,9 @@ def version_source(row):
     """What a reply is bound to. A reader acknowledging a corrected message changes nothing another reader's reply was
     written against, so it can't strand one. Rows never corrected hash whole, as they always have: saved replies hold
     those versions."""
-    if not correction_lineage(row):
+    # FF-28-R009 PR 2: a row stored asking for acknowledgment is new with that switch, so it has no saved version to
+    # keep; acknowledging it never strands a reply either. The stored flag decides, never the switch.
+    if not correction_lineage(row) and row.get('acknowledgment_required') is not True:
         return row
     return {key: value for key, value in row.items() if key not in ('read', 'read_by')}
 
@@ -236,7 +238,12 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
     if correction:
         from core.provider_messaging import acknowledged_current  # call time: harnesses stub other core modules
         message['correction'] = {**correction, 'acknowledged': acknowledged_current(row, user['id'])}
-        # Only a corrected message, and only a reader's: general acknowledgment is FF-28-R009 PR 2.
+        # Only a corrected message, and only a reader's (or, below, one that asks for it).
+        capabilities['acknowledge'] = row['from_user_id'] != user['id']
+    from core import message_ack_required  # FF-28-R009 PR 2 (switched): a message that asks for acknowledgment
+    if message_ack_required.requested(row):
+        from core.provider_messaging import acknowledged_current
+        message['acknowledgment'] = {'requested': True, 'acknowledged': acknowledged_current(row, user['id'])}
         capabilities['acknowledge'] = row['from_user_id'] != user['id']
     version = hashlib.sha256(json.dumps([user['id'], user['role'], context['barn_id'], version_source(row), guards], sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
     result = {'conversation_id': row['id'], 'root_message_id': row['id'], 'lineage_kind': 'legacy_message_root',
