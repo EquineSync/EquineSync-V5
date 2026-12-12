@@ -125,18 +125,27 @@ def _client_meta(request: Optional[Request]) -> Tuple[Optional[str], Optional[st
 
 PLATFORM_AUDIT_BARN_ID = "platform"
 
-# Rows that record that something was read, by action prefix. A list of recent activity about
-# one person leaves them out, so that views of a record do not crowd out what was done to it
-# (G1a-2: since G1a each view of a user leaves two rows naming them). The full trail
-# (GET /api/admin/portal/audit-logs) shows every row.
+# Rows that record that something was read. A list of recent activity about one person or
+# record leaves them out, so that views do not crowd out what was done (G1a-2: since G1a each
+# view of a user leaves two rows naming them). A refused read is a ``permission.denied`` row,
+# not one of these, and stays listed. The full trail (GET /api/admin/portal/audit-logs) shows
+# every row.
 PORTAL_READ_ACTION_PREFIXES = ("admin.read.access", "admin.portal.read.")
+# Whole actions, not prefixes: ``admin.portal.me`` is written on every load of the portal, and
+# a later action that merely starts with those letters is not a read.
+PORTAL_READ_ACTIONS = ("admin.portal.me",)
 ASSIST_READ_ACTION_PREFIXES = ("admin.assist.read.",)
 
 
-def action_not_starting_with(prefixes) -> dict:
-    """A Mongo condition on ``action``: rows whose action starts with none of ``prefixes``.
-    Put it inside the query, before any limit, so the limit counts the rows that are kept."""
-    return {"$regex": "^(?!" + "|".join(re.escape(p) for p in prefixes) + ")"}
+def not_a_read_row(*, keep_assist_reads: bool = False) -> dict:
+    """A Mongo condition on ``action``: the row is not a read row. Put it inside the query,
+    before any limit, so the limit counts the rows that are kept.
+
+    ``keep_assist_reads`` is for Assist's own account view, where who opened the account
+    through Assist is the view's record; every other list leaves Assist's reads out too."""
+    prefixes = PORTAL_READ_ACTION_PREFIXES + (() if keep_assist_reads else ASSIST_READ_ACTION_PREFIXES)
+    parts = [re.escape(p) for p in prefixes] + [re.escape(a) + "$" for a in PORTAL_READ_ACTIONS]
+    return {"$regex": "^(?!" + "|".join(parts) + ")"}
 
 
 def build_entry(

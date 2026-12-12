@@ -1,13 +1,17 @@
-"""G1a-2: read rows stay out of two "recent" lists, and a portal reference has one spelling.
+"""G1a-2: read rows stay out of the "recent" lists, and a portal reference has one spelling.
 
 Since G1a each view of a user leaves two rows naming that user (the handler's own
-`admin.portal.read.user_detail` and the route class's `admin.read.access`), so five views fill
-the user page's list of the newest ten rows with reads. RR-1 and RR-2 hold the two lists that
-are about one person to what was done: the user page leaves out every read row, and Assist's
-account view leaves out the portal's read rows and keeps its own (`admin.assist.read.*`),
-because who opened an account is that view's own record. The full trail still shows every row.
+`admin.portal.read.user_detail` and the route class's `admin.read.access`), and every load of
+the portal leaves an `admin.portal.me` row by the administrator. RR-1 to RR-6 hold the five
+lists that are about one person or record to what was done: the user page, the support ticket,
+subscription and facility pages leave out every read row, and Assist's account view leaves out
+the portal's read rows and keeps its own (`admin.assist.read.*`), because who opened an account
+is that view's own record. In each test the action is the oldest row and at least the list's
+limit of read rows are newer, so the action is listed only if the reads are left out before the
+limit is counted. A refused read (`permission.denied`) is not a read row and stays listed. The
+full trail still shows every row.
 
-REF-1 to REF-5 hold `_resolve_admin_ref` to one spelling per record. `ObjectId` accepts
+REF-1 to REF-6 hold `_resolve_admin_ref` to one spelling per record. `ObjectId` accepts
 upper-case hex, so `as_507F...` opened the same record as `as_507f...` and was stored in the
 access row as sent; a search of the rows by reference would then miss it. Only the exact text
 `_admin_ref` gives resolves now, for all four prefixes and on the writes as on the reads.
@@ -17,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,7 +43,9 @@ from routes.admin_portal._helpers import _admin_ref, _resolve_admin_ref  # noqa:
 from test_admin_audit_p01e2 import _super_admin  # noqa: E402
 
 PORTAL_READS = ("admin.read.access", "admin.portal.read.")
+PORTAL_ME = "admin.portal.me"
 ASSIST_READS = ("admin.assist.read.",)
+LONGER = "admin.portal.merge_accounts"   # starts with the letters of admin.portal.me and is not a read
 PREFIXES = ("al", "as", "st", "ae")   # audit row, subscription, support ticket, billing event
 LETTERS = ObjectId("65a1b2c3d4e5f60718293a4b")   # an id whose hex has letters, so it has another spelling
 NOW = "2026-12-01T00:00:00+00:00"
@@ -78,6 +85,11 @@ def _view(actor, times: int = 5):
         assert actor.client.get(f"/api/admin/portal/users/{actor.uid}", headers=actor.headers).status_code == 200
 
 
+def _load_portal(actor, times: int):
+    for _ in range(times):
+        assert actor.client.get("/api/admin/portal/me", headers=actor.headers).status_code == 200
+
+
 def _assist_view(actor) -> dict:
     r = actor.client.get(f"/api/admin/portal/assist/accounts/{actor.uid}", headers=actor.headers,
                          params={"reason": "G1a-2 check of the recent list"})
@@ -85,60 +97,185 @@ def _assist_view(actor) -> dict:
     return r.json()
 
 
-# ---------------------------------------------------------------------------
-# RR: the two lists about one person
+def _is_read(action: str, *, assist_too: bool = True) -> bool:
+    return (action.startswith(PORTAL_READS + (ASSIST_READS if assist_too else ())) or action == PORTAL_ME)
 
-def test_rr0_the_shared_prefixes_name_the_rows_the_portal_writes_for_a_read():
+
+def _older_rows(actor) -> dict:
+    """Beside the ticket the administrator opened (the fixture), two more rows about them that
+    are not read rows, both older than any read the test then makes: a refusal, made by the
+    application itself, and a row whose action only starts with the letters of
+    `admin.portal.me`. No route writes the second today, so it is put in as a row."""
+    actor.db.users.update_one({"id": actor.uid}, {"$unset": {"platform_role": ""}})
+    try:
+        refused = actor.client.get("/api/admin/portal/me", headers=actor.headers)
+        assert refused.status_code == 403, refused.text[:200]
+        denied = None
+        for _ in range(60):          # the refusal's row is written after the answer leaves
+            denied = actor.db.audit_log.find_one({"action": "permission.denied", "actor_user_id": actor.uid})
+            if denied:
+                break
+            time.sleep(0.05)
+    finally:
+        actor.db.users.update_one({"id": actor.uid}, {"$set": {"platform_role": "super_admin"}})
+    assert denied and (denied.get("actor_email"), denied.get("barn_id")) == (actor.email, actor.barn), denied
+    longer = {"id": uuid.uuid4().hex, "ts": denied["ts"], "action": LONGER, "outcome": "success",
+              "actor_user_id": actor.uid, "actor_email": actor.email, "barn_id": actor.barn,
+              "resource_type": "user", "resource_id": actor.uid, "metadata": {}}
+    actor.db.audit_log.insert_one(dict(longer))
+    made = actor.db.audit_log.find_one({"action": "support.ticket.create", "actor_user_id": actor.uid})
+    assert made and made.get("barn_id") == actor.barn and made.get("resource_id") == actor.ticket["id"], made
+    return {"support.ticket.create", "permission.denied", LONGER}
+
+
+# ---------------------------------------------------------------------------
+# RR: the lists about one person or record
+
+def test_rr0_one_place_says_what_a_read_row_is():
     assert audit.PORTAL_READ_ACTION_PREFIXES == PORTAL_READS
+    assert audit.PORTAL_READ_ACTIONS == (PORTAL_ME,)
     assert audit.ASSIST_READ_ACTION_PREFIXES == ASSIST_READS
     assert ACCESS_ACTION.startswith(PORTAL_READS)
-    # the filter keeps an action that starts with none of the prefixes and drops one that does
-    kept = re.compile(audit.action_not_starting_with(PORTAL_READS + ASSIST_READS)["$regex"])
-    # "admin.portal.readiness" differs from a prefix only where the prefix has a dot: a prefix is text, not a pattern
+    kept = re.compile(audit.not_a_read_row()["$regex"])
+    # "admin.portal.readiness" differs from a prefix only where the prefix has a dot: a prefix is text, not a
+    # pattern. `admin.portal.me` is a whole action: one that goes on after those letters is kept.
     for action in ("support.ticket.create", "admin.portal.support.add_note", "admin.user.suspend", "admin.readiness",
-                   "admin.portal.readiness", "xadmin.read.access"):
+                   "admin.portal.readiness", "xadmin.read.access", "permission.denied", LONGER, "admin.portal.me2",
+                   "admin.portal.me.", "adminXportal.me", "xadmin.portal.me"):
         assert kept.search(action), action
-    for action in ("admin.read.access", "admin.portal.read.user_detail", "admin.assist.read.account"):
+    for action in ("admin.read.access", "admin.portal.read.user_detail", "admin.assist.read.account", PORTAL_ME):
         assert not kept.search(action), action
+    assist = re.compile(audit.not_a_read_row(keep_assist_reads=True)["$regex"])
+    for action in ("admin.assist.read.account", "support.ticket.create", "permission.denied", LONGER):
+        assert assist.search(action), action
+    for action in ("admin.read.access", "admin.portal.read.user_detail", PORTAL_ME):
+        assert not assist.search(action), action
 
 
 def test_rr1_the_user_pages_recent_list_shows_what_was_done_and_no_read(actor):
-    """Five views of one user and one Assist read leave eleven read rows naming them, all newer
-    than the ticket they opened. The list of the newest ten shows the ticket and no read."""
+    """An administrator's own account. Three rows that are not reads, then ten loads of the
+    portal, five views of the user and one Assist read, all newer. The list of the newest ten
+    shows the three and no read."""
+    kept = _older_rows(actor)
+    _load_portal(actor, 10)
     _view(actor)
     _assist_view(actor)
     about = [r["action"] for r in actor.db.audit_log.find(
         {"$or": [{"resource_id": actor.uid, "resource_type": "user"}, {"actor_email": actor.email}]})]
-    assert sum(a.startswith(PORTAL_READS) for a in about) >= 10 and "admin.assist.read.account" in about
+    assert sum(a == PORTAL_ME for a in about) >= 10 and sum(a.startswith(PORTAL_READS) for a in about) >= 10
+    assert "admin.assist.read.account" in about
     r = actor.client.get(f"/api/admin/portal/users/{actor.uid}", headers=actor.headers)
     assert r.status_code == 200
     actions = [a["action"] for a in r.json()["recent_audit"]]
-    assert "support.ticket.create" in actions, actions
-    assert not [a for a in actions if a.startswith(PORTAL_READS + ASSIST_READS)], actions
+    assert kept <= set(actions), actions
+    assert not [a for a in actions if _is_read(a)], actions
 
 
 def test_rr2_assists_account_view_keeps_its_own_read_rows_and_leaves_out_the_portals(actor):
-    """After 26 portal views (52 read rows, more than the view's fifty, all newer than the
-    ticket) and one Assist read, the Assist view shows the Assist read (who opened this account
-    is its own record) and the ticket, and no portal read. The ticket is there only if the
-    portal's rows are left out before the fifty are counted."""
-    _view(actor, 26)
-    assert actor.db.audit_log.count_documents(
-        {"action": {"$regex": "^admin\\.(read\\.access|portal\\.read\\.)"}, "resource_id": actor.uid}) >= 52
+    """The same account through Assist, whose list is the newest fifty. Fifty loads of the
+    portal and a view of the user (52 read rows, all newer than the three). The view shows the
+    three and its own read row, and no portal read: the three are there only if the portal's
+    rows are left out before the fifty are counted."""
+    kept = _older_rows(actor)
+    _load_portal(actor, 50)
+    _view(actor, 1)
+    assert actor.db.audit_log.count_documents({"action": PORTAL_ME, "actor_user_id": actor.uid}) >= 50
     _assist_view(actor)                      # this read's row is written after its own view is built
     actions = [a["action"] for a in _assist_view(actor)["recent_audit"]]
     assert "admin.assist.read.account" in actions, actions
-    assert "support.ticket.create" in actions, actions
-    assert not [a for a in actions if a.startswith(PORTAL_READS)], actions
+    assert kept <= set(actions), actions
+    assert not [a for a in actions if _is_read(a, assist_too=False)], actions
 
 
 def test_rr3_the_full_trail_still_shows_every_read(actor):
+    _load_portal(actor, 2)
     _view(actor)
     _assist_view(actor)
-    for prefix, at_least in (("admin.read.access", 5), ("admin.portal.read.", 5), ("admin.assist.read.", 1)):
+    for prefix, at_least in (("admin.read.access", 5), ("admin.portal.read.", 5), ("admin.assist.read.", 1),
+                             (PORTAL_ME, 2)):
         r = actor.client.get("/api/admin/portal/audit-logs", headers=actor.headers,
                              params={"action_prefix": prefix, "limit": 100})
         assert r.status_code == 200 and len(r.json()["items"]) >= at_least, (prefix, r.text[:160])
+
+
+def test_rr4_the_support_tickets_recent_list_shows_what_was_done_and_no_read(actor):
+    """The ticket's own row first, then 21 views of the ticket (the list is the newest 20)."""
+    url = f"/api/admin/portal/support/{_admin_ref('st', actor.ticket['_id'])}"
+    for _ in range(21):
+        assert actor.client.get(url, headers=actor.headers).status_code == 200
+    assert actor.db.audit_log.count_documents(
+        {"action": "admin.portal.read.support_detail", "resource_id": actor.ticket["id"]}) >= 21
+    actions = [a["action"] for a in actor.client.get(url, headers=actor.headers).json()["recent_activity"]]
+    assert "support.ticket.create" in actions, actions
+    assert not [a for a in actions if _is_read(a)], actions
+
+
+def test_rr5_the_subscriptions_recent_list_shows_what_was_done_and_no_read(actor):
+    """The list joins rows under two resource types. One action row and one read row are put in
+    under each (no route writes a row under `admin_portal` with a subscription's id today, so
+    these are rows, not requests), then eleven views of the subscription (the list is the
+    newest ten). Both actions are listed and no read is."""
+    sub = f"sub_g1a2{uuid.uuid4().hex[:12]}"
+    actor.db.subscriptions.insert_one({
+        "_id": LETTERS, "id": sub, "barn_id": actor.barn, "owner_user_id": actor.uid, "plan_id": "starter_barn",
+        "plan_tier_code": "starter_barn", "stripe_subscription_id": sub, "status": "active",
+        "billing_cycle": "monthly", "created_at": NOW, "updated_at": NOW, "last_event_at": NOW})
+
+    def row(action, resource_type, ts):
+        return {"id": uuid.uuid4().hex, "ts": ts, "action": action, "outcome": "success", "actor_email": actor.email,
+                "barn_id": actor.barn, "resource_type": resource_type, "resource_id": sub, "metadata": {}}
+
+    actor.db.audit_log.insert_many([
+        row("admin.billing.comp.grant", "subscription", "2026-12-01T00:00:01+00:00"),
+        row("admin.portal.subscription.flagged", "admin_portal", "2026-12-01T00:00:02+00:00"),
+        row("admin.portal.read.subscription_detail", "admin_portal", "2026-12-01T00:00:03+00:00"),
+        row("admin.read.access", "subscription", "2026-12-01T00:00:04+00:00")])
+    url = f"/api/admin/portal/subscriptions/{_admin_ref('as', LETTERS)}"
+    for _ in range(11):
+        assert actor.client.get(url, headers=actor.headers).status_code == 200
+    assert actor.db.audit_log.count_documents(
+        {"action": "admin.portal.read.subscription_detail", "resource_type": "subscription", "resource_id": sub}) >= 11
+    listed = actor.client.get(url, headers=actor.headers).json()["recent_activity"]
+    assert sorted((a["action"], a["resource_type"]) for a in listed) == [
+        ("admin.billing.comp.grant", "subscription"), ("admin.portal.subscription.flagged", "admin_portal")], listed
+
+
+def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor):
+    """The list is the newest ten rows filed under the barn, whoever made them. The ticket and a
+    refusal first, then ten loads of the portal and five views by an administrator of that barn,
+    all filed under it. Both older rows are listed and no read is. A safeguarding case row filed
+    under the barn stays out for an administrator who is a party to the case, and is listed for
+    one who is not: the new condition and the case clause both apply."""
+    from core.safeguarding import REPORTS_COLLECTION
+
+    kept = _older_rows(actor) - {LONGER}
+    report = uuid.uuid4().hex
+    actor.db[REPORTS_COLLECTION].insert_one({
+        "id": report, "barn_id": actor.barn, "reported_by_user_id": actor.uid, "about_user_id": uuid.uuid4().hex,
+        "student_profile_id": uuid.uuid4().hex, "status": "open", "created_at": NOW})
+    actor.db.audit_log.insert_one({
+        "id": uuid.uuid4().hex, "ts": "2026-12-01T00:00:05+00:00", "action": "safeguarding.guardian_notice_held",
+        "outcome": "success", "barn_id": actor.barn, "resource_type": "safeguarding_report", "resource_id": report,
+        "metadata": {"held": 1}})
+    _load_portal(actor, 10)
+    _view(actor)
+    assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": PORTAL_ME}) >= 10
+    assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": {"$regex": "^admin\\.portal\\.read\\."}}) >= 5
+    url = f"/api/admin/portal/facilities/{actor.barn}"
+    r = actor.client.get(url, headers=actor.headers)
+    assert r.status_code == 200, r.text[:200]
+    actions = [a["action"] for a in r.json()["recent_activity"]]
+    assert kept <= set(actions), actions
+    assert LONGER in actions                      # filed under the barn too, and not a read
+    assert not [a for a in actions if _is_read(a)], actions
+    assert "safeguarding.guardian_notice_held" not in actions, actions
+    # an administrator who is not a party to the case sees the case row, and still no read
+    _, _, other_headers = _super_admin(actor.db)
+    r = actor.client.get(url, headers=other_headers)
+    assert r.status_code == 200, r.text[:200]
+    actions = [a["action"] for a in r.json()["recent_activity"]]
+    assert "safeguarding.guardian_notice_held" in actions and kept <= set(actions), actions
+    assert not [a for a in actions if _is_read(a)], actions
 
 
 # ---------------------------------------------------------------------------

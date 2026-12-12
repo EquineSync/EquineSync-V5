@@ -312,7 +312,7 @@ async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
     # through Assist is this view's own record.
     recent_audit = await db.audit_log.find(
         {"$or": [{"actor_user_id": user_id}, {"resource_id": user_id}],
-         "action": audit.action_not_starting_with(audit.PORTAL_READ_ACTION_PREFIXES)},
+         "action": audit.not_a_read_row(keep_assist_reads=True)},
         {"_id": 0}).sort("ts", -1).to_list(50)
     notifications = await db.notifications.count_documents({"user_id": user_id})
     barn = await db.barns.find_one({"id": user.get("barn_id")}, BARN_PROJECTION) if user.get("barn_id") else None
