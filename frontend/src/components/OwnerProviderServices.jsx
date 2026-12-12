@@ -34,17 +34,26 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const [rowNotice, setRowNotice] = useState(null);  // { id, text }
   const gate = useRef(false);       // one write at a time: a double click sends once
   const pending = useRef({});       // request key -> the operation id of a request not yet answered, kept for a retry
+  // Each write takes a number. Hiding the section frees the gate while a send can still be out (refused with 404, it
+  // reads the list and then the menu), so a later write can start before that send has ended. A send that ends frees
+  // the gate, and ends "Sending...", only if no write has started since.
+  const writeNo = useRef(0);
   // Reads can answer out of order, so each read of a menu, and of the list of requests, takes a number, and only the
   // latest one's answer or failure is used. Close services and a reset make a menu read still out unused too.
   const menuRead = useRef(0);
   const listRead = useRef(0);
   const horse = useRef(horseId); horse.current = horseId;
   const loaded = useRef(false);
+  // Hides the section and forgets what was on screen. The operation ids stay: a send can be out, or its answer lost,
+  // when the list is refused, and a person who saw the notice for a lost answer was told that sending it again
+  // unchanged won't make a second request.
+  // (The server looks an id up for the person who sent it. After a change of person, role or barn this section stays
+  // hidden, so it sends no request for a service, until the page builds it again.)
   const reset = useCallback(() => {
     menuRead.current += 1; listRead.current += 1;
     setRequests(null); setEligible(false); setOpen(null); setMenu(null); setChoice(null); setForm(EMPTY_FORM); setSending(false);
     setFormNotice(null); setWithdrawing(null); setRowNotice(null);
-    gate.current = false; pending.current = {}; loaded.current = false;
+    gate.current = false; loaded.current = false;
   }, []);
   const { capture: captureScope, requestConfig } = useOperationalContext(reset);
   // An answer counts only for the person, role, barn and horse it was asked for.
@@ -124,6 +133,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
     if (gate.current || !open || !choice) return;
     gate.current = true;
     const current = capture();
+    const write = writeNo.current + 1;
+    writeNo.current = write;
     const providerId = open;
     const body = choice === CUSTOM
       ? { horse_id: horseId, custom_title: form.custom_title.trim(), details: form.details.trim() || null }
@@ -170,14 +181,17 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         if (error?.response?.status === 409) await loadRequests();
       }
     } finally {
-      gate.current = false;
-      if (current()) setSending(false);
+      if (writeNo.current === write) {   // not when a later write has started: the gate is that write's to free
+        gate.current = false;
+        if (current()) setSending(false);
+      }
     }
   };
 
   const withdraw = async (row) => {
     if (gate.current) return;
     gate.current = true;
+    writeNo.current += 1;   // an earlier send still finishing leaves the gate to this withdrawal
     const current = capture();
     setWithdrawing(row.id); setRowNotice(null);
     try {
