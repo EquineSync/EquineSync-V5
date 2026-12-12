@@ -10,7 +10,6 @@ open one. Someone with no fence gets ``None`` here and an untouched query.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
@@ -171,12 +170,13 @@ async def _removed_from_by_grantors(db, barn_id: str, capability: str) -> Set[st
     them every name that answers to no horse here once they were removed from a horse anywhere: a horse that moved away
     leaves its name behind. So these are the horses such a name could be, for the delegate, read as each one's own fence
     reads them (``fenced_horse_ids``: any barn, never a horse they own). Every active delegation of it here that has not
-    yet ended counts, at any level of the search, and whether or not it has started: the search reads the time later,
-    and a delegation ended then has ended now, so this is never narrower than the search it stands for. A horse that
-    fences none of the delegate's own delegators passes the per-horse check anyway."""
+    yet ended counts, whoever it is to, as the search may reach any of them, and whether or not it has started. The time
+    is read from the search's own clock (``core.delegation._now``), and the search reads it later: a delegation ended
+    then has ended now, so this is never narrower than the search it stands for. A horse that fences none of the
+    delegate's own delegators passes the per-horse check anyway."""
     found = await db[delegation.COLLECTION].distinct("from_user_id", {
         "barn_id": barn_id, "status": "active", "capabilities": capability,
-        "ends_at": {"$gt": datetime.now(timezone.utc).isoformat()}})
+        "ends_at": {"$gt": delegation._now().isoformat()}})
     horses: Set[str] = set()
     for grantor in sorted({grantor for grantor in found if isinstance(grantor, str) and grantor}):
         horses.update(await fenced_horse_ids(db, {"id": grantor}))

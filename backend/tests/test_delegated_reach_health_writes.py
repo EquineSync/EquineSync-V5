@@ -519,7 +519,7 @@ def test_the_delegators_read_for_a_name_that_answers_to_no_horse_here_are_those_
         client, db, reach, monkeypatch):
     # The review of 000abe46: which delegations count changes no answer (each horse is judged on its own), only how much
     # is read, so it is pinned by whose removals are read. Every delegation of health:write here that is active and not
-    # yet ended counts, at any level of the search (one between two others counts too); no other.
+    # yet ended counts, whoever it is to (the search may reach any of them) and whether or not it has started; no other.
     from core import health_module_fence
     original, read = health_module_fence.fenced_horse_ids, []
 
@@ -529,7 +529,10 @@ def test_the_delegators_read_for_a_name_that_answers_to_no_horse_here_are_those_
         return await original(db_, person, *args, **kwargs)
     monkeypatch.setattr(health_module_fence, "fenced_horse_ids", recorded)
     delegate(db, "mgr_other", "bo_d")                                         # counts
-    delegate(db, "groom_removed", "tr_demoted")                               # counts: another's delegator here
+    delegate(db, "groom_removed", "tr_demoted")                               # counts: to someone else here
+    delegate(db, "mgr_later", "bo_d", did="dlg_later")                        # counts: it starts later
+    db.delegations.update_one({"id": "dlg_later"}, {"$set": {
+        "starts_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}})
     delegate(db, "tr_demoted", "bo_d", caps=("operations:write",))            # another capability
     delegate(db, "mgr_removed", "bo_d", did="dlg_elsewhere")                  # at another barn
     db.delegations.update_one({"id": "dlg_elsewhere"}, {"$set": {"barn_id": BARN2}})
@@ -541,7 +544,22 @@ def test_the_delegators_read_for_a_name_that_answers_to_no_horse_here_are_those_
     db.delegations.update_one({"id": "dlg_ended"}, {"$set": {
         "ends_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}})
     assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
-    assert read == ["groom_removed", "mgr_other"]
+    assert read == ["groom_removed", "mgr_later", "mgr_other"]
+
+
+def test_the_delegators_read_for_a_name_that_answers_to_no_horse_here_tells_the_time_as_the_search_does(
+        client, db, reach, monkeypatch):
+    # The review of f90db54b: a delegation counts until it has ended by the clock the search reads
+    # (core.delegation._now), so the read is never narrower than the search it stands for. Here that clock is an hour
+    # behind the wall: mgr_removed's delegation, ended half an hour ago by the wall, is live to the search, so its
+    # removal from Comet closes the name to bo_d.
+    from core import delegation
+    wall = datetime.now(timezone.utc)
+    monkeypatch.setattr(delegation, "_now", lambda: wall - timedelta(hours=1))
+    delegate(db, "mgr_removed", "bo_d", did="dlg_clock")
+    db.delegations.update_one({"id": "dlg_clock"}, {"$set": {
+        "starts_at": (wall - timedelta(hours=2)).isoformat(), "ends_at": (wall - timedelta(minutes=30)).isoformat()}})
+    assert refused(create(client, "health-reminders", "bo_d", "Nobody Known"))
 
 
 def test_a_record_with_horse_ids_and_no_horse_id_is_read_by_its_name_too_as_the_fence_reads_it(client, db, reach):
@@ -551,13 +569,17 @@ def test_a_record_with_horse_ids_and_no_horse_id_is_read_by_its_name_too_as_the_
     add_record(db, "farrier_history", "visit-ids-comet", "Comet", {"farrier_name": "Pat"}, horse_id=None,
                horse_ids=["h_open"])
     add_record(db, "farrier_history", "visit-ids-dasher", "Dasher", {"farrier_name": "Pat"}, horse_ids=["h_open"])
-    assert edit(client, "farrier-history", "visit-ids-comet", "mgr_removed", notes="x").status_code == 404
+    add_record(db, "farrier_history", "visit-ids-fenced", "Dasher", {"farrier_name": "Pat"}, horse_id=None,
+               horse_ids=["h_fenced"])   # and by its horse_ids too (the review of f90db54b)
+    for record_id in ("visit-ids-comet", "visit-ids-fenced"):
+        assert edit(client, "farrier-history", record_id, "mgr_removed", notes="x").status_code == 404
     delegate(db, "mgr_removed", "bo_d")
-    before = row(db, "farrier-history", "visit-ids-comet")
-    for response in (edit(client, "farrier-history", "visit-ids-comet", "bo_d", notes="changed"),
-                     archive(client, "farrier-history", "visit-ids-comet", "bo_d")):
-        assert refused(response), response.text
-    assert row(db, "farrier-history", "visit-ids-comet") == before
+    for record_id in ("visit-ids-comet", "visit-ids-fenced"):
+        before = row(db, "farrier-history", record_id)
+        for response in (edit(client, "farrier-history", record_id, "bo_d", notes="changed"),
+                         archive(client, "farrier-history", record_id, "bo_d")):
+            assert refused(response), (record_id, response.text)
+        assert row(db, "farrier-history", record_id) == before
     # Its name and its ids both reached: open, as the delegator's own fence leaves it open.
     assert edit(client, "farrier-history", "visit-ids-dasher", "mgr_removed", notes="x").status_code == 200
     assert edit(client, "farrier-history", "visit-ids-dasher", "bo_d", notes="changed").status_code == 200
