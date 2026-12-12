@@ -5,12 +5,12 @@ training plans, competitions and ride GPS (``training:write``).
 
 With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving one of their records needs the module's
 capability for every horse each version of the record may be about, each judged on its own
-(``core.delegation.require_for_horse_ids``). So a delegate writes no record stamped with, or naming, a horse here
-their delegator was removed from, and a delegator demoted to a role without the capability passes on nothing. Only
-this barn's horses are read: these modules have no fence, so the delegator writes their records by role whatever
-horse they name, and a name left here by a horse now in another barn is open to the delegate as it is to the
-delegator. The stall-map and pasture setup commands ask it before they claim a receipt. Someone who holds the
-capability by role is not asked.
+(``core.delegation.require_for_horse_ids``). So a delegate writes no record about a horse their delegator was removed
+from (``core.module_reach`` says how a record's horses are read), and a delegator demoted to a role without the
+capability passes on nothing. Names are read against this barn's horses only, and an id is that horse wherever it is
+now: these modules have no fence, so the delegator writes their records by role whatever horse they name, and a name
+left here by a horse now in another barn is open to the delegate as it is to the delegator. The stall-map and pasture
+setup commands ask it before they claim a receipt. Someone who holds the capability by role is not asked.
 
 Real app and MongoDB, with synthetic people, horses and records."""
 from __future__ import annotations
@@ -393,7 +393,7 @@ def test_a_record_naming_no_horse_here_is_fenced_by_no_removal(client, db, reach
 @pytest.mark.parametrize("key", ["stall-map", "pasture-schedule", "competitions", "ride-gps"])
 def test_outside_the_waitlist_a_name_that_answers_to_no_horse_could_be_any_horse(client, db, reach, key):
     # These records are about horses in the barn, so a name that is no horse's here ("Comet." for Comet) could be any
-    # of them: every horse here someone was removed from, as the health modules read it.
+    # of them: every horse here someone was removed from. (The health modules read it more widely, in any barn.)
     removed, other, _, actor = CAST[cap(key)]
     delegate(db, removed, actor, (cap(key),))
     for response in (create(client, key, actor, "Comet."),
@@ -424,11 +424,11 @@ def away(db):
 @pytest.mark.parametrize("key", MODULE_KEYS)   # the waitlist too: it reads such a name as no horse because of the barn
 def test_a_horse_in_another_barn_is_not_read_so_its_name_left_here_is_open_as_it_is_to_the_delegator(client, db, reach, key):
     """The lead's review of 831d74c2 on #1906 (wording 1, and #1895's any-barn question). These modules have no fence,
-    so their records are written by role whatever horse they name, and only this barn's horses are read. Blaze moved to
-    another barn, where the delegator was removed from it, and left its name behind here. That name answers to no horse
-    here, so it counts as every horse here someone was removed from (Comet), which this delegator reaches, and as no
-    horse elsewhere. So the delegate writes it, as the delegator does by role: the delegate does not exceed the
-    delegator. The health modules differ: their fence closes such a name to the delegator, so the reach closes it to the
+    so their records are written by role whatever horse they name, and names are read against this barn's horses only.
+    Blaze moved to another barn, where the delegator was removed from it, and left its name behind here. That name
+    answers to no horse here, so it counts as every horse here someone was removed from (Comet), which this delegator
+    reaches, and as no horse elsewhere (on the waitlist, as no horse at all). So the delegate writes it, as the
+    delegator does by role: the delegate does not exceed the delegator. The health modules differ: their fence closes such a name to the delegator, so the reach closes it to the
     delegate (#1895, test_a_removed_horse_that_moved_barns_leaves_its_name_only_records_closed_to_the_delegate)."""
     away(db)
     _, other, _, actor = CAST[cap(key)]
