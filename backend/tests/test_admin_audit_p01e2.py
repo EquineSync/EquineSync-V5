@@ -4,15 +4,15 @@ The Founder classified 77 routes on 18 Oct 2026 (decisions/founder_decisions_202
 audit_route_classifications_approved.csv). This file holds core/audit_policy.py to that table
 for the classes implemented so far: the 19 portal reads that return per-customer rows or the
 audit trail. AE-1 checks the policy module against the table. AE-2 and AE-3 exercise those
-reads through the real application on the local database: an access row is acknowledged before
-anything is disclosed, and a store that does not acknowledge turns the read into a 503. AE-4
+reads through the real application on the local database, each against a record that exists: an
+access row is acknowledged before the answer leaves, and a store that does not acknowledge turns
+the read into a 503 that carries no record content. AE-4
 reaches the route class's fail-open branch with a test-only routine read, since no production
 route is in that set yet.
 """
 from __future__ import annotations
 
 import csv
-import re
 import sys
 import uuid
 from pathlib import Path
@@ -73,6 +73,21 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     assert len(ap.ROUTINE_READS) == 13
 
 
+def test_ae1b_each_of_the_19_is_served_by_the_audited_route_class_under_the_policys_own_key(client):
+    """The access row is written by the route class, keyed by (method, route template). A read
+    registered on a router without that class, or whose template differs from the policy's key
+    (a missing prefix, say), would answer with no row and no error. This holds every one of the
+    19 to both, whether or not a record exists for it."""
+    from core.audit_route import AuditedRoute
+    served = {}
+    for route in client.app.routes:
+        for method in getattr(route, "methods", None) or ():
+            served[(method, getattr(route, "path", None))] = route
+    for key in sorted(ap.GENERIC_ACCESS_ROWS):
+        assert key in served, key
+        assert isinstance(served[key], AuditedRoute), key
+
+
 # ---------------------------------------------------------------------------
 # AE-2, AE-3: the fail-closed reads through the real application.
 
@@ -80,9 +95,11 @@ class _Refusing:
     """An audit store whose inserts fail: the fail-closed tier must refuse."""
     def __init__(self):
         self.attempts = 0
+        self.actions = []
 
     async def insert_one(self, doc):
         self.attempts += 1
+        self.actions.append(doc.get("action"))
         raise RuntimeError("audit store unavailable (injected)")
 
 
@@ -97,11 +114,30 @@ def _super_admin(db):
     return uid, barn, {"Authorization": f"Bearer {token}"}
 
 
-def _url(template: str, uid: str, barn: str) -> str:
+def _records(client, db, uid: str, barn: str, headers: dict) -> dict:
+    """One record that exists for every path id the 19 take, so each read answers."""
+    now = "2026-12-01T00:00:00+00:00"
+    horse = uuid.uuid4().hex
+    db.horses.insert_one({"id": horse, "name": "P01-E2 horse", "barn_id": barn, "status": "active", "created_at": now})
+    sub = f"sub_p01e2{uuid.uuid4().hex[:12]}"
+    sub_oid = db.subscriptions.insert_one({
+        "id": sub, "barn_id": barn, "owner_user_id": uid, "plan_id": "starter_barn", "plan_tier_code": "starter_barn",
+        "stripe_subscription_id": sub, "status": "active", "billing_cycle": "monthly",
+        "created_at": now, "updated_at": now, "last_event_at": now}).inserted_id
+    made = client.post("/api/support/tickets", headers=headers,
+                       json={"subject": "P01-E2 ticket", "message": "A ticket for the detail read to open."})
+    assert made.status_code == 201, made.text[:200]
+    ticket_oid = db.support_tickets.find_one({"submitter_user_id": uid})["_id"]
+    audit_oid = db.audit_log.find_one({"actor_user_id": uid})["_id"]   # the row the ticket left
+    return {"{user_id}": uid, "{barn_id}": barn, "{horse_id}": horse, "{admin_ref}": f"as_{sub_oid}",
+            "{ticket_ref}": f"st_{ticket_oid}", "{audit_ref}": f"al_{audit_oid}"}
+
+
+def _url(template: str, ids: dict) -> str:
     out = template
-    for name, value in (("{user_id}", uid), ("{barn_id}", barn)):
+    for name, value in ids.items():
         out = out.replace(name, value)
-    out = re.sub(r"\{[^}]+\}", "p01e2-none", out)
+    assert "{" not in out, out
     if out.endswith("/reports/export.csv"):
         out += "?type=facilities"  # the export requires its report type
     return out
@@ -110,81 +146,66 @@ def _url(template: str, uid: str, barn: str) -> str:
 @pytest.fixture
 def actor(client, isolated_app_database):
     uid, barn, headers = _super_admin(isolated_app_database)
-    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers)
+    ids = _records(client, isolated_app_database, uid, barn, headers)
+    return SimpleNamespace(db=isolated_app_database, client=client, uid=uid, barn=barn, headers=headers, ids=ids)
 
 
 def _access_rows(db, template: str):
     return list(db.audit_log.find({"action": ACCESS_ACTION, "metadata.route": f"GET {template}"}))
 
 
-# The reads that must answer 200 for a super admin on a plain store: the lists with no path id,
-# the two detail routes given the actor's own ids, and the export.
-ANSWERS_200 = frozenset({
-    "/api/admin/portal/users", "/api/admin/portal/facilities", "/api/admin/portal/support",
-    "/api/admin/portal/subscriptions", "/api/admin/portal/payments", "/api/admin/portal/dunning",
-    "/api/admin/portal/billing-events", "/api/admin/portal/audit-logs", "/api/admin/portal/activity",
-    "/api/admin/portal/alerts", "/api/admin/portal/horses", "/api/admin/portal/approvals",
-    "/api/admin/portal/users/{user_id}", "/api/admin/portal/facilities/{barn_id}",
-    "/api/admin/portal/reports/export.csv",
-})
-
-
 def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_answers(actor):
-    """Normal path on the local store: a 2xx answer always has exactly one
-    `admin.read.access` row naming the route, the path ids and the query keys
-    (no values, no record content); a refusal (404 on a placeholder id) writes
-    none, because nothing was disclosed."""
-    answered = []
+    """On the local store every one of the 19, read against a record that exists, answers 200 and
+    leaves exactly one `admin.read.access` row, filed with the platform, holding the route, the
+    path ids and the query keys and nothing else. A read of a record that does not exist answers
+    404 and leaves none."""
     for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
         before = len(_access_rows(actor.db, template))
-        r = actor.client.get(_url(template, actor.uid, actor.barn), headers=actor.headers)
+        r = actor.client.get(_url(template, actor.ids), headers=actor.headers)
+        assert r.status_code == 200, (template, r.status_code, r.text[:200])
         rows = _access_rows(actor.db, template)
-        if r.status_code < 400:
-            answered.append(template)
-            assert len(rows) == before + 1, (template, r.status_code)
-            row = rows[-1]
-            assert row["actor_user_id"] == actor.uid and row["outcome"] == "success"
-            assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
-            assert row["metadata"]["required"] is True and "params" in row["metadata"]
-            for v in row["metadata"]["params"].values():
-                assert len(v) <= 64
-            assert "query_values" not in row["metadata"]
-        else:
-            assert len(rows) == before, (template, r.status_code, r.text[:120])
-        assert r.status_code != 500, (template, r.text[:200])
-    missing = sorted(ANSWERS_200 - set(answered))
-    assert not missing, missing
+        assert len(rows) == before + 1, template
+        row = rows[-1]
+        assert row["actor_user_id"] == actor.uid and row["outcome"] == "success", template
+        assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID, template
+        assert set(row["metadata"]) == {"route", "params", "query_keys", "required"}, template
+        assert row["metadata"]["required"] is True, template
+        want = {n.strip("{}"): v for n, v in actor.ids.items() if n in template}
+        assert row["metadata"]["params"] == want, template
     # the export's row names its query key and not the value
     export = _access_rows(actor.db, "/api/admin/portal/reports/export.csv")[-1]
     assert export["metadata"]["query_keys"] == ["type"] and "facilities" not in str(export["metadata"])
-    # the detail read's row names the record by its path id
+    # a detail read's row names the record by its path id
     detail = _access_rows(actor.db, "/api/admin/portal/users/{user_id}")[-1]
     assert (detail["resource_type"], detail["resource_id"]) == ("user", actor.uid)
-    # The four Assist reads keep their own required row and get no second one.
-    for method, template in ap._ASSIST_READS:
-        assert not _access_rows(actor.db, template)
+    # a record that does not exist: 404 and no row
+    before = len(_access_rows(actor.db, "/api/admin/portal/users/{user_id}"))
+    assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
+    assert len(_access_rows(actor.db, "/api/admin/portal/users/{user_id}")) == before
 
 
 def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into_a_503_with_nothing_disclosed(actor, monkeypatch):
+    """Every one of the 19, read against a record that exists, is refused with a 503 that carries
+    none of the record: the body is the refusal alone. (A record that does not exist still answers
+    404 while the store is down, so the two statuses do tell whether an id exists.)"""
     store = _Refusing()
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
     audit.reset_health_for_tests()
-    refused = []
     for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
-        r = actor.client.get(_url(template, actor.uid, actor.barn), headers=actor.headers)
-        assert r.status_code != 200, (template, r.text[:160])
-        if template in ANSWERS_200:
-            assert r.status_code == 503, (template, r.status_code, r.text[:160])
-            detail = r.json()["detail"]
-            assert (detail["code"], detail["action"], detail["action_id"]) == ("audit_unavailable", ACCESS_ACTION, None), r.text[:160]
-            assert actor.uid not in r.text and actor.barn not in r.text
-            refused.append(template)
-    assert sorted(refused) == sorted(ANSWERS_200)
-    # each refused read tried its access row once; the handlers' own fail-open rows were lost too
-    assert store.attempts >= len(ANSWERS_200)
+        r = actor.client.get(_url(template, actor.ids), headers=actor.headers)
+        assert r.status_code == 503, (template, r.status_code, r.text[:160])
+        assert set(r.json()) == {"detail"}, template
+        detail = r.json()["detail"]
+        assert set(detail) == {"code", "message", "action", "action_id"}, (template, sorted(detail))
+        assert (detail["code"], detail["action"], detail["action_id"]) == ("audit_unavailable", ACCESS_ACTION, None), r.text[:160]
+        for value in actor.ids.values():
+            assert value not in r.text, (template, value)
+    # each refused read tried its access row once
+    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 19
     # The refusal is visible on the health indication (process-local, P01-E).
     h = audit.health()
-    assert h["failures_in_window"] >= len(ANSWERS_200) and h["degraded"] is True
+    assert h["failures_in_window"] >= 19 and h["degraded"] is True
+    assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
 
 
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
@@ -196,8 +217,9 @@ def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_dow
     r = actor.client.get("/api/admin/portal/kpis", headers=actor.headers)
     assert r.status_code == 200, r.text[:160]
     assert ap.classify("GET", "/api/admin/portal/kpis") == "routine_read"
-    monkeypatch.undo()
-    assert not _access_rows(actor.db, "/api/admin/portal/kpis")
+    # the handler's own row was tried and lost, and counted; no access row was tried
+    assert store.actions == ["admin.portal.read.kpis"]
+    assert audit.health()["failures_in_window"] == 1
 
 
 def test_ae2b_access_rows_stay_out_of_the_dashboard_feed_and_are_in_the_full_trail(actor):
