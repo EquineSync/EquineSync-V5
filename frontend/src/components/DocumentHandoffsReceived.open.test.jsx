@@ -46,6 +46,8 @@ describe("a refused Open says so in the card's own words", () => {
     ["the handoff was withdrawn, or this person is no longer connected to the horse (404, the handoff's own check)",
       () => refusedOpen(404, { detail: "Document not found" }), GONE, 2],
     ["handoffs were switched off meanwhile (404, the route)", () => refusedOpen(404, { detail: "Not found" }), GONE, 2],
+    ["a 404 from in front of the app, whose body is not JSON",
+      () => refusedOpen(404, "<html><body><h1>404 Not Found</h1></body></html>"), GONE, 2],
     // The reader's 404 carries a code, as its other refusals do; a route's 404 carries a sentence. The handoff still
     // lists the document (the list does not look at the stored file), so the list is not read again for it.
     ["the stored file is no longer there (404, the stored file's reader)",

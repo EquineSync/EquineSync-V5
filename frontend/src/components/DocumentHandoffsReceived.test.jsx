@@ -155,6 +155,26 @@ describe("after the person or barn on screen changes", () => {
     expect(toast.error).not.toHaveBeenCalled();
     expect(api.get).toHaveBeenCalledTimes(1);
   });
+
+  // The list is read again after an Open refused with 404. If the person or barn changes while that read is out, its
+  // answer is for someone else's screen: it replaces nothing, marks nothing and takes nothing away.
+  test.each([
+    ["answers with another list", () => Promise.resolve({ data: { items: [] } })],
+    ["fails", () => Promise.reject(refused(500))],
+    ["is refused with 404", () => Promise.reject(refused(404))],
+  ])("a list read again that %s after the context changed changes nothing", async (_, answer) => {
+    let live = true;
+    mockContext.capture = () => () => live;
+    api.get.mockResolvedValueOnce({ data: { items: [handoff()] } })
+      .mockImplementationOnce(async () => { live = false; return answer(); });
+    openProtectedFile.mockRejectedValueOnce(refusedOpen(404, "Document not found"));
+    render(<DocumentHandoffsReceived horseId="h1" />);
+    fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(screen.getByTestId("document-handoffs-received-pdh1")).toBeInTheDocument();
+    expect(screen.queryByTestId("document-handoffs-received-stale")).toBeNull();
+  });
 });
 
 // The server lists a handoff only while it is active, the horse is still in the barn the handoff was made in, and this
