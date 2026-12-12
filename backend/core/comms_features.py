@@ -51,6 +51,8 @@ MANAGER_PULSE = "manager_pulse"
 RETENTION_HOLD_TRACE = "retention_hold_trace"
 # FF-30-R011 PR B (#1701 item 8): a record hold also covers the record's package (its audit rows, guardian copies).
 AGREEMENT_PACKAGE_HOLDS = "agreement_package_holds"
+# FF-28-R001 PR 1 (#1701 item 13): Messages' views (All, Drafts) in the side menu. See routes/messages_views.py.
+MESSAGES_NAVIGATION = "messages_navigation"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
