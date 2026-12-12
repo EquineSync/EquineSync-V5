@@ -46,6 +46,7 @@ from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
 from core import financial_evidence as fe
 from core import checkout_settle
+from core import finance_features
 from core import invoice_financial_commands as financial_commands
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
@@ -106,6 +107,18 @@ def expiry_applies(existing: Optional[Dict[str, Any]], obj: Dict[str, Any]) -> b
     return bool(existing and not program_bound(existing) and existing.get("status") in {"open", "overdue"}
                 and financial_commands.webhook_matches(existing, obj, expired=True)
                 and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid")
+
+
+def expiry_already_applied(existing: Optional[Dict[str, Any]], obj: Dict[str, Any]) -> bool:
+    """Whether this barn invoice already records the unpaid expiry of the session `obj` and holds nothing of that
+    session: the checkout release step (FF-33-R001 PR 5) applied it, and a delivery of the expiry afterwards finds
+    nothing to do (the first review of PR 5). The webhook asks it only with FINANCE_FEATURES=checkout_lookup on, the
+    release's switch; with it off its answer is unchanged."""
+    return bool(existing and obj.get("id") and not program_bound(existing)
+                and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid"
+                and existing.get("last_expired_checkout_session_id") == obj["id"]
+                and existing.get("stripe_checkout_session_id") != obj["id"]
+                and (existing.get("financial_command") or {}).get("session_id") != obj["id"])
 
 
 def expiry_fields(obj: Dict[str, Any]) -> Dict[str, Any]:
@@ -415,6 +428,9 @@ def build_router(*, db) -> APIRouter:
                         outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
                     else:
                         outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id
+                elif (finance_features.enabled(finance_features.CHECKOUT_LOOKUP)
+                      and expiry_already_applied(existing, obj)):
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
                 else:
                     outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
 

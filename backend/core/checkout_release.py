@@ -8,8 +8,10 @@ a financial repair). The lead's answer 2 on #1920: the release acts on the hold 
 Two holds are released:
 
 * A claim, held because the checkout's Stripe reply was lost (barn: `financial_command` processing with no session;
-  provider: a pending `financial_effect`). Stripe's list of the attempt's window (the lookup's window, minimum age and
-  read: `core/invoice_checkout_lookup.py`) must be read to its end, and every session in it for this invoice that no
+  provider: a pending `financial_effect`). Stripe's list of the attempt's window (the lookup's window and read:
+  `core/invoice_checkout_lookup.py`) must be read to its end, once that window has closed (an hour after the attempt
+  started: until then a session its checkout request made may still appear, so the list is not yet a complete answer;
+  the first review of PR 5), and every session in it for this invoice that no
   other attempt recorded must be one Stripe expired unpaid. None at all is such an answer too. So is a session the lookup
   left unbound because its expiry can no longer release the invoice: one expired more than 30 days ago
   (`expired_past_resend`, Q32), or, on a provider invoice, one whose expiry was recorded as ignored (`expiry_ignored`).
@@ -31,6 +33,7 @@ provider_checkout_lookup for provider invoices.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from uuid import uuid4
 
@@ -93,7 +96,6 @@ NOT_WAITING = ("This invoice's checkout is neither waiting on a lost Stripe repl
                "read or released.")
 PROGRAM_BOUND = "Trainer program invoices use their own payee adapter; this release covers barn invoices."
 RECEIPT_MOVED = "This checkout's claim receipt is missing or has moved on; nothing was read or released."
-NOT_READ = "nothing was read or released"
 RECORD_UNREADABLE = ("The webhook record could not be read, so whether a delivery of this session's events is still "
                      "being processed is not known. Nothing was released; run the release again.")
 STRIPE_UNREADABLE = "Stripe could not be read; nothing was changed. Try again."
@@ -106,6 +108,24 @@ RELEASED_STEP = {
               "releases it. The invoice can be paid again; the session's expiry, if it is delivered later, changes "
               "nothing."),
 }
+
+
+def now() -> datetime:
+    """The release's clock (tests set it)."""
+    return datetime.now(timezone.utc)
+
+
+def window_open(started_at: str, at: datetime) -> Optional[str]:
+    """Why a lost reply's claim cannot be released yet, or None: Stripe's list of the attempt's window is a complete
+    answer only once the window has closed. The checkout request's own Stripe call ends within 80 seconds
+    (`core/stripe_client.py`), so no session it made can be created after the window's hour."""
+    _, lte = lookup.window(started_at)
+    closes = datetime.fromtimestamp(lte, tz=timezone.utc)
+    if at <= closes:
+        return ("Stripe's list for this attempt covers sessions created until an hour after it started, and that hour "
+                "has not ended, so a session its checkout request made may still appear; nothing was read or released. "
+                f"Run the release again after {closes.strftime('%H:%M:%S')} UTC.")
+    return None
 
 
 def _state(session: Dict[str, Any]) -> Optional[str]:

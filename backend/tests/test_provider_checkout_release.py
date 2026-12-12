@@ -16,6 +16,7 @@ Behind the provider lookup's switch, FINANCE_FEATURES=provider_checkout_lookup (
 Real loopback Mongo replica set (PAYER_TEST_MONGO_URL); Stripe is always a fake that never leaves the process.
 """
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import stripe
@@ -39,6 +40,18 @@ RELEASE_STEP = "the checkout release step (FF-33-R001 PR 5, Q4 on #1670)"
 # What a recorded session's release writes, as its expiry writes it (FF-33-R001 PR 4), and nothing else.
 EXPIRY_FIELDS = ("stripe_checkout_session_id", "settlement_status", "payment_attempt_status",
                  "last_expired_checkout_session_id", "checkout_payer")
+
+
+# A lost reply's claim is released only once its attempt's window in Stripe's list has closed (an hour after it
+# started): until then a session its checkout request made may still appear (the first review of PR 5). Each case runs
+# the release on a clock an hour ahead of the claim's start, so its window has closed; the cases about an open window
+# set the clock back.
+WINDOW_OPEN = "that hour has not ended, so a session its checkout request made may still appear"
+
+
+@pytest.fixture(autouse=True)
+def _window_closed(monkeypatch):
+    monkeypatch.setattr("core.checkout_release.now", lambda: datetime.now(timezone.utc) + timedelta(hours=1))
 
 
 class _Stripe(settle_tests._Paid):
@@ -325,16 +338,21 @@ def test_a_server_without_a_stripe_key_releases_nothing(monkeypatch):
     run(check, monkeypatch)
 
 
-def test_an_attempt_younger_than_five_minutes_is_not_released(monkeypatch):
-    """Its checkout request may still be waiting on Stripe, as the lookup says: nothing is read."""
+@pytest.mark.parametrize("minutes", [0, 6, 59])
+def test_an_attempt_whose_window_has_not_closed_is_not_released(monkeypatch, minutes):
+    """Stripe's list of the attempt's window (an hour after it started) is complete only once that hour has ended: a
+    session its checkout request made may still appear until then, so nothing is read (the first review of PR 5)."""
     async def check(c, world):
         row = await _issue(c, world)
-        await _lose_reply(c, world, row, age_minutes=0)
+        await _lose_reply(c, world, row, age_minutes=minutes)
         world.fake.sessions.clear()
+        held = await _stored(world.db, row)
+        monkeypatch.setattr("core.checkout_release.now", lambda: datetime.now(timezone.utc))
         capture_audit(monkeypatch, [])
         r = await _release(world.db, row)
-        assert r.status_code == 409 and "less than five minutes ago" in r.json()["detail"], r.text
-        assert world.fake.list_calls == []
+        assert r.status_code == 409 and WINDOW_OPEN in r.json()["detail"], r.text
+        assert "nothing was read or released" in r.json()["detail"], r.text
+        assert world.fake.list_calls == [] and await _stored(world.db, row) == held and await _rows(world.db) == []
     run(check, monkeypatch)
 
 
@@ -461,6 +479,9 @@ def test_a_session_the_lookup_bound_is_released_once_stripe_expired_it(monkeypat
         r = await _release(db, row)
         assert r.status_code == 200 and (r.json()["hold"], r.json()["session_id"]) == ("session", session["id"]), r.text
         assert (await _stored(db, row))["stripe_checkout_session_id"] is None
+        # The settle step, asked afterwards, names the release among what ended the bound checkout (the first review).
+        settled = await settle_tests._settle(db, row)
+        assert settled.status_code == 409 and 'or the checkout release step (FF-33-R001 PR 5, Q4 on #1670) did once Stripe had expired it unpaid' in settled.text, settled.text
         await _payable_again(c, world, row, "bank_transfer")
     run(check, monkeypatch)
 

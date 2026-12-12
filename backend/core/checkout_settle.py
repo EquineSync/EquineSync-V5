@@ -82,14 +82,17 @@ ALREADY_DURING_READ_BARN = (ALREADY_DURING_READ + " If the invoice still shows t
 # A run again that found nothing to release: its claim was released meanwhile (the fifth review of the settle PR).
 ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout claim was released while the settle step "
                          "ran, by its payment event or another run of the step; this one recorded nothing.")
+# The checkout release step (FF-33-R001 PR 5) also releases a bound session Stripe reports expired unpaid, as its expiry
+# would; both answers name it (the first review of PR 5).
+BY_RELEASE_STEP = ("or the checkout release step (FF-33-R001 PR 5, Q4 on #1670) did once Stripe had expired it unpaid")
 RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
-            "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
-            "is settled by its own payment events. Nothing was read or changed.")
+            f"(an expiry, or a returned bank transfer), {BY_RELEASE_STEP}. The settle step does not apply to it, and a "
+            "later checkout on it is settled by its own payment events. Nothing was read or changed.")
 # A provider invoice's session is cleared by its expiry alone (FF-33-R001 PR 4; a returned bank transfer leaves it), so
 # its answer names no other cause (the fourth review of PR 4).
 RELEASED_BY_EXPIRY = ("The checkout the lookup bound for this invoice is no longer its open attempt: its expiry "
-                      "released it. The settle step does not apply to it, and a later checkout on it is settled by its "
-                      "own payment events. Nothing was read or changed.")
+                      f"released it, {BY_RELEASE_STEP}. The settle step does not apply to it, and a later checkout on it "
+                      "is settled by its own payment events. Nothing was read or changed.")
 # Ended by its own events, whose release of the claim has not finished (the whole-PR and eleventh reviews): the event's
 # retry finishes it, and no other checkout can start until it does.
 RELEASING = ("The checkout the lookup bound for this invoice was ended by its own events (an expiry, or a returned "

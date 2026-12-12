@@ -140,15 +140,15 @@ def refusal(invoice: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def half_written(invoice: Dict[str, Any], elsewhere: Iterable[str]) -> Optional[str]:
+def half_written(invoice: Dict[str, Any], elsewhere: Iterable[str], *, step: str = "This lookup") -> Optional[str]:
     """Why a session on the invoice stops the lookup, or None. A session an earlier attempt recorded
     stays on the invoice after some endings (a returned bank transfer releases the claim and keeps it),
     and a new checkout is then allowed; any other session there is this attempt's own, written by a
-    checkout that stopped between its two writes."""
+    checkout that stopped between its two writes. `step` names what was asked (the checkout release step asks too)."""
     recorded = invoice.get("stripe_checkout_session_id")
     if recorded and recorded not in set(elsewhere):
         return ("This invoice records a Stripe session that its checkout claim does not: the checkout stopped between "
-                "its two writes, so no webhook can finish it. This lookup does not cover that; it needs manual "
+                f"its two writes, so no webhook can finish it. {step} does not cover that; it needs manual "
                 "reconciliation.")
     return None
 
@@ -158,12 +158,12 @@ def _started(started_at: str) -> datetime:
     return started if started.tzinfo else started.replace(tzinfo=timezone.utc)
 
 
-def too_recent(started_at: str, now: datetime, *, nothing: str = "nothing was looked up") -> Optional[str]:
-    """Why the claim is too young to look up (or release: `nothing` says what was not done), or None."""
+def too_recent(started_at: str, now: datetime) -> Optional[str]:
+    """Why the claim is too young to look up, or None."""
     ready = _started(started_at) + MIN_AGE
     if now < ready:
         return ("This checkout started less than five minutes ago, so its request may still be waiting on Stripe; "
-                f"{nothing}. Try again after {ready.strftime('%H:%M:%S')} UTC.")
+                f"nothing was looked up. Try again after {ready.strftime('%H:%M:%S')} UTC.")
     return None
 
 

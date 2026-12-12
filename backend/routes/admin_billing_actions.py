@@ -153,7 +153,7 @@ def _require_billing_action(user: Dict[str, Any], key: str) -> None:
     ``execute`` set while it is on. That is the founder alone on the money
     actions, the financial repairs, the policy changes and the batches, and SA BA
     on the KYC review and reminders. A role the row records only as eligible for
-    a later D-04 delegation (BA on the money actions, PA BA on eight repairs)
+    a later D-04 delegation (BA on the money actions, PA BA on ten repairs)
     runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
@@ -2844,11 +2844,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       resource_type="invoice", invoice=invoice, claim_key="command_id", claim_id=command["id"],
                       reason=body.reason, user=user, request=request, extra={"barn_id": invoice.get("barn_id")})
         if not command.get("session_id"):  # a lost reply's claim
-            young = lookup.too_recent(command["started_at"], datetime.now(timezone.utc), nothing=release.NOT_READ)
-            if young:
-                raise HTTPException(409, young)
+            early = release.window_open(command["started_at"], release.now())
+            if early:
+                raise HTTPException(409, early)
             elsewhere = await lookup.recorded_elsewhere(db, invoice_id, command["id"])
-            half = lookup.half_written(invoice, elsewhere)
+            half = lookup.half_written(invoice, elsewhere, step="The checkout release step")
             if half:
                 raise HTTPException(409, release.held(release.HALF_WRITTEN, hold=release.CLAIM,
                                                       text=half + release.NOTHING_RELEASED))
@@ -2909,9 +2909,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, release.held(release.HALF_WRITTEN, hold=release.CLAIM, text=(
                     "This invoice records a Stripe session beside its held checkout, so its state is not known; it "
                     "needs manual reconciliation." + release.NOTHING_RELEASED)))
-            young = lookup.too_recent(effect["started_at"], datetime.now(timezone.utc), nothing=release.NOT_READ)
-            if young:
-                raise HTTPException(409, young)
+            early = release.window_open(effect["started_at"], release.now())
+            if early:
+                raise HTTPException(409, early)
             sessions, complete, window = await _list_window(release, _stripe_client_or_503(), effect["started_at"])
             listed = [plookup.shown(s, None) for s in plookup.candidates(
                 sessions, invoice_id=invoice_id, gte=window["gte"], lte=window["lte"],
