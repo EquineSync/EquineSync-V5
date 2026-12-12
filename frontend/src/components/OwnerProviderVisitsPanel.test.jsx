@@ -366,3 +366,41 @@ test("FF-06-R008-B: the owner side may ask the provider to correct a recorded re
   expect(await screen.findByTestId(`correction-ask-${recorded.id}`)).toHaveTextContent("Ask for a correction");
   expect(screen.queryByTestId(`correction-ask-${planned.id}`)).toBeNull();   // nothing recorded to ask about
 });
+
+test("FF-46-R002: the panel tells the page the providers on this horse's visits, once each; none while the read is off", async () => {
+  const onProviders = jest.fn();
+  const withProviders = () => render(<MemoryRouter initialEntries={["/owner/horses/pvs-h1"]}><OwnerProviderVisitsPanel horseId={HORSE} onProviders={onProviders} /></MemoryRouter>);
+  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits }) : Promise.reject(refused(404, "Not found"))));
+  const on = withProviders();
+  await screen.findByTestId(`owner-visit-${shareable.id}`);
+  await waitFor(() => expect(onProviders).toHaveBeenLastCalledWith([{ id: items[0].provider_user_id, name: items[0].provider_name }]));
+  on.unmount();
+
+  onProviders.mockClear();
+  api.get.mockImplementation(() => Promise.reject(refused(404, "Not found")));
+  withProviders();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(URL_READ, mockConfig));
+  await settle();
+  expect(onProviders).toHaveBeenCalled();
+  expect(onProviders.mock.calls.every(([providers]) => Array.isArray(providers) && providers.length === 0)).toBe(true);
+});
+
+test("FF-46-R002: a new callback on a later render reports nothing more; the next read does", async () => {
+  const told = [];
+  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits }) : Promise.reject(refused(404, "Not found"))));
+  const view = (tag) => <MemoryRouter initialEntries={["/owner/horses/pvs-h1"]}><OwnerProviderVisitsPanel horseId={HORSE} onProviders={(providers) => told.push([tag, providers.length])} /></MemoryRouter>;
+  const { rerender } = render(view("first"));
+  await screen.findByTestId(`owner-visit-${shareable.id}`);
+  await waitFor(() => expect(told.at(-1)).toEqual(["first", 1]));
+  const before = told.length;
+  rerender(view("second"));   // an inline callback, new on each render
+  await settle();
+  expect(told.length).toBe(before);
+  // The next read (after a share) reports to the latest render's callback.
+  api.get.mockImplementation((url) => (url === URL_READ ? Promise.resolve({ data: routes.owner_visits_shared }) : Promise.reject(refused(404, "Not found"))));
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  fireEvent.click(screen.getByTestId(`owner-visit-share-${shareable.id}`));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await waitFor(() => expect(told.at(-1)).toEqual(["second", 1]));
+  expect(told.slice(before - 1).map(([tag]) => tag)).toEqual(["first", "second"]);
+});

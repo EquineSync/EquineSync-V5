@@ -674,6 +674,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         from core import owner_document_contexts  # call time: harnesses stub core modules
         listed = [_manager_request_row(row) for row in rows]
         await boarding_agreement_terms.annotate_draft_offers(database, rows, listed, user)
+        from core import docusign_envelopes  # call time: harnesses stub core modules
+        if docusign_envelopes.enabled():
+            # FF-30-R005 PR A: the stored text version a send would use (never the text).
+            from routes.docusign_sending import annotate_send_texts
+            await annotate_send_texts(database, rows, listed, resolve_barn_id(user))
         if docusign_signed_copies.enabled():
             # FF-30-R006 F1c: where each signed copy stands; management may open a kept one.
             from core import signed_copy_readers
