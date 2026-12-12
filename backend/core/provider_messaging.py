@@ -719,13 +719,10 @@ def acknowledged_current(row: Dict[str, Any], user_id: Any) -> bool:
     return any(r.get("user_id") == user_id and (r.get("version") or 1) >= version for r in (row.get("read_by") or []))
 
 
-async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
-    """ES-FEAT-COMMUNICATIONS-009: a reader acknowledges a message once; the
-    sender sees who read it and when. The sender's own message is not
-    acknowledged by the sender. ``expected_version`` is the wording the reader's
-    screen shows: an acknowledgment is of what they read, so a newer correction
-    refuses it. A participant answers to the inbox's own access rule, not the
-    wider message rule, so nobody can write to a record their inbox denies."""
+async def readable_message(db, user: Dict[str, Any], message_id: str) -> Dict[str, Any]:
+    """The stored message ``user`` may act on as a reader: acknowledging it, or (FF-28-R009) opening it. It must be in
+    their barn and visible to them. A participant answers to the inbox's own access rule, not the wider message rule,
+    so nobody can write to a record their inbox denies."""
     row = await db.messages.find_one({"id": message_id, "barn_id": user.get("barn_id")}, {"_id": 0})
     from core.barn_scope import message_visible_to
     from core.minor_communication import with_minor_reader
@@ -737,6 +734,16 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expecte
         if context is None:
             inbox.deny()
         await inbox.authorize_row(db, user, context, row)
+    return row
+
+
+async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
+    """ES-FEAT-COMMUNICATIONS-009: a reader acknowledges a message once; the
+    sender sees who read it and when. The sender's own message is not
+    acknowledged by the sender. ``expected_version`` is the wording the reader's
+    screen shows: an acknowledgment is of what they read, so a newer correction
+    refuses it. Who may acknowledge is ``readable_message``."""
+    row = await readable_message(db, user, message_id)
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
     if expected_version is not None and expected_version != current_wording(row):

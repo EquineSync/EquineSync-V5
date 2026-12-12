@@ -13,6 +13,9 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 from fastapi import HTTPException, Request, Response
+from pymongo.errors import PyMongoError
+from pymongo.read_concern import ReadConcern
+from pymongo.write_concern import WriteConcern
 from core.session_epochs import access_revoked, epoch, proof_epoch
 
 JWT_EXP_HOURS = int(os.environ.get("JWT_EXP_HOURS", "4"))
@@ -41,43 +44,44 @@ async def issue_refresh_token(db, user_id: str, *, session_version: int, user_ag
     with the refresh token so a rotation re-issues the same session, never a
     new one: the absolute clock and the factor proof are those of the
     original sign-in."""
+    raw, doc = _refresh_candidate(user_id, session_version, user_agent, ip, session_claims)
+    await db.refresh_tokens.insert_one(doc)
+    return raw
+
+
+def _refresh_candidate(user_id, session_version, user_agent, ip, session_claims):
+    now = _now()
     raw = secrets.token_urlsafe(48)
     doc = {
         "id": secrets.token_urlsafe(12),
         "user_id": user_id,
         "session_version": epoch(session_version),
         "token_hash": _hash_token(raw),
-        "created_at": _iso(_now()),
-        "expires_at": _iso(_now() + timedelta(days=REFRESH_EXP_DAYS)),
+        "created_at": _iso(now),
+        "expires_at": _iso(now + timedelta(days=REFRESH_EXP_DAYS)),
         "revoked": False,
         "rotated_to": None,
         "user_agent": (user_agent or "")[:200],
         "ip": ip,
         "session_claims": dict(session_claims) if session_claims else None,
     }
-    await db.refresh_tokens.insert_one(doc)
-    return raw
+    return raw, doc
 
 
 async def consume_refresh_token(db, raw: str) -> dict:
     """Validate a refresh proof and retain its authenticated epoch snapshot.
 
-    The router owns the existing rotation writes. A late successor must retain
-    this proof's epoch, so it cannot acquire post-reset authority.
+    Rotation calls this on its transaction-bound store. Validation alone
+    does not authorize a successor until the parent claim commits.
     """
     th = _hash_token(raw)
     rec = await db.refresh_tokens.find_one({"token_hash": th}, {"_id": 0})
     # ``revoked`` is the canonical revocation field. A row carrying only
     # ``revoked_at`` is revoked too: the admin suspension marked rows that way
     # before it wrote ``revoked``, and those rows must stay refused.
-    if not rec or rec.get("revoked") or rec.get("revoked_at"):
+    if not rec or rec.get("revoked") or rec.get("revoked_at") or rec.get("rotated_to"):
         raise HTTPException(401, "Invalid refresh token")
-    try:
-        expires_at = datetime.fromisoformat(rec["expires_at"])
-        if expires_at.tzinfo is None or expires_at < _now():
-            raise ValueError()
-    except (KeyError, TypeError, ValueError):
-        raise HTTPException(401, "Invalid refresh token") from None
+    _check_refresh_expiry(rec)
     user = await db.users.find_one({"id": rec["user_id"]}, {"_id": 0, "password_hash": 0})
     if not user:
         raise HTTPException(401, "User not found")
@@ -96,6 +100,77 @@ async def consume_refresh_token(db, raw: str) -> dict:
         await db.refresh_tokens.update_one({"token_hash": th}, {"$set": {"revoked": True, "revoked_reason": "session_version"}})
         raise HTTPException(401, "Session ended") from None
     return {"record": rec, "user": user, "session_version": authenticated_epoch}
+
+
+def _check_refresh_expiry(rec):
+    try:
+        expires_at = datetime.fromisoformat(rec["expires_at"])
+        if expires_at.tzinfo is None or expires_at < _now():
+            raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(401, "Invalid refresh token") from None
+
+
+async def rotate_refresh_token(db, raw, *, user_agent, ip):
+    """Commit one active parent and its single successor, or return no credentials."""
+    from core.guardian_managed_login import ended_login_status, guardian_managed, GUARDIAN_MANAGED_MESSAGE
+    from core.student_contact_authority import Store
+
+    candidate = None
+
+    async def apply(session):
+        nonlocal candidate
+        store = Store(db, session)
+        try:
+            proof = await consume_refresh_token(store, raw)
+        except HTTPException as denial:
+            # Validation may have revoked a stale proof. Commit that decision
+            # before the HTTP handler reports the denial.
+            return denial
+        user, parent, source_epoch = proof["user"], proof["record"], proof["session_version"]
+        ended = ended_login_status(user)
+        if ended:
+            await revoke_refresh_token(store, raw)
+            return {"user": user, "ended_status": ended}
+        if await guardian_managed(store, user, in_transaction=True):
+            await revoke_refresh_token(store, raw)
+            return HTTPException(401, GUARDIAN_MANAGED_MESSAGE)
+
+        claims = parent.get("session_claims") or None
+        if candidate is None:
+            candidate = _refresh_candidate(user["id"], source_epoch, user_agent, ip, claims)
+        successor, child = candidate
+        # A driver retry rechecks the account. A legacy proof without its own
+        # epoch must never acquire a later generation during that retry.
+        if child["session_version"] != source_epoch:
+            await store.refresh_tokens.update_one({"token_hash": parent["token_hash"]},
+                    {"$set": {"revoked": True, "revoked_reason": "session_version"}})
+            return HTTPException(401, "Session ended")
+        if child["user_id"] != user["id"] or child["session_claims"] != claims:
+            raise HTTPException(401, "Invalid refresh token")
+        _check_refresh_expiry(parent)
+        claimed = await store.refresh_tokens.update_one(
+            {"id": parent.get("id"), "token_hash": parent["token_hash"], "user_id": user["id"],
+             "revoked": parent.get("revoked"), "revoked_at": parent.get("revoked_at"), "rotated_to": None},
+            {"$set": {"revoked": True, "rotated_to": child["id"]}})
+        if claimed.matched_count != 1:
+            raise HTTPException(401, "Invalid refresh token")
+        await store.refresh_tokens.insert_one(child)
+        return {"user": user, "session_version": source_epoch, "session_claims": claims,
+                "refresh_token": successor}
+
+    try:
+        async with await db.client.start_session() as session:
+            outcome = await session.with_transaction(
+                apply, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                max_commit_time_ms=10000)
+    except (PyMongoError, NotImplementedError):
+        # An unknown commit can have spent the parent. Never release the
+        # candidate, unspend the parent or retry outside this transaction.
+        raise HTTPException(503, "Could not confirm the session refresh. Sign in again.") from None
+    if isinstance(outcome, HTTPException):
+        raise outcome
+    return outcome
 
 
 SESSION_BARRIER_FIELD = "session_barrier_at"

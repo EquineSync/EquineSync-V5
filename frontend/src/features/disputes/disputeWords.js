@@ -4,6 +4,8 @@
 // these only keep the screens from offering a step the server would refuse.
 
 export const ROUTE = "/disputes";
+// useDisputes.refresh answers this when the server says the reader is no longer a party to the case, so it left the list.
+export const GONE = "gone";
 export const LIST_LIMIT = 200;   // GET /disputes takes 1..200 (routes/dispute_cases.py `mine`)
 
 // The five kinds a payer opens here (core OPENED_HERE). A chargeback comes from the
@@ -138,6 +140,12 @@ export function refusal(error, fallback) {
   if (detail && typeof detail === "object" && typeof detail.message === "string" && detail.message.trim()) return detail.message;
   return fallback;
 }
+
+// An error in place of an answer: the app server's own failure (500, plain text) or a gateway's page (502, 504). It
+// does not say whether a write was recorded. A 5xx that carries the server's own sentence is not this: it is shown in
+// those words. One reaches a write through lib/api: a write answered 401 is sent again after a session refresh, and
+// a refresh answered 503 ("Could not confirm the session refresh. Sign in again.") is what the write is rejected with.
+export const errorInPlaceOfAnswer = (error) => error?.response?.status >= 500 && refusal(error, null) === null;
 
 // Dispute amounts are currency units rounded to 2 decimals (core _money), not cents.
 export const dollars = (value) => {

@@ -50,3 +50,9 @@ test('follows attachment inventory pages before considering cached consumed file
  f.api.get.mockImplementation(async url=>url.includes('?after=')?{data:{items:[{...entry,consumed:true}]}}:{data:{items:[],next_after:'cursor'}});
  expect(await session.list()).toEqual([]);expect(f.rows.size).toBe(1);
 });
+test('a list read without the server says so, even when this device holds no copies (FF-28-R010)',async()=>{
+ // An empty offline list must not read as an empty account list: a file kept on another device may still be there.
+ const f=fixture(),session=f.create();await session.open();expect(session.listedOffline).toBe(false);
+ f.offline(true);expect(await session.list()).toEqual([]);expect(session.listedOffline).toBe(true);
+ f.offline(false);await session.list();expect(session.listedOffline).toBe(false);
+});

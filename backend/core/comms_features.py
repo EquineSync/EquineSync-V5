@@ -38,6 +38,13 @@ REPORT_RELEASE_INTEGRITY = "report_release_integrity"
 REPORT_SETTINGS = "report_settings"
 # CM-14: new changes to a barn's paperwork renewal interval.
 PAPERWORK_RENEWAL = "paperwork_renewal"
+# FF-28-R009 PR 1: a person's first open of each wording of a message, on an explicit open only. See core/message_opens.py.
+OPENED_STATE = "opened_state"
+# FF-29-R012 PR 1: a care instruction review notice needs action while the reader's own need for its change is open.
+# See core/notification_actions.py. Turned on only once Care's V1-history test is on main (Q8).
+INSTRUCTION_REVIEW_ACTIONS = "instruction_review_actions"
+# FF-30-R011 PR A (#1701 item 8): a retention run says which legal hold kept what (counts only, never rows).
+RETENTION_HOLD_TRACE = "retention_hold_trace"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

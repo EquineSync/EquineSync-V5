@@ -17,6 +17,7 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import { canExportAdminReports } from "../../lib/permissions";
 import { api, API, tokens, parseDate } from "../../lib/api";
+import { EXPORT_WORDS, adminReadError, detailText } from "../../lib/adminErrorText";
 import AdminPilotScorecard from "./AdminPilotScorecard";
 import { TestimonialConsentsEntry } from "./AdminTestimonialConsents";
 
@@ -163,7 +164,7 @@ export default function AdminReports() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load reports.");
+        setErr(adminReadError(e, "Failed to load reports."));
         setLoading(false);
       });
     return () => { cancelled = true; };
@@ -183,7 +184,7 @@ export default function AdminReports() {
         let detail = `Export failed (${resp.status})`;
         try {
           const j = await resp.json();
-          if (j?.detail) detail = j.detail;
+          detail = detailText(j?.detail, detail, EXPORT_WORDS);
         } catch { /* not JSON */ }
         throw new Error(detail);
       }

@@ -8,6 +8,7 @@
 import React, { useEffect, useState } from "react";
 import { Activity, AlertTriangle, Search, Shield, X } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 
 const STATUS_OPTIONS = ["", "active", "inactive", "archived"];
@@ -46,7 +47,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Could not load horse ledger summary.");
+        setErr(adminReadError(e, "Could not load horse ledger summary."));
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
@@ -179,7 +180,7 @@ export default function AdminHorses() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load horses.");
+        setErr(adminReadError(e, "Failed to load horses."));
         setLoading(false);
       });
     return () => { cancelled = true; setErr(null); };

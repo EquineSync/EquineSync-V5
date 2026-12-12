@@ -344,7 +344,9 @@ class ReassignBody(BaseModel):
     # Read only with CARE_REASSIGNMENT_ENABLED (core/care_task_reassignment.py).
     reason: Optional[str] = None
     client_reassign_id: Optional[str] = None
+    # What the task had when the caller read it: its person, its role, or both. The move is stale if either differs.
     expected_assignee_user_id: Optional[str] = None
+    expected_assignee_role: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
