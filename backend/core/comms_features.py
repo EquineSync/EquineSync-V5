@@ -45,6 +45,8 @@ MESSAGE_ACK_REQUIRED = "message_ack_required"
 # FF-29-R012 PR 1: a care instruction review notice needs action while the reader's own need for its change is open.
 # See core/notification_actions.py. Turned on only once Care's V1-history test is on main (Q8).
 INSTRUCTION_REVIEW_ACTIONS = "instruction_review_actions"
+# FF-29-R005 PR 1 (#1701 item 12): barn management reads one pulse of current exceptions. See core/manager_pulse.py.
+MANAGER_PULSE = "manager_pulse"
 # FF-30-R011 PR A (#1701 item 8): a retention run says which legal hold kept what (counts only, never rows).
 RETENTION_HOLD_TRACE = "retention_hold_trace"
 # FF-30-R011 PR B (#1701 item 8): a record hold also covers the record's package (its audit rows, guardian copies).
