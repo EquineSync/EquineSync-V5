@@ -368,6 +368,194 @@ def test_an_invoice_with_no_hold_has_nothing_to_release_and_a_release_is_not_rep
     asyncio.run(scenario(check, monkeypatch))
 
 
+REFUSED_UNREAD = {
+    "not_held": "This invoice is not held by a checkout; there is nothing to release.",
+    "credit_command": "This invoice is held by another change, not a checkout; there is nothing to release.",
+    "trainer_program": "Trainer program invoices use their own payee adapter",
+    "unknown": "Invoice not found",
+    "pending_without_session": "neither waiting on a lost Stripe reply nor recording its session",
+    "too_young": "less than five minutes ago, so its request may still be waiting on Stripe; nothing was read or released",
+    "half_written": "the checkout stopped between its two writes",
+    "receipt_moved": "claim receipt is missing or has moved on; nothing was read or released",
+    "receipt_missing": "claim receipt is missing or has moved on; nothing was read or released",
+    "receipt_of_another_invoice": "claim receipt is missing or has moved on; nothing was read or released",
+    "session_receipt_settled": "claim receipt is missing or has moved on; nothing was read or released",
+    "session_receipt_of_another_session": "claim receipt is missing or has moved on; nothing was read or released",
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSED_UNREAD))
+def test_a_hold_the_release_does_not_cover_is_refused_before_stripe_is_read(monkeypatch, case):
+    """Each is answered from the stored invoice and its claim receipt alone: Stripe is neither listed nor read, and
+    nothing is written."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=not case.startswith("session_"))
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        if case == "credit_command":
+            await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": {
+                "id": "cmd_x", "kind": "credit", "state": "processing"}}})
+        elif case.startswith("session_"):
+            assert (await _checkout(c, row)).status_code == 200
+            _expire(fake.sessions[-1])
+            command_id = (await _stored(db, row))["financial_command"]["id"]
+            change = ({"state": "settled"} if case == "session_receipt_settled" else {"session_id": "cs_other"})
+            await db.invoice_financial_commands.update_one({"_id": command_id}, {"$set": change})
+        elif case != "not_held" and case != "unknown":
+            await _lose_reply(c, db, row, age_minutes=0 if case == "too_young" else 6)
+            command_id = (await _stored(db, row))["financial_command"]["id"]
+            if case == "trainer_program":
+                await db.invoices.update_one({"id": row["id"]}, {"$set": {"issuer_kind": "trainer_program"}})
+            elif case == "pending_without_session":
+                await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command.state": "provider_pending"}})
+            elif case == "half_written":
+                await db.invoices.update_one({"id": row["id"]}, {"$set": {
+                    "stripe_checkout_session_id": fake.sessions[-1]["id"]}})
+            elif case == "receipt_moved":
+                await db.invoice_financial_commands.update_one({"_id": command_id}, {"$set": {"state": "rejected"}})
+            elif case == "receipt_missing":
+                await db.invoice_financial_commands.delete_one({"_id": command_id})
+            elif case == "receipt_of_another_invoice":
+                await db.invoice_financial_commands.update_one({"_id": command_id},
+                                                               {"$set": {"invoice_id": "inv_other"}})
+        held, receipts = await _stored(db, row), await _receipts(db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, {"id": "inv_missing"} if case == "unknown" else row)
+        assert r.status_code == (404 if case == "unknown" else 409), r.text
+        assert REFUSED_UNREAD[case] in r.text, r.text
+        if case == "half_written":
+            detail = r.json()["detail"]
+            assert (detail["reason"], detail["hold"], detail["released"]) == ("half_written", "claim", False), detail
+            assert detail["next_step"].endswith("Nothing was released and the invoice stays held."), detail
+        assert fake.list_calls == [] and fake.reads == []
+        assert await _stored(db, row) == held and await _receipts(db, row) == receipts and await _rows(db) == []
+        assert _outcomes(sink) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+_RULE_REFUSES = {
+    "void": {"status": "void"},
+    "another_session_recorded": {"stripe_checkout_session_id": "cs_another"},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_RULE_REFUSES))
+def test_a_recorded_session_the_expirys_own_rule_refuses_is_not_released(monkeypatch, case):
+    """Stripe reports the session expired unpaid, but the barn webhook's rule for its expiry (`expiry_applies`) does not
+    accept the invoice as it is: nothing is written."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row)).status_code == 200
+        _expire(fake.sessions[-1])
+        await db.invoices.update_one({"id": row["id"]}, {"$set": _RULE_REFUSES[case]})
+        held, receipts = await _stored(db, row), await _receipts(db, row)
+        capture_audit(monkeypatch, [])
+        r = await _release(db, row)
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert (detail["reason"], detail["hold"]) == ("not_releasable", "session"), detail
+        assert "needs manual reconciliation" in detail["next_step"], detail
+        assert await _stored(db, row) == held and await _receipts(db, row) == receipts and await _rows(db) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("stopped", ["before_the_receipt", "after_the_receipt"])
+def test_an_expiry_whose_release_of_the_claim_stopped_part_way_is_released(monkeypatch, stopped):
+    """The barn webhook's expiry clears the session and records its expiry, and the release of the claim that follows
+    stops part way (before its receipt is written, or after), so the delivery is recorded failed. Once Stripe can no
+    longer resend it, the release finishes what that expiry started: the claim released and its receipt `expired`."""
+    from core import invoice_financial_commands as commands
+    real, failures = commands.finish_webhook, []
+
+    async def stops(db_, invoice, obj, *, state):
+        if not failures and state == "expired":
+            failures.append(1)
+            if stopped == "after_the_receipt":
+                await db_[commands.COLLECTION].update_one({"_id": invoice["financial_command"]["id"]},
+                                                          {"$set": {"state": state}})
+            raise RuntimeError("connection reset during the release")
+        return await real(db_, invoice, obj, state=state)
+
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row)).status_code == 200
+        session = fake.sessions[-1]
+        command = (await _stored(db, row))["financial_command"]
+        monkeypatch.setattr(commands, "finish_webhook", stops)
+        async with _hooks(db) as hooks:
+            failed = await hooks.post(WEBHOOK, json=_event("evt_expired", "checkout.session.expired", session, row,
+                                                           status="expired", payment_status="unpaid"))
+        assert failed.status_code == 500, failed.text
+        monkeypatch.setattr(commands, "finish_webhook", real)
+        half = await _stored(db, row)
+        assert half["financial_command"] is not None and half["stripe_checkout_session_id"] is None
+        assert half["last_expired_checkout_session_id"] == session["id"]
+        _expire(session, days=31)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, row)
+        assert r.status_code == 200, r.text
+        assert (r.json()["hold"], r.json()["session_id"]) == ("session", session["id"])
+        stored = await _stored(db, row)
+        assert stored["financial_command"] is None
+        assert ({k: v for k, v in stored.items() if k != "financial_command"}
+                == {k: v for k, v in half.items() if k != "financial_command"})
+        [receipt] = await _receipts(db, row)
+        assert (receipt["_id"], receipt["state"], receipt["released_by"]) == (
+            command["id"], "expired", r.json()["action"]["release_id"])
+        assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("success", "released")]
+        await _payable_again(c, db, row, fake, "card")
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_webhook_record_that_cannot_be_read_releases_nothing(monkeypatch):
+    """Whether a delivery of the session's events is still being processed is not known: 503, nothing written."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row)).status_code == 200
+        _expire(fake.sessions[-1])
+        held = await _stored(db, row)
+
+        async def unreadable(*_a, **_k):
+            raise pymongo.errors.ServerSelectionTimeoutError("record unreachable")
+        monkeypatch.setattr("core.checkout_release.delivery_processing", unreadable)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, row)
+        assert r.status_code == 503 and "could not be read" in r.json()["detail"], r.text
+        assert "Nothing was released" in r.json()["detail"], r.text
+        assert await _stored(db, row) == held and await _rows(db) == [] and _outcomes(sink) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("hold", ["claim", "session"])
+def test_a_release_whose_write_cannot_be_confirmed_is_answered_uncertain(monkeypatch, hold):
+    """The transaction raises: the answer says it is written whole or not at all, and the audit outcome is uncertain."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(make_session=hold == "session", lose_reply=hold == "claim")
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        if hold == "claim":
+            await _lose_reply(c, db, row)
+        else:
+            assert (await _checkout(c, row)).status_code == 200
+            _expire(fake.sessions[-1])
+        held = await _stored(db, row)
+
+        async def lost(*_a, **_k):
+            raise pymongo.errors.AutoReconnect("the commit's reply was lost")
+        monkeypatch.setattr("core.checkout_release._write", lost)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, row)
+        assert r.status_code == 500 and "written whole or not at all" in r.json()["detail"], r.text
+        assert await _stored(db, row) == held and await _rows(db) == []
+        assert [a["outcome"] for a in _outcomes(sink)] == ["uncertain"]
+    asyncio.run(scenario(check, monkeypatch))
+
+
 def test_the_lookups_answers_name_the_release(monkeypatch):
     """Where the lookup said the release was not available yet, it names the release step; an invoice its ordinary
     checkout's session holds is told that an expiry releases it, and the release for one whose expiry cannot."""

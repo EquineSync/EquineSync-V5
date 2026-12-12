@@ -510,6 +510,98 @@ def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatc
 # ---------------------------------------------------------------------------------------- nothing to release; texts
 
 
+REFUSED_UNREAD = {
+    "not_held": "This invoice is not held by a checkout; there is nothing to release.",
+    "other_kind": "This invoice is held by another change, not a checkout; there is nothing to release.",
+    "completed_claim": "neither waiting on a lost Stripe reply nor recording its session",
+    "half_written": "records a Stripe session beside its held checkout",
+    "void_with_session": "This invoice is not held by a checkout; there is nothing to release.",
+    "unknown": "Invoice not found",
+}
+
+
+@pytest.mark.parametrize("case", list(REFUSED_UNREAD))
+def test_a_hold_the_release_does_not_cover_is_refused_before_stripe_is_read(monkeypatch, case):
+    """Each is answered from the stored invoice alone: Stripe is neither listed nor read, and nothing is written."""
+    async def check(c, world):
+        db = world.db
+        if case == "void_with_session":
+            row, session = await _opened(c, world)
+            _expire(session)
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"status": "void"}})
+        else:
+            row = await _issue(c, world)
+            if case not in ("not_held", "unknown"):
+                await _lose_reply(c, world, row)
+            change = {"other_kind": {"financial_effect.kind": "refund"},
+                      "completed_claim": {"financial_effect.state": "completed"},
+                      "half_written": {"stripe_checkout_session_id": "cs_beside"}}.get(case)
+            if change:
+                await db.provider_invoices.update_one({"id": row["id"]}, {"$set": change})
+        held = await _stored(db, row)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, {"id": "inv_missing"} if case == "unknown" else row)
+        assert r.status_code == (404 if case == "unknown" else 409), r.text
+        assert REFUSED_UNREAD[case] in r.text, r.text
+        if case == "half_written":
+            detail = r.json()["detail"]
+            assert (detail["reason"], detail["hold"], detail["released"]) == ("half_written", "claim", False), detail
+            assert detail["next_step"].endswith("Nothing was released and the invoice stays held."), detail
+        assert world.fake.list_calls == [] and world.fake.reads == []
+        assert await _stored(db, row) == held and await _rows(db) == [] and _outcomes(sink) == []
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("hold", ["claim", "session"])
+def test_a_release_whose_write_cannot_be_confirmed_is_answered_uncertain(monkeypatch, hold):
+    """The transaction raises: the answer says it is written whole or not at all, and the audit outcome is uncertain."""
+    import pymongo
+
+    async def check(c, world):
+        db = world.db
+        if hold == "claim":
+            row = await _issue(c, world)
+            await _lose_reply(c, world, row)
+            world.fake.sessions.clear()
+        else:
+            row, session = await _opened(c, world)
+            _expire(session)
+        held = await _stored(db, row)
+
+        async def lost(*_a, **_k):
+            raise pymongo.errors.AutoReconnect("the commit's reply was lost")
+        monkeypatch.setattr("core.checkout_release._write", lost)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, row)
+        assert r.status_code == 500 and "written whole or not at all" in r.json()["detail"], r.text
+        assert await _stored(db, row) == held and await _rows(db) == []
+        assert [a["outcome"] for a in _outcomes(sink)] == ["uncertain"]
+    run(check, monkeypatch)
+
+
+def test_a_webhook_record_that_cannot_be_read_releases_nothing(monkeypatch):
+    """Whether a delivery of the session's events is still being processed is not known: 503, nothing written."""
+    import pymongo
+
+    async def check(c, world):
+        db = world.db
+        row, session = await _opened(c, world)
+        _expire(session)
+        held = await _stored(db, row)
+
+        async def unreadable(*_a, **_k):
+            raise pymongo.errors.ServerSelectionTimeoutError("record unreachable")
+        monkeypatch.setattr("core.checkout_release.delivery_processing", unreadable)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, row)
+        assert r.status_code == 503 and "could not be read" in r.json()["detail"], r.text
+        assert await _stored(db, row) == held and await _rows(db) == [] and _outcomes(sink) == []
+    run(check, monkeypatch)
+
+
 def test_an_invoice_with_no_hold_has_nothing_to_release_and_a_release_is_not_repeated(monkeypatch):
     async def check(c, world):
         db, fake = world.db, world.fake
