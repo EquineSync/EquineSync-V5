@@ -39,6 +39,7 @@ import Feed from "./pages/Feed";
 import Billing from "./pages/Billing";
 import BillingDrafts from "./pages/BillingDrafts";
 import MessagingEntry from "./pages/MessagingEntry";
+import MessageDrafts from "./pages/MessageDrafts";
 import { BroadcastReceived, BroadcastsReceived, BroadcastThread } from "./pages/Broadcasts";
 import BroadcastSender from "./pages/BroadcastSender";
 import OwnerPortal from "./pages/OwnerPortal";
@@ -548,6 +549,8 @@ function App() {
               <Route path="/handoff-reports" element={permit(<HandoffReports />, ROLE_GROUPS.admin)} />
               <Route path="/time-clock" element={permit(<TimeClock />, ROLE_GROUPS.admin)} />
               <Route path="/messaging" element={<MessagingEntry />} />
+              {/* FF-28-R001 PR 1: Messages' Drafts view, dormant (COMMS_FEATURES=messages_navigation); off, it goes to /messaging. */}
+              <Route path="/messaging/drafts" element={<MessageDrafts />} />
               {/* FF-28-R006, R007: the backend decides who may read; bell notices link here. */}
               <Route path="/broadcasts" element={<BroadcastSender />} />
               <Route path="/broadcasts/received" element={<BroadcastsReceived />} />
