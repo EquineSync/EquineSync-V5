@@ -7,20 +7,21 @@ receives them. Recipients come from exactly the people provider messaging
 may write to about that horse (``provider_messaging.recipients_for_horse``:
 the owner, the trainer, the barn's admin and managers), never the provider.
 
-What the handoff carries is document metadata and the purpose; reading a
-document is a short-lived signed URL minted per request
-(``provider_documents.read_url``). Invoice attachments are never handed off:
-financial data travels with the invoice, not as a shared document.
+What the handoff carries is document metadata and the purpose. Reading a
+document goes one of two ways, by where its file is kept: a short-lived
+signed URL minted per request (``provider_documents.read_url``) for a file
+in object storage, or the file's bytes for one kept in protected recovery
+storage, which is where a provider dashboard's upload goes (the route,
+``routes/provider_documents.py``, sends them). Invoice attachments are never
+handed off: financial data travels with the invoice, not as a shared document.
 
 Minors are never recipients. Every named recipient goes through the same
 minor resolution provider messaging uses
 (``minor_communication.resolve_minor_recipients``); a minor or unknown-age
 student is refused here rather than given documents directly, and the check
-runs again on every read. (Messaging can substitute guardians; a handoff
-does not, so a guardian must be named as a recipient in their own right.)
-
-Documents held only in protected recovery storage (no object-storage key)
-are not handed off; they are read in the app.
+runs again on every read. Messaging can list a minor's guardians in the
+minor's place; a handoff does not substitute them. A guardian named as a
+recipient reads nothing unless they are themselves one of the people below.
 
 A recipient can read a handoff only while all of these hold, rechecked on
 every read:
@@ -68,6 +69,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _has_stored_file(row: Dict[str, Any]) -> bool:
+    """A file a recipient could be sent: one in object storage (a storage key), or one kept in protected recovery
+    storage, where a provider dashboard's upload goes."""
+    return bool(row.get("storage_key")) or row.get("storage_provider") == "protected_recovery"
+
+
 def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
                                     "document_ids", "recipient_user_ids", "status", "created_at",
@@ -95,7 +102,7 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
     if {p["id"] for p in people if principal_is_current(p)} != set(to_ids):
         raise HTTPException(409, "A recipient's account is not active.")
     if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=to_ids):
-        raise HTTPException(422, "Documents are not handed to a minor. Name their guardian if they may receive them.")
+        raise HTTPException(422, "Documents are not handed to a minor.")
     rows = await db[pdocs.COLLECTION].find({"id": {"$in": doc_ids}}, {"_id": 0}).to_list(len(doc_ids))
     by_id = {r["id"]: r for r in rows}
     for did in doc_ids:
@@ -107,8 +114,8 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
             raise HTTPException(409, "Only uploaded documents can be handed off.")
         if row.get("kind") in EXCLUDED_KINDS:
             raise HTTPException(422, "Invoice attachments travel with the invoice, not as a handoff.")
-        if not row.get("storage_key"):
-            raise HTTPException(422, "This document is held in protected recovery storage and is read in the app.")
+        if not _has_stored_file(row):
+            raise HTTPException(409, "This document has no stored file to hand off.")
     ts = _now()
     doc = {
         "id": f"pdh_{uuid.uuid4().hex[:24]}",
@@ -175,7 +182,7 @@ async def _documents(db, handoff: Dict[str, Any]) -> List[Dict[str, Any]]:
          "barn_id": handoff.get("barn_id"), "provider_user_id": handoff.get("provider_user_id"),
          "status": pdocs.STATUS_UPLOADED}, {"_id": 0}).to_list(MAX_DOCUMENTS)
     return [r for r in rows if not r.get("archived_at") and r.get("kind") not in EXCLUDED_KINDS
-            and r.get("storage_key")]
+            and _has_stored_file(r)]
 
 
 def recipient_view(row: Dict[str, Any], documents: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -199,6 +206,7 @@ async def list_for_recipient(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def recipient_download(db, user: Dict[str, Any], handoff_id: str, document_id: str) -> Dict[str, Any]:
+    """The document row this recipient may read through this handoff, or 404. Reads no file: the route sends it."""
     row = await db[COLLECTION].find_one({"id": handoff_id, "recipient_user_ids": user.get("id"),
                                          "status": STATUS_ACTIVE}, {"_id": 0})
     if not row or document_id not in (row.get("document_ids") or []) or not await _connected(db, user, row):
@@ -206,7 +214,7 @@ async def recipient_download(db, user: Dict[str, Any], handoff_id: str, document
     match = [d for d in await _documents(db, row) if d.get("id") == document_id]
     if not match:
         raise HTTPException(404, "Document not found")
-    return pdocs.read_url(match[0])
+    return match[0]
 
 
 async def ensure_indexes(db) -> None:
