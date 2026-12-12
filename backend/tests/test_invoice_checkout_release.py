@@ -287,13 +287,21 @@ def test_a_recorded_session_whose_delivery_is_being_processed_is_not_released(mo
     asyncio.run(scenario(check, monkeypatch))
 
 
-@pytest.mark.parametrize("case", sorted(_STILL_PAYABLE))
+_NOT_EXPIRED_UNPAID = {
+    **_STILL_PAYABLE,
+    # Expired, but not reported unpaid: Stripe's state is not the negative answer the release needs (D-04).
+    "expired_not_unpaid": (lambda fake, s: s.update(status="expired", payment_status="no_payment_required"),
+                           "session_unknown"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_NOT_EXPIRED_UNPAID))
 def test_a_recorded_session_stripe_does_not_report_expired_unpaid_is_not_released(monkeypatch, case):
     async def check(c, db, actors, actor):
         fake = _Stripe(lose_reply=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         assert (await _checkout(c, row)).status_code == 200
-        make, reason = _STILL_PAYABLE[case]
+        make, reason = _NOT_EXPIRED_UNPAID[case]
         make(fake, fake.sessions[-1])
         held = await _stored(db, row)
         capture_audit(monkeypatch, [])
@@ -321,25 +329,32 @@ def test_a_session_the_lookup_bound_is_released_once_stripe_expired_it(monkeypat
     asyncio.run(scenario(check, monkeypatch))
 
 
-@pytest.mark.parametrize("hold", ["claim", "session"])
+@pytest.mark.parametrize("hold", ["claim", "claim_receipt", "session"])
 def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatch, hold):
+    """The release is conditioned on the invoice and its claim receipt as read before Stripe was asked. `claim_receipt`:
+    the checkout's late reply records its session on the receipt, which it writes first, while Stripe is listed."""
     async def check(c, db, actors, actor):
-        fake = _Stripe(make_session=hold == "session", lose_reply=hold == "claim")
+        fake = _Stripe(make_session=hold == "session", lose_reply=hold != "session")
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
-        if hold == "claim":
+        if hold != "session":
             await _lose_reply(c, db, row)
         else:
             assert (await _checkout(c, row)).status_code == 200
             _expire(fake.sessions[-1])
+        command_id = (await _stored(db, row))["financial_command"]["id"]
 
         def lands():
             import os
             client = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], directConnection=True)
             try:
-                client[db.name].invoices.update_one({"id": row["id"]}, {"$inc": {"financial_revision": 1}})
+                if hold == "claim_receipt":
+                    client[db.name].invoice_financial_commands.update_one(
+                        {"_id": command_id}, {"$set": {"state": "provider_pending", "session_id": "cs_late"}})
+                else:
+                    client[db.name].invoices.update_one({"id": row["id"]}, {"$inc": {"financial_revision": 1}})
             finally:
                 client.close()
-        if hold == "claim":
+        if hold != "session":
             fake.while_list = lands
         else:
             fake.while_read = lands
@@ -507,6 +522,22 @@ def test_an_expiry_whose_release_of_the_claim_stopped_part_way_is_released(monke
             command["id"], "expired", r.json()["action"]["release_id"])
         assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("success", "released")]
         await _payable_again(c, db, row, fake, "card")
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_recorded_session_stripe_cannot_read_releases_nothing(monkeypatch):
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row)).status_code == 200
+        _expire(fake.sessions[-1])
+        held = await _stored(db, row)
+        fake.read_error = stripe.APIConnectionError("down")
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, row)
+        assert r.status_code == 502 and "nothing was changed" in r.json()["detail"], r.text
+        assert await _stored(db, row) == held and await _rows(db) == [] and _outcomes(sink) == []
     asyncio.run(scenario(check, monkeypatch))
 
 

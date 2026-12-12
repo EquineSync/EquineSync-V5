@@ -400,6 +400,9 @@ _RECORDED_NOT_NEGATIVE = {
     "paid": (lambda fake, s: fake.pay(s, "pi_recorded"), "session_complete"),
     "bank_transfer_complete": (lambda fake, s: s.update(status="complete", payment_status="unpaid"),
                                "session_complete"),
+    # Expired, but not reported unpaid: Stripe's state is not the negative answer the release needs (D-04).
+    "expired_not_unpaid": (lambda fake, s: s.update(status="expired", payment_status="no_payment_required"),
+                           "session_unknown"),
 }
 
 
