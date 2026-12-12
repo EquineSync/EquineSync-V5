@@ -68,8 +68,8 @@ def test_messaging_entry_separates_accepted_participants_from_operational_compos
     assert 'path="/messaging" element={<MessagingEntry />}' in app
     assert 'PARTICIPANT_MESSAGING_ROLES.includes(user?.role)' in entry
     assert 'OPERATIONAL_MESSAGING_ROLES.includes(user?.role)' in entry
-    assert 'return <ParticipantInbox />' in entry
-    assert 'return <Messaging />' in entry
+    assert 'return <ParticipantInbox view={view} />' in entry
+    assert 'return <Messaging view={view} />' in entry
     assert 'return <Forbidden />' in entry
     for export_name in ["OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION", "GUARDIAN_NAVIGATION", "RIDER_NAVIGATION"]:
         assert 'item("/messaging", "Messages", "messages")' in _section(nav, export_name)

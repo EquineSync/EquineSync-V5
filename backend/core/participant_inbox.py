@@ -291,7 +291,12 @@ def decode_cursor(user, context, value):
 
 def register_read_routes(router, db, get_current_user):
     @router.get('/messages/inbox')
-    async def participant_inbox(cursor: str | None = None, limit: int = Query(25, ge=1, le=50), user=Depends(get_current_user)):
+    async def participant_inbox(cursor: str | None = None, limit: int = Query(25, ge=1, le=50), view: str | None = None,
+                                user=Depends(get_current_user)):
+        # FF-28-R001 Unread (switched): only the conversations with a message this reader was sent and hasn't opened.
+        # The view is answered first, so a reader with no facility gets the same 404 or 422 as everyone else.
+        from core import message_unread
+        unread = message_unread.wanted(view)
         context = await current_context(db, user)
         if context is None:
             return JSONResponse({'scope': 'ordinary_addressed', 'state': 'context_required', 'items': [], 'next_cursor': None}, headers=PRIVATE_HEADERS)
@@ -315,6 +320,9 @@ def register_read_routes(router, db, get_current_user):
         scanned, items = [], []
         for row in rows[:100]:
             scanned.append(row)
+            # Unread: a conversation with nothing unread in what it shows is skipped before the cost of projecting it.
+            if unread and not await message_unread.thread_unread(db, context['barn_id'], user['id'], row):
+                continue
             try:
                 item = await project(db, user, context, row)
             except HTTPException as error:

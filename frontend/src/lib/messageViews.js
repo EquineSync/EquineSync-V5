@@ -66,3 +66,22 @@ export function useMessageViews(user, barn, enabled = true) {
   if (answer.key !== key || answer.attempt !== attempt) return { phase: "asking", views: [], retry };
   return answer.views === null ? { phase: "failed", views: [], retry } : { phase: "known", views: answer.views, retry };
 }
+
+// FF-28-R001 Unread: a conversation's batch of opens (each resolving to whether it was recorded) is waited on for at
+// most this long, so one open that never answers doesn't hold back reading Unread again for those that were recorded.
+// `refresh` runs once per batch: when the batch settles within the wait with any open recorded, or else on the first
+// open recorded later.
+export const OPEN_WAIT_MS = 15000;
+export function withinOpenWait(post, ms = OPEN_WAIT_MS) {
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+  return Promise.race([post, late]).finally(() => clearTimeout(timer));
+}
+export function afterOpens(posts, refresh, ms = OPEN_WAIT_MS) {
+  let done = false;
+  const once = () => { if (!done) { done = true; refresh(); } };
+  Promise.all(posts.map((post) => withinOpenWait(post, ms))).then((recorded) => {
+    if (recorded.some(Boolean)) once();
+    else posts.forEach((post) => post.then((ok) => { if (ok) once(); }));
+  });
+}

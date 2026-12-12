@@ -110,6 +110,7 @@ test("a failed check of the views says so, with Retry, rather than leaving the p
   expect(await screen.findByRole("alert")).toHaveTextContent("Messages couldn't be checked.");
   expect(screen.queryByText("The inbox")).toBeNull();
   views = () => Promise.resolve({ data: { views: ["all", "drafts"] } });
+  expect(screen.getByRole("button", { name: "Retry" }).className).toEqual(expect.stringMatching(/min-h-\[44px\].*min-w-\[44px\]/));
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("link", { name: "Open new message" })).toBeInTheDocument();
 });
@@ -129,6 +130,7 @@ test("a failed read says so, never no drafts, and Retry reads again", async () =
   expect(await screen.findByRole("alert")).toHaveTextContent("Your message drafts couldn't be loaded.");
   expect(screen.queryByText("You have no message drafts.")).toBeNull();
   fail = false;
+  expect(screen.getByRole("button", { name: "Retry" }).className).toEqual(expect.stringMatching(/min-h-\[44px\].*min-w-\[44px\]/));
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("link", { name: "Open new message" })).toBeInTheDocument();
 });

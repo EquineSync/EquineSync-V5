@@ -31,7 +31,7 @@ export default function MessageDrafts() {
     return (
       <div role="alert" className="text-[13px] text-equine-ink">
         Messages couldn't be checked.
-        <button type="button" className="ml-2 underline min-h-[44px]" onClick={retry}>Retry</button>
+        <button type="button" className="ml-2 underline min-h-[44px] min-w-[44px] px-2" onClick={retry}>Retry</button>
       </div>
     );
   }
@@ -75,7 +75,7 @@ function DraftList({ capture, requestConfig }) {
         {state.phase === "failed" && (
           <div role="alert" className="text-[13px] text-equine-ink">
             Your message drafts couldn't be loaded.
-            <button type="button" className="ml-2 underline min-h-[44px]" onClick={load}>Retry</button>
+            <button type="button" className="ml-2 underline min-h-[44px] min-w-[44px] px-2" onClick={load}>Retry</button>
           </div>
         )}
         {state.phase === "tooMany" && (

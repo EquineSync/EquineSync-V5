@@ -1,7 +1,7 @@
 """FF-28-R001 PR 1 (#1701 item 13), switched behind COMMS_FEATURES=messages_navigation: GET /messages/views tells the
 side menu which Messages views to offer. With the switch on, everyone who reaches /messaging (barn staff, and horse
-owners, parents and riders) is offered All and Drafts. With it off the route is not found, so the menu keeps its one
-Messages item. Unread is not offered here: it waits on a read of what each reader hasn't opened.
+owners, parents and riders) is offered All and Drafts, and Unread too where the opened record is kept (opened_state).
+With it off the route is not found, so the menu keeps its one Messages item.
 
 Run on a real MongoDB through the real app.
 """
@@ -59,9 +59,12 @@ def test_everyone_who_reaches_messages_is_offered_all_and_drafts(client, db, rol
     assert response.headers["cache-control"] == "no-store, private"
 
 
-def test_unread_is_not_offered_even_with_opened_state_on(client, db, monkeypatch):
+@pytest.mark.parametrize("role", ["rider", "groom"])
+def test_unread_is_offered_only_with_opened_state_on_too(client, db, monkeypatch, role):
+    # Unread is read from the opened record (FF-28-R009 PR 1), so it is offered only where that record is kept.
+    assert client.get("/api/messages/views", headers=h(role)).json() == {"views": ["all", "drafts"]}
     monkeypatch.setenv("COMMS_FEATURES", "messages_navigation,opened_state")
-    assert client.get("/api/messages/views", headers=h("rider")).json() == {"views": ["all", "drafts"]}
+    assert client.get("/api/messages/views", headers=h(role)).json() == {"views": ["all", "unread", "drafts"]}
 
 
 @pytest.mark.parametrize("role", OTHERS)
