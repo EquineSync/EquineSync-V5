@@ -2366,10 +2366,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                                      user=Depends(get_current_user)):
         """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
-        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
-        webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
-        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind its own switch,
-        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it.
+        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own webhooks
+        finish it (a payment, or an expiry, which releases a provider invoice behind the same switch, FF-33-R001
+        PR 4). Reads Stripe, never writes to it; no money moves. Every answer but a bind leaves the invoice held.
+        Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's
+        checkout_lookup does not open it.
         Its gate is H3's, born matching its matrix row: the billing set while IDENTITY_FEATURES=platform_role_matrix
         is off, the founder alone while it is on (PA BA eligible only under a D-04 delegation, so they run nothing)."""
         _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
@@ -2390,13 +2391,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, refused)
             # An earlier lookup bound this checkout and its answer may have been lost: answer again from
             # its row, with the deliveries to resend. Stripe is not read and nothing is written.
-            try:
-                resend = await lookup.events_to_resend(db, earlier["session_id"], before=lookup.now_iso(),
-                                                       collection=plookup.EVENTS)
+            try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                resend, ignored = await plookup.deliveries(db, earlier["session_id"])
             except Exception:
                 logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
-                resend = None
-            raise HTTPException(409, plookup.already_bound(earlier, resend))
+                resend = ignored = None
+            raise HTTPException(409, plookup.already_bound(earlier, resend, ignored=ignored))
         effect = invoice["financial_effect"]
         young = lookup.too_recent(effect["started_at"], datetime.now(timezone.utc))
         if young:
@@ -2424,6 +2424,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
         if too_old:
             verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left held, for the release
+        if verdict == lookup.BOUND and session.get("status") == "expired":
+            # Q32's reason holds for an expiry recorded as ignored, whose resend is a duplicate: not bound, and left
+            # held for the release (the second review of FF-33-R001 PR 4). Unread, nothing is bound or written.
+            try:
+                ignored_before = await plookup.expiry_ignored(db, session["id"])
+            except Exception:
+                logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
+                raise HTTPException(503, plookup.RECORD_UNREADABLE)
+            if ignored_before:
+                verdict, session = plookup.EXPIRY_IGNORED, None
         record, projection, basis = None, None, None
         if verdict == lookup.BOUND:
             projection = project_provider_invoice({**invoice, "financial_effect": None})
@@ -2464,7 +2474,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         candidate = session["id"] if record is not None else None
         before = {"claim_state": effect.get("state"), "session_id": None}
         sessions_seen = [s["id"] for s in listed]
-        bound, resend, entry, refused_detail = False, [], None, None
+        bound, resend, ignored, entry, refused_detail = False, [], False, None, None
         # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row before
         # anything is written, and an outcome row after ("uncertain" if its transaction cannot be confirmed).
         async with audit.required_action(
@@ -2509,13 +2519,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
                 bound = True
-                try:
-                    resend = await lookup.events_to_resend(db, candidate, before=lookup.now_iso(),
-                                                           collection=plookup.EVENTS)
+                try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                    resend, ignored = await plookup.deliveries(db, candidate)
                 except Exception:
                     logger.exception("provider checkout lookup %s: the webhook record could not be read",
                                      act.action_id)
-                    resend = None
+                    resend = ignored = None
                 act.note(verdict=verdict, session_id=candidate, billing_action_id=entry["id"], before=before,
                          after={"claim_state": "completed", "session_id": candidate})
         if refused_detail is not None:
@@ -2534,7 +2543,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "sessions": listed,
             "bound_session": plookup.shown(session, []) if bound else None,
             "events_to_resend": resend,
-            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis) if bound
+            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis,
+                                                  ignored=ignored) if bound
                           else plookup.next_step(verdict, projection)),
             "action": entry,
         }
@@ -2561,13 +2571,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") in settle_paid:
             raise HTTPException(409, settle.already(invoice.get("stripe_payment_intent_id")))
         bind, session_id = invoice.get("checkout_lookup_bind") or {}, invoice.get("stripe_checkout_session_id")
+        not_here = (f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was read or "
+                    "changed.")
+        if bind.get("session_id") and bind["session_id"] != session_id:
+            # Bound once, then released by its own expiry, the only write that clears a provider invoice's session
+            # (FF-33-R001 PR 4), perhaps with a later checkout's session recorded since: as the barn answers it (the
+            # second review of PR 4), an invoice no longer open or overdue by its status first (the fourth). A later
+            # checkout whose reply was lost holds its claim with no session, and its own events cannot settle it, so
+            # it is answered as the claim it is (the third review of PR 4).
+            if invoice.get("status") not in {"open", "overdue"}:
+                raise HTTPException(409, not_here)
+            if invoice.get("financial_effect"):
+                raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
+            raise HTTPException(409, settle.RELEASED_BY_EXPIRY)
         if not bind or not session_id or bind.get("session_id") != session_id:
             raise HTTPException(409, settle.NOT_BOUND)
         if invoice.get("financial_effect"):  # bound, and another claim holds it now (the eleventh review)
             raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
         if invoice.get("status") not in {"open", "overdue"}:
-            raise HTTPException(409, f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was "
-                                     "read or changed.")
+            raise HTTPException(409, not_here)
         try:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         except ValueError:  # no key configured: answered, never an unhandled error
