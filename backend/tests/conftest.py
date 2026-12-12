@@ -486,3 +486,31 @@ def client(app_client, isolated_app_database):
     yielded; ``mongo_db`` alone does not isolate application behavior.
     """
     yield app_client
+
+
+@pytest.fixture
+def recovery_inbox(monkeypatch):
+    """Capture links from rendered auth messages in this test process only."""
+    import re
+    from urllib.parse import parse_qs, urlsplit
+    import mailer
+    from routes import auth
+
+    messages = []
+
+    async def deliver(*, to, template, variables, base, **kwargs):
+        messages.append((to, mailer.render(template, variables, base=base)))
+        return {"status": "sent"}
+
+    def latest(address, path):
+        for recipient, html in reversed(messages):
+            if recipient == address:
+                for href in re.findall(r'href="([^"]+)"', html):
+                    url = urlsplit(href)
+                    if url.path == path:
+                        return parse_qs(url.query)["token"][0]
+        pytest.fail("Expected link was absent from the synthetic inbox")
+
+    monkeypatch.setenv("APP_BASE_URL", "https://inbox.example.test")
+    monkeypatch.setattr(auth, "send_email", deliver)
+    return latest

@@ -15,14 +15,34 @@ services:
         value: development
       - key: APP_VERSION
         value: gate-d-app-development-1e597fad
+      # Gate D has no verified paired web frontend. To enable recovery mail, verify the
+      # deployed HTTPS web bundle calls this API and allows both recovery routes, then
+      # set RECOVERY_FRONTEND_ORIGIN to its origin and RECOVERY_FRONTEND_SERVICE_ID to
+      # this service's Render ID. Also allow the verified origin in CORS_ORIGINS.
       - key: PUBLIC_FRONTEND_URL
         value: https://www.equine-sync.com
       - key: FRONTEND_URL
         value: https://www.equine-sync.com
       - key: CORS_ORIGINS
         value: https://www.equine-sync.com
+      # The app refuses to start on a hosted service while this is off (core/config.py,
+      # validate_config). .github/workflows/deploy.yml starts a deploy of a commit and applies
+      # nothing from this file, so a value changed here does not reach a running service by a
+      # merge. Set it on the service first, then read it back from
+      # dependencies.rate_limiting_enabled in GET /api/health/ready.
       - key: RATE_LIMIT_ENABLED
-        value: "false"
+        value: "true"
+      # Counted per client address and per route path, in the process's memory
+      # (core/rate_limit.py): past the limit, a request to that route from that address answers
+      # 429 whichever account it names. Read once, when the process starts.
+      - key: AUTH_RATE_LIMIT
+        value: "5/minute"
+      - key: AUTH_RECOVERY_CLIENT_LIMIT
+        value: "300/hour"
+      - key: AUTH_RECOVERY_CLIENT_BURST
+        value: "10/minute"
+      - key: AUTH_RECOVERY_ADDRESS_CAP
+        value: "20/hour"
       - key: ALLOW_AUTO_SEED
         value: "false"
       - key: ALLOW_SEED_ROUTE
@@ -56,6 +76,14 @@ services:
       - key: RESEND_API_KEY
         sync: false
       - key: STRIPE_API_KEY
+        sync: false
+      # Set true with the dashboard header secret to enable store callbacks, or false to disable.
+      # Omitting the switch preserves existing secret-only configurations.
+      # Only true or false is accepted (any letter case). A blank value is not "omitted": like
+      # any other value it stops the app at start-up, so remove the key instead of blanking it.
+      - key: REVENUECAT_WEBHOOK_ENABLED
+        sync: false
+      - key: REVENUECAT_WEBHOOK_SECRET
         sync: false
       - key: DOCUSIGN_CLIENT_ID
         sync: false

@@ -32,12 +32,14 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import HorseVisitPrepPanel from "../components/HorseVisitPrepPanel";
 import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel";
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdates";
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
+import OwnerProviderServices from "../components/OwnerProviderServices";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import { ClinicalAskProvider } from "../components/ClinicalCorrectionRequests";
@@ -219,6 +221,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const navigate = useNavigate();
   const origin = new URLSearchParams(location.search).get("from");
   const staffPreview = ["admin", "barn_manager"].includes(user?.role);
+  const [visitProviders, setVisitProviders] = useState([]);   // the providers on this horse's visits (FF-46-R002)
   const purpose = staffPreview ? null : requestedPurpose;
   const returnPurpose = purpose || ownerHorsePurpose(origin);
   // A guardian reaches a minor's horse from the Owner Portal: /my-horses refuses a parent.
@@ -338,8 +341,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
           Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
           a handover or dormant-provider row above it, rare and read at the same moment, can move that landing. */}
-      <OwnerProviderVisitsPanel horseId={horseId} />
+      <OwnerProviderVisitsPanel horseId={horseId} onProviders={setVisitProviders} />
+      {/* FF-46-R002: the owner side's service requests, behind their own reads (service_menu), below the visits so they
+          never move a visit notice's landing. The providers to ask are those on this horse's visits, so asking also
+          needs provider_visits on; a person's own requests, and withdrawing one, don't. Not in a manager's preview. */}
+      {!staffPreview && <OwnerProviderServices horseId={horseId} providers={visitProviders} />}
       <ProviderRecommendationsPanel key={horseId} horseId={horseId} side="owner" />
+      {/* FF-26-R004: a provider's visit prep for this horse (hidden while there is none, or the feature is off). */}
+      <HorseVisitPrepPanel horseId={horseId} testid="owner-visit-prep" />
       {/* FF-13-R001 (D1): the horse's training programs; the owner side accepts or declines a proposal and may end one.
           Below the provider visits so it never moves their landing; hidden while programs are off. */}
       <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
