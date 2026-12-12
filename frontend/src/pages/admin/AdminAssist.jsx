@@ -4,7 +4,7 @@ import useRegisteredEditor from "../../hooks/useRegisteredEditor";
 import { RecoveryStatus } from "../../context/InputRecoveryContext";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
-import { adminErrorText, detailText } from "../../lib/adminErrorText";
+import { READ_WORDS, adminReadError, detailText } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { canSeeAdminSection } from "../../lib/permissions";
 
@@ -98,7 +98,7 @@ export default function AdminAssist() {
       if(current() && attempt===generation.current)setResults(r.data.items || []);
     } catch (err) {
       if(!current() || attempt!==generation.current)return;
-      toast.error(adminErrorText(err, "Search failed."));
+      toast.error(adminReadError(err, "Search failed."));
     } finally {
       if(current() && attempt===generation.current)setBusy(false);
     }
@@ -127,7 +127,7 @@ export default function AdminAssist() {
         setView((shown) => (shown && shown.kind === kind && shown.id === targetId.trim() ? null : shown));
         return;
       }
-      toast.error(detailText(detail, "Could not open that record."));
+      toast.error(detailText(detail, "Could not open that record.", READ_WORDS));
     } finally {
       if(current() && attempt===generation.current)setBusy(false);
     }

@@ -329,7 +329,12 @@ describe("a refusal with the emergency-access code and no sentence (not sent tod
   });
 });
 
-describe("a refusal that is not about emergency access stays a toast in the server's words", () => {
+// The line for a read the server refused because the record of the view could not be saved (lib/adminErrorText.js).
+const READ_NOT_SHOWN = "Not shown. The record of this view could not be saved, so nothing was returned. Try again in a moment.";
+const AUDIT_REFUSAL = { code: "audit_unavailable", action: "admin.assist.read.horse", action_id: null,
+  message: "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy." };
+
+describe("a refusal that is not about emergency access stays a toast: the server's words, or the read's own line when the record of the view was not saved", () => {
   test.each([
     // core/permissions.require_platform_role sends this to anyone signed in without one of the three roles. A billing
     // admin is one the admin shell lets in (any platform role) and who can open this page by its address.
@@ -338,9 +343,8 @@ describe("a refusal that is not about emergency access stays a toast in the serv
     ["a privileged session that sat idle (core/privileged_session.REFUSALS)",
       refused(403, "Privileged session expired (30 minutes idle): sign in again", { "x-privileged-session": "expired_idle" }),
       "Privileged session expired (30 minutes idle): sign in again"],
-    ["an audit store that did not confirm the read", refused(503, { code: "audit_unavailable", action: "admin.assist.read.horse", action_id: null,
-      message: "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy." }),
-      "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy."],
+    // The server's sentence for this code was written for actions ("so it was not performed"); a read says what was not shown.
+    ["an audit store that did not confirm the read", refused(503, AUDIT_REFUSAL), READ_NOT_SHOWN],
   ])("%s", async (_, failure, words, user = SUPER) => {
     mockUser = user;
     reads["horses/h-1"] = () => Promise.reject(failure);
@@ -350,6 +354,16 @@ describe("a refusal that is not about emergency access stays a toast in the serv
     expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
     expect(screen.getByTestId("admin-assist-page")).not.toHaveTextContent(/emergency/i);
   });
+});
+
+test("a search the audit store did not confirm is a toast with the read's own line, not the server's action sentence", async () => {
+  reads.search = () => Promise.reject(refused(503, { ...AUDIT_REFUSAL, action: "admin.assist.read.search" }));
+  show();
+  fireEvent.change(screen.getByPlaceholderText("Email, name, or user id"), { target: { value: "juniper" } });
+  fireEvent.submit(screen.getByTestId("assist-search").querySelector("form"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(READ_NOT_SHOWN));
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
 });
 
 describe("a refusal whose detail is not text is a toast with the page's own line, never the detail itself", () => {

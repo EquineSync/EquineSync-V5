@@ -19,9 +19,9 @@ export const AUDIT_UNAVAILABLE = "audit_unavailable";
 // A read the server refuses because the record of the view could not be saved
 // (core/audit.py, AuditUnavailable). The server's own sentence was written for
 // actions ("so it was not performed"), which is wrong for a list or a detail.
-// The Assist screen (AdminAssist.jsx), whose reads are refused this way today,
-// still shows the server's sentence for it: its test pins that wording, and the
-// wording is not changed here.
+// The four Assist reads are refused this way on main today, so AdminAssist.jsx's
+// two toasts are where an admin can meet these words now; the other reads that
+// use them are not audited yet.
 export const READ_NOT_SHOWN =
   "Not shown. The record of this view could not be saved, so nothing was returned. Try again in a moment.";
 export const EXPORT_NOT_MADE =
