@@ -89,8 +89,9 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const listed = requests !== null;
   useEffect(() => { if (listed) loadEligibility(); }, [listed, loadEligibility]);
 
-  // Every menu read is for the provider that is open, and opening a provider starts one. So a menu that is drawn is
-  // always the open provider's: a provider closed and opened again, or opened after another, shows its own latest read.
+  // Opening a provider clears the menu held and reads that provider's, and a menu is drawn only while a provider is
+  // open (shown, below). So a menu that is drawn is always the open provider's: a provider closed and opened again, or
+  // opened after another, shows its own latest read.
   const loadMenu = useCallback(async (providerId) => {
     const current = capture();
     const read = menuRead.current + 1;
@@ -201,7 +202,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const asking = eligible && providers.length > 0;
   if (!asking && mine.length === 0 && !failed) return null;
   const busy = sending || withdrawing !== null;
-  const shown = menu;
+  // Only while a provider is open: a refused send can read a menu after the section was hidden and listed again.
+  const shown = open ? menu : null;
   const providerName = shown?.data?.provider?.name || providers.find((p) => p.id === open)?.name || "This provider";
   const services = shown?.data?.services || [];
   const chosen = services.find((service) => service.id === choice);
