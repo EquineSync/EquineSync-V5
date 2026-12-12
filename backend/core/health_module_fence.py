@@ -172,8 +172,10 @@ async def _removed_from_by_grantors(db, barn_id: str, capability: str) -> Set[st
     reads them (``fenced_horse_ids``: any barn, never a horse they own). Every active delegation of it here that has not
     yet ended counts, whoever it is to, as the search may reach any of them, and whether or not it has started. The time
     is read from the search's own clock (``core.delegation._now``), and the search reads it later: a delegation ended
-    then has ended now, so this is never narrower than the search it stands for. A horse that fences none of the
-    delegate's own delegators passes the per-horse check anyway."""
+    then has ended now, so by the clock this is never narrower than the search it stands for. The store can still
+    change between the two reads: a delegation made live after this one (an offer accepted meanwhile), or a removal
+    recorded meanwhile, is not seen here, as with any read before a write. A horse that fences none of the delegate's
+    own delegators passes the per-horse check anyway."""
     found = await db[delegation.COLLECTION].distinct("from_user_id", {
         "barn_id": barn_id, "status": "active", "capabilities": capability,
         "ends_at": {"$gt": delegation._now().isoformat()}})
