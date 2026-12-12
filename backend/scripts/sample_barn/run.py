@@ -1,0 +1,312 @@
+"""One seed run, start to finish.
+
+``seed`` is handed everything it needs (the app client, the database, the
+environment, the cast and the anchor) and reads nothing else. The script
+(``scripts/seed_sample_barn.py``) and the tests call it the same way.
+
+Order, and why:
+
+1. Every lock (``require_locks``). The environment's two, again, even though
+   the script has already checked them, and then both asked of the server
+   that was actually reached. The functions here are the only way rows get
+   written.
+2. The passwords of the people who sign in. A missing one stops the run here,
+   before any write.
+3. The old sample barn is removed. A re-run builds the barn again around
+   today's anchor, so everything moves to the new day. This comes before the
+   guard on sending goes up: removing a file is a request to the file store,
+   which the guard would refuse, and the removal itself sends nothing.
+4. Each pack whose switches are on is built, through the app's own routes,
+   with tagging on and nothing able to leave the process.
+5. After each pack, the notices it queued are delivered inside the app only.
+   Each was stored already claimed, so a server running on the same database
+   never gets to one first.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Mapping, Optional
+
+from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
+from scripts.sample_barn.cast import Cast
+from scripts.sample_barn.clock import Anchor
+from scripts.sample_barn.driver import Driver
+
+
+@dataclass
+class Run:
+    """What a pack is handed."""
+    driver: Driver
+    cast: Cast
+    anchor: Anchor
+    env: Mapping[str, str]
+    database: Any                                   # the plain (blocking) database, for reading back only
+    held: Any = None                                # sends.Held: the letters the app would have mailed, in memory
+    made: Dict[str, Any] = field(default_factory=dict)      # what earlier packs left for later ones (ids by key)
+    notes: List[str] = field(default_factory=list)          # things the report should say
+
+    def password(self, person_key: str) -> str:
+        return settings.password_for(person_key, self.env)
+
+    def note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
+
+
+@dataclass
+class Report:
+    """What a run did. Holds counts and names of settings and packs, never a
+    person, a password or a connection."""
+    version: str
+    anchor: str
+    app_env: str = ""                                              # the APP_ENV the run was given
+    removed_first: Dict[str, int] = field(default_factory=dict)
+    left_first: Dict[str, int] = field(default_factory=dict)       # untagged rows that named the barn removed first
+    built: List[str] = field(default_factory=list)
+    off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
+    rows_off: List[int] = field(default_factory=list)              # screen rows left as gaps by a switch
+    reads_off: List[str] = field(default_factory=list)             # reads of built rows that a switch leaves out
+    rows: Dict[str, int] = field(default_factory=dict)             # tagged rows now in the database, by collection
+    foreign: Dict[str, int] = field(default_factory=dict)          # writes that reached a row the seed did not make
+    held: Dict[str, Any] = field(default_factory=dict)             # what was stopped from being sent
+    notices_settled: int = 0
+    notices_failed: int = 0                                        # the app gave up on these: nobody was told
+    notices_waiting: int = 0
+    notes: List[str] = field(default_factory=list)
+
+    def lines(self) -> List[str]:
+        out = [f"Sample barn {self.version}, anchored on {self.anchor}.",
+               f"Ran with APP_ENV {self.app_env or 'not set'}."]
+        if self.removed_first:
+            out.append(f"Removed the previous sample barn first: {sum(self.removed_first.values())} rows.")
+        out.extend(left_lines(self.left_first, "the previous sample barn"))
+        out.append("Packs built: " + (", ".join(self.built) or "none") + ".")
+        for name, switches in sorted(self.off.items()):
+            out.append(f"Pack not built (gap): {name}: off or missing in this environment: {', '.join(switches)}.")
+        if self.rows_off:
+            out.append("Screen rows left as gaps by a switch: " + ", ".join(str(row) for row in sorted(self.rows_off)) + ".")
+        for line in self.reads_off:
+            out.append(f"Screen read not available (gap): {line}.")
+        out.append(f"Tagged rows: {sum(self.rows.values())} in {len(self.rows)} collections.")
+        for name, count in sorted(self.rows.items()):
+            out.append(f"  {name}: {count}")
+        if self.foreign:
+            out.append("Rows the seed did not make were written to (the teardown cannot undo these): "
+                       + ", ".join(f"{name} x{count}" for name, count in sorted(self.foreign.items())) + ".")
+        mail = self.held.get("mail_not_sent") or {}
+        out.append(f"Sent: nothing. Mail the app would have sent and did not: {sum(mail.values())}. "
+                   f"Outbound requests refused: {len(self.held.get('refused') or [])}.")
+        out.append(f"Notices delivered inside the app only: {self.notices_settled}.")
+        if self.notices_failed:
+            out.append(f"Notices the app could not deliver and gave up on: {self.notices_failed}. Nobody was told "
+                       f"what these say; the teardown removes them.")
+        if self.notices_waiting:
+            out.append(f"Notices still queued: {self.notices_waiting}. A running server delivers them when the seed's "
+                       f"claim on them ends ({sends.NOTICE_LEASE_HOURS} hours after the seed last handled them); the "
+                       f"teardown removes them.")
+        out.extend(self.notes)
+        return out
+
+
+def left_lines(left: Mapping[str, int], whose: str = "the sample barn") -> List[str]:
+    """What a report says about the rows a running server stored by itself
+    for a sample barn or a sample account: how many, by collection, and
+    that they are still there. Counts only."""
+    if not left:
+        return []
+    return ([f"Rows without the tag that name {whose} or one of its accounts, stored by a running server and not "
+             f"removed: {sum(left.values())} in {len(left)} collections."]
+            + [f"  {name}: {count}" for name, count in sorted(left.items())])
+
+
+def settle_notices(driver: Driver, database) -> int:
+    """Deliver, inside the app only, every notice the seed's own rows queued.
+
+    Each was stored already claimed (``sends.claim_new_notice``), so no
+    running server has touched it. Dispatching it here with no mailer is what
+    the app's own dispatcher does with a notice it has claimed where mail is
+    not configured: the in-app notice is written and the notice is marked
+    done. Returns how many were delivered: a notice the dispatcher put back
+    unfinished is not one. It stays claimed by the seed
+    (``sends.keep_notice_claim``), is tried again by the next call, and is
+    counted by ``notices_waiting`` until it is done. Neither is a notice the
+    dispatcher gave up on after its last try: the app marks that one done
+    with an error in place of a channel, and ``notices_failed`` counts it."""
+    import notifications
+    from core.db import db
+
+    waiting = [row["id"] for row in database[sends.NOTICE_COLLECTION].find(
+        {**tags.TAG_FILTER, "dispatched_at": {"$exists": False}}, {"_id": 0, "id": 1}) if row.get("id")]
+
+    async def settle() -> int:
+        done = 0
+        for event_id in waiting:
+            event = await db[sends.NOTICE_COLLECTION].find_one({"id": event_id}, {"_id": 0})
+            if event and not event.get("dispatched_at"):
+                await notifications.dispatch_claimed(db, event, None)
+                after = await db[sends.NOTICE_COLLECTION].find_one(
+                    {"id": event_id}, {"_id": 0, "dispatched_at": 1, "dispatched_channels": 1})
+                done += 1 if after and after.get("dispatched_at") and not _gave_up(after) else 0
+        return done
+
+    return driver.client.portal.call(settle) if waiting else 0
+
+
+def _gave_up(notice: Mapping[str, Any]) -> bool:
+    """The app's dispatcher marks a notice it could not deliver, after its
+    last try, as done through the one channel ``error``."""
+    return notice.get("dispatched_channels") == [NOTICE_FAILED_CHANNEL]
+
+
+#: What ``notifications.dispatch_claimed`` writes as the channel of a notice it gave up on.
+NOTICE_FAILED_CHANNEL = "error"
+
+
+def notices_waiting(database) -> int:
+    """Notices of the seed's that are still queued."""
+    return database[sends.NOTICE_COLLECTION].count_documents({**tags.TAG_FILTER, "dispatched_at": {"$exists": False}})
+
+
+def notices_failed(database) -> int:
+    """Notices of the seed's that the app gave up on: marked done, delivered to nobody."""
+    return database[sends.NOTICE_COLLECTION].count_documents(
+        {**tags.TAG_FILTER, "dispatched_channels": [NOTICE_FAILED_CHANNEL]})
+
+
+def _database_names(database) -> Any:
+    """The databases the connected user may see, or None when the server
+    will not say."""
+    try:
+        return database.client.list_database_names()
+    except Exception:       # whatever the reason, the answer is "could not be read": the run is refused
+        return None
+
+
+class NotRemoved(RuntimeError):
+    """The sample barn that was there could not be removed whole: ``files``
+    of its files stayed, and so did their rows. Nothing new was built."""
+
+    def __init__(self, files: int) -> None:
+        self.files = files
+        super().__init__(f"{files} files of the sample barn that was there could not be removed; their rows were kept")
+
+
+class NoFileStore(RuntimeError):
+    """This shell's settings give the app no file store that removes a file."""
+
+
+#: What to do about files that stayed. Said by the script after a seed or a teardown that left some.
+FILES_LEFT_HINT = ("A file is removed through the app's file store as this shell's settings name it. With no store "
+                   "named, or one named incompletely, no file can be removed. Run the teardown again from a shell "
+                   "whose settings name the store the files are in.")
+
+
+def app_file_remover() -> Callable[[str], None]:
+    """A function that removes one stored file by its key, through the app's
+    own store (``storage.get_provider``): whichever store this shell's
+    settings name, which is the one a file uploaded through the app went to.
+    The store is not asked for until there is a file to remove.
+
+    Where no store is named, or a named store's settings are incomplete, the
+    app falls back without a word to its local stand-in, whose delete removes
+    nothing. That is not a removal: the function raises ``NoFileStore``, so
+    the file is counted as not removed and its row is kept."""
+    def remove(key: str) -> None:
+        import asyncio
+
+        import storage
+
+        store = storage.get_provider()
+        if isinstance(store, storage.LocalDevStorage):
+            raise NoFileStore("the app has no file store in this shell: its stand-in removes nothing")
+        asyncio.run(store.delete(key))
+    return remove
+
+
+def require_locks(env: Mapping[str, str], database) -> None:
+    """Every lock, before a write: the environment's two, the connected
+    database being the one they checked, then both again of the server."""
+    locks.require_unlocked(env)
+    locks.require_same_database(env, database.name)
+    locks.require_server_unlocked(env, _database_names(database))
+
+
+def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *,
+         delete_file: Optional[Callable[[str], Any]] = None) -> Report:
+    """Build the sample barn in ``database`` through ``client`` (the app).
+
+    ``database`` is the plain (blocking) handle on the same database the app
+    writes to. Raises ``locks.Refused``, ``settings.MissingSetting`` or
+    ``driver.StepFailed``; nothing is written before the first two can.
+
+    The sample barn that was there is removed first, its files through
+    ``delete_file``. Where a file cannot be removed (or no way to remove
+    one was given) its row stays, and the run stops there with
+    ``NotRemoved``: a barn is never built on top of what is left.
+    """
+    require_locks(env, database)
+    settings.require_passwords([person.key for person in cast.sign_ins()], env)
+
+    report = Report(version=VERSION, anchor=anchor.today.isoformat(), app_env=(env.get("APP_ENV") or "").strip())
+    # Before the guard on sending: the file store is reached over the network, which the guard refuses.
+    removed = teardown.teardown(database, delete_file=delete_file)
+    report.removed_first = removed["rows"]
+    report.left_first = removed["left"]
+    if removed["files_failed"]:
+        raise NotRemoved(removed["files_failed"])
+    with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
+        run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
+                  database=database, held=held)
+        try:
+            for pack in packs.all_packs():
+                off = packs.switches_off(pack, env)
+                missing = [name for name in getattr(pack, "NEEDS", ()) if name not in report.built]
+                if off or missing:
+                    report.off[pack.NAME] = [str(switch) for switch in off] + [f"pack {name}" for name in missing]
+                    report.rows_off.extend(row for row in pack.ROWS if row not in report.rows_off)
+                    continue
+                pack.build(run)
+                report.built.append(pack.NAME)
+                report.notices_settled += settle_notices(run.driver, database)
+        finally:
+            # A run that stops half way still delivers what it queued, in the app only.
+            report.notices_settled += settle_notices(run.driver, database)
+            report.notices_waiting = notices_waiting(database)
+            report.notices_failed = notices_failed(database)
+        report.foreign = dict(tally.foreign)
+        report.held = held.summary()
+        report.notes = list(run.notes)
+    report.rows_off = [row for row in report.rows_off
+                       if not any(row in pack.ROWS for pack in packs.all_packs() if pack.NAME in report.built)]
+    built_rows = [row for row in screens.supplied_rows()
+                  if any(row in pack.ROWS for pack in packs.all_packs() if pack.NAME in report.built)]
+    report.reads_off = screens.reads_off(screens.row_reads(built_rows), env)
+    report.rows = teardown.count_tagged(database)
+    return report
+
+
+def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool = False) -> Dict[str, Any]:
+    """Remove the sample barn from ``database``: every tagged row and the
+    files those rows name. Every lock first, as for a seed."""
+    require_locks(env, database)
+    return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run)
+
+
+def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
+    """Sign in as each sample person and call the reads behind each supplied
+    screen and each home, then look at where the horses that live outdoors
+    are shown. A sign-in stores a session row, so every lock comes first,
+    the rows are tagged, and nothing can leave. Returns the problems, each
+    naming a role and a route. A read behind a switch that is off in ``env``
+    is not made (``screens.reads_off`` lists those)."""
+    require_locks(env, database)
+    settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):
+        reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
+        driver = Driver(client, cast.private_words())
+
+        def password_for(key: str) -> str:
+            return settings.password_for(key, env)
+
+        return (screens.problems(driver, cast, password_for, reads, env)
+                + screens.outdoor_problems(driver, cast, password_for, env))

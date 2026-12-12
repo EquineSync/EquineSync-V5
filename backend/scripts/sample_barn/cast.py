@@ -1,0 +1,725 @@
+"""The cast: the people, horses and skit moments a sample barn is built from.
+
+The cast is input to the seed, not source. It is a JSON file named when the
+seed is run, and it is read from nowhere else: no cast is written into this
+package. The repository holds one cast, a fixture with working names that only
+the tests read.
+
+Nothing is counted here or anywhere else in the package. How many people,
+horses and skit moments there are, which stalls are filled and which are on
+hold, and which horses live outdoors and where, is whatever the file says.
+
+``load`` checks the whole file before the seed writes anything, and reports
+every problem it finds at once. A problem names the place in the file
+(``horses[3].owner``), never the value found there: the cast used on staging
+describes real people, and nothing about them belongs in a terminal or a log.
+
+Nothing here imports from the app.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from scripts.sample_barn import clock, layout
+
+#: Where each barn is, as the app's sign-up asks for it: the first barn's
+#: keys, then the second's.
+BARN_PLACE_FIELDS: Tuple[str, ...] = ("address", "state", "country",
+                                      "second_barn_address", "second_barn_state", "second_barn_country")
+
+#: A skit moment's ``horse`` is one string; one that names several horses
+#: separates them with this.
+SKIT_HORSE_SEPARATOR = ", "
+
+# How a person comes to exist in the app. Each is a path the app itself has.
+CREATES_FIRST_BARN = "creates_first_barn"      # signs up as a barn owner and creates the barn
+CREATES_SECOND_BARN = "creates_second_barn"    # the same, for the second barn
+INVITED = "invited"                            # invited by the barn's management, and accepts
+OWNER_RECORD = "owner_record"                  # an owner the barn keeps on record, with no account
+GUARDED_RIDER = "guarded_rider"                # a child rider, under a guardian's account
+
+
+@dataclass(frozen=True)
+class Role:
+    """What a cast role means to the seed: how the person arrives when they
+    sign in, how when they do not, and the app role an invitation names."""
+    signs_in: Optional[str]
+    no_sign_in: Optional[str]
+    app_role: Optional[str] = None
+
+
+#: The app roles a guardian may hold in the barn. The app takes ``parent`` too; no cast role gives it.
+GUARDIAN_APP_ROLES = ("horse_owner",)
+
+#: Every role a cast may use. A role that is not here stops the run.
+ROLES: Dict[str, Role] = {
+    "barn_owner": Role(CREATES_FIRST_BARN, None),
+    "barn_manager": Role(INVITED, None, "barn_manager"),
+    "barn_staff": Role(INVITED, None, "groom"),
+    "trainer": Role(INVITED, None, "trainer"),
+    "horse_owner": Role(INVITED, OWNER_RECORD, "horse_owner"),
+    "minor_rider": Role(None, GUARDED_RIDER),
+    "provider_vet": Role(INVITED, None, "veterinarian"),
+    "provider_farrier": Role(INVITED, None, "farrier"),
+    "second_barn_manager": Role(CREATES_SECOND_BARN, None),
+}
+
+
+class CastError(RuntimeError):
+    """The cast file is missing, unreadable or wrong. ``problems`` names each
+    place that is wrong, never what was found there."""
+
+    def __init__(self, problems: List[str]) -> None:
+        self.problems = list(problems)
+        super().__init__("; ".join(self.problems))
+
+
+@dataclass(frozen=True)
+class Person:
+    key: str
+    display_name: str
+    role: str
+    signs_in: bool
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    shift: Optional[str] = None
+    note: Optional[str] = None
+    guardian: Optional[str] = None
+    practice: Optional[str] = None
+    business: Optional[str] = None
+
+    @property
+    def arrives(self) -> str:
+        """How this person comes to exist in the app."""
+        role = ROLES[self.role]
+        return role.signs_in if self.signs_in else role.no_sign_in
+
+    @property
+    def app_role(self) -> Optional[str]:
+        return ROLES[self.role].app_role
+
+
+#: When a stalled horse is turned out (a horse's ``turnout.when``).
+TURNOUT_WHEN: Tuple[str, ...] = ("day", "night")
+
+
+@dataclass(frozen=True)
+class Feed:
+    """What a horse is fed, in the file's own words (a horse's ``feed``)."""
+    hay: str
+    morning: str
+    evening: str
+    supplements: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Turnout:
+    """Where a stalled horse is turned out, by day or by night, and the
+    horses it goes out with (a horse's ``turnout``; the file's ``with``)."""
+    when: str
+    place: str
+    companions: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Hooves:
+    """How a horse is shod and how often the farrier comes (a horse's ``hooves``)."""
+    shoes: str
+    farrier_weeks: int
+    note: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Horse:
+    name: str
+    owner: str
+    lives_in: str                       # layout.STALL, layout.PASTURE or layout.DRY_LOT
+    stall: Optional[str] = None         # its stall, for a horse that lives in one
+    place: Optional[str] = None         # its outdoor place, for a horse that does not
+    barn_name: Optional[str] = None
+    breed: Optional[str] = None
+    colour: Optional[str] = None
+    markings: Optional[str] = None
+    age: int = 0                        # whole years; every horse has one
+    height_hh: float = 0.0              # hands notation: 15.2 is 15 hands 2 inches; every horse has one
+    sex: Optional[str] = None
+    discipline: Optional[str] = None
+    story: Optional[str] = None
+    # Carried by some horses only. Absent in the file, these are empty or None here.
+    personality: Tuple[str, ...] = ()
+    nicknames: Tuple[str, ...] = ()
+    feed: Optional[Feed] = None
+    turnout: Optional[Turnout] = None   # only a horse that lives in a stall has one
+    hooves: Optional[Hooves] = None
+    care_quirk: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class SkitMoment:
+    skit: str
+    horses: Tuple[str, ...]
+    screen: Optional[str]
+    data: Optional[str]
+    exact_text: Optional[str]
+    text_kind: Optional[str]
+
+    @property
+    def typed(self) -> bool:
+        """A phrase a person types: promised word for word. Anywhere else the
+        screen's own words stand."""
+        return self.text_kind == "typed" and bool(self.exact_text)
+
+
+@dataclass(frozen=True)
+class Cast:
+    barn_name: str
+    second_barn_name: str
+    time_zone: str
+    people: Tuple[Person, ...]
+    horses: Tuple[Horse, ...]
+    skit_moments: Tuple[SkitMoment, ...]
+    holds: Tuple[Tuple[str, str], ...]          # (stall, reason)
+    address: str = ""                           # barn.address
+    state: str = ""                             # barn.state
+    country: str = ""                           # barn.country
+    second_address: str = ""                    # barn.second_barn_address
+    second_state: str = ""                      # barn.second_barn_state
+    second_country: str = ""                    # barn.second_barn_country
+
+    # ---- people ----------------------------------------------------------
+    def person(self, key: str) -> Person:
+        for entry in self.people:
+            if entry.key == key:
+                return entry
+        raise KeyError(key)
+
+    def sign_ins(self) -> List[Person]:
+        """The people who sign in, in the file's order."""
+        return [entry for entry in self.people if entry.signs_in]
+
+    def arriving(self, how: str) -> List[Person]:
+        return [entry for entry in self.people if entry.arrives == how]
+
+    def private_words(self) -> Tuple[str, ...]:
+        """Every word of this cast that must never reach a terminal or a log:
+        names (whole, and each part of three letters or more), addresses,
+        phone numbers, horse and barn names."""
+        words = {self.barn_name, self.second_barn_name, self.address, self.second_address}
+        # A state or a country is only kept out where it is a word of its own, not a two-letter code that
+        # is part of other words.
+        words.update(value for value in (self.state, self.country, self.second_state, self.second_country)
+                     if value and len(value) >= 3)
+        words.discard("")
+        for person in self.people:
+            words.update(value for value in (person.display_name, person.email, person.phone, person.practice,
+                                             person.business) if value)
+        for horse in self.horses:
+            words.update(value for value in (horse.name, horse.barn_name, *horse.nicknames) if value)
+        for whole in list(words):
+            words.update(part for part in whole.replace(",", " ").split() if len(part) >= 3)
+        return tuple(sorted(words))
+
+    # ---- horses and stalls -----------------------------------------------
+    def horse(self, name: str) -> Horse:
+        for entry in self.horses:
+            if entry.name == name:
+                return entry
+        raise KeyError(name)
+
+    def horses_of(self, owner_key: str) -> List[Horse]:
+        return [entry for entry in self.horses if entry.owner == owner_key]
+
+    def stalled(self) -> List[Horse]:
+        """The horses that live in a stall, in the file's order."""
+        return [entry for entry in self.horses if entry.lives_in == layout.STALL]
+
+    def outdoors(self) -> List[Horse]:
+        """The horses that live in a pasture or a dry lot, in the file's order."""
+        return [entry for entry in self.horses if entry.lives_in != layout.STALL]
+
+    def stalls_filled(self) -> List[str]:
+        """The stalls with a horse in them. A horse that lives outdoors fills none."""
+        return [entry.stall for entry in self.stalled()]
+
+    def stalls_on_hold(self) -> List[str]:
+        return [stall for stall, _ in self.holds]
+
+    def stalls_empty(self) -> List[str]:
+        """Every stall of the building that holds no horse and is not held."""
+        taken = set(self.stalls_filled()) | set(self.stalls_on_hold())
+        return [stall for stall in layout.stalls() if stall not in taken]
+
+
+# ---- reading and checking --------------------------------------------------------------------------------
+
+def _text(value: Any) -> Optional[str]:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _number(value: Any) -> Optional[float]:
+    """A finite number. JSON as Python reads it also admits NaN and Infinity, which are not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def _whole(value: Any) -> Optional[int]:
+    """A whole number that is not negative, or None. True and False are not numbers here."""
+    number = _number(value)
+    if number is None or number < 0 or number != int(number):
+        return None
+    return int(number)
+
+
+def _hands(value: Any) -> Optional[float]:
+    """A height in hands notation, or None: whole hands, a point, and the
+    inches over, which run from 0 to 3 (15.2 is 15 hands 2 inches; there is
+    no 15.4, and 15.25 is not a height)."""
+    number = _number(value)
+    if number is None or number <= 0:
+        return None
+    tenths = round(number * 10)
+    if abs(number * 10 - tenths) > 1e-6 or tenths % 10 > 3:
+        return None
+    return tenths / 10
+
+
+def _texts(value: Any) -> Optional[Tuple[str, ...]]:
+    """A list of text, each entry holding something, or None where it is anything else."""
+    if not isinstance(value, list) or not all(_text(entry) for entry in value):
+        return None
+    return tuple(entry.strip() for entry in value)
+
+
+def _feed(where: str, value: Any, problems: List[str]) -> None:
+    if not isinstance(value, Mapping):
+        problems.append(f"{where} is not an object")
+        return
+    for field in ("hay", "morning", "evening"):
+        if not _text(value.get(field)):
+            problems.append(f"{where}.{field} is not text")
+    if "supplements" in value and _texts(value["supplements"]) is None:
+        problems.append(f"{where}.supplements is not a list of text")
+
+
+def _hooves(where: str, value: Any, problems: List[str]) -> None:
+    if not isinstance(value, Mapping):
+        problems.append(f"{where} is not an object")
+        return
+    if not _text(value.get("shoes")):
+        problems.append(f"{where}.shoes is not text")
+    if not _whole(value.get("farrier_weeks")):
+        problems.append(f"{where}.farrier_weeks is not a whole number of weeks")
+    if "note" in value and not _text(value["note"]):
+        problems.append(f"{where}.note is not text")
+
+
+def _turnout_shape(where: str, value: Any, sheet: Mapping[str, Any], problems: List[str]) -> bool:
+    """Whether a horse's ``turnout`` has its shape: an object, by day or by
+    night, at an outdoor place of the building, with a list of names."""
+    if not isinstance(value, Mapping):
+        problems.append(f"{where} is not an object")
+        return False
+    before = len(problems)
+    if value.get("when") not in TURNOUT_WHEN:
+        problems.append(f"{where}.when is not {' or '.join(TURNOUT_WHEN)}")
+    place = value.get("place")
+    if not isinstance(place, str) or layout.outdoor_kind(place) is None:
+        problems.append(_not_an_outdoor_place(f"{where}.place", place, _name_words(sheet)))
+    if "with" in value and _texts(value["with"]) is None:
+        problems.append(f"{where}.with is not a list of horses' names")
+    return len(problems) == before
+
+
+def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mapping[str, Any]],
+                    names: Mapping[str, int], problems: List[str]) -> None:
+    """A horse goes out with the horses its ``turnout.with`` names: each of
+    them is a horse of the file with a turnout of its own, at the same place
+    and time of day, whose own group is the same horses."""
+    def group(index: int) -> set:
+        return {horses[index].get("name")} | set(shaped[index].get("with") or [])
+
+    for index, turnout in shaped.items():
+        where = f"horses[{index}].turnout.with"
+        seen: set = set()
+        for position, name in enumerate(turnout.get("with") or []):
+            place = f"(name {position + 1})"
+            other = names.get(name)
+            if other is None:
+                problems.append(f"{where} names a horse that is not in horses {place}")
+            elif other == index:
+                problems.append(f"{where} names the horse itself {place}")
+            elif name in seen:
+                problems.append(f"{where} names a horse twice {place}")
+            elif other not in shaped:
+                problems.append(f"{where} names a horse that has no turnout of its own {place}")
+            elif (shaped[other].get("place"), shaped[other].get("when")) != (turnout.get("place"), turnout.get("when")):
+                problems.append(f"{where} names a horse that is turned out at another place or time of day {place}")
+            elif horses[index].get("name") not in (shaped[other].get("with") or []):
+                problems.append(f"{where} names a horse that does not name this horse back {place}")
+            elif group(other) != group(index):
+                problems.append(f"{where} names a horse whose own group is not the same horses {place}")
+            seen.add(name)
+
+
+def _key(value: Any, keys: Mapping[str, int]) -> bool:
+    """``value`` is one of the people's keys. Anything that is not text is not."""
+    return isinstance(value, str) and value in keys
+
+
+def _address_the_app_takes(value: Any) -> Optional[str]:
+    """The address as the app stores it, or None where the app's own forms
+    would refuse it. Judged by the validator those forms use (sign-up, an
+    invitation and an owner on record all take pydantic's ``EmailStr``), so
+    an address is refused here, before any write, and not by the app part
+    way through. ``build`` keeps this form, not the file's spelling, so the
+    seed looks a person up by the address the app holds for them."""
+    if not isinstance(value, str):
+        return None
+    import email_validator
+
+    try:
+        # The forms strip the spaces around an address, validate it, and the app stores it in lower case.
+        return email_validator.validate_email(value.strip(), check_deliverability=False).normalized.lower()
+    except email_validator.EmailNotValidError:
+        return None
+
+
+_STALL_NAME = re.compile(r"[A-Za-z]{1,3}[0-9]{1,3}")
+
+
+def _not_a_stall(where: str, stall: Any) -> str:
+    """A stall the building does not have. The stall is named when what the
+    file holds reads as one (a letter or two and a number): a stall is part
+    of the building, not of anyone's details. Anything else is not quoted."""
+    if isinstance(stall, str) and _STALL_NAME.fullmatch(stall):
+        return f"{where} names a stall the building does not have: {stall}"
+    return f"{where} is not a stall of the building"
+
+
+_PLACE_NAME = re.compile(r"[A-Za-z]+(?: [A-Za-z]+){0,2}")
+_PLACE_WORDS = ("Pasture", "Lot", "Paddock", "Field")
+
+
+def _not_an_outdoor_place(where: str, place: Any, names: Any = ()) -> str:
+    """An outdoor place the building does not have. It is named when what
+    the file holds reads as one (a word or two ending in Pasture, Lot,
+    Paddock or Field): like a stall, it is part of the building. Anything
+    else is not quoted, and neither is a value that holds a word of one of
+    the file's own names (``names``): a person can be called Field."""
+    if (isinstance(place, str) and _PLACE_NAME.fullmatch(place) and place.split()[-1] in _PLACE_WORDS
+            and not set(place.lower().split()) & set(names)):
+        return f"{where} names an outdoor place the building does not have: {place}"
+    return f"{where} is not an outdoor place of the building"
+
+
+def _name_words(sheet: Mapping[str, Any]) -> set:
+    """Every word of a name in the file, in lower case: a person's, a horse's
+    or a barn's, a practice's or a business's, and a barn's address and town.
+    A word is a run of letters, so each half of a hyphenated name is one."""
+    found = []
+    barn = sheet.get("barn") if isinstance(sheet.get("barn"), Mapping) else {}
+    found.extend(barn.get(field) for field in ("name", "second_barn", "town", "address", "second_barn_address"))
+    for rows, fields in (("people", ("display_name", "key", "practice", "business")), ("horses", ("name", "barn_name"))):
+        for row in sheet.get(rows) if isinstance(sheet.get(rows), list) else []:
+            if isinstance(row, Mapping):
+                found.extend(row.get(field) for field in fields)
+    return {word for value in found if isinstance(value, str) for word in re.findall(r"[^\W\d_]+", value.lower())}
+
+
+_KIND_WORDS = {layout.PASTURE: "pasture", layout.DRY_LOT: "dry lot"}
+
+
+def _rows(sheet: Mapping[str, Any], name: str, problems: List[str]) -> List[Mapping[str, Any]]:
+    rows = sheet.get(name)
+    if not isinstance(rows, list):
+        problems.append(f"{name} is not a list")
+        return []
+    kept = []
+    for index, row in enumerate(rows):
+        if isinstance(row, Mapping):
+            kept.append(row)
+        else:
+            problems.append(f"{name}[{index}] is not an object")
+            kept.append({})
+    return kept
+
+
+def check(sheet: Any) -> List[str]:
+    """Every problem with a cast, each named by its place in the file. An
+    empty list means the seed can be built from it."""
+    problems: List[str] = []
+    if not isinstance(sheet, Mapping):
+        return ["the cast is not a JSON object"]
+
+    barn = sheet.get("barn")
+    if not isinstance(barn, Mapping):
+        problems.append("barn is not an object")
+        barn = {}
+    for field in ("name", "second_barn"):
+        if not _text(barn.get(field)):
+            problems.append(f"barn.{field} is missing")
+    if _text(barn.get("name")) and _text(barn.get("name")) == _text(barn.get("second_barn")):
+        problems.append("barn.second_barn is the same as barn.name")
+    if barn.get("time_zone") != clock.BARN_ZONE_NAME:
+        problems.append(f"barn.time_zone is not {clock.BARN_ZONE_NAME}")
+    # Every value the app's sign-up requires of a barn comes from the file. None is borrowed from another key
+    # and none is assumed.
+    for field in BARN_PLACE_FIELDS:
+        if not _text(barn.get(field)):
+            problems.append(f"barn.{field} is missing")
+
+    people = _rows(sheet, "people", problems)
+    keys: Dict[str, int] = {}
+    addresses: Dict[str, int] = {}
+    for index, row in enumerate(people):
+        where = f"people[{index}]"
+        key = _text(row.get("key"))
+        if not key:
+            problems.append(f"{where}.key is missing")
+        elif key in keys:
+            problems.append(f"{where}.key repeats people[{keys[key]}].key")
+        else:
+            keys[key] = index
+        if not _text(row.get("display_name")):
+            problems.append(f"{where}.display_name is missing")
+        if not isinstance(row.get("signs_in"), bool):
+            problems.append(f"{where}.signs_in is not true or false")
+        role = ROLES.get(row.get("role")) if isinstance(row.get("role"), str) else None
+        if role is None:
+            problems.append(f"{where}.role is not a role the seed knows")
+            continue
+        signs_in = row.get("signs_in") is True
+        if signs_in and role.signs_in is None:
+            problems.append(f"{where}.signs_in is true for a role that has no sign-in")
+        if row.get("signs_in") is False and role.no_sign_in is None:
+            problems.append(f"{where}.signs_in is false for a role that needs a sign-in")
+        email = row.get("email")
+        blank = email is None or (isinstance(email, str) and not email.strip())     # a blank reads as absent
+        if signs_in and blank:
+            problems.append(f"{where}.email is missing for a person who signs in")
+        elif not blank:
+            address = _address_the_app_takes(email)
+            if address is None:
+                problems.append(f"{where}.email is not an address the app takes")
+            elif signs_in and address in addresses:
+                # An account is its address: two sign-ins cannot share one.
+                problems.append(f"{where}.email repeats people[{addresses[address]}].email")
+            elif signs_in:
+                addresses[address] = index
+        if role.no_sign_in == GUARDED_RIDER and not _text(row.get("guardian")):
+            problems.append(f"{where}.guardian is missing")
+    for index, row in enumerate(people):
+        guardian = row.get("guardian")
+        if guardian is None:
+            continue
+        where = f"people[{index}].guardian"
+        if not _key(guardian, keys):
+            problems.append(f"{where} does not name a person")
+        elif keys[guardian] == index:
+            problems.append(f"{where} names the person themselves")
+        else:
+            other = people[keys[guardian]]
+            role = ROLES.get(other.get("role") if isinstance(other.get("role"), str) else None, Role(None, None))
+            if other.get("signs_in") is not True or role.no_sign_in == GUARDED_RIDER:
+                problems.append(f"{where} names a person who does not sign in")
+            elif role.signs_in == CREATES_SECOND_BARN:
+                # A rider's profile is kept by the first barn, under a guardian who belongs to it.
+                problems.append(f"{where} names a person who is not of the first barn")
+            elif role.app_role not in GUARDIAN_APP_ROLES:
+                # The app links a guardian only where their place in the barn is an owner's or a parent's
+                # (``routes/student_guardians.py``): staff, a trainer or the barn's own management are refused.
+                problems.append(f"{where} names a person whose role the app does not take as a guardian")
+    for how, what in ((CREATES_FIRST_BARN, "the first barn"), (CREATES_SECOND_BARN, "the second barn")):
+        makers = [index for index, row in enumerate(people)
+                  if ROLES.get(row.get("role") if isinstance(row.get("role"), str) else None,
+                               Role(None, None)).signs_in == how and row.get("signs_in") is True]
+        if len(makers) != 1:
+            problems.append(f"people must hold exactly one person who creates {what}")
+        for index in makers:
+            # The app's sign-up for a barn's owner takes a phone number.
+            if not _text(people[index].get("phone")):
+                problems.append(f"people[{index}].phone is missing for a person who creates a barn")
+
+    building = set(layout.stalls())
+    held: Dict[str, int] = {}
+    for index, row in enumerate(_rows(sheet, "stalls_on_hold", problems)):
+        where = f"stalls_on_hold[{index}].stall"
+        stall = row.get("stall")
+        if not isinstance(stall, str) or stall not in building:
+            problems.append(_not_a_stall(where, stall))
+        elif stall in held:
+            problems.append(f"{where} repeats stalls_on_hold[{held[stall]}].stall")
+        else:
+            held[stall] = index
+
+    names: Dict[str, int] = {}
+    stalls: Dict[str, int] = {}
+    horse_rows = _rows(sheet, "horses", problems)
+    turnouts: Dict[int, Mapping[str, Any]] = {}      # the horses whose turnout has its shape, by place in the file
+    for index, row in enumerate(horse_rows):
+        where = f"horses[{index}]"
+        name = _text(row.get("name"))
+        if not name:
+            problems.append(f"{where}.name is missing")
+        elif name in names:
+            problems.append(f"{where}.name repeats horses[{names[name]}].name")
+        else:
+            names[name] = index
+        if not _key(row.get("owner"), keys):
+            problems.append(f"{where}.owner does not name a person")
+        else:
+            owner = people[keys[row["owner"]]]
+            role = ROLES.get(owner.get("role") if isinstance(owner.get("role"), str) else None, Role(None, None))
+            how = role.signs_in if owner.get("signs_in") is True else role.no_sign_in
+            if how in (GUARDED_RIDER, CREATES_SECOND_BARN, None):
+                # The app takes a member of the barn or one of its owner records as a horse's owner.
+                problems.append(f"{where}.owner names a person who cannot own a horse of the first barn")
+        stall, lives_in = row.get("stall"), row.get("lives_in")
+        if not isinstance(lives_in, str) or lives_in not in layout.LIVES_IN:
+            # There is no default: a horse with no word on where it lives stops the run.
+            problems.append(f"{where}.lives_in is not {', '.join(layout.LIVES_IN[:-1])} or {layout.LIVES_IN[-1]}")
+        elif lives_in == layout.STALL:
+            if "place" in row:
+                problems.append(f"{where}.place is given for a horse that lives in a stall")
+            if not isinstance(stall, str) or stall not in building:
+                problems.append(_not_a_stall(f"{where}.stall", stall))
+            elif stall in stalls:
+                problems.append(f"{where}.stall repeats horses[{stalls[stall]}].stall")
+            elif stall in held:
+                problems.append(f"{where}.stall is on hold")
+            else:
+                stalls[stall] = index
+        else:
+            if stall is not None:
+                problems.append(f"{where}.stall is not null for a horse that does not live in a stall")
+            place = row.get("place")
+            if "place" not in row or place is None:
+                problems.append(f"{where}.place is missing for a horse that does not live in a stall")
+            elif layout.outdoor_kind(place) is None:
+                problems.append(_not_an_outdoor_place(f"{where}.place", place, _name_words(sheet)))
+            elif layout.outdoor_kind(place) != lives_in:
+                problems.append(f"{where}.place names {place}, which is not a {_KIND_WORDS[lives_in]}")
+        # Every horse has an age and a height. Neither is left open.
+        if _whole(row.get("age")) is None:
+            problems.append(f"{where}.age is not a whole number")
+        if _hands(row.get("height_hh")) is None:
+            problems.append(f"{where}.height_hh is not a height in hands (whole hands, a point, then inches from 0 to 3)")
+        # What only some horses carry. A key that is there has its shape; one that is absent is simply absent.
+        for field in ("personality", "nicknames"):
+            if field in row and _texts(row[field]) is None:
+                problems.append(f"{where}.{field} is not a list of text")
+        if "care_quirk" in row and not _text(row["care_quirk"]):
+            problems.append(f"{where}.care_quirk is not text")
+        if "feed" in row:
+            _feed(f"{where}.feed", row["feed"], problems)
+        if "hooves" in row:
+            _hooves(f"{where}.hooves", row["hooves"], problems)
+        if "turnout" in row:
+            if lives_in != layout.STALL:
+                problems.append(f"{where}.turnout is given for a horse that does not live in a stall")
+            elif _turnout_shape(f"{where}.turnout", row["turnout"], sheet, problems):
+                turnouts[index] = row["turnout"]
+    _turnout_groups(horse_rows, turnouts, names, problems)
+
+    # The file may list the outdoor places it means. The building is the authority: an entry must be one of
+    # its places, of the building's kind.
+    if "outdoor_places" in sheet:
+        for index, row in enumerate(_rows(sheet, "outdoor_places", problems)):
+            where = f"outdoor_places[{index}]"
+            kind = layout.outdoor_kind(row.get("name"))
+            if kind is None:
+                problems.append(_not_an_outdoor_place(f"{where}.name", row.get("name"), _name_words(sheet)))
+            elif row.get("kind") != kind:
+                problems.append(f"{where}.kind is not the building's kind for {row['name']}")
+
+    for index, row in enumerate(_rows(sheet, "skit_moments", problems)):
+        where = f"skit_moments[{index}]"
+        horse = row.get("horse")
+        if not isinstance(horse, str) or not horse.strip():
+            problems.append(f"{where}.horse is missing")
+            continue
+        for position, name in enumerate(horse.split(SKIT_HORSE_SEPARATOR)):
+            if name not in names:
+                problems.append(f"{where}.horse names a horse that is not in horses (name {position + 1})")
+    return problems
+
+
+def _built_feed(value: Any) -> Optional[Feed]:
+    if value is None:
+        return None
+    return Feed(hay=value["hay"].strip(), morning=value["morning"].strip(), evening=value["evening"].strip(),
+                supplements=_texts(value.get("supplements", [])))
+
+
+def _built_turnout(value: Any) -> Optional[Turnout]:
+    if value is None:
+        return None
+    return Turnout(when=value["when"], place=value["place"], companions=_texts(value.get("with", [])))
+
+
+def _built_hooves(value: Any) -> Optional[Hooves]:
+    if value is None:
+        return None
+    return Hooves(shoes=value["shoes"].strip(), farrier_weeks=_whole(value["farrier_weeks"]),
+                  note=_text(value.get("note")))
+
+
+def build(sheet: Any) -> Cast:
+    """The cast a checked sheet describes. Raises ``CastError`` naming every
+    problem when the sheet is wrong."""
+    problems = check(sheet)
+    if problems:
+        raise CastError(problems)
+    people = tuple(
+        Person(key=row["key"].strip(), display_name=row["display_name"].strip(), role=row["role"],
+               signs_in=row["signs_in"], email=_address_the_app_takes(row.get("email")), phone=_text(row.get("phone")),
+               shift=_text(row.get("shift")), note=_text(row.get("note")), guardian=row.get("guardian"),
+               practice=_text(row.get("practice")), business=_text(row.get("business")))
+        for row in sheet["people"])
+    horses = tuple(
+        Horse(name=row["name"].strip(), owner=row["owner"], lives_in=row["lives_in"], stall=row.get("stall"),
+              place=row.get("place"),
+              barn_name=_text(row.get("barn_name")), breed=_text(row.get("breed")), colour=_text(row.get("colour")),
+              markings=_text(row.get("markings")), age=_whole(row.get("age")),
+              height_hh=_hands(row.get("height_hh")), sex=_text(row.get("sex")),
+              discipline=_text(row.get("discipline")), story=_text(row.get("story")),
+              personality=_texts(row.get("personality", [])), nicknames=_texts(row.get("nicknames", [])),
+              feed=_built_feed(row.get("feed")), turnout=_built_turnout(row.get("turnout")),
+              hooves=_built_hooves(row.get("hooves")), care_quirk=_text(row.get("care_quirk")))
+        for row in sheet["horses"])
+    moments = tuple(
+        SkitMoment(skit=_text(row.get("skit")) or "", horses=tuple(row["horse"].split(SKIT_HORSE_SEPARATOR)),
+                   screen=_text(row.get("screen")), data=_text(row.get("data")),
+                   exact_text=_text(row.get("exact_text")), text_kind=_text(row.get("text_kind")))
+        for row in sheet["skit_moments"])
+    holds = tuple((row["stall"], _text(row.get("reason")) or "") for row in sheet["stalls_on_hold"])
+    barn = sheet["barn"]
+    return Cast(barn_name=barn["name"].strip(), second_barn_name=barn["second_barn"].strip(),
+                time_zone=barn["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds,
+                address=_text(barn["address"]), state=_text(barn["state"]), country=_text(barn["country"]),
+                second_address=_text(barn["second_barn_address"]), second_state=_text(barn["second_barn_state"]),
+                second_country=_text(barn["second_barn_country"]))
+
+
+def load(path: Any) -> Cast:
+    """Read and check the cast file at ``path``. Raises ``CastError`` when no
+    file is named, when it cannot be read, or when it is wrong."""
+    if not path or not str(path).strip():
+        raise CastError(["no cast file was named"])
+    try:
+        text = Path(str(path)).read_text(encoding="utf-8")
+    except OSError:
+        raise CastError(["the cast file could not be read"]) from None
+    except UnicodeError:
+        raise CastError(["the cast file is not UTF-8 text"]) from None
+    try:
+        sheet = json.loads(text)
+    except ValueError:
+        raise CastError(["the cast file is not valid JSON"]) from None
+    return build(sheet)

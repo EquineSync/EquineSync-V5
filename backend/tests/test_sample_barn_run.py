@@ -1,0 +1,236 @@
+"""Every way the sample barn writes goes through one gate (``run.require_locks``): the environment's two locks,
+then both asked again of the server that was reached. ``run.seed``, ``run.remove`` and ``run.check`` each stop at
+it before a row is read or written, and before the app is asked for anything."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts.sample_barn import cast as casting
+from scripts.sample_barn import clock, locks, settings
+from scripts.sample_barn import run as running
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
+
+LOCAL = {"APP_ENV": "development", "MONGO_URL": "mongodb://localhost:27017", "DB_NAME": "equinesync_local",
+         locks.SECOND_SETTING: "equinesync_local", settings.PASSWORD_SETTING: "not-a-real-password"}
+REMOTE = {"APP_ENV": "staging", "MONGO_URL": "mongodb://member-00.example.net:27017,member-01.example.net:27017/",
+          "DB_NAME": locks.STAGING_DATABASE, locks.SECOND_SETTING: locks.STAGING_DATABASE,
+          settings.PASSWORD_SETTING: "not-a-real-password"}
+
+
+class _Untouchable:
+    """Stands where the app's client or a collection would: any use of it fails the test."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"used before the locks passed: {name}")
+
+    def __getitem__(self, name):
+        raise AssertionError(f"read before the locks passed: {name}")
+
+
+def _database(name, names):
+    """A database that answers only its name and the server's list of names. Anything else fails the test."""
+    def listing():
+        if isinstance(names, Exception):
+            raise names
+        return names
+
+    class Database(_Untouchable):
+        pass
+
+    database = Database()
+    object.__setattr__(database, "name", name)
+    object.__setattr__(database, "client", SimpleNamespace(list_database_names=listing))
+    return database
+
+
+def _writers(env, database):
+    cast = casting.load(FIXTURE)
+    return {
+        "seed": lambda: running.seed(_Untouchable(), database, env, cast, clock.anchor_now()),
+        "remove": lambda: running.remove(database, env),
+        "check": lambda: running.check(_Untouchable(), database, env, cast),
+    }
+
+
+WRITERS = ("seed", "remove", "check")
+
+REFUSED_BY_THE_SERVER = {
+    "the server holds a production database": (
+        LOCAL, ["admin", "local", "equinesync_local", "equinesync_production"],
+        "the server holds a production database"),
+    "a member-host address reaches a server that holds production": (
+        REMOTE, ["admin", "equinesync_production"], "the server holds a production database"),
+    "the remote server does not hold the target yet": (
+        REMOTE, ["admin", "local", "another_database"], "the target database does not exist on the remote server"),
+    "the server will not say what it holds": (
+        LOCAL, RuntimeError("not allowed to list databases"), "the server's database names could not be read"),
+}
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+@pytest.mark.parametrize("case", sorted(REFUSED_BY_THE_SERVER))
+def test_the_server_refuses_before_anything_is_read_or_written(case, writer):
+    env, names, reason = REFUSED_BY_THE_SERVER[case]
+    with pytest.raises(locks.Refused) as refused:
+        _writers(env, _database(env["DB_NAME"], names))[writer]()
+    assert str(refused.value) == reason
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_the_environments_locks_still_come_first(writer):
+    env = {**LOCAL, locks.SECOND_SETTING: ""}
+    with pytest.raises(locks.Refused) as refused:
+        _writers(env, _database(env["DB_NAME"], ["admin"]))[writer]()
+    assert str(refused.value) == f"{locks.SECOND_SETTING} is not set"
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_another_database_than_the_one_the_locks_checked_is_refused(writer):
+    with pytest.raises(locks.Refused) as refused:
+        _writers(LOCAL, _database("some_other_database", ["admin", "equinesync_local"]))[writer]()
+    assert str(refused.value) == "the connected database is not the one the locks checked"
+
+
+def test_the_gate_passes_a_local_database_and_the_staging_database_that_exists():
+    running.require_locks(LOCAL, _database(LOCAL["DB_NAME"], ["admin", "local"]))
+    running.require_locks(REMOTE, _database(REMOTE["DB_NAME"], ["admin", locks.STAGING_DATABASE]))
+
+
+def test_the_report_says_which_environment_name_the_run_was_given():
+    assert "Ran with APP_ENV staging." in running.Report(version="v", anchor="2027-01-31", app_env="staging").lines()
+    assert "Ran with APP_ENV not set." in running.Report(version="v", anchor="2027-01-31").lines()
+
+
+def test_the_report_counts_the_untagged_rows_that_named_the_barn_it_removed_first():
+    report = running.Report(version="v", anchor="2027-01-31", removed_first={"horses": 3},
+                            left_first={"tasks": 2, "user_sessions": 1})
+    lines = report.lines()
+    at = lines.index("Removed the previous sample barn first: 3 rows.")
+    assert lines[at + 1] == ("Rows without the tag that name the previous sample barn or one of its accounts, "
+                             "stored by a running server and not removed: 3 in 2 collections.")
+    assert lines[at + 2:at + 4] == ["  tasks: 2", "  user_sessions: 1"]
+    assert not any("without the tag" in line for line in running.Report(version="v", anchor="2027-01-31").lines())
+
+
+# ---- files of a barn that is being replaced ----------------------------------------------------------------
+
+def _local(mongo_url, mongo_db):
+    return {"APP_ENV": "test", "MONGO_URL": mongo_url, "DB_NAME": mongo_db.name, locks.SECOND_SETTING: mongo_db.name,
+            settings.PASSWORD_SETTING: "not-a-real-password"}
+
+
+def test_the_seed_does_not_build_on_files_it_could_not_remove(mongo_url, mongo_db):
+    """A run removes the barn that was there first. A file it cannot remove keeps its row, so the run stops
+    before the app is asked for anything: a new barn is never built on top of what is left."""
+    from scripts.sample_barn import tags
+
+    mongo_db.documents.insert_one({"id": "left", "storage_key": "sample/left.pdf", **tags.tag_fields()})
+    cast = casting.load(FIXTURE)
+    env = _local(mongo_url, mongo_db)
+
+    def stuck(key):
+        raise RuntimeError("the store said no")
+
+    for delete_file in (None, stuck):
+        with pytest.raises(running.NotRemoved) as stopped:
+            running.seed(_Untouchable(), mongo_db, env, cast, clock.anchor_now(), delete_file=delete_file)
+        assert stopped.value.files == 1 and "sample/left.pdf" not in str(stopped.value)
+        assert mongo_db.documents.count_documents({"id": "left"}) == 1
+
+
+def test_the_seed_removes_the_files_of_the_barn_it_replaces(mongo_url, mongo_db):
+    from scripts.sample_barn import tags
+
+    mongo_db.documents.insert_many([{"id": "ours", "storage_key": "sample/ours.pdf", **tags.tag_fields()},
+                                    {"id": "theirs", "storage_key": "theirs/kept.pdf"}])
+    removed = []
+
+    class Stop(Exception):
+        pass
+
+    class Client:
+        """Stands where the app's client would: the first use of it ends the test's run."""
+        def __getattr__(self, name):
+            raise Stop()
+
+    with pytest.raises(Stop):
+        running.seed(Client(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now(),
+                     delete_file=removed.append)
+    assert removed == ["sample/ours.pdf"]
+    assert [row["id"] for row in mongo_db.documents.find({})] == ["theirs"]
+
+
+def test_the_old_barns_files_are_removed_before_the_guard_on_sending_goes_up(mongo_url, mongo_db, monkeypatch):
+    """A real file store is reached over the network, which the guard on sending refuses. The removal comes
+    first, so the store is reached; the request below would be refused inside the guard and the file kept."""
+    import http.client
+
+    from scripts.sample_barn import tags
+
+    asked = []
+    monkeypatch.setattr(http.client.HTTPConnection, "request",
+                        lambda self, method, url, *args, **kwargs: asked.append((method, url)))
+    mongo_db.documents.insert_one({"id": "ours", "storage_key": "sample/ours.pdf", **tags.tag_fields()})
+
+    def over_the_network(key):
+        http.client.HTTPConnection("store.invalid").request("DELETE", "/" + key)
+
+    class Stop(Exception):
+        pass
+
+    class Client:
+        """Stands where the app's client would: the first use of it ends the test's run."""
+        def __getattr__(self, name):
+            raise Stop()
+
+    with pytest.raises(Stop):
+        running.seed(Client(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now(),
+                     delete_file=over_the_network)
+    assert asked == [("DELETE", "/sample/ours.pdf")]
+    assert mongo_db.documents.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("named", [None, "r2"], ids=["no store named", "a store named without its settings"])
+def test_the_apps_stand_in_store_is_not_a_way_to_remove_a_file(named, mongo_db, monkeypatch):
+    """With no store named, or one named incompletely, the app falls back to a stand-in whose delete removes
+    nothing. Counting that as a removal would take the row and leave the file, so it is refused: the file is
+    counted as not removed and its row is kept."""
+    import storage
+
+    from scripts.sample_barn import tags, teardown
+
+    for name in ("STORAGE_PROVIDER", "STORAGE_ENDPOINT_URL", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
+                 "STORAGE_BUCKET", "STORAGE_PUBLIC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    if named:
+        monkeypatch.setenv("STORAGE_PROVIDER", named)
+    monkeypatch.setattr(storage, "_provider", None)
+    assert isinstance(storage.get_provider(), storage.LocalDevStorage)
+
+    remove = running.app_file_remover()
+    with pytest.raises(running.NoFileStore):
+        remove("sample/one.pdf")
+    mongo_db.documents.insert_one({"id": "ours", "storage_key": "sample/ours.pdf", **tags.tag_fields()})
+    removed = teardown.teardown(mongo_db, delete_file=remove)
+    assert removed == {"rows": {}, "files": 0, "files_failed": 1, "left": {}}
+    assert mongo_db.documents.count_documents({"id": "ours"}) == 1
+
+
+def test_the_way_to_remove_a_file_is_the_apps_own_store(monkeypatch):
+    import storage
+
+    asked = []
+
+    class Store:
+        async def delete(self, key):
+            asked.append(key)
+
+    monkeypatch.setattr(storage, "get_provider", lambda: Store())
+    remove = running.app_file_remover()
+    assert asked == [], "the store is not asked for until there is a file to remove"
+    remove("sample/one.pdf")
+    assert asked == ["sample/one.pdf"]
