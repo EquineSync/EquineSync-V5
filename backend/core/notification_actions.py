@@ -13,10 +13,10 @@ is never shown as needing action (rather than guessed), and a resolver that
 cannot read its records answers no. The Action needed view considers the
 reader's 200 most recent tracked notifications.
 
-Resolvers work on every notification of their type at once: each reads its
-records with one ``$in`` query and at most one more for the horses it checks
-ownership against, so a page costs at most two queries per tracked type
-however many notifications it holds.
+Resolvers work on every notification they answer for at once (types that share
+a resolver are answered together): each reads its records with one ``$in``
+query and at most one more for the horses it checks against, so a page costs
+at most two queries per resolver however many notifications it holds.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-# (db, notifications of one type, reader) -> {notification id: needs action}
+# (db, the notifications this resolver answers for, reader) -> {notification id: needs action}
 BatchResolver = Callable[[Any, List[Dict[str, Any]], Dict[str, Any]], Awaitable[Dict[str, bool]]]
 
 
@@ -153,39 +153,37 @@ async def _delegation_offered(db, items, user) -> Dict[str, bool]:
 
 
 INSTRUCTION_REVIEW_NEEDED = "care_instruction_review.review_needed"
-INSTRUCTION_URGENT_CHANGE = "care_instruction_review.urgent_change"
 
 
 async def _instruction_review(db, items, user) -> Dict[str, bool]:
-    """A care instruction changed (FF-08-R005): while the reader's own need for that change is open
-    (core/care_instruction_reviews). The notice names the change; the need is the reader's, so one reviewed, one
-    superseded by a newer version (whose own notice then waits), one closed because they no longer work the horse,
-    and no need at all (a manager told of an urgent change on a horse they don't work) all answer no.
+    """A care instruction changed (FF-08-R005): the review notice waits while the reader's own need for that change
+    is open (core/care_instruction_reviews). One reviewed, one superseded by a newer version (whose own notice then
+    waits) and one closed because they no longer work the horse all answer no. Management's urgent-change notice is
+    information only and isn't tracked: a manager who works the horse is sent their own review notice.
 
-    Care closes some needs only when it next reads them, so a stored ``open`` is taken only for the horse's current
-    barn and stay, as Care counts them (``_needs_this_stay``): a need left in a barn the horse has moved from, or
-    opened before it came back, never waits, as the review page of the barn the reader is in won't list it. A manager
-    who works the horse is sent both notices for an urgent change; the review notice is the one that waits. Only
-    while Care's reviews are on: with them off there is no page to review on. Two reads, the needs and their horses;
-    Care's records are only read."""
+    Care closes some needs only when it next reads them, so a stored ``open`` waits only where the reader's review page
+    would list it: in the barn the reader is in, for the horse's current barn and stay as Care counts them
+    (``_needs_this_stay``), and not for a horse whose owner removed the reader from it. Only while Care's reviews are
+    on: with them off there is no page to review on. Two reads, the needs and their horses; Care's records are only
+    read."""
     from core import care_instruction_reviews as cir
+    from core.tenancy import resolve_barn_id
     if not cir.enabled():
         return {n["id"]: False for n in items}
+    barn_id = resolve_barn_id(user)
     rows = await db[cir.REVIEWS].find(
-        {"change_id": {"$in": _event_ids(items)}, "worker_id": user.get("id"), "status": cir.OPEN},
+        {"change_id": {"$in": _event_ids(items)}, "worker_id": user.get("id"), "barn_id": barn_id, "status": cir.OPEN},
         {"_id": 0, "change_id": 1, "horse_id": 1, "barn_id": 1, "opened_at": 1}).to_list(None)
     horses = await _horses(db, [r.get("horse_id") for r in rows])
 
-    def this_stay(row) -> bool:
+    def listed(row) -> bool:
         horse = horses.get(row.get("horse_id"))
-        if not horse or horse.get("barn_id") != row.get("barn_id"):
+        if not horse or horse.get("barn_id") != barn_id or user.get("id") in cir._removed(horse):
             return False
         arrived = horse.get("moved_at")
         return not (isinstance(arrived, str) and arrived and str(row.get("opened_at") or "") < arrived)
-    open_changes = {r["change_id"] for r in rows if this_stay(r)}
-    asked = {n.get("event_id") for n in items if n.get("event_type") == INSTRUCTION_REVIEW_NEEDED}
-    return {n["id"]: n.get("event_id") in open_changes
-            and (n.get("event_type") == INSTRUCTION_REVIEW_NEEDED or n.get("event_id") not in asked) for n in items}
+    open_changes = {r["change_id"] for r in rows if listed(r)}
+    return {n["id"]: n.get("event_id") in open_changes for n in items}
 
 
 RESOLVERS: Dict[str, BatchResolver] = {
@@ -203,7 +201,6 @@ TRACKED = frozenset(RESOLVERS)   # always tracked; tracked() adds the switched o
 # ``action_needed`` and never appear in Action needed, as before.
 SWITCHED_RESOLVERS: Dict[str, BatchResolver] = {
     INSTRUCTION_REVIEW_NEEDED: _instruction_review,   # FF-29-R012 PR 1
-    INSTRUCTION_URGENT_CHANGE: _instruction_review,
 }
 
 
