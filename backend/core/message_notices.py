@@ -86,13 +86,21 @@ async def _session(db, user: Dict[str, Any], barn_id: Optional[str]) -> Optional
 
 
 async def _participant_reads(db, session: Dict[str, Any], message: Dict[str, Any]) -> bool:
-    """The participant inbox's own checks for this session."""
+    """The participant inbox's own checks for this session. A participant reply
+    (FF-28-R001 PR 3) is read in its conversation, so its root must pass them too:
+    the reply names everyone on the root, guardian copies included, and a guardian
+    copy who can't open the root can't read the reply either."""
     from core import participant_inbox as inbox
+    from core.participant_replies import MARKER
     try:
         context = await inbox.current_context(db, session)
         if not context:
             return False
         await inbox.authorize_row(db, session, context, message)
+        if message.get(MARKER) is True:
+            root = await db.messages.find_one({"id": message.get("inbox_root_id"), "barn_id": message.get("barn_id")},
+                                              {"_id": 0})
+            await inbox.authorize_row(db, session, context, root)
         return True
     except HTTPException:
         return False
@@ -164,10 +172,13 @@ async def current_readers(db, event: Dict[str, Any]) -> List[str]:
     return await readers(db, message) if message else []
 
 
-async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Optional[List[str]] = None) -> Optional[str]:
+async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Optional[List[str]] = None,
+               conversation_id: Optional[str] = None) -> Optional[str]:
     """One notice event per message (a retried send adds nothing). Returns its
     id, or None when no one but the sender can read the message. ``audience``
-    is the readers already worked out for this send, if any."""
+    is the readers already worked out for this send, if any. ``conversation_id``
+    is what the bell opens: the message itself, or for a reply (FF-28-R001 PR 3)
+    its conversation's root."""
     from core.participant_inbox import safe_name, text
     if audience is None:
         audience = await readers(db, message)
@@ -181,7 +192,8 @@ async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Op
         "recipient_user_ids": audience,
         "payload_snapshot": {"title": f"New message from {safe_name(sender.get('full_name'))}",
                              "subject": text(message.get("subject"))[:MAX_SUBJECT] or "New message",
-                             "message_id": message["id"], "conversation_id": message["id"], "priority": "routine"},
+                             "message_id": message["id"], "conversation_id": conversation_id or message["id"],
+                             "priority": "routine"},
     }
     await db.task_events.update_one({"id": eid}, {"$setOnInsert": event}, upsert=True)
     # Delivered in this request through the dispatcher's own path (readers
