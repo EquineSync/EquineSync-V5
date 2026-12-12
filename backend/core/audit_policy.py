@@ -151,6 +151,11 @@ UNRESOLVED = frozenset({
     # records a refused outcome and leaves the invoice, fee and claim unchanged.
     ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),
+    # FF-33-R001 PR 5, Q4 on #1670: the release step on Stripe's complete negative answer, behind each lookup's switch.
+    # Its refusals and its reads of Stripe come before the intent and write nothing; the release and its row are
+    # written in one transaction inside the action, whose outcome is refused when the invoice moved meanwhile.
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-release"),
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     ("GET", "/api/admin/billing/barn-platform-fee"),
     ("GET", "/api/admin/billing/barn-platform-fee/revenue"),

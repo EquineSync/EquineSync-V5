@@ -1175,13 +1175,14 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     # nothing is said of one; an expiry ignored before the release was in effect is answered by
     # test_an_expiry_ignored_while_the_release_was_off_is_answered_held.
     assert plookup.IGNORED_UNREAD not in step and plookup.IGNORED_EXPIRY not in step, step
-    # Past Stripe's resend limits an expired session's invoice stays held; any other may be paid, and the settle step
-    # follows, beside what an expiry or a return past the limits leaves (the reviews of the settle PR).
+    # Past Stripe's resend limits an expired session's invoice is released by the checkout release step (FF-33-R001
+    # PR 5); any other may be paid, and the settle step follows, beside what an expiry or a return past the limits
+    # leaves (the reviews of the settle PR).
     if status == "expired":
-        assert step.count(shared.STAYS_HELD) == 1 and "checkout settle step" not in step, step
+        assert step.count(shared.RELEASE_PAST_LIMIT) == 1 and "checkout settle step" not in step, step
         assert "webhooks finish" not in step, step
     else:
-        assert shared.STAYS_HELD not in step and "checkout settle step" in step, step
+        assert shared.RELEASE_PAST_LIMIT not in step and "checkout settle step" in step, step
         held = shared.RETURNED_PAST_LIMIT if status == "complete" else shared.UNPAID_PAST_LIMIT
         assert held in step, step
 
@@ -1231,12 +1232,14 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
     for case, fn, status, payment, basis, resend, ignored, text in _answer_combinations():
         low = text.lower()
         if ignored:
-            # Its expiry is recorded as ignored, and the ledger answers a resend of it as a duplicate: nothing
-            # releases the invoice. The answer says so, asks for no resend, names no limit or deadline, and promises
-            # no release or payment.
+            # Its expiry is recorded as ignored, and the ledger answers a resend of it as a duplicate: no event
+            # releases the invoice. The answer says so, asks for no resend, names no limit or deadline, promises no
+            # release by an event or payment, and names the checkout release step (FF-33-R001 PR 5).
             rest = text.replace(plookup.IGNORED_EXPIRY, "").lower()
             if plookup.IGNORED_EXPIRY not in text or plookup.IGNORED_UNREAD in text:
                 wrong.append((fn, case, "an expiry recorded as ignored is not answered as one"))
+            if shared.RELEASE_STEP not in text:
+                wrong.append((fn, case, "an expiry recorded as ignored is not told of the release step"))
             if (resend_word.search(rest) or shared.RESEND_LIMIT in text or released.search(rest) or "30 days" in text
                     or "settle step" in rest or plookup.INFERRED_STEP in text or "webhooks finish" in rest):
                 wrong.append((fn, case, "an expiry recorded as ignored is answered as if something could finish it"))
@@ -1305,10 +1308,11 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                 wrong.append((fn, case, "an open session asked about again omits a bank transfer since returned"))
         if status == "expired":
             # Its expiry event releases the invoice (FF-33-R001 PR 4): it is asked for, within Stripe's limits and
-            # the expiry's own 30 days, past which the invoice stays held; no payment comes to finish it.
+            # the expiry's own 30 days, past which the release step releases it (FF-33-R001 PR 5); no payment comes to
+            # finish it.
             if not asked or (not resend and not released.search(low)):
                 wrong.append((fn, case, "an expired session is not asked for the expiry that releases it"))
-            if shared.STAYS_HELD not in text or "For this session's expiry event, the 30 days" not in text:
+            if shared.RELEASE_PAST_LIMIT not in text or "For this session's expiry event, the 30 days" not in text:
                 wrong.append((fn, case, "an expired session is not told what follows past the limits"))
             if plookup.INFERRED_STEP in text or "webhooks finish" in low or "checkout settle step" in text:
                 wrong.append((fn, case, "an expired session's answer promises what will not come"))
@@ -1373,7 +1377,7 @@ def test_no_session_found_keeps_the_invoice_held_and_records_the_lookup(monkeypa
         assert r.status_code == 200, r.text
         body = r.json()
         assert (body["verdict"], body["bound"], body["bound_session"], body["sessions"]) == ("not_found", False, None, [])
-        assert "stays held" in body["next_step"] and "releasing it is not available yet" in body["next_step"]
+        assert "stays held" in body["next_step"] and "release it with the checkout release step" in body["next_step"]
         await _unchanged(db, row, held)
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"], entry["command_id"]) == ("not_found", None,
@@ -1571,7 +1575,7 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch
         if verdict == "bound":
             ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
             # FF-33-R001 PR 4: its expiry event releases the provider invoice, as the barn's does, so it is asked for
-            # within Stripe's limits and the expiry's own 30 days, past which the invoice stays held. The record holds
+            # within Stripe's limits and the expiry's own 30 days, past which the release step acts. The record holds
             # no expiry ignored before the release was in effect, so none is spoken of (the reviews of PR 4).
             # The 30-day rule still decides what is bound (31 days: expired_past_resend).
             step = body["next_step"]
@@ -1579,7 +1583,7 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_held(monkeypatch
                     "events is on record here; if the invoice still shows this attempt held, resend that event from "
                     "Stripe.") in step, step
             assert ends.strftime("%d %b %Y %H:%M UTC") in step, step
-            assert shared_lookup.RESEND_LIMIT + shared_lookup.STAYS_HELD in step, step
+            assert shared_lookup.RESEND_LIMIT + shared_lookup.RELEASE_PAST_LIMIT in step, step
             assert plookup_mod.IGNORED_UNREAD not in step and plookup_mod.IGNORED_EXPIRY not in step, step
             assert plookup_mod.INFERRED_STEP not in step  # no payment webhook will confirm anything
             stored = await db.provider_invoices.find_one({"id": row["id"]})
@@ -1631,8 +1635,9 @@ def test_a_lookup_again_after_a_bind_answers_from_its_row(monkeypatch):
         assert "does not release" not in detail["next_step"]
         # And past the limits, what an expiry or a return leaves beside the settle step (the barn's words).
         assert detail["next_step"].endswith(
-            IF_PAID_Q33 + " If it expired or was returned instead, and that event can no longer be resent, the invoice "
-            "stays held."), detail["next_step"]
+            IF_PAID_Q33 + " If it expired instead, and that event can no longer be resent, release the invoice with the "
+            "checkout release step (FF-33-R001 PR 5, Q4 on #1670); if it was returned instead, and that event can no "
+            "longer be resent, the invoice stays held."), detail["next_step"]
         # CodeRabbit on #1714 (51d08267): the row keeps the status the session had when it was bound.
         assert "unpaid when it was bound, so it may since have been paid" in detail["next_step"]
         assert "once the session is paid" not in detail["next_step"]

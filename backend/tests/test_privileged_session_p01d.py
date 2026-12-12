@@ -811,6 +811,8 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup": ("pinv_p01d", {"reason": "p01d lookup"}),
     "/api/admin/billing/invoices/{invoice_id}/checkout-settle": ("inv_p01d", {"reason": "p01d settle"}),
     "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle": ("pinv_p01d", {"reason": "p01d settle"}),
+    "/api/admin/billing/invoices/{invoice_id}/checkout-release": ("inv_p01d", {"reason": "p01d release"}),
+    "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release": ("pinv_p01d", {"reason": "p01d release"}),
     "/api/admin/billing/barn-credit/applications/{entry_id}/give-back": ("bce_p01d", {"reason": "p01d give back", "evidence_reference": "p01d-ref"}),
     "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
     "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
@@ -905,7 +907,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 52 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 54 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

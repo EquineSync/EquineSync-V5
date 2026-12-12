@@ -385,7 +385,7 @@ def test_a_session_the_lookup_bound_is_released_by_its_expiry(monkeypatch, rail,
 
 
 def _never_promised(step):
-    """An answer for a session whose expiry is recorded as ignored: no release promised, no resend asked, no limit or
+    """An answer for a session whose expiry is recorded as ignored: no release by an event promised, no resend asked, no limit or
     deadline named."""
     from core import invoice_checkout_lookup as shared
     assert "releases the invoice" not in step and "resend that event" not in step, step
@@ -399,8 +399,8 @@ def test_an_expired_session_whose_expiry_was_ignored_is_not_bound(monkeypatch, c
     was off, or with it on before this release was deployed, when the webhook ignored every expiry) is recorded as
     ignored, and the ledger answers its resend as a duplicate, so it cannot release the invoice. Binding that expired
     session would leave the invoice held with no way out, Q32's reason for not binding a session expired more than 30
-    days ago (`invoice_checkout_lookup`), so the lookup does not bind it: the claim stays held, where the release acts,
-    and the answer says so. A lookup again answers the same."""
+    days ago (`invoice_checkout_lookup`), so the lookup does not bind it: the claim stays held, where the checkout
+    release step acts (FF-33-R001 PR 5), and the answer names it. A lookup again answers the same."""
     from core import provider_checkout_lookup as plookup
 
     async def check(c, world):
@@ -428,7 +428,7 @@ def test_an_expired_session_whose_expiry_was_ignored_is_not_bound(monkeypatch, c
             assert (body["verdict"], body["bound"], body["bound_session"]) == (plookup.EXPIRY_IGNORED, False,
                                                                                 None), body
             assert body["next_step"] == plookup.EXPIRY_IGNORED_STEP, body["next_step"]
-            assert "stays held" in body["next_step"] and "needs the release" in body["next_step"]
+            assert "stays held" in body["next_step"] and "release it with the checkout release step" in body["next_step"]
             _never_promised(body["next_step"])
             assert await _stored(db, row) == held
         rows = await db.billing_actions.find({"action": plookup.LEDGER_ACTION}, {"_id": 0}).to_list(10)
@@ -443,7 +443,7 @@ def test_an_expired_session_whose_expiry_was_ignored_is_not_bound(monkeypatch, c
 def test_an_expiry_ignored_during_the_bind_is_answered_held(monkeypatch, status):
     """An expiry recorded as ignored after the lookup read the session but before it read the record again (an instance
     from before this release answering meanwhile): the session is bound, and the bind's answer says the invoice stays
-    held for manual reconciliation, asking for no resend. Stripe can expire a session it listed open at the read during
+    held for the checkout release step (FF-33-R001 PR 5), asking for no resend. Stripe can expire a session it listed open at the read during
     the bind too, and the record then shows that it did (the third review of PR 4)."""
     from core import provider_checkout_lookup as plookup
 
@@ -487,7 +487,8 @@ def test_an_expiry_ignored_during_the_bind_is_answered_held(monkeypatch, status)
 def test_a_bound_sessions_expiry_ignored_later_is_answered_held(monkeypatch):
     """A session the lookup bound while it was open, whose expiry then came while the release was not in effect (the
     switch turned off again, or an instance from before this release still answering): a lookup again finds that
-    expiry recorded as ignored and says the invoice stays held for manual reconciliation, asking for no resend."""
+    expiry recorded as ignored and says the invoice stays held for the checkout release step (FF-33-R001 PR 5), asking
+    for no resend."""
     from core import provider_checkout_lookup as plookup
 
     async def check(c, world):
@@ -510,7 +511,7 @@ def test_a_bound_sessions_expiry_ignored_later_is_answered_held(monkeypatch):
         assert detail["code"] == "already_bound_by_lookup" and detail["events_to_resend"] == [], detail
         step = detail["next_step"]
         assert step == "Stripe expired this session unpaid. " + plookup.IGNORED_EXPIRY, step
-        assert "stays held" in step and "manual reconciliation" in step
+        assert "stays held" in step and "release it with the checkout release step (FF-33-R001 PR 5" in step
         _never_promised(step)
         assert await _stored(db, row) == held
         assert project_provider_invoice(held)["collection_hold"] == HELD
