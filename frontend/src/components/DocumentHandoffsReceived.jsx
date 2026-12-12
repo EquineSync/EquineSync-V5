@@ -83,10 +83,9 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
         `/me/document-handoffs/${encodeURIComponent(handoff.id)}/documents/${encodeURIComponent(doc.id)}/download`,
         doc.filename, { requestConfig, current });
     } catch (err) {
-      if (!current()) return;
       const status = err?.response?.status;
       const fileGone = status === 404 && await readerRefused(err);
-      if (!current()) return;
+      if (!current()) return;   // the person or barn changed, during the read or while its answer was being read
       toast.error(fileGone ? STORED : refusedWords(err));
       // Only these answers mean the handoff, or this person's place in it, may have changed. The reader's own 404 does
       // not: the handoff still lists the document, so reading the list again would show the same.
