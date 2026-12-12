@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import QualityGatePanel from "../../components/QualityGatePanel";
 
 // FD-2026-09-09-31 — Features: detailed insight into each feature module's
@@ -32,7 +33,7 @@ export default function AdminFeatures() {
     setBusy(true);
     api.get("/admin/portal/assist/features", { params: { days } })
       .then((r) => { if (!cancelled) setReport(r.data); })
-      .catch((err) => toast.error(err?.response?.data?.detail || "Could not load the feature report."))
+      .catch((err) => toast.error(adminReadError(err, "Could not load the feature report.")))
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
   }, [days]);

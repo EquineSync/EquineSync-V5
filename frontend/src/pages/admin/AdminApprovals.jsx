@@ -7,6 +7,7 @@
  */
 import React, { useCallback, useEffect, useState } from "react";
 import { api, fmtDate } from "../../lib/api";
+import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import UserStatusBadge from "./UserStatusBadge";
 import UserDetailDrawer from "./UserDetailDrawer";
@@ -30,7 +31,7 @@ export default function AdminApprovals() {
       const { data } = await api.get("/admin/portal/approvals?limit=100");
       setItems(data.items);
     } catch (e) {
-      setErr(e?.response?.data?.detail || "Failed to load approvals.");
+      setErr(adminReadError(e, "Failed to load approvals."));
     } finally {
       setLoading(false);
     }
@@ -76,7 +77,7 @@ export default function AdminApprovals() {
       setOpenUserId(null);
       await load();
     } catch (e) {
-      setErr(e?.response?.data?.detail || "Action failed.");
+      setErr(adminErrorText(e, "Action failed."));
     } finally {
       setBusyAction(null);
     }

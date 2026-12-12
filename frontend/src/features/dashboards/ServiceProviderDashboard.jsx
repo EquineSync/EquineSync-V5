@@ -10,8 +10,12 @@ import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
+import ProviderServicesSection from "../providerServices/ProviderServicesSection";
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
+import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
+import ProviderDocumentHandoffsCard from "./ProviderDocumentHandoffsCard";
+import ProviderLocationRoster from "../../components/ProviderLocationRoster";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
 import {useAuth} from "../../context/AuthContext";
@@ -144,6 +148,8 @@ function ProviderWorkspace() {
           </div>
 
           <ProviderVisitsPointer />
+          {/* FF-26-R001: every horse shared with this provider, by where it is now (nothing shows where the switch is off). */}
+          <ProviderLocationRoster />
 
           <SectionEyebrow>Shared Context</SectionEyebrow>
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
@@ -211,10 +217,16 @@ function ProviderWorkspace() {
           <ProviderReportsCard state={reportingState} />
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
+          {/* FF-26-R006: handing documents to named people (nothing shows without the plan, or where the switch is off). */}
+          <ProviderDocumentHandoffsCard granted={documentsState === "granted"} messagingGranted={messagingState === "granted"}
+            horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
           <ProviderCredentialsCard />
+          <ProviderServicesSection />
           <ProviderClientsCard state={clientInvitesState} />
           <ProviderCareRemindersCard state={careRemindersState} horses={data.shared_horses || []} />
+          {/* FF-26-R004: "Before the visit" lists (nothing shows without the plan, or where the switch is off). */}
+          <ProviderVisitPrepCard granted={notesGranted} messagingGranted={messagingState === "granted"} horses={data.shared_horses || []} />
           <Card hover={false} className="mb-10" data-testid="provider-recurring-invoices-pointer" data-recurring-invoices-state={recurringInvoicesState}>
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>

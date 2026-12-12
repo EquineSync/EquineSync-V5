@@ -15,6 +15,7 @@ import { useSearchParams } from "react-router-dom";
  */
 import React, { useEffect, useState } from "react";
 import { api, activeBarn, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
@@ -71,7 +72,7 @@ function AdminSupportBody() {
       })
       .catch((e) => {
         if (cancelled||!current()) return;
-        setErr(e?.response?.data?.detail || "Failed to load tickets.");
+        setErr(adminReadError(e, "Failed to load tickets."));
         setLoading(false);
       });
     return () => { cancelled = true; };

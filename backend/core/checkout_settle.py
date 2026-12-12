@@ -85,6 +85,11 @@ ALREADY_RELEASED_BARN = ("This invoice was already settled, and its checkout cla
 RELEASED = ("The checkout the lookup bound for this invoice is no longer its open attempt: its own events released it "
             "(an expiry, or a returned bank transfer). The settle step does not apply to it, and a later checkout on it "
             "is settled by its own payment events. Nothing was read or changed.")
+# A provider invoice's session is cleared by its expiry alone (FF-33-R001 PR 4; a returned bank transfer leaves it), so
+# its answer names no other cause (the fourth review of PR 4).
+RELEASED_BY_EXPIRY = ("The checkout the lookup bound for this invoice is no longer its open attempt: its expiry "
+                      "released it. The settle step does not apply to it, and a later checkout on it is settled by its "
+                      "own payment events. Nothing was read or changed.")
 # Ended by its own events, whose release of the claim has not finished (the whole-PR and eleventh reviews): the event's
 # retry finishes it, and no other checkout can start until it does.
 RELEASING = ("The checkout the lookup bound for this invoice was ended by its own events (an expiry, or a returned "

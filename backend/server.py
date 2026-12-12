@@ -858,6 +858,11 @@ api_router.include_router(operations_router, dependencies=PRODUCT_FACILITY_DEPS)
 from core.contact_block_routes import build_router as build_contact_block_router, switched_on as contact_blocks_on
 api_router.include_router(build_contact_block_router(db=db, get_current_user=get_current_user),
                           dependencies=[_Depends(contact_blocks_on), *PRODUCT_FACILITY_DEPS])
+# FF-28-R009 PR 1: a person's first open of each wording of a message (core/message_opens.py), dormant behind
+# COMMS_FEATURES=opened_state. Its switch is read ahead of the facility gate too.
+from core.message_opens import build_router as build_message_opens_router, switched_on as message_opens_on
+api_router.include_router(build_message_opens_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(message_opens_on), *PRODUCT_FACILITY_DEPS])
 
 # FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
 # biosecurity, fire, weather and evacuation facts on an ordinary incident.

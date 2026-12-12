@@ -214,8 +214,15 @@ ACTIONS: Tuple[Action, ...] = (
            ("horse_daily_check_logs", "horse_ledger_alerts", "horse_ledger_alert_events", "horse_ledger_audit")),
     Action("missed_care", "FF-09", ("FF-09-R007",), "Sweep and acknowledge missed care", CURRENT,
            _r("POST /api/care/missed/sweep", "POST /api/care/missed/{miss_id}/acknowledge",
-              "POST /api/editor-commands/care_editor_miss/acknowledge"),
-           "require_capability('care:acknowledge_miss')", ("care_misses", "tasks", "notifications")),
+              "POST /api/editor-commands/care_editor_miss/acknowledge",
+              "GET /api/editor-commands/care_editor_miss/acknowledge/{request_id}"),
+           "require_capability('care:acknowledge_miss'); with IDENTITY_FEATURES=delegated_reach, acknowledging needs "
+           "it for every horse the miss names, or for a miss naming none from a source that holds it now "
+           "(core.delegation.require_for_horse_ids: by role, or from a delegator who holds it for that horse now), "
+           "the same for the care editor's source, receipt and private recovery drafts; the sweep, which names no "
+           "horse and which the task loop also runs every fifteen minutes (unless DISABLE_TASK_MATERIALIZER is set), "
+           "is unchanged",
+           ("care_misses", "tasks", "notifications")),
     Action("community_help", "FF-09", ("FF-09-R008",), "Community help reports, review and alerts", CURRENT,
            _r("PUT /api/community-help/settings/facility", "PUT /api/community-help/settings/trainer",
               "PUT /api/community-help/membership", "POST /api/community-help/tasks/{task_id}/report",

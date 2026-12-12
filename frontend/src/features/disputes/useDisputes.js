@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
-import { LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
+import { GONE, LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
 
 // FF-27-R008: every /disputes route answers 404 while PROVIDER_FEATURES omits
 // `disputes` (production). The list read is the probe: nothing about disputes
@@ -9,6 +9,9 @@ import { LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
 // (402, 403, 404) hides it again; a failed first load says nothing about the
 // switch, so it stays hidden; a failed reload after a good one says so.
 const HIDDEN = { available: false, items: [], kinds: null, failed: false };
+// Every write to a case raises its version (core/dispute_cases._act, core/invoice_disputes), so of two reads of one
+// case the higher version is the newer, whichever answered last.
+const newerThan = (shown, row) => Boolean(shown) && shown.version > row.version;
 
 export default function useDisputes() {
   const [state, setState] = useState(HIDDEN);
@@ -17,6 +20,17 @@ export default function useDisputes() {
   // view: a view closed and reopened mid-step sees it is still out and cannot send it again.
   const inflight = useRef(new Set());
   const [steps, setSteps] = useState({});
+  // List reads, counted as they are sent. A notice that waits for a fresh list (onceRead) carries the count from when
+  // its step's refusal arrived (since, taken by the case view), so only a list read sent after that speaks for its case.
+  const reads = useRef(0);
+  // Reads can answer out of order (a list read sent before a step and answered after it). So: a list is put in place
+  // only if no list read sent after it already has been (applied); a case keeps its newer version (newerThan); a case
+  // a step's, an intake's or a re-read's answer put in place is not removed by a list read that was already out then (placed); and
+  // a case the server said this reader is no party to is not put back by one (left). Each stamp is the number of
+  // list reads sent at that moment, so "sent after" is a larger number.
+  const applied = useRef(0);
+  const placed = useRef({});
+  const left = useRef({});
   const scope = useOperationalContext(() => {
     loaded.current = false; inflight.current.clear(); setSteps({}); setState(HIDDEN);
   });
@@ -24,18 +38,41 @@ export default function useDisputes() {
 
   const load = useCallback(async () => {
     const current = capture();
+    reads.current += 1;
+    const sent = reads.current;
     try {
       const { data } = await api.get(ROUTE, { ...requestConfig, params: { limit: LIST_LIMIT } });
       if (!current()) return false;
       if (!data || typeof data !== "object" || !Array.isArray(data.items)) throw new Error("Unexpected answer");
+      if (sent < applied.current) return true;   // a list read sent after this one is already in place
+      applied.current = sent;
       loaded.current = true;
-      setState({ available: true, items: data.items.filter(isServed), failed: false,
-        kinds: Array.isArray(data.kinds) ? data.kinds : null });
+      const listed = data.items.filter(isServed);
+      const kinds = Array.isArray(data.kinds) ? data.kinds : null;
+      setState((before) => {
+        const shown = new Map(before.items.map((item) => [item.id, item]));
+        const rows = listed.filter((row) => !(left.current[row.id] >= sent))
+          .map((row) => (newerThan(shown.get(row.id), row) ? shown.get(row.id) : row));
+        const brought = new Set(rows.map((row) => row.id));
+        const kept = before.items.filter((item) => !brought.has(item.id) && placed.current[item.id] >= sent);
+        return { available: true, items: [...kept, ...rows], failed: false, kinds };
+      });
+      // The list is every case as the server had it at some moment after this read was sent. A notice that said its
+      // case could not be read again carries the words for once it has been (onceRead) and the count of list reads
+      // sent when its step's refusal arrived (since). A list read sent after that has read the case again, so the
+      // notice stops saying the case may be out of date. One sent before it may have read the case before the
+      // refusal, so it changes nothing.
+      const waited = (step) => Boolean(step.notice?.onceRead) && step.notice.since < sent;
+      setSteps((before) => (Object.values(before).some(waited)
+        ? Object.fromEntries(Object.entries(before).map(([id, step]) => [id, waited(step)
+          ? { ...step, notice: { ok: step.notice.ok, text: step.notice.onceRead } } : step]))
+        : before));
       return true;
     } catch (error) {
       if (!current()) return false;
+      if (sent < applied.current) return true;   // what is shown was read after this read was sent
       const status = error?.response?.status;
-      if ([401, 402, 403, 404].includes(status)) { loaded.current = false; setState(HIDDEN); return false; }
+      if ([401, 402, 403, 404].includes(status)) { applied.current = sent; loaded.current = false; setState(HIDDEN); return false; }
       if (loaded.current) setState((before) => ({ ...before, failed: true }));
       return false;
     }
@@ -43,28 +80,34 @@ export default function useDisputes() {
 
   useEffect(() => { if (!locked) load(); }, [load, locked]);
 
-  // A step's answer is the whole case after the write; put it in place.
+  // A step's answer is the whole case after the write; put it in place, unless a newer read of it already is.
   const replace = useCallback((row) => {
     if (!isServed(row)) return;
-    setState((before) => ({ ...before, items: before.items.some((item) => item.id === row.id)
-      ? before.items.map((item) => (item.id === row.id ? row : item))
-      : [row, ...before.items] }));
+    placed.current[row.id] = reads.current;
+    setState((before) => {
+      const shown = before.items.find((item) => item.id === row.id);
+      if (newerThan(shown, row)) return before;
+      return { ...before, items: shown ? before.items.map((item) => (item.id === row.id ? row : item)) : [row, ...before.items] };
+    });
   }, []);
   const drop = useCallback((id) => {
+    left.current[id] = reads.current;
     setState((before) => ({ ...before, items: before.items.filter((item) => item.id !== id) }));
   }, []);
 
-  // Read one case again (after a 409, the server's own read is what is true now).
+  // Read one case again (after a 409, the server's own read is what is true now). Answers the case only when it
+  // was put in place; GONE when the server says this reader is no longer a party to it, so it left the list; and
+  // null when the read failed or answered something that is not a case, so what is shown is as old as before.
   const refresh = useCallback(async (id) => {
     const current = capture();
     try {
       const { data } = await api.get(`${ROUTE}/${id}`, requestConfig);
-      if (!current()) return null;
+      if (!current() || !isServed(data)) return null;
       replace(data);
       return data;
     } catch (error) {
       if (!current()) return null;
-      if (error?.response?.status === 404) drop(id);   // no longer a party to it
+      if (error?.response?.status === 404) { drop(id); return GONE; }
       return null;
     }
   }, [capture, requestConfig, replace, drop]);
@@ -79,9 +122,13 @@ export default function useDisputes() {
     inflight.current.delete(id);
     setSteps((before) => ({ ...before, [id]: { busy: false, notice } }));
   }, []);
+  // For a notice that waits for a fresh list: the stamp to take when the refusal arrives, and whether a list read
+  // sent after that stamp is already in place.
+  const stamp = useCallback(() => reads.current, []);
+  const readSince = useCallback((since) => applied.current > since, []);
 
   return {
     ...state, uid: user?.id || null, locked: Boolean(locked),
-    load, refresh, replace, drop, capture, requestConfig, steps, claim, settle,
+    load, refresh, replace, drop, capture, requestConfig, steps, claim, settle, stamp, readSince,
   };
 }
