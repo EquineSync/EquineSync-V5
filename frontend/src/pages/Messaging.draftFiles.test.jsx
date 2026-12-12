@@ -55,12 +55,13 @@ jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: 
   return { files, reads, ready: mockFiles.ready, error: error || mockFiles.error, offline: mockFiles.offline, busy, clearDisplay: () => setFilesState([]),
     // refresh reads the list again, as the real one does: busy at once, the list (what `server` holds, or the same one)
     // a moment later.
-    refresh: () => { mockFiles.refreshes += 1; setBusy(true);
+    refresh: async () => { mockFiles.refreshes += 1; setBusy(true);
+      if (mockFiles.refreshGate) await mockFiles.refreshGate;   // a read still on its way
       if (mockFiles.refreshFails) return Promise.resolve().then(() => { setError(mockFiles.refreshFails); setBusy(false); throw new Error(mockFiles.refreshFails); });
       return Promise.resolve().then(() => { setFiles(mockFiles.server || ((old) => old)); setBusy(false); }); },
     // listLater: the file list hasn't re-rendered with a new file yet when the next one is checked.
     // preserveGate: an upload still running.
-    preserve: async (file) => { await mockFiles.preserveGate; const row = { attachment_id: `id-${file.name}`, name: file.name, state: "ready" }; if (!mockFiles.listLater) setFiles((old) => [...old, row]); return row; },
+    preserve: async (file) => { if (mockFiles.preserveGate) await mockFiles.preserveGate; const row = { attachment_id: `id-${file.name}`, name: file.name, state: "ready" }; if (!mockFiles.listLater) setFiles((old) => [...old, row]); return row; },
     // retryReads: Try again reopens the list and reads it.
     retry: () => { mockFiles.calls.push(["retry"]); if (mockFiles.retryReads) { setError(""); setFiles(mockFiles.server || ((old) => old)); } },
     remove: async (id) => { mockFiles.calls.push(["remove", id]); setFiles((old) => old.filter((f) => f.attachment_id !== id)); },
@@ -82,7 +83,7 @@ beforeEach(() => {
   mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false; mockRecovery.stuck = null;
   mockRecovery.preserve = jest.fn().mockResolvedValue(true);
   Object.assign(mockRecovery, { copies: [], retained: false, writing: Promise.resolve(), fetching: Promise.resolve(), chooseCalls: 0, chooseFails: false });
-  Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false, offline: false, busy: false, refreshes: 0, server: null, refreshFails: "", retryReads: false, preserveGate: null });
+  Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false, offline: false, busy: false, refreshes: 0, server: null, refreshFails: "", retryReads: false, preserveGate: null, refreshGate: null });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
 });
@@ -549,8 +550,13 @@ test("a restore while the draft is ready reads the file list again before judgin
   await open();
   const before = mockFiles.refreshes;
   mockFiles.server = [row("f1", "report.pdf"), row("f9", "xray.png")];
+  let read;
+  mockFiles.refreshGate = new Promise((resolve) => { read = resolve; });
   const watch = watchUnavailable();
   await chooseCopy({ subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f9"] });
+  // The read after the restore is on its way: f9 is only being checked, never called unavailable.
+  expect(within(screen.getByTestId("message-attachments-unavailable")).getByRole("status")).toHaveTextContent("Checking the files chosen for this message…");
+  await act(async () => { read(); });
   watch.stop();
   expect(watch.seen.unavailable).toBe(false);
   expect(mockFiles.refreshes).toBe(before + 1);
@@ -563,8 +569,13 @@ test("a restore after a conflict at open is never judged against the list read b
   mockFiles.initial = [row("f1", "report.pdf")];
   await open();
   mockFiles.server = [row("f1", "report.pdf"), row("f9", "xray.png")];
+  let written;
+  mockRecovery.writing = new Promise((resolve) => { written = resolve; });
   const watch = watchUnavailable();
   await chooseCopy({ subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1", "f9"] });
+  // The copy is being written; the form on the page is still the empty one, and f1 isn't judged against it.
+  expect(screen.getByTestId("message-attachment-names")).not.toHaveTextContent("Not part of this message");
+  await act(async () => { written(); });
   watch.stop();
   expect(watch.seen.unavailable).toBe(false);
   expect(watch.seen.notPart).toBe(false);   // not even while the chosen copy is written, before its form is restored
