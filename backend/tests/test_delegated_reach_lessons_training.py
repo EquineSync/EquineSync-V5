@@ -266,7 +266,7 @@ def _answer(send):
     return response.status_code, body.get("detail") if isinstance(body, dict) else None
 
 
-MALFORMED = {"list": [], "dict": {"id": COMET}}
+MALFORMED = {"list": [], "nested-list": [[COMET]], "dict": {"id": COMET}}
 MALFORMED_CASES = {   # case: (lesson or session fields, the request)
     "lesson-complete": ({}, lambda client, uid, rid: act(client, uid, rid, "complete")),
     "lesson-reopen": ({"completed": True, "completed_at": "2026-01-01T00:00:00+00:00", "status": "completed"},
@@ -285,7 +285,8 @@ MALFORMED_CASES = {   # case: (lesson or session fields, the request)
 @pytest.mark.parametrize("who", ["role-holder", "delegate"])
 @pytest.mark.parametrize("case", sorted(MALFORMED_CASES))
 def test_a_malformed_horse_field_gets_the_routes_own_answer_not_a_500(client, db, monkeypatch, case, who, value):
-    # A substitute horse stored as a list or an object names no horse anyone can check: with the switch on, the route
+    # A substitute horse stored as an empty list, a list of lists or an object names no horse anyone can check (the
+    # lessons fence's $nin does not look inside a nested list, and nor does the reach): with the switch on, the route
     # answers as it does with the switch off (a completion's is the parties review), for a role holder and a delegate.
     fields, send = MALFORMED_CASES[case]
     uid = "tr_other" if who == "role-holder" else "groom_d"
@@ -336,16 +337,22 @@ def test_a_lesson_naming_that_horse_only_as_the_horse_ridden_is_refused(client, 
     assert lesson(db, "l_rode_comet") == before
 
 
-@pytest.mark.parametrize("field", ["substitute_horse_id", "actual_horse_id"])
-def test_a_horse_field_holding_a_list_is_read_for_the_horses_in_it_as_the_lessons_fence_reads_it(client, db, reach, field):
+@pytest.mark.parametrize("order", ["fenced-last", "fenced-first"])
+@pytest.mark.parametrize("field", ["horse_id", "substitute_horse_id", "actual_horse_id"])
+def test_a_horse_field_holding_a_list_is_read_for_the_horses_in_it_as_the_lessons_fence_reads_it(client, db, reach, field,
+                                                                                                  order):
     """The round-4 review of this slice. The lessons list leaves out a lesson whose horse field is a list holding a
-    horse the reader was removed from (``lesson_horse_fence``: ``$nin`` matches a list's elements), so the delegator
-    does not see it, and the delegate does not act on it either. A list of horses the delegator reaches goes ahead."""
+    horse the reader was removed from (``lesson_horse_fence``: ``$nin`` matches a list's elements, wherever in the list),
+    so the delegator does not see it, and the delegate does not act on it either. A list of horses the delegator reaches
+    goes ahead."""
     from routes.operations import lesson_horse_fence
     delegate(db, "tr_removed", "groom_d")
-    add_lesson(db, "l_list_comet", DASHER, _future(14), **{field: [DASHER, COMET]})
+    horses = [DASHER, COMET] if order == "fenced-last" else [COMET, DASHER]
+    add_lesson(db, "l_list_comet", DASHER, _future(14), **{field: horses})
     add_lesson(db, "l_list_swap", DASHER, _future(15), **{field: [SWAP]})
-    assert db.lessons.count_documents({"id": "l_list_comet", **lesson_horse_fence([COMET])}) == 0   # the delegator's read
+    # The fence any reader removed from Comet gets: it leaves out the one and keeps the other.
+    assert db.lessons.count_documents({"id": "l_list_comet", **lesson_horse_fence([COMET])}) == 0
+    assert db.lessons.count_documents({"id": "l_list_swap", **lesson_horse_fence([COMET])}) == 1
     before = lesson(db, "l_list_comet")
     for action in ("cancel", "reschedule"):
         assert refused(act(client, "groom_d", "l_list_comet", action)), action
@@ -356,7 +363,7 @@ def test_a_horse_field_holding_a_list_is_read_for_the_horses_in_it_as_the_lesson
 
 def test_a_sessions_substitute_holding_a_list_is_read_for_the_horses_in_it(client, db, reach):
     delegate(db, "tr_removed", "groom_d")
-    for training_id, horses in (("t_list_comet", [COMET]), ("t_list_swap", [SWAP])):
+    for training_id, horses in (("t_list_comet", [COMET, SWAP]), ("t_list_swap", [SWAP])):   # Comet first (round 5)
         db.training.insert_one({"id": training_id, "barn_id": BARN, "horse_id": DASHER, "trainer_id": "tr_other",
                                 "trainer_name": "Tr_Other", "date": _future(9)[:10], "status": "scheduled",
                                 "created_at": _iso(), "substitute_horse_id": horses})
