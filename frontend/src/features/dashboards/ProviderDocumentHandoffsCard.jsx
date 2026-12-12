@@ -61,9 +61,11 @@ function Handoffs({ messagingGranted, horses }) {
       <h2 className="font-display text-2xl text-equine-ink">Hand documents to someone</h2>
       <p className="text-[12.5px] text-equine-inkMuted mt-1">
         Choose some of your uploaded documents on a shared horse, say what they are for, and name who receives them: the
-        horse's owner, its trainer or its barn's admin and managers. They can open them while you keep the handoff and
-        they stay connected to the horse. Nobody is notified. If your access to a horse ends, its handoffs leave this list
-        and can no longer be withdrawn here, but their recipients keep them: withdraw one first if they should not.
+        horse's owner, its trainer or its barn's admin and managers. They can open a document only while you keep the
+        handoff, you have not archived the document, the horse is still at the barn it was at when you made the handoff,
+        and they are still one of those people. Nobody is notified. If your access to a horse ends, its handoffs leave
+        this list and can no longer be withdrawn here, but their recipients keep them: withdraw one first if they should
+        not.
       </p>
       {stale ? (
         <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-document-handoffs-stale">

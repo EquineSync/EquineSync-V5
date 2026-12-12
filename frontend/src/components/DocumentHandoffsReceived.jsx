@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, activeBarn, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -9,8 +9,9 @@ import { openProtectedFile } from "../lib/openProtectedFile";
 // (GET /me/document-handoffs, core/provider_document_handoffs.py). Nothing shows until the server answers with a list:
 // where the switch is off it answers 404, and a read that fails for another reason cannot tell, so it shows nothing
 // either. With horseId, only that horse's handoffs show; none shows nothing.
-// The server lists a handoff only while the provider has not withdrawn it and this person is still connected to the
-// horse in that barn, and lists only the documents in it that can still be opened.
+// The server lists a handoff only while the provider has not withdrawn it, the horse is still in the barn the handoff
+// was made in, and this person is still its owner, its trainer or that barn's admin or manager. It lists only the
+// documents in it that can still be opened: one the provider archives is left out.
 export const PURPOSE_LABEL = {
   visit_results: "Visit results", certificate: "Certificate", care_instructions: "Care instructions",
   follow_up: "Follow-up", other: "Other",
@@ -24,13 +25,25 @@ const GONE = new Set([401, 403, 404]);
 const STORED = "This document's stored file could not be read, so it was not opened. Ask the provider who handed it to you for the file.";
 const REFUSED = {
   401: "This document could not be opened.", 403: "This document could not be opened.",
-  404: "This document is no longer available to open here.",   // withdrawn, no longer this person's, or its stored file is gone
+  404: "This document is no longer available to open here.",   // withdrawn, switched off, or no longer this person's
   409: STORED, 422: STORED,                                    // the stored file is incomplete, fails its check or waits on a policy
   503: "This document cannot be opened right now. Try again later.",
 };
 const refusedWords = (err) => (!err?.response
   ? "No answer came back, so the document was not opened. Check your connection and try again."
   : REFUSED[err.response.status] || "This document could not be opened. Try again.");
+// A file is asked for as a blob (lib/openProtectedFile), so the body of a refused Open arrives as one. The stored
+// file's reader refuses with { detail: { code, message } } (core/input_recovery.fail); a route refuses with a sentence.
+// Only a 404 needs telling apart: the handoff's own 404 means it changed, the reader's means the stored file is gone
+// while the handoff still lists the document.
+const readerRefused = (err) => new Promise((resolve) => {
+  const body = err?.response?.data;
+  if (!(body instanceof Blob)) { resolve(Boolean(body?.detail?.code)); return; }
+  const file = new FileReader();
+  file.onload = () => { try { resolve(Boolean(JSON.parse(file.result)?.detail?.code)); } catch (unreadable) { resolve(false); } };
+  file.onerror = () => resolve(false);
+  file.readAsText(body);
+});
 
 export default function DocumentHandoffsReceived(props) {
   const { user } = useAuth() || {};
@@ -43,14 +56,19 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
   const [opening, setOpening] = useState(null);   // the document being read, as "handoff:document". One at a time.
   const scope = useOperationalContext(() => { setItems(null); setStale(false); });
   const { capture, requestConfig } = scope;
+  // An Open refused with 404 reads the list again, and Open is offered again while that read is out, so two reads
+  // can be out together and answer in either order. Only the latest read's answer or failure is used.
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++latest.current;
     const current = capture();
     try {
       const { data } = await api.get("/me/document-handoffs", requestConfig);
-      if (current() && Array.isArray(data?.items)) { setItems(data.items); setStale(false); }
+      if (!current() || mine !== latest.current) return;
+      if (Array.isArray(data?.items)) { setItems(data.items); setStale(false); }
     } catch (err) {
       // Switched off, or no longer this person's to read: nothing shows. Any other failure keeps what is shown, marked.
-      if (!current()) return;
+      if (!current() || mine !== latest.current) return;
       if (GONE.has(err?.response?.status)) setItems(null);
       else setStale(true);
     }
@@ -66,9 +84,13 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
         doc.filename, { requestConfig, current });
     } catch (err) {
       if (!current()) return;
-      toast.error(refusedWords(err));
-      // Only these answers mean the handoff, or this person's place in it, may have changed.
-      if (GONE.has(err?.response?.status)) load();
+      const status = err?.response?.status;
+      const fileGone = status === 404 && await readerRefused(err);
+      if (!current()) return;
+      toast.error(fileGone ? STORED : refusedWords(err));
+      // Only these answers mean the handoff, or this person's place in it, may have changed. The reader's own 404 does
+      // not: the handoff still lists the document, so reading the list again would show the same.
+      if (GONE.has(status) && !fileGone) load();
     } finally {
       setOpening(null);
     }
@@ -80,8 +102,9 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
     <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
       <div className="label-eyebrow">Documents handed to you</div>
       <p className="text-[12.5px] text-equine-inkMuted mt-1">
-        Documents a provider chose to hand to you, with what they are for. They stay here while the provider keeps the
-        handoff and you are connected to the horse.
+        Documents a provider chose to hand to you, with what they are for. A handoff stays here only while the provider
+        keeps it, the horse is still at the barn it was at when the handoff was made, and you are still the horse's
+        owner, its trainer or an admin or manager of that barn. A document the provider archives can no longer be opened.
       </p>
       {stale ? (
         <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-stale`}>
