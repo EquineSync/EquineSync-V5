@@ -731,6 +731,10 @@ test("a second click while a copy is written changes nothing, and the hold lasts
   await act(async () => { fireEvent.click(choose); });
   expect(mockRecovery.chooseCalls).toBe(1);
   expect(sendButton()).toBeDisabled();
+  // Files hold Send too (f1 is chosen and being checked): their notice is the one Send points to, and the copy
+  // notice isn't shown beside it.
+  expect(sendButton()).toHaveAccessibleDescription("Checking the files chosen for this message…");
+  expect(screen.queryByText("Opening the chosen copy…")).not.toBeInTheDocument();
   await act(async () => { written(); });
   expect(sendButton()).not.toBeDisabled();
 });
@@ -784,4 +788,17 @@ test("while a chosen copy is written, Send says why it is held", async () => {
   expect(sendButton()).toHaveAccessibleDescription("Opening the chosen copy…");
   await act(async () => { written(); });
   expect(screen.queryByText("Opening the chosen copy…")).not.toBeInTheDocument();
+});
+
+test("after a copy choice fails, a form with no files is released, and its notice is gone", async () => {
+  await open();
+  await act(async () => { mockRecovery.become("conflict"); });
+  mockRecovery.chooseFails = true;
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Chosen", visibility: "staff_only", draft_attachment_ids: [] } } }];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  expect(screen.queryByText("Opening the chosen copy…")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Typed" } });
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Kept" } });
+  expect(sendButton()).not.toBeDisabled();
 });
