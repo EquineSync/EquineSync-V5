@@ -364,8 +364,9 @@ describe("through the real API client", () => {
   });
 
   // The same for an error response: the second answer is saved but answered 503, and the first read lands while it is on
-  // its way, so the client refuses that error too, as belonging to an earlier session. The card goes by the client's mark
-  // on the error (lib/api.js), whichever of the two it is: no toast says it failed, and the card shows the answer.
+  // its way, so the client refuses that error too, as belonging to an earlier session. This pins the error path through
+  // the real client: no toast says it failed, and the card shows the answer. (That the card goes by the client's mark,
+  // not the wording, is pinned with the mocked client in DelegationCard.test.jsx.)
   test("an accept whose error response the client refuses, because an earlier accept's read of the signed-in user landed while it was on its way, shows no failure toast, and the card shows the answer", async () => {
     jest.useFakeTimers();
     try {
