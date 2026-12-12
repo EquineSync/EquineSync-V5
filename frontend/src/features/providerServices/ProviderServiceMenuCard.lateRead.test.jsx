@@ -23,7 +23,7 @@ const service = (over = {}) => ({
   agreement_link: null, active: true, terms_version: 1, revision: 1, created_at: "2026-12-01T10:00:00+00:00",
   updated_at: "2026-12-01T10:00:00+00:00", terms: "Cancel 24 hours ahead.", ...over,
 });
-const RETIRED = { active: false, revision: 2, updated_at: "2026-12-06T09:00:00+00:00" };
+const RETIRED = { active: false, revision: 2 };   // retire_service changes these two of the fields a menu row shows
 const FIRST = service();
 const SECOND = service({ id: "psv_2", name: "Corrective shoeing", price_type: "quote", price_cents: null });
 const menu = (...items) => ({ data: { items, location_types: ["barn_visit", "clinic", "mobile"], price_types: ["fixed", "estimate", "quote"] } });

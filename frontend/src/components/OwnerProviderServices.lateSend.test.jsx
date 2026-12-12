@@ -32,15 +32,20 @@ const service = (over = {}) => ({
 const SHOEING = service({ id: "psv_2", name: "Full set of shoes", description: "Four shoes, hot fitted.", price_cents: 18000 });
 const NOTE = "Describe what you need; the provider reviews it like any request.";
 const publicMenu = (services) => ({ provider: { id: "p1", name: "Dr Avery Vet" }, services, custom_request: { available: true, note: NOTE } });
-// A request for the shoes this person sent earlier, still waiting for the provider (my_requests' row shape).
-const WAITING_ROW = {
-  id: "psr_7", provider_user_id: "p1", provider_name: "Dr Avery Vet", service_id: "psv_2", custom_title: null,
-  service: { id: "psv_2", name: "Full set of shoes", location_type: "barn_visit", price_type: "fixed", price_cents: 18000,
+// The owner's own request row, as a saved send and the list of requests both return it
+// (core.provider_service_menu._request_view): the request for the trim.
+const row = (over = {}) => ({
+  id: "psr_1", provider_user_id: "p1", provider_name: "Dr Avery Vet", service_id: "psv_1", custom_title: null,
+  service: { id: "psv_1", name: "Routine trim", location_type: "barn_visit", price_type: "fixed", price_cents: 8500,
     agreement_link: null, terms_version: 2, terms: "Cancel 24 hours ahead.", seller_kind: "provider", seller_id: "p1" },
   horse_id: HORSE, horse_name: "Bella", barn_id: "b1", requester_user_id: "o1", requester_name: "Olive Owner",
   details: null, status: "submitted", decision: null, revision: 1,
-  created_at: "2026-12-05T09:00:00+00:00", updated_at: "2026-12-05T09:00:00+00:00",
-};
+  created_at: "2026-12-05T09:00:00+00:00", updated_at: "2026-12-05T09:00:00+00:00", ...over,
+});
+// A request for the shoes this person sent earlier, still waiting for the provider.
+const WAITING_ROW = row({ id: "psr_7", service_id: "psv_2",
+  service: { id: "psv_2", name: "Full set of shoes", location_type: "barn_visit", price_type: "fixed", price_cents: 18000,
+    agreement_link: null, terms_version: 2, terms: "Cancel 24 hours ahead.", seller_kind: "provider", seller_id: "p1" } });
 const refused = (status, detail) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: { detail } } });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const reads = (route) => api.get.mock.calls.filter(([url]) => url === route).length;
@@ -114,12 +119,16 @@ test("a send from before the section hid, still reading the menu, does not relea
   const button = screen.getByTestId("owner-provider-request-send");
   expect(button).toHaveTextContent("Sending...");
   expect(button).toBeDisabled();
+  // The button is disabled, so nobody can press it. The form is submitted directly to show the gate itself holds.
   fireEvent.submit(screen.getByTestId("owner-provider-request-form"));
   await act(settle);
   expect(api.post).toHaveBeenCalledTimes(3);
 });
 
-test("a send from before the section hid, still reading the menu, does not release a newer withdrawal", async () => {
+// On screen nothing could go wrong here even before the fix: while a withdrawal is out every button that writes is
+// disabled, because they follow "Withdrawing...". What the earlier send did free was the gate underneath, the one
+// thing that stops a second write when a button is not disabled. This test holds that gate on its own.
+test("a send from before the section hid, still reading the menu, does not free the gate a newer withdrawal holds", async () => {
   mine = [WAITING_ROW];
   const post = await hiddenMidSend();
   // The provider took the trim off their menu. The earlier send is refused for that, reads the list (answered, so the
@@ -134,6 +143,7 @@ test("a send from before the section hid, still reading the menu, does not relea
   await openMenu();
   fireEvent.click(await screen.findByTestId("owner-provider-custom-open"));
   fireEvent.change(screen.getByTestId("owner-provider-request-title"), { target: { value: "Check a loose shoe" } });
+  fireEvent.change(screen.getByTestId("owner-provider-request-details"), { target: { value: "Near hind, since Tuesday." } });
   const withdrawal = held();
   api.post.mockReturnValueOnce(withdrawal.promise);
   fireEvent.click(screen.getByTestId("owner-provider-request-withdraw-psr_7"));
@@ -143,6 +153,8 @@ test("a send from before the section hid, still reading the menu, does not relea
   // The earlier send's menu read answers, and that send ends. The withdrawal is still out, so nothing else is sent.
   await act(async () => { earlierMenuRead.resolve({ data: publicMenu([SHOEING]) }); await settle(); });
   expect(screen.getByTestId("owner-provider-request-withdraw-psr_7")).toHaveTextContent("Withdrawing...");
+  expect(screen.getByTestId("owner-provider-request-send")).toBeDisabled();
+  // Send is disabled, so nobody can press it. The form is submitted directly to show the gate itself holds.
   fireEvent.submit(screen.getByTestId("owner-provider-request-form"));
   await act(settle);
   expect(api.post).toHaveBeenCalledTimes(3);
@@ -159,7 +171,8 @@ test("a request whose answer was lost keeps its id while the section is hidden, 
   // The person opens the provider again and sends the same request, unchanged.
   await openMenu();
   fireEvent.click(await screen.findByTestId("owner-provider-service-ask-psv_1"));
-  api.post.mockResolvedValueOnce({ data: { id: "psr_1", status: "submitted" } });
+  api.post.mockResolvedValueOnce({ data: row() });
+  mine = [row()];
   fireEvent.click(screen.getByTestId("owner-provider-request-send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
   const [first, second, third] = api.post.mock.calls;
@@ -167,4 +180,5 @@ test("a request whose answer was lost keeps its id while the section is hidden, 
   expect(first[1].operation_id).toEqual(expect.any(String));
   expect(second).toEqual(first);   // the retry before the section hid: the same request, the same id
   expect(third).toEqual(first);    // and after it was listed again
+  expect(await screen.findByTestId("owner-provider-request-psr_1")).toHaveTextContent("Routine trim");
 });

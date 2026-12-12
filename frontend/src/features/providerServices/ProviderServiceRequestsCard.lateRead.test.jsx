@@ -25,7 +25,8 @@ const request = (over = {}) => ({
   status: "submitted", decision: null, revision: 1, created_at: "2026-12-05T09:00:00+00:00", updated_at: "2026-12-05T09:00:00+00:00",
   ...over,
 });
-const ACCEPTED = { status: "accepted", decision: { by: "p1", at: "2026-12-06T09:00:00+00:00", note: null }, revision: 2 };
+const ACCEPTED = { status: "accepted", decision: { by: "p1", at: "2026-12-06T09:00:00+00:00", note: null }, revision: 2,
+  updated_at: "2026-12-06T09:00:00+00:00" };
 const FIRST = request();
 const SECOND = request({ id: "psr_2", service_id: null, service: null, custom_title: "Pre-purchase help", details: "A second opinion on a sale horse." });
 const list = (...items) => ({ data: { items } });

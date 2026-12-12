@@ -45,7 +45,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const horse = useRef(horseId); horse.current = horseId;
   const loaded = useRef(false);
   // Hides the section and forgets what was on screen. The operation ids stay: a send can be out, or its answer lost,
-  // when the list is refused, and the person was told that sending it again unchanged won't make a second request.
+  // when the list is refused, and a person who saw the notice for a lost answer was told that sending it again
+  // unchanged won't make a second request.
   // (The server looks an id up for the person who sent it. After a change of person, role or barn this section stays
   // hidden, so it sends no request for a service, until the page builds it again.)
   const reset = useCallback(() => {
@@ -180,7 +181,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         if (error?.response?.status === 409) await loadRequests();
       }
     } finally {
-      if (writeNo.current === write) {   // otherwise a later write holds them now
+      if (writeNo.current === write) {   // not when a later write has started: the gate is that write's to free
         gate.current = false;
         if (current()) setSending(false);
       }
