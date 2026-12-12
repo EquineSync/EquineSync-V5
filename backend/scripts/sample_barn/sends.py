@@ -188,3 +188,44 @@ def nothing_leaves() -> Iterator[Held]:
             setattr(owner, attribute, _refusing(held, path, asynchronous=asynchronous))
             restore.callback(setattr, owner, attribute, original)
         yield held
+
+
+# ---- notices the app queues for its dispatcher ------------------------------------------------------------------
+
+#: Where the app queues a notice for its dispatcher (``notifications.drain_once``).
+NOTICE_COLLECTION = "task_events"
+
+#: How long a notice the seed queued stays out of a running server's reach.
+#: The seed delivers its notices itself well inside this; the lease only
+#: matters to a run that is stopped half way, which leaves this long to run
+#: the teardown (or the seed again) before a server would deliver them.
+NOTICE_LEASE_HOURS = 6
+
+#: The name the seed's claim carries, so a claimed notice can be told apart.
+NOTICE_CLAIM_TOKEN = "sample-barn-seed"
+
+#: What every sample person who signs in sets, through the app's own
+#: preference route, as soon as their account exists: notices arrive in the
+#: app only. Text messages are off by default and the seed never opts anyone
+#: in. One place, so a ruling changes one thing.
+QUIET_PREFERENCES = {"email_enabled": False, "push_enabled": False, "digest_enabled": False}
+
+
+def claim_new_notice(collection_name: str, row: MutableMapping[str, Any]) -> None:
+    """Claim a queued notice as it is stored (the ``on_insert`` hook of
+    ``tags.tagging``).
+
+    A server running on the same database looks for queued notices every few
+    seconds and would deliver one the seed queued, by mail too, before the
+    seed got to it. The dispatcher skips a notice another pass has claimed, so
+    the seed stores each of its notices already claimed, in the dispatcher's
+    own field and form, and then delivers it itself with no mailer
+    (``run.settle_notices``)."""
+    if collection_name != NOTICE_COLLECTION or row.get("dispatched_at"):
+        return
+    from datetime import timedelta
+
+    import notifications
+
+    until = notifications._now() + timedelta(hours=NOTICE_LEASE_HOURS)
+    row.setdefault("dispatch_claim", {"token": NOTICE_CLAIM_TOKEN, "until": notifications._iso(until)})

@@ -88,6 +88,7 @@ class _State:
         self.database: Optional[str] = None
         self.originals: Dict[str, Any] = {}
         self.tally = Tally()
+        self.on_insert: Optional[Any] = None
 
     def applies(self, collection) -> bool:
         return self.database is not None and collection.database.name == self.database
@@ -104,10 +105,13 @@ class _State:
 _state = _State()
 
 
-def _tagged_copy(document: Any) -> Dict[str, Any]:
+def _tagged_copy(document: Any, collection: Any = None) -> Dict[str, Any]:
     if not isinstance(document, MutableMapping):
         raise UncoveredWrite("only plain documents can be tagged")
-    return {**document, **tag_fields()}
+    copy = {**document, **tag_fields()}
+    if _state.on_insert is not None and collection is not None:
+        _state.on_insert(collection.name, copy)
+    return copy
 
 
 def _with_set_on_insert(update: Any) -> Any:
@@ -143,7 +147,7 @@ def _wrappers() -> Dict[str, Any]:
     async def insert_one(self, document, *args, **kwargs):
         if not _state.applies(self):
             return await original["insert_one"](self, document, *args, **kwargs)
-        tagged = _tagged_copy(document)
+        tagged = _tagged_copy(document, self)
         result = await original["insert_one"](self, tagged, *args, **kwargs)
         document.setdefault("_id", tagged["_id"])   # the driver's contract: the caller's row gains its _id
         _state.count(self)
@@ -153,7 +157,7 @@ def _wrappers() -> Dict[str, Any]:
         if not _state.applies(self):
             return await original["insert_many"](self, documents, *args, **kwargs)
         documents = list(documents)
-        tagged = [_tagged_copy(document) for document in documents]
+        tagged = [_tagged_copy(document, self) for document in documents]
         result = await original["insert_many"](self, tagged, *args, **kwargs)
         for document, stored in zip(documents, tagged):
             document.setdefault("_id", stored["_id"])
@@ -232,9 +236,13 @@ WRITE_METHODS = ("insert_one", "insert_many", "update_one", "update_many", "find
 
 
 @contextmanager
-def tagging(database_name: str) -> Iterator[Tally]:
+def tagging(database_name: str, on_insert: Optional[Any] = None) -> Iterator[Tally]:
     """Tag every row this process writes to ``database_name`` until the block
-    ends. Yields a live ``Tally``."""
+    ends. Yields a live ``Tally``.
+
+    ``on_insert(collection_name, row)`` is called with each row about to be
+    inserted, tag already on it, and may add to it. The seed uses it for one
+    thing: a queued notice is claimed as it is stored (``sends.claim_new_notice``)."""
     from motor.motor_asyncio import AsyncIOMotorCollection
 
     with _state.lock:
@@ -242,6 +250,7 @@ def tagging(database_name: str) -> Iterator[Tally]:
             raise RuntimeError("tagging is already on")
         _state.database = database_name
         _state.tally = Tally()
+        _state.on_insert = on_insert
     names: List[str] = []
     try:
         for name in WRITE_METHODS:
@@ -256,6 +265,7 @@ def tagging(database_name: str) -> Iterator[Tally]:
         with _state.lock:
             _state.database = None
             _state.originals = {}
+            _state.on_insert = None
 
 
 def tagging_is_on() -> bool:

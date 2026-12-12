@@ -8,10 +8,12 @@ A pack is a module with:
               means the routes are always mounted. A pack whose switch is off
               in the target is not built: its rows are reported as gaps, never
               faked.
+``NEEDS``     optional: the names of packs that must have been built first.
+              Where one was not, this pack is not built either.
 ``build``     ``build(run)`` builds the pack's rows through the app's own
               routes, as the sample people themselves.
 
-``PACKS`` lists them in the order they are built. A later pack may read what
+``all_packs`` lists them in the order they are built. A later pack may read what
 an earlier one left in ``run.made``.
 """
 from __future__ import annotations
@@ -46,5 +48,8 @@ def switches_off(pack, env: Mapping[str, str]) -> Tuple[Switch, ...]:
     return tuple(switch for switch in pack.SWITCHES if not switch.on(env))
 
 
-#: Every pack, in build order.
-PACKS: Tuple = ()
+def all_packs() -> Tuple:
+    """Every pack, in build order."""
+    from scripts.sample_barn.packs import grounds, herd, people, places
+
+    return (people, grounds, places, herd)

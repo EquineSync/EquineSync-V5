@@ -101,6 +101,27 @@ def test_an_insert_is_stored_with_the_tag(motor, mongo_db):
     assert tally.tagged == {"horses": 3} and tally.foreign == {}
 
 
+def test_the_insert_hook_sees_each_row_with_its_tag_and_may_add_to_it(motor, mongo_db):
+    seen = []
+
+    def hook(collection_name, row):
+        seen.append((collection_name, tags.is_tagged(row)))
+        if collection_name == "notices":
+            row["claimed"] = True
+
+    async def work(database):
+        with tags.tagging(database.name, on_insert=hook):
+            await database.notices.insert_one({"id": "one"})
+            await database.things.insert_many([{"id": "two"}, {"id": "three"}])
+        await database.notices.insert_one({"id": "after"})
+
+    motor(work)
+    assert seen == [("notices", True), ("things", True), ("things", True)]
+    assert mongo_db.notices.find_one({"id": "one"})["claimed"] is True
+    assert "claimed" not in mongo_db.things.find_one({"id": "two"})
+    assert "claimed" not in mongo_db.notices.find_one({"id": "after"}), "the hook ends with the block"
+
+
 def test_an_upsert_is_tagged_only_when_it_inserts(motor, mongo_db):
     mongo_db.settings.insert_one({"id": "shared", "value": 1})
 

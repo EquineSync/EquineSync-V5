@@ -1,0 +1,386 @@
+"""A whole seed run, through the app, against the app's own test database.
+
+One fixture runs the seed twice and leaves the second run's barn in place for the tests to read:
+
+1. anchored at a month end, every switch the packs name on;
+2. anchored at a clock-change day, from a cast with extra unknown keys, with a pack's switch off.
+
+Then each test looks at one thing: every row is tagged, no row the seed did not make was written to, nothing was
+sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first, and
+the teardown puts every collection back as it was while look-alike rows survive.
+
+Expectations are read from the cast fixture (``tests/fixtures/sample_barn_cast.json``); nothing about it is counted
+here. No person, horse or barn is named in a test id.
+"""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import json
+import os
+import re
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts.sample_barn import cast as casting
+from scripts.sample_barn import clock, gaps, layout, locks, screens, sends, settings, tags, teardown
+from scripts.sample_barn import run as running
+from scripts.sample_barn.driver import Driver
+from scripts.sample_barn.packs import all_packs, grounds, herd, places
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
+PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
+
+MONTH_END = dt.date(2027, 1, 31)
+CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
+
+# Rows that look like sample rows and are not. They are in the database before the seed and must be there, unchanged,
+# after the teardown.
+LOOK_ALIKES = {
+    "barns": [{"id": "barn_lookalike", "name": "named like the sample barn"}],
+    "users": [{"id": "user_lookalike", "full_name": "named like a sample person", "demo_seed": True,
+               "demo_seed_key": "an-older-seed"}],
+    "horses": [{"id": "horse_lookalike", "name": "named like a sample horse", "barn_id": "barn_lookalike"}],
+    "task_events": [{"id": "event_lookalike", "barn_id": "barn_lookalike", "event_type": "task.created",
+                     "dispatched_at": "2026-01-01T00:00:00+00:00"}],
+}
+
+
+def _untagged(database):
+    return teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}})
+
+
+@pytest.fixture(scope="module")
+def seeded(app_client, mongo_client):
+    """Two seed runs (see the module's words), then the barn left in place."""
+    from core.db import db as app_db
+
+    database = mongo_client[app_db.name]
+    sheet = json.loads(FIXTURE.read_text())
+    second_sheet = copy.deepcopy(sheet)
+    second_sheet["a_key_the_seed_does_not_know"] = {"anything": [1, 2, 3]}
+    second_sheet["people"][0]["a_field_the_seed_does_not_know"] = "ignored"
+    second_sheet["horses"][0]["a_field_the_seed_does_not_know"] = ["ignored"]
+
+    with pytest.MonkeyPatch.context() as patch:
+        # The switch the places pack names, on in the app for the whole module; each run is told separately
+        # whether it is on in "the target".
+        patch.setenv("FACILITY_FEATURES", "locations")
+        teardown.teardown(database)                      # a barn an earlier, interrupted run left behind
+        for name, rows in LOOK_ALIKES.items():
+            database[name].delete_many({"id": {"$in": [row["id"] for row in rows]}})
+            database[name].insert_many([dict(row) for row in rows])
+        before = teardown.snapshot(database)
+
+        env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD}
+        first = running.seed(app_client, database, env, casting.build(sheet), clock.Anchor(MONTH_END))
+        after_first = SimpleNamespace(untagged=_untagged(database), rows=dict(first.rows))
+
+        env_off = {key: value for key, value in env.items() if key != "FACILITY_FEATURES"}
+        cast = casting.build(second_sheet)
+        second = running.seed(app_client, database, env_off, cast, clock.Anchor(CLOCK_CHANGE_DAY))
+
+        state = SimpleNamespace(database=database, before=before, first=first, after_first=after_first,
+                                second=second, cast=cast, env=env_off, client=app_client, removed=None)
+
+        def remove():
+            if state.removed is None:
+                state.removed = running.remove(database, env_off)
+            return state.removed
+        state.remove = remove
+        try:
+            yield state
+        finally:
+            remove()
+            for name, rows in LOOK_ALIKES.items():
+                database[name].delete_many({"id": {"$in": [row["id"] for row in rows]}})
+
+
+@pytest.fixture(scope="module")
+def hands(seeded):
+    return Driver(seeded.client, seeded.cast.private_words())
+
+
+def _as(hands, seeded, role):
+    """A session for the first person of the cast who signs in with ``role``."""
+    person = next(entry for entry in seeded.cast.sign_ins() if entry.role == role)
+    if not hands.signed_in(person.key):
+        with tags.tagging(seeded.database.name):         # a sign-in stores a session row: tagged, so it is removed
+            hands.sign_in(person.key, person.email, PASSWORD)
+    return hands.as_(person.key)
+
+
+# ---- the tag ---------------------------------------------------------------------------------------------
+
+def test_every_pack_was_built_by_the_first_run(seeded):
+    assert seeded.first.built == [pack.NAME for pack in all_packs()]
+    assert seeded.first.off == {} and seeded.first.rows_off == []
+
+
+def test_every_row_the_seed_stored_carries_the_tag(seeded):
+    """Whatever was untagged before the seed is what is untagged after it, row for row: the seed added no row
+    without the tag and changed none that lacked it."""
+    assert seeded.after_first.untagged == seeded.before
+    assert _untagged(seeded.database) == seeded.before
+    assert sum(seeded.after_first.rows.values()) > 0
+
+
+def test_the_seed_wrote_to_no_row_it_did_not_make(seeded):
+    assert seeded.first.foreign == {} and seeded.second.foreign == {}
+
+
+def test_every_tagged_row_carries_the_version_and_the_older_seeds_exclusion_field(seeded):
+    for name in seeded.second.rows:
+        wrong = seeded.database[name].count_documents({
+            tags.TAG_FIELD: True, "$or": [{tags.VERSION_FIELD: {"$ne": tags.tag_fields()[tags.VERSION_FIELD]}},
+                                          {tags.EXCLUSION_FIELD: {"$ne": True}}]})
+        assert wrong == 0, name
+
+
+# ---- nothing is sent -------------------------------------------------------------------------------------
+
+def test_the_seed_sent_nothing(seeded):
+    """No outbound path was tried, and every letter the app composed was held, not sent."""
+    for report in (seeded.first, seeded.second):
+        assert report.held["refused"] == []
+        assert sum(report.held["mail_not_sent"].values()) > 0       # the invitations, composed and held
+        assert report.notices_waiting == 0
+
+
+def test_no_notice_of_the_seeds_is_left_for_a_server_to_deliver(seeded):
+    events = seeded.database[sends.NOTICE_COLLECTION]
+    assert events.count_documents(tags.TAG_FILTER) > 0
+    assert events.count_documents({**tags.TAG_FILTER, "dispatched_at": {"$exists": False}}) == 0
+    assert events.count_documents({**tags.TAG_FILTER, "dispatch_claim": {"$exists": True}}) == 0
+    channels = {channel for row in events.find(tags.TAG_FILTER, {"dispatched_channels": 1})
+                for channel in row.get("dispatched_channels") or []}
+    assert channels <= {"inbox"}
+    assert seeded.second.notices_settled == events.count_documents(tags.TAG_FILTER)
+
+
+def test_every_sample_person_has_mail_push_and_text_notices_off(seeded):
+    users = {row["id"] for row in seeded.database.users.find(tags.TAG_FILTER, {"id": 1})}
+    assert len(users) == len(seeded.cast.sign_ins())
+    preferences = {row["user_id"]: row for row in seeded.database.notification_preferences.find(tags.TAG_FILTER)}
+    assert set(preferences) == users
+    for row in preferences.values():
+        assert row["email_enabled"] is False and row["push_enabled"] is False and row["digest_enabled"] is False
+        assert row.get("sms_enabled") is False and row.get("sms_consent_status") == "not_opted_in"
+        assert row.get("inbox_enabled") is True
+
+
+def test_the_look_alike_notice_was_left_alone(seeded):
+    row = seeded.database.task_events.find_one({"id": "event_lookalike"})
+    assert row["dispatched_at"] == "2026-01-01T00:00:00+00:00" and "dispatch_claim" not in row
+
+
+# ---- the sign-ins ----------------------------------------------------------------------------------------
+
+def test_each_person_who_signs_in_reaches_their_home(seeded, hands):
+    with tags.tagging(seeded.database.name):
+        found = screens.problems(hands, seeded.cast, lambda key: PASSWORD, screens.home_reads(seeded.cast))
+    assert found == []
+
+
+def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands):
+    with tags.tagging(seeded.database.name):
+        found = screens.problems(hands, seeded.cast, lambda key: PASSWORD,
+                                 screens.row_reads(screens.supplied_rows()))
+    assert screens.supplied_rows() == [1]
+    assert found == []
+
+
+def test_each_sign_in_holds_the_app_role_its_cast_role_means(seeded, hands):
+    made_a_barn = {casting.CREATES_FIRST_BARN, casting.CREATES_SECOND_BARN}
+    with tags.tagging(seeded.database.name):
+        for person in seeded.cast.sign_ins():
+            session = (hands.as_(person.key) if hands.signed_in(person.key)
+                       else hands.sign_in(person.key, person.email, PASSWORD))
+            me = session.get("/auth/me")
+            # The app makes a barn's creator its manager; everyone else holds the role they were invited as.
+            assert me["role"] == ("barn_manager" if person.arrives in made_a_barn else person.app_role), person.role
+
+
+def test_a_person_who_does_not_sign_in_has_no_account(seeded, hands):
+    quiet = [person for person in seeded.cast.people if not person.signs_in]
+    assert quiet
+    for person in quiet:
+        assert seeded.database.users.count_documents({"full_name": person.display_name}) == 0
+        if person.email:
+            assert seeded.database.users.count_documents({"email": person.email.lower()}) == 0
+            with tags.tagging(seeded.database.name):     # the app counts a failed sign-in: tagged, so it is removed
+                answer = seeded.client.post("/api/auth/login", json={"email": person.email, "password": PASSWORD})
+            assert answer.status_code in (400, 401)
+
+
+def test_a_child_rider_is_a_profile_under_the_guardians_account(seeded):
+    children = seeded.cast.arriving(casting.GUARDED_RIDER)
+    assert children
+    for child in children:
+        profile = seeded.database.student_profiles.find_one({**tags.TAG_FILTER, "display_name": child.display_name})
+        assert profile is not None and profile.get("birthdate") is None
+        guardian = seeded.database.users.find_one({"email": seeded.cast.person(child.guardian).email.lower()})
+        link = seeded.database.guardian_links.find_one({"student_profile_id": profile["id"]})
+        assert link["guardian_user_id"] == guardian["id"] and link["status"] == "active"
+        assert seeded.database.riders.count_documents({"full_name": child.display_name}) == 0
+
+
+def test_the_two_barns_exist_and_the_second_has_no_horses(seeded, hands):
+    names = {row["name"] for row in seeded.database.barns.find(tags.TAG_FILTER)}
+    assert names == {seeded.cast.barn_name, seeded.cast.second_barn_name}
+    second = _as(hands, seeded, seeded.cast.arriving(casting.CREATES_SECOND_BARN)[0].role)
+    assert second.get("/horses") == []
+
+
+# ---- the barn, against the cast --------------------------------------------------------------------------
+
+def test_the_horses_are_the_casts_with_their_details_and_owners(seeded, hands):
+    cast = seeded.cast
+    listed = {row["name"]: row for row in _as(hands, seeded, "barn_manager").get("/horses")}
+    assert sorted(listed) == sorted(horse.name for horse in cast.horses)
+    owner_ids = {}
+    for person in cast.people:
+        if person.signs_in and person.email:
+            owner_ids[person.key] = seeded.database.users.find_one({"email": person.email.lower()})["id"]
+        elif person.arrives == casting.OWNER_RECORD:
+            owner_ids[person.key] = seeded.database.owners.find_one({"full_name": person.display_name})["id"]
+    for horse in cast.horses:
+        row = listed[horse.name]
+        assert row["owner_id"] == owner_ids[horse.owner]
+        assert row["stall"] == horse.stall
+        assert row.get("barn_name") == horse.barn_name and row.get("breed") == horse.breed
+        assert row.get("color") == horse.colour and row.get("discipline") == horse.discipline
+        assert row.get("age") == (None if horse.age is None else int(horse.age))
+        assert row.get("height_hands") == horse.height_hh
+        assert row.get("feed_plan") and row.get("turnout_group")
+        stored = seeded.database.horses.find_one({"id": row["id"]})
+        assert stored.get("sex") == (horse.sex if horse.sex not in (None, herd.TO_CONFIRM) else None)
+
+
+def test_the_stall_board_shows_the_casts_stalls(seeded, hands):
+    cast = seeded.cast
+    records = [row["data"] for row in _as(hands, seeded, "barn_manager").get("/feature-modules/stall-map")["records"]]
+    by_status = {}
+    for data in records:
+        by_status.setdefault(data["status"], {})[data["stall_id"]] = data
+    assert sorted(by_status["occupied"]) == sorted(cast.stalls_filled())
+    assert sorted(by_status["hold"]) == sorted(cast.stalls_on_hold())
+    assert set(by_status) == {"occupied", "hold"}
+    for horse in cast.horses:
+        assert by_status["occupied"][horse.stall]["horse_name"] == horse.name
+    for stall, reason in cast.holds:
+        assert by_status["hold"][stall]["notes"] == reason
+    # An empty stall has no entry: that is how the board shows it open.
+    assert not {data["stall_id"] for data in records} & set(cast.stalls_empty())
+    places_on_board = {(data["row"], data["column"]) for data in records}
+    assert len(places_on_board) == len(records)
+    assert all(1 <= row <= grounds.BOARD_ROWS and 1 <= column <= grounds.BOARD_COLUMNS
+               for row, column in places_on_board)
+
+
+def test_the_building_is_recorded(seeded, hands):
+    rows = _as(hands, seeded, "barn_manager").get("/locations")
+    by_type = {}
+    for row in rows:
+        by_type.setdefault(row["type"], []).append(row["name"])
+    assert sorted(by_type["stall"]) == sorted(layout.stalls())
+    assert sorted(by_type["paddock"]) == sorted(layout.PADDOCKS)
+    assert sorted(by_type["arena"]) == sorted(layout.ARENAS)
+    for room, kind in layout.ROOMS:
+        assert by_type[kind] == [room]
+
+
+def test_every_horse_has_an_emergency_contact_a_turnout_group_and_a_feed_plan(seeded, hands):
+    cast = seeded.cast
+    manager = _as(hands, seeded, "barn_manager")
+    contacts = {row["data"]["horse_name"]: row["data"]
+                for row in manager.get("/feature-modules/emergency-contacts")["records"]}
+    turnout = manager.get("/feature-modules/pasture-schedule")["records"]
+    out_together = [name for row in turnout for name in row["data"]["horse_names"].split(", ")]
+    assert sorted(out_together) == sorted(horse.name for horse in cast.horses)
+    assert {row["data"]["pasture"] for row in turnout} <= set(layout.PADDOCKS)
+    today = manager.get("/tasks/today")
+    fed = {horse_id for group in today["groups"].values() for task in group if task["category"] == "feed"
+           for horse_id in task["linked_horse_ids"]}
+    ids = {row["name"]: row["id"] for row in manager.get("/horses")}
+    for horse in cast.horses:
+        owner = cast.person(horse.owner)
+        assert contacts[horse.name]["person_name"] == owner.display_name
+        assert contacts[horse.name]["phone"] == owner.phone
+        assert ids[horse.name] in fed
+
+
+def test_an_owner_who_signs_in_sees_their_own_horses(seeded, hands):
+    cast = seeded.cast
+    owners = [person for person in cast.sign_ins() if person.role == "horse_owner"]
+    assert owners
+    with tags.tagging(seeded.database.name):
+        for person in owners:
+            session = (hands.as_(person.key) if hands.signed_in(person.key)
+                       else hands.sign_in(person.key, person.email, PASSWORD))
+            mine = sorted(row["name"] for row in session.get("/owner/horses")["items"] if row.get("owned"))
+            assert mine == sorted(horse.name for horse in cast.horses_of(person.key))
+
+
+def test_every_phone_number_stored_is_one_the_cast_gave(seeded):
+    given = {person.phone for person in seeded.cast.people if person.phone}
+    stored = {row.get("phone") for name in ("users", "owners") for row in seeded.database[name].find(tags.TAG_FILTER)}
+    stored |= {row["data"]["phone"] for row in seeded.database.emergency_contacts.find(tags.TAG_FILTER)}
+    assert stored - {None} <= given
+
+
+# ---- the second run --------------------------------------------------------------------------------------
+
+def test_a_second_run_removes_the_first_and_builds_the_barn_again(seeded):
+    assert seeded.second.removed_first == seeded.after_first.rows
+    assert seeded.database.horses.count_documents(tags.TAG_FILTER) == len(seeded.cast.horses)
+    assert seeded.database.users.count_documents(tags.TAG_FILTER) == len(seeded.cast.sign_ins())
+
+
+def test_each_run_is_anchored_on_the_day_it_was_given(seeded):
+    assert seeded.first.anchor == MONTH_END.isoformat()
+    assert seeded.second.anchor == CLOCK_CHANGE_DAY.isoformat()
+
+
+def test_a_pack_whose_switch_is_off_is_not_built_and_its_rows_are_gaps(seeded):
+    assert seeded.first.rows.get("facility_locations", 0) > 0
+    assert seeded.second.off == {places.NAME: [str(switch) for switch in places.SWITCHES]}
+    assert seeded.second.rows_off == list(places.ROWS)
+    assert places.NAME not in seeded.second.built
+    assert seeded.database.facility_locations.count_documents(tags.TAG_FILTER) == 0
+    assert any(places.NAME in line and "FACILITY_FEATURES=locations" in line for line in seeded.second.lines())
+
+
+def test_a_cast_with_keys_the_seed_does_not_know_still_seeds(seeded):
+    """The second run's cast carried an unknown top-level key and an unknown field on a person and on a horse."""
+    assert seeded.second.built == [pack.NAME for pack in all_packs() if pack.NAME != places.NAME]
+
+
+def test_the_report_names_no_person_horse_or_barn(seeded):
+    cast = seeded.cast
+    words = "\n".join(seeded.first.lines() + seeded.second.lines() + gaps.lines()).lower()
+    names = {cast.barn_name, cast.second_barn_name} | {horse.name for horse in cast.horses}
+    for person in cast.people:
+        names |= {value for value in (person.display_name, person.email, person.phone) if value}
+    for name in names:
+        assert not re.search(r"(?<!\w)" + re.escape(name.lower()) + r"(?!\w)", words)
+    assert PASSWORD.lower() not in words
+
+
+# ---- the teardown ----------------------------------------------------------------------------------------
+
+def test_the_teardown_puts_every_collection_back_and_look_alikes_survive(seeded):
+    """Every collection, compared before the seed and after the teardown. The look-alike rows were in the database
+    before the seed, so they are part of ``before`` and must still be there."""
+    removed = seeded.remove()
+    assert sum(removed["rows"].values()) >= sum(seeded.second.rows.values())
+    after = teardown.snapshot(seeded.database)
+    assert after == seeded.before
+    assert teardown.count_tagged(seeded.database) == {}
+    for name, rows in LOOK_ALIKES.items():
+        for row in rows:
+            kept = seeded.database[name].find_one({"id": row["id"]}, {"_id": 0})
+            assert kept == row, name

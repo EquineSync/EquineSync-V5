@@ -14,8 +14,9 @@ Order, and why:
    today's anchor, so everything moves to the new day.
 4. Each pack whose switches are on is built, through the app's own routes,
    with tagging on and nothing able to leave the process.
-5. The notices the build queued are settled inside the app, so a running
-   server finds none waiting to be sent.
+5. After each pack, the notices it queued are delivered inside the app only.
+   Each was stored already claimed, so a server running on the same database
+   never gets to one first.
 """
 from __future__ import annotations
 
@@ -36,6 +37,7 @@ class Run:
     anchor: Anchor
     env: Mapping[str, str]
     database: Any                                   # the plain (blocking) database, for reading back only
+    held: Any = None                                # sends.Held: the letters the app would have mailed, in memory
     made: Dict[str, Any] = field(default_factory=dict)      # what earlier packs left for later ones (ids by key)
     notes: List[str] = field(default_factory=list)          # things the report should say
 
@@ -61,6 +63,7 @@ class Report:
     foreign: Dict[str, int] = field(default_factory=dict)          # writes that reached a row the seed did not make
     held: Dict[str, Any] = field(default_factory=dict)             # what was stopped from being sent
     notices_settled: int = 0
+    notices_waiting: int = 0
     notes: List[str] = field(default_factory=list)
 
     def lines(self) -> List[str]:
@@ -69,7 +72,7 @@ class Report:
             out.append(f"Removed the previous sample barn first: {sum(self.removed_first.values())} rows.")
         out.append("Packs built: " + (", ".join(self.built) or "none") + ".")
         for name, switches in sorted(self.off.items()):
-            out.append(f"Pack not built (gap): {name}: {', '.join(switches)} is off in this environment.")
+            out.append(f"Pack not built (gap): {name}: off or missing in this environment: {', '.join(switches)}.")
         if self.rows_off:
             out.append("Screen rows left as gaps by a switch: " + ", ".join(str(row) for row in sorted(self.rows_off)) + ".")
         out.append(f"Tagged rows: {sum(self.rows.values())} in {len(self.rows)} collections.")
@@ -81,33 +84,43 @@ class Report:
         mail = self.held.get("mail_not_sent") or {}
         out.append(f"Sent: nothing. Mail the app would have sent and did not: {sum(mail.values())}. "
                    f"Outbound requests refused: {len(self.held.get('refused') or [])}.")
-        out.append(f"Notices settled inside the app: {self.notices_settled}.")
+        out.append(f"Notices delivered inside the app only: {self.notices_settled}.")
+        if self.notices_waiting:
+            out.append(f"Notices still queued: {self.notices_waiting}. A running server delivers them when the seed's "
+                       f"claim on them ends ({sends.NOTICE_LEASE_HOURS} hours after they were stored); the teardown removes them.")
         out.extend(self.notes)
         return out
 
 
-def _settle_notices(driver: Driver, database) -> int:
+def settle_notices(driver: Driver, database) -> int:
     """Deliver, inside the app only, every notice the seed's own rows queued.
 
-    A task the seed creates queues a notice for the app's dispatcher. Left
-    queued, a running server would pick it up and could mail it. Dispatching
-    it here with no mailer delivers the in-app notice and marks it done, which
-    is what the dispatcher itself does where mail is not configured.
-    """
+    Each was stored already claimed (``sends.claim_new_notice``), so no
+    running server has touched it. Dispatching it here with no mailer is what
+    the app's own dispatcher does with a notice it has claimed where mail is
+    not configured: the in-app notice is written and the notice is marked
+    done. Returns how many were delivered."""
     import notifications
     from core.db import db
 
-    waiting = [row["id"] for row in database.task_events.find(
+    waiting = [row["id"] for row in database[sends.NOTICE_COLLECTION].find(
         {**tags.TAG_FILTER, "dispatched_at": {"$exists": False}}, {"_id": 0, "id": 1}) if row.get("id")]
 
     async def settle() -> int:
         done = 0
         for event_id in waiting:
-            if await notifications.dispatch_now(db, event_id, None):
+            event = await db[sends.NOTICE_COLLECTION].find_one({"id": event_id}, {"_id": 0})
+            if event and not event.get("dispatched_at"):
+                await notifications.dispatch_claimed(db, event, None)
                 done += 1
         return done
 
     return driver.client.portal.call(settle) if waiting else 0
+
+
+def notices_waiting(database) -> int:
+    """Notices of the seed's that are still queued."""
+    return database[sends.NOTICE_COLLECTION].count_documents({**tags.TAG_FILTER, "dispatched_at": {"$exists": False}})
 
 
 def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -> Report:
@@ -122,23 +135,30 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
 
     report = Report(version=VERSION, anchor=anchor.today.isoformat())
-    with sends.nothing_leaves() as held, tags.tagging(database.name) as tally:
+    with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice) as tally:
         report.removed_first = teardown.teardown(database)["rows"]
-        run = Run(driver=Driver(client), cast=cast, anchor=anchor, env=env, database=database)
-        for pack in packs.PACKS:
-            off = packs.switches_off(pack, env)
-            if off:
-                report.off[pack.NAME] = [str(switch) for switch in off]
-                report.rows_off.extend(row for row in pack.ROWS if row not in report.rows_off)
-                continue
-            pack.build(run)
-            report.built.append(pack.NAME)
-        report.notices_settled = _settle_notices(run.driver, database)
+        run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
+                  database=database, held=held)
+        try:
+            for pack in packs.all_packs():
+                off = packs.switches_off(pack, env)
+                missing = [name for name in getattr(pack, "NEEDS", ()) if name not in report.built]
+                if off or missing:
+                    report.off[pack.NAME] = [str(switch) for switch in off] + [f"pack {name}" for name in missing]
+                    report.rows_off.extend(row for row in pack.ROWS if row not in report.rows_off)
+                    continue
+                pack.build(run)
+                report.built.append(pack.NAME)
+                report.notices_settled += settle_notices(run.driver, database)
+        finally:
+            # A run that stops half way still delivers what it queued, in the app only.
+            report.notices_settled += settle_notices(run.driver, database)
+            report.notices_waiting = notices_waiting(database)
         report.foreign = dict(tally.foreign)
         report.held = held.summary()
         report.notes = list(run.notes)
     report.rows_off = [row for row in report.rows_off
-                       if not any(row in pack.ROWS for pack in packs.PACKS if pack.NAME in report.built)]
+                       if not any(row in pack.ROWS for pack in packs.all_packs() if pack.NAME in report.built)]
     report.rows = teardown.count_tagged(database)
     return report
 

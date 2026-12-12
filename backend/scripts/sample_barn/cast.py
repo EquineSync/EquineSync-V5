@@ -135,6 +135,10 @@ class Cast:
     horses: Tuple[Horse, ...]
     skit_moments: Tuple[SkitMoment, ...]
     holds: Tuple[Tuple[str, str], ...]          # (stall, reason)
+    town: Optional[str] = None                  # barn.town, as written
+    address: Optional[str] = None               # barn.address, where the file has one
+    state: Optional[str] = None                 # barn.state, where the file has one
+    country: Optional[str] = None               # barn.country, where the file has one
 
     # ---- people ----------------------------------------------------------
     def person(self, key: str) -> Person:
@@ -149,6 +153,20 @@ class Cast:
 
     def arriving(self, how: str) -> List[Person]:
         return [entry for entry in self.people if entry.arrives == how]
+
+    def private_words(self) -> Tuple[str, ...]:
+        """Every word of this cast that must never reach a terminal or a log:
+        names (whole, and each part of three letters or more), addresses,
+        phone numbers, horse and barn names."""
+        words = {self.barn_name, self.second_barn_name}
+        for person in self.people:
+            words.update(value for value in (person.display_name, person.email, person.phone, person.practice,
+                                             person.business) if value)
+        for horse in self.horses:
+            words.update(value for value in (horse.name, horse.barn_name) if value)
+        for whole in list(words):
+            words.update(part for part in whole.replace(",", " ").split() if len(part) >= 3)
+        return tuple(sorted(words))
 
     # ---- horses and stalls -----------------------------------------------
     def horse(self, name: str) -> Horse:
@@ -263,6 +281,10 @@ def check(sheet: Any) -> List[str]:
                                Role(None, None)).signs_in == how and row.get("signs_in") is True]
         if len(makers) != 1:
             problems.append(f"people must hold exactly one person who creates {what}")
+        for index in makers:
+            # The app's sign-up for a barn's owner takes a phone number.
+            if not _text(people[index].get("phone")):
+                problems.append(f"people[{index}].phone is missing for a person who creates a barn")
 
     building = set(layout.stalls())
     held: Dict[str, int] = {}
@@ -289,6 +311,13 @@ def check(sheet: Any) -> List[str]:
             names[name] = index
         if row.get("owner") not in keys:
             problems.append(f"{where}.owner does not name a person")
+        else:
+            owner = people[keys[row["owner"]]]
+            role = ROLES.get(owner.get("role") if isinstance(owner.get("role"), str) else None, Role(None, None))
+            how = role.signs_in if owner.get("signs_in") is True else role.no_sign_in
+            if how in (GUARDED_RIDER, CREATES_SECOND_BARN, None):
+                # The app takes a member of the barn or one of its owner records as a horse's owner.
+                problems.append(f"{where}.owner names a person who cannot own a horse of the first barn")
         stall = row.get("stall")
         if stall not in building:
             problems.append(f"{where}.stall is not a stall of the barn")
@@ -339,8 +368,11 @@ def build(sheet: Any) -> Cast:
                    exact_text=_text(row.get("exact_text")), text_kind=_text(row.get("text_kind")))
         for row in sheet["skit_moments"])
     holds = tuple((row["stall"], _text(row.get("reason")) or "") for row in sheet["stalls_on_hold"])
-    return Cast(barn_name=sheet["barn"]["name"].strip(), second_barn_name=sheet["barn"]["second_barn"].strip(),
-                time_zone=sheet["barn"]["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds)
+    barn = sheet["barn"]
+    return Cast(barn_name=barn["name"].strip(), second_barn_name=barn["second_barn"].strip(),
+                time_zone=barn["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds,
+                town=_text(barn.get("town")), address=_text(barn.get("address")), state=_text(barn.get("state")),
+                country=_text(barn.get("country")))
 
 
 def load(path: Any) -> Cast:

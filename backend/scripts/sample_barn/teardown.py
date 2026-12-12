@@ -91,17 +91,21 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
     return {"rows": rows, "files": len(keys) if dry_run else removed_files, "files_failed": len(kept_keys)}
 
 
-def snapshot(database, *, ignore: Iterable[str] = ()) -> Dict[str, List[Mapping[str, Any]]]:
+def snapshot(database, *, ignore: Iterable[str] = (),
+             where: Optional[Mapping[str, Any]] = None) -> Dict[str, List[Mapping[str, Any]]]:
     """Every row of every collection, by collection, sorted by ``_id``. Two
     snapshots are equal exactly when the database holds the same rows. Used by
     the teardown's proof.
 
     A collection with no rows is left out: a collection the seed was the
     first to write to is empty again after the teardown, and an empty
-    collection holds nothing to compare."""
+    collection holds nothing to compare.
+
+    ``where`` narrows the snapshot to the rows it matches (the proof that a
+    seed run changed no row it did not make compares the untagged rows)."""
     skipped = set(ignore)
     rows = {
-        name: sorted(database[name].find({}), key=lambda row: repr(row.get("_id")))
+        name: sorted(database[name].find(dict(where or {})), key=lambda row: repr(row.get("_id")))
         for name in _collections(database) if name not in skipped
     }
     return {name: found for name, found in rows.items() if found}

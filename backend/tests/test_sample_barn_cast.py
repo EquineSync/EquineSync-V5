@@ -122,6 +122,16 @@ def _broken(sheet, case):
     if case == "owner key does not resolve":
         horses[2]["owner"] = MARKER
         return "horses[2].owner does not name a person"
+    if case == "barn creator without a phone":
+        creator = _index(people, role="barn_owner")
+        del people[creator]["phone"]
+        return f"people[{creator}].phone is missing for a person who creates a barn"
+    if case == "horse owned by a child rider":
+        horses[2]["owner"] = people[guarded]["key"]
+        return "horses[2].owner names a person who cannot own a horse of the first barn"
+    if case == "horse owned by the second barn's manager":
+        horses[2]["owner"] = people[_index(people, role="maple_hill_manager")]["key"]
+        return "horses[2].owner names a person who cannot own a horse of the first barn"
     if case == "guardian key does not resolve":
         people[guarded]["guardian"] = MARKER
         return f"people[{guarded}].guardian does not name a person"
@@ -188,6 +198,7 @@ WRONG = (
     "no sign-in for a role that needs one", "sign-in without an address", "person key repeated",
     "horse name repeated", "stall repeated", "stall not in the building", "horse in a stall on hold",
     "another time zone", "nobody creates the first barn", "age that is not a number",
+    "barn creator without a phone", "horse owned by a child rider", "horse owned by the second barn's manager",
 )
 
 
@@ -258,3 +269,23 @@ def test_no_cast_is_written_into_the_package():
     for path in sorted(package.rglob("*.py")) + [script]:
         text = path.read_text(encoding="utf-8")
         assert not [name for name in names if name in text], path.name
+
+
+def test_the_private_words_cover_every_name_address_and_number(sheet):
+    """What must never reach a terminal: taken out of the app's words for a refused step (``driver``)."""
+    built = cast.build(sheet)
+    words = set(built.private_words())
+    for row in sheet["people"]:
+        for field in ("display_name", "email", "phone"):
+            assert not row.get(field) or row[field] in words
+        assert all(part in words for part in row["display_name"].split() if len(part) >= 3)
+    assert {row["name"] for row in sheet["horses"]} <= words
+    assert {sheet["barn"]["name"], sheet["barn"]["second_barn"]} <= words
+
+
+def test_the_barns_place_is_read_where_the_file_gives_one(sheet):
+    assert cast.build(sheet).town == sheet["barn"]["town"]
+    assert cast.build(sheet).address is None and cast.build(sheet).state is None and cast.build(sheet).country is None
+    sheet["barn"].update({"address": "1 Barn Lane", "state": "NY", "country": "US"})
+    built = cast.build(sheet)
+    assert (built.address, built.state, built.country) == ("1 Barn Lane", "NY", "US")

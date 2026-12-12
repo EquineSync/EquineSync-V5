@@ -2,6 +2,7 @@
 marketing screenshots.
 
     python backend/scripts/seed_sample_barn.py seed --cast PATH
+    python backend/scripts/seed_sample_barn.py check --cast PATH
     python backend/scripts/seed_sample_barn.py teardown [--dry-run]
     python backend/scripts/seed_sample_barn.py status
 
@@ -22,7 +23,10 @@ Nothing is printed about a person, a password or a connection.
 ``seed`` removes the previous sample barn and builds it again around today's
 date at the barn, so a re-run moves every date to the new day. ``teardown``
 removes every row the seed tagged and the files those rows name, and nothing
-else. ``status`` counts the tagged rows.
+else. ``status`` counts the tagged rows. ``check`` signs in as each sample
+person and calls the read routes behind each screen and each home; it writes
+only what a sign-in writes, and names a role and a route where an answer is
+an error, an empty list or a missing value.
 
 Run it with the same feature switches the target service runs with: a pack
 whose switch is off here is not built, and is reported as a gap.
@@ -30,6 +34,7 @@ whose switch is off here is not built, and is reported as a gap.
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 from pathlib import Path
@@ -39,7 +44,8 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
-from scripts.sample_barn import clock, locks, sends, settings   # noqa: E402
+from scripts.sample_barn.driver import StepFailed     # noqa: E402
+from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
 
 REFUSED, FAILED = 2, 1
 
@@ -49,6 +55,8 @@ def _arguments(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     seed = commands.add_parser("seed", help="remove the previous sample barn, then build it around today's date")
     seed.add_argument("--cast", help="the cast file (JSON): the people and horses to build the barn from")
+    check = commands.add_parser("check", help="sign in as each sample person and call the read routes behind each screen")
+    check.add_argument("--cast", help="the cast file the barn was seeded from")
     teardown = commands.add_parser("teardown", help="remove every tagged row and the files those rows name")
     teardown.add_argument("--dry-run", action="store_true", help="count what would be removed; remove nothing")
     commands.add_parser("status", help="count the tagged rows now in the database")
@@ -75,6 +83,9 @@ def _seed(env, cast_path) -> int:
     # branches run, and its start-up (which would start its background jobs) is never run.
     sends.quiet_environment(env)
     env["RATE_LIMIT_ENABLED"] = "false"
+    # The app logs as it works, and what it logs can name a person. A seed run prints its own report and nothing
+    # else; a step the app refuses is reported by its route and answer code.
+    logging.disable(logging.CRITICAL)
     from core.db import db as app_database
     locks.require_same_database(env, app_database.name)
     from server import app
@@ -84,7 +95,34 @@ def _seed(env, cast_path) -> int:
         report = run.seed(client, _database(env), env, cast, clock.anchor_now())
     for line in report.lines():
         print(line)
+    print("Gaps: what the app cannot produce, so the sample barn does not show it.")
+    for line in gaps.lines():
+        print(f"  {line}")
     return 0
+
+
+def _check(env, cast_path) -> int:
+    cast = cast_file.load(cast_path)
+    settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    sends.quiet_environment(env)
+    env["RATE_LIMIT_ENABLED"] = "false"
+    logging.disable(logging.CRITICAL)
+    from core.db import db as app_database
+    locks.require_same_database(env, app_database.name)
+    from server import app
+    from scripts.sample_barn import driver, screens, tags
+
+    # A sign-in stores a session row: tagged like everything else, and nothing can leave.
+    with driver.open_app(app) as client, sends.nothing_leaves(), tags.tagging(app_database.name):
+        hands = driver.Driver(client, cast.private_words())
+        reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
+        found = screens.problems(hands, cast, lambda key: settings.password_for(key, env), reads)
+    print(f"Checked {len(reads)} reads behind rows {', '.join(str(row) for row in screens.supplied_rows())} "
+          f"and the homes of {len(cast.sign_ins())} sign-ins.")
+    for problem in found:
+        print(f"  {problem}")
+    print("Every read answered and held what its screen shows." if not found else f"{len(found)} problems.")
+    return FAILED if found else 0
 
 
 def _teardown(env, dry_run: bool) -> int:
@@ -118,6 +156,8 @@ def main(argv=None) -> int:
         locks.require_unlocked(env)
         if arguments.command == "seed":
             return _seed(env, arguments.cast)
+        if arguments.command == "check":
+            return _check(env, arguments.cast)
         if arguments.command == "teardown":
             return _teardown(env, arguments.dry_run)
         return _status(env)
@@ -127,6 +167,9 @@ def main(argv=None) -> int:
     except settings.MissingSetting as missing:
         print(f"Stopped before writing anything: {missing}.")
         return REFUSED
+    except StepFailed as failed:
+        print(f"Stopped part way: {failed}. Every row written so far is tagged; run the teardown, or the seed again.")
+        return FAILED
     except cast_file.CastError as wrong:
         print("Stopped before writing anything. The cast file:")
         for problem in wrong.problems:

@@ -193,3 +193,66 @@ def test_the_stand_in_answers_what_the_app_answers_with_no_mail_service(monkeypa
     with caplog.at_level(logging.CRITICAL):
         unconfigured = asyncio.run(mailer.send("nobody" + "@" + "example.invalid", "subject", html="<p>x</p>"))
     assert unconfigured == sends.NOT_SENT
+
+
+# ---- notices the app queues for its dispatcher ---------------------------------------------------------------
+
+def _queue(database, **more):
+    row = {"id": "notice-" + more.pop("suffix", "1"), "barn_id": "barn-x", "event_type": "task.created",
+           "category": "feed", "occurred_at": "2026-01-01T00:00:00+00:00", **more}
+    sends.claim_new_notice(sends.NOTICE_COLLECTION, row)
+    database[sends.NOTICE_COLLECTION].insert_one(dict(row))
+    return row
+
+
+def test_a_notice_stored_by_the_seed_is_out_of_the_dispatchers_reach(app_client, mongo_client):
+    """The app's own dispatcher, asked to take the notice, does not get it: it is already claimed."""
+    import notifications
+    from core.db import db as app_db
+
+    database = mongo_client[app_db.name]
+    database[sends.NOTICE_COLLECTION].delete_many({"id": {"$in": ["notice-1", "notice-2"]}})
+    try:
+        claimed = _queue(database)
+        assert claimed["dispatch_claim"]["token"] == sends.NOTICE_CLAIM_TOKEN
+        unclaimed = {"id": "notice-2", "barn_id": "barn-x", "event_type": "task.created", "category": "feed",
+                     "occurred_at": "2026-01-01T00:00:00+00:00"}
+        database[sends.NOTICE_COLLECTION].insert_one(dict(unclaimed))
+
+        async def take(event_id):
+            return await notifications._claim(app_db, event_id)
+
+        assert app_client.portal.call(take, "notice-1") is None
+        taken = app_client.portal.call(take, "notice-2")       # the same notice without the claim is taken
+        assert taken is not None and taken["id"] == "notice-2"
+    finally:
+        database[sends.NOTICE_COLLECTION].delete_many({"id": {"$in": ["notice-1", "notice-2"]}})
+
+
+def test_the_claim_outlasts_a_run_and_ends(monkeypatch):
+    import datetime as dt
+
+    import notifications
+
+    row = {"id": "n"}
+    sends.claim_new_notice(sends.NOTICE_COLLECTION, row)
+    until = dt.datetime.fromisoformat(row["dispatch_claim"]["until"])
+    lease = until - notifications._now()
+    assert dt.timedelta(hours=sends.NOTICE_LEASE_HOURS - 1) < lease <= dt.timedelta(hours=sends.NOTICE_LEASE_HOURS)
+
+
+def test_only_a_queued_notice_is_claimed():
+    other = {"id": "row"}
+    sends.claim_new_notice("tasks", other)
+    assert other == {"id": "row"}
+    done = {"id": "n", "dispatched_at": "2026-01-01T00:00:00+00:00"}
+    sends.claim_new_notice(sends.NOTICE_COLLECTION, done)
+    assert "dispatch_claim" not in done
+
+
+def test_the_quiet_preferences_are_fields_the_apps_preference_route_takes():
+    import notifications
+
+    assert set(sends.QUIET_PREFERENCES) <= set(notifications.NotificationPrefsIn.model_fields)
+    assert not any(value for value in sends.QUIET_PREFERENCES.values())
+    assert not any(key.startswith("sms_") for key in sends.QUIET_PREFERENCES), "text messages are never opted in"

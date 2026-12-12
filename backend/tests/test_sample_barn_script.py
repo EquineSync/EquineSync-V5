@@ -76,8 +76,9 @@ REFUSED_BY_A_LOCK = {
 }
 
 
-@pytest.mark.parametrize("command", [["seed", "--cast", str(FIXTURE)], ["teardown"], ["teardown", "--dry-run"],
-                                     ["status"]], ids=["seed", "teardown", "teardown-dry-run", "status"])
+@pytest.mark.parametrize("command", [["seed", "--cast", str(FIXTURE)], ["check", "--cast", str(FIXTURE)],
+                                     ["teardown"], ["teardown", "--dry-run"], ["status"]],
+                         ids=["seed", "check", "teardown", "teardown-dry-run", "status"])
 @pytest.mark.parametrize("case", sorted(REFUSED_BY_A_LOCK))
 def test_a_lock_refuses_every_command_before_anything_is_loaded(run_script, mongo_db, command, case):
     changes, reason = REFUSED_BY_A_LOCK[case]
@@ -147,3 +148,35 @@ def test_status_and_teardown_report_counts_only(run_script, mongo_db):
     assert code == 0 and "Removed 1 rows in 1 collections and 0 files." in output
     assert [row["id"] for row in mongo_db.horses.find({})] == ["theirs"]
     assert "a-name-that-is-never-printed" not in output and PASSWORD not in output and "mongodb://" not in output
+
+
+def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_script, mongo_db):
+    """The script itself, start to finish, in processes of its own against an empty database: it builds the barn
+    without running the app's start-up, its check finds every read in order, and its teardown leaves nothing."""
+    sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    names = {row["name"] for row in sheet["horses"]} | {sheet["barn"]["name"], sheet["barn"]["second_barn"]}
+    for row in sheet["people"]:
+        names |= {row[field] for field in ("display_name", "email", "phone") if row.get(field)}
+
+    code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)])
+    assert code == 0, seeded[-2000:]
+    assert "Packs built: people, grounds, herd." in seeded            # no switch is on in this process
+    assert "Pack not built (gap): places" in seeded and "FACILITY_FEATURES=locations" in seeded
+    assert "Sent: nothing." in seeded and "Outbound requests refused: 0." in seeded
+    assert mongo_db.horses.count_documents({"sample_barn": True}) == len(sheet["horses"])
+    assert not [name for name in mongo_db.list_collection_names()
+                if mongo_db[name].count_documents({"sample_barn": {"$ne": True}})], "every row is tagged"
+    # The app's start-up was not run: it is what provisions the plan catalog.
+    assert mongo_db.subscription_plans.count_documents({}) == 0
+
+    code, _, checked = run_script(["check", "--cast", str(FIXTURE)])
+    assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
+
+    code, _, removed = run_script(["teardown"])
+    assert code == 0, removed[-2000:]
+    assert not [name for name in mongo_db.list_collection_names() if mongo_db[name].count_documents({})]
+
+    output = seeded + checked + removed
+    assert not [name for name in names if name in output]
+    assert PASSWORD not in output and "mongodb://" not in output
+    assert "INFO" not in output and "WARNING" not in output, "the app's own log lines are not printed"
