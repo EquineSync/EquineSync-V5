@@ -152,6 +152,21 @@ async def _delegation_offered(db, items, user) -> Dict[str, bool]:
     return {n["id"]: n.get("event_id") in waiting for n in items}
 
 
+async def _instruction_review(db, items, user) -> Dict[str, bool]:
+    """A care instruction changed (FF-08-R005): while the reader's own need for that change is open
+    (core/care_instruction_reviews). The notice names the change; the need is the reader's, so one reviewed, one
+    superseded by a newer version (whose own notice then waits), one closed because they no longer work the horse,
+    and no need at all (a manager told of an urgent change on a horse they don't work) all answer no. Only while
+    Care's reviews are on: with them off there is no page to review on. One read; Care's records are only read."""
+    from core import care_instruction_reviews as cir
+    if not cir.enabled():
+        return {n["id"]: False for n in items}
+    open_changes = {r["change_id"] for r in await db[cir.REVIEWS].find(
+        {"change_id": {"$in": _event_ids(items)}, "worker_id": user.get("id"), "status": cir.OPEN},
+        {"_id": 0, "change_id": 1}).to_list(None)}
+    return {n["id"]: n.get("event_id") in open_changes for n in items}
+
+
 RESOLVERS: Dict[str, BatchResolver] = {
     "document.requested": _document_requested,
     "care.help_requested": _care_help_requested,
@@ -161,31 +176,51 @@ RESOLVERS: Dict[str, BatchResolver] = {
     "provider_succession.name_requested": lambda db, items, user: _provider_succession_requested(db, items, user, naming=True),
     "delegation.offered": _delegation_offered,
 }
-TRACKED = frozenset(RESOLVERS)
+TRACKED = frozenset(RESOLVERS)   # always tracked; tracked() adds the switched ones that are on
+
+# Tracked only while their switch is on, read each time the list is read: off, these notices carry no
+# ``action_needed`` and never appear in Action needed, as before.
+SWITCHED_RESOLVERS: Dict[str, BatchResolver] = {
+    "care_instruction_review.review_needed": _instruction_review,   # FF-29-R012 PR 1
+    "care_instruction_review.urgent_change": _instruction_review,
+}
+
+
+def resolvers() -> Dict[str, BatchResolver]:
+    from core import comms_features
+    out = dict(RESOLVERS)
+    if comms_features.enabled(comms_features.INSTRUCTION_REVIEW_ACTIONS):
+        out.update(SWITCHED_RESOLVERS)
+    return out
+
+
+def tracked() -> frozenset:
+    return frozenset(resolvers())
 
 
 async def annotate(db, items: List[Dict[str, Any]], user: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Each tracked notification gains ``action_needed``; others are unchanged.
     One batch per tracked type; a type whose records cannot be read answers no."""
+    active = resolvers()
     by_type: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for n in items:
-        if n.get("event_type") in RESOLVERS and n.get("id"):
+        if n.get("event_type") in active and n.get("id"):
             by_type[n["event_type"]].append(n)
     # A tracked notification with no id cannot be answered for: it says no.
     answers: Dict[str, bool] = {}
     for event_type, group in by_type.items():
         try:
-            answers.update(await RESOLVERS[event_type](db, group, user or {}))
+            answers.update(await active[event_type](db, group, user or {}))
         except Exception:
             logger.exception("action state unreadable for %d %s notifications", len(group), event_type)
             answers.update({n["id"]: False for n in group})
-    return [{**n, "action_needed": bool(n.get("id") and answers.get(n["id"]))} if n.get("event_type") in RESOLVERS else n
+    return [{**n, "action_needed": bool(n.get("id") and answers.get(n["id"]))} if n.get("event_type") in active else n
             for n in items]
 
 
 async def action_needed(db, notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Optional[bool]:
     """True or False for a tracked type; None when its domain is not tracked."""
-    if notification.get("event_type") not in RESOLVERS:
+    if notification.get("event_type") not in resolvers():
         return None
     [annotated] = await annotate(db, [notification], user)
     return annotated.get("action_needed")
