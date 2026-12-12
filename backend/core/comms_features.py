@@ -45,6 +45,8 @@ OPENED_STATE = "opened_state"
 INSTRUCTION_REVIEW_ACTIONS = "instruction_review_actions"
 # FF-30-R011 PR A (#1701 item 8): a retention run says which legal hold kept what (counts only, never rows).
 RETENTION_HOLD_TRACE = "retention_hold_trace"
+# FF-30-R011 PR B (#1701 item 8): a record hold also covers the record's package (its audit rows, guardian copies).
+AGREEMENT_PACKAGE_HOLDS = "agreement_package_holds"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

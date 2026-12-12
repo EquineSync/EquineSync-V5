@@ -370,6 +370,53 @@ async def all_active_legal_holds(db) -> List[Dict[str, Any]]:
     return await db[LEGAL_HOLDS_COLLECTION].find({"status": HOLD_ACTIVE}, {"_id": 0}).to_list(None)
 
 
+# FF-30-R011 PR B (behind COMMS_FEATURES=agreement_package_holds): a record hold also covers the record's package, so
+# a held agreement keeps what shows how it was made. That is the audit rows about the record (``resource_id``), and
+# for a document request (a hold naming document_requests, or no collection), its guardian copies and their audit rows.
+# It only ever holds more, and only in these two collections.
+_PACKAGE_COLLECTIONS = ("audit_log", "document_requests")
+_GUARDIAN_COPY_FIELD = "guardian_envelope_of"   # core/guardian_envelopes.PARENT_FIELD
+_GUARDIAN_COPY_ID = "-g-"                       # a copy's id: the request's id, this, a hash (child_id there)
+
+
+def agreement_package_holds_enabled() -> bool:
+    from core import comms_features
+    return comms_features.enabled(comms_features.AGREEMENT_PACKAGE_HOLDS)
+
+
+def _holds_a_request(scope: Dict[str, Any]) -> bool:
+    return not scope.get("collection") or scope["collection"] == "document_requests"   # none named, as for the row
+
+
+def _package_holds(row: Dict[str, Any], collection: str, scope: Dict[str, Any]) -> bool:
+    """Whether a record hold's package takes in ``row``. The switch is read only for the two package collections."""
+    if collection not in _PACKAGE_COLLECTIONS or not agreement_package_holds_enabled():
+        return False
+    record_id = scope["record_id"]
+    if collection == "audit_log":
+        resource_id = row.get("resource_id")
+        return resource_id == record_id or (_holds_a_request(scope) and isinstance(record_id, str)
+                                            and isinstance(resource_id, str)
+                                            and resource_id.startswith(record_id + _GUARDIAN_COPY_ID))
+    return _holds_a_request(scope) and row.get(_GUARDIAN_COPY_FIELD) == record_id
+
+
+def _package_clauses(collection: str, scope: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """``_package_holds`` as query clauses."""
+    if collection not in _PACKAGE_COLLECTIONS or not agreement_package_holds_enabled():
+        return []
+    record_id = scope["record_id"]
+    if collection == "audit_log":
+        clauses: List[Dict[str, Any]] = [{"resource_id": record_id}]
+        if _holds_a_request(scope) and isinstance(record_id, str):
+            # Ids that start with the copy prefix, as a range: from the prefix up to (not including) the prefix with
+            # its last character's successor. Exact: the rows the startswith in _package_holds takes in.
+            prefix = record_id + _GUARDIAN_COPY_ID
+            clauses.append({"resource_id": {"$gte": prefix, "$lt": prefix[:-1] + chr(ord(prefix[-1]) + 1)}})
+        return clauses
+    return [{_GUARDIAN_COPY_FIELD: record_id}] if _holds_a_request(scope) else []
+
+
 def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The first active hold covering ``row`` in ``collection``, else None."""
     row_id = row.get("id")
@@ -385,6 +432,8 @@ def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any
         if hold.get("status") != HOLD_ACTIVE:
             continue
         scope = hold.get("scope") or {}
+        if scope.get("record_id") and _package_holds(row, collection, scope):   # FF-30-R011 PR B
+            return hold
         if scope.get("collection") and scope["collection"] != collection:
             continue
         if scope.get("record_id"):
@@ -413,6 +462,8 @@ def hold_clauses(collection: str, holds: Iterable[Dict[str, Any]]) -> List[Dict[
         if hold.get("status") != HOLD_ACTIVE:
             continue
         scope = hold.get("scope") or {}
+        if scope.get("record_id"):
+            clauses.extend(_package_clauses(collection, scope))   # FF-30-R011 PR B
         if scope.get("collection") and scope["collection"] != collection:
             continue
         if scope.get("record_id"):
