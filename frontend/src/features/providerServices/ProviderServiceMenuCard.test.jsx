@@ -72,8 +72,8 @@ test("an answer for someone who has since changed is dropped", async () => {
   api.get.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
   const { container } = render(<ProviderServiceMenuCard />);
   mockCurrent = false;
-  answer(menu([service()]));
-  await settle();
+  // Inside act, so that anything the answer draws is on screen before the check.
+  await act(async () => { answer(menu([service()])); await settle(); });
   expect(container).toBeEmptyDOMElement();
 });
 
