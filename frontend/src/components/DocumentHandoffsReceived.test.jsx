@@ -128,10 +128,11 @@ test("a later read that answers takes the out-of-date mark away", async () => {
   expect(screen.getByTestId("document-handoffs-received-pdh1")).toBeInTheDocument();
 });
 
-// The context is the signed-in person, the barn and the person's role (hooks/useOperationalRecovery). Two shapes of
-// answer can arrive after it changes:
-// - After a change of person or barn, lib/api itself replaces whatever came back with an error that has no response.
-// - After a change lib/api does not check (the person's role on the same account and barn, a recovery seal), the
+// The context is the signed-in person, the barn and the person's role (hooks/useOperationalRecovery). An answer can
+// arrive after the card's context is no longer current in two shapes:
+// - After a change of person, barn or role, lib/api itself replaces whatever came back with an error that has no
+//   response: each such change resets the session identity, and lib/api checks every answer against it.
+// - After something lib/api does not check (a recovery seal on the same session, or the card leaving the page), the
 //   server's answer arrives as sent.
 describe("after the context on screen changes", () => {
   const EARLIER = "The request belongs to an earlier session or barn.";   // lib/api's own words
