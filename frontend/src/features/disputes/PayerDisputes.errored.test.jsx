@@ -51,6 +51,8 @@ const ERRORED = "An error came back, so it is not known whether this step was re
 // own error. backend/auth_security.py rotate_refresh_token answers 503 in these words when it cannot confirm the
 // rotation. The write itself was answered 401, so it was not recorded.
 const REFRESH_FAILED = "Could not confirm the session refresh. Sign in again.";
+// A 4xx is a refusal even when it has no sentence of the app's: a gateway's own 429 page never reached the app.
+const GATEWAY_429 = () => ({ response: { status: 429, data: page("429 Too Many Requests") } });
 const READ_CHECK = "The case was read again; check it before trying again.";
 const NOT_READ = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
 
@@ -132,6 +134,18 @@ describe("a step answered by a server error", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
+  test("a refusal with no sentence of the server's (a gateway's 429 page) is still called a refusal, and the case is not read again", async () => {
+    api.post.mockRejectedValueOnce(GATEWAY_429());
+    const draft = caseRow();
+    caseAnswer = () => Promise.resolve({ data: draft });   // the case as it is, were it asked for: it is not
+    await openCase(draft);
+    send();
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe("This step was refused. Nothing was changed.");
+    expect(api.get.mock.calls.some(([url]) => url === "/disputes/dsp-1")).toBe(false);
+    expect(screen.getByTestId("dispute-submit-dsp-1")).toBeEnabled();
+  });
+
   test("when the server says the reader is no longer a party (404), the case leaves the list and nothing is said", async () => {
     api.post.mockRejectedValueOnce(ERRORS[0][1]());
     await openCase(caseRow());
@@ -197,6 +211,15 @@ describe("an intake answered by a server error", () => {
     expect(listReads()).toBe(1);
     expect(id("send")).toBeEnabled();
     expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a refusal with no sentence of the server's (a gateway's 429 page) is still called a refusal, and the list is not read again", async () => {
+    api.post.mockRejectedValueOnce(GATEWAY_429());
+    await fillComplaint();
+    fireEvent.click(id("send"));
+    await waitFor(() => expect(id("notice").textContent).toBe("The case could not be saved. Nothing was sent."));
+    expect(listReads()).toBe(1);
+    expect(id("send")).toBeEnabled();
   });
 
   test("when the list cannot be read again either, it says so and claims no read", async () => {
