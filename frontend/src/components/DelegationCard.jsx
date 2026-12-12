@@ -59,9 +59,9 @@ import CareEditorStatus from "./CareEditorStatus";
 // request is out (the client sets no time limit on it), then while its reads are, ME_WAIT_MS at most for those. Accept
 // is held while any of them is on its way. A click that lands before the render that turns its control off sends
 // nothing. A read that lands after the hold ends (one that answers after ME_WAIT_MS, or the one more read the card may
-// start, alone, once reads that overlapped each other are done, which can be after the accepts waiting have stopped
-// waiting at ME_WAIT_MS) can still have a command's response refused, as it can the list's; the editor then holds the
-// command as unknown until it is checked. (A check of a pending command, from the editor's status line, is not held
+// start alone once every read it had out is done, one having overlapped another, which can be after the waiting accepts
+// have given up at ME_WAIT_MS) can still have a command's response refused, as it can the list's; the editor then holds
+// the command as unknown until it is checked. (A check of a pending command, from the editor's status line, is not held
 // either: its response can still be refused, and the editor keeps it pending.) When the client refuses what came back
 // for an answer as belonging to an earlier session or barn (lib/api.js marks it: refusedOnReturn), as when a read of
 // the signed-in user landed while the answer was on its way, the answer may have been saved: no toast says it failed,

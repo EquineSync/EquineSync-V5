@@ -1765,20 +1765,20 @@ test("Accept stays held while one command is on its way though another sent with
   expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["grant", "revoke"]);
   expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
   await act(async () => { revoked.resolve(null); });
-  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();   // the revoke is back, the Offer is not
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();  // the revoke is back, the Offer is not
   await act(async () => { grant.resolve({ data: { id: "d9" } }); });
   await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
-  fireEvent.click(screen.getByTestId("delegation-accept-d2"));   // and a click is sent, not only shown as free
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // and a click is sent, not only shown as free
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 test("Accept stays held while a revoke is on its way though an Offer sent with it is back", async () => {
-  // The review of b2aba8dc: the other way round. Confirm revoke is sent first, and the Offer sent in the same frame comes
-  // back with nothing, as the editor answers it before the revoke is back.
+  // The review of b2aba8dc: the other way round. Confirm revoke is sent first, and the Offer sent in the same frame
+  // comes back with nothing, as the editor answers it before the revoke is back.
   delegatorWithBoth();
-  const granted = deferred(); const revoked = deferred();
-  mockAccessExecute.mockImplementation((action) => (action === "grant" ? granted.promise : revoked.promise));
+  const grant = deferred(); const revoked = deferred();
+  mockAccessExecute.mockImplementation((action) => (action === "grant" ? grant.promise : revoked.promise));
   api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
   render(<DelegationCard />);
   fireEvent.click(await screen.findByTestId("delegation-revoke-d1"));
@@ -1788,8 +1788,8 @@ test("Accept stays held while a revoke is on its way though an Offer sent with i
   await act(async () => {});
   expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["revoke", "grant"]);
   expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
-  await act(async () => { granted.resolve(null); });
-  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();   // the Offer is back, the revoke is not
+  await act(async () => { grant.resolve(null); });
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();  // the Offer is back, the revoke is not
   await act(async () => { revoked.resolve({ data: { id: "d1", status: "revoked" } }); });
   await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
   fireEvent.click(screen.getByTestId("delegation-accept-d2"));
