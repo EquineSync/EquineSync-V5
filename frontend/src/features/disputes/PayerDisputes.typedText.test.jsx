@@ -1,0 +1,226 @@
+// FF-27-R008: what a person typed into a step's form, a step the server answers 404, and the intake form's notice
+// after a later read.
+//  - An answer that did not arrive, or an error in its place, does not say whether the step was recorded. The case
+//    is read again. Every write raises the case's version (core/dispute_cases._act), so the same version means the
+//    step was not recorded: the form stays open with what was typed. A higher version means the case moved (this
+//    step, or someone else's): the form closes, as it does after a 409.
+//  - A step answered 404: the case is read again. If that read is answered 404 too, this reader is no longer a party
+//    and the case leaves the list. Otherwise the server's sentence is shown with how the read went.
+//  - The intake form says whether the list was read again after a lost answer. If it was not, and Try again reads it
+//    later, the form says so.
+import React from "react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { api } from "../../lib/api";
+import OwnerProviderInvoicesCard from "../../components/OwnerProviderInvoicesCard";
+import { nextWords } from "./disputeWords";
+
+jest.mock("../../lib/api", () => {
+  const actual = jest.requireActual("../../lib/api");
+  return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
+});
+const mockConfig = { _expectedUser: "payer-1", _expectedBarn: "barn-1" };
+const mockCapture = () => () => true;   // stable across renders, as the real hook's is
+const mockUser = { id: "payer-1" };
+jest.mock("../../hooks/useOperationalRecovery", () => ({
+  ...jest.requireActual("../../hooks/useOperationalRecovery"),
+  useOperationalContext: () => ({ capture: mockCapture, requestConfig: mockConfig, locked: false, user: mockUser }),
+}));
+
+const KINDS = ["invoice_dispute", "payment_dispute", "unauthorized_payment_report", "chargeback", "service_complaint", "contractual_dispute"];
+// payer_access as core/provider_payer_designation.visible_provider_invoices attaches it to a row its horse's owner pays.
+const INV = {
+  id: "pinv-1", provider_name: "Dr. Vet", horse_name: "Bella", total: 300, status: "open",
+  items: [{ description: "Vaccine", amount: 30 }, { description: "Farm call", amount: 270 }],
+  payer_access: { basis: "default_owner", payer_kind: "user", payer_id: "payer-1", payer_name: null, basis_ref: "default_owner", access: "payer", can_pay: true },
+};
+// An event as core/dispute_cases._event stores it: the step, who did it, when, then that step's own detail.
+const event = (step, by, at, detail = {}) => ({ step, by, at, ...detail });
+const SENT_EVENTS = [event("intake", "payer-1", "2026-12-01T10:00:00Z", { kind: "invoice_dispute" }),
+  event("classify", "payer-1", "2026-12-01T10:00:00Z", { kind: "invoice_dispute" }), event("protective_hold", "payer-1", "2026-12-01T10:00:00Z", { amount: 30 })];
+const caseRow = (over = {}) => ({
+  id: "dsp-1", kind: "invoice_dispute", source: "provider_invoice", status: "submitted", version: 1, invoice_id: "pinv-1",
+  opened_by: "payer-1", respondent_user_id: "prov-1", respondent_name: "Dr. Vet", summary: "The vaccine was not given",
+  lines: [{ index: 0, description: "Vaccine", line_amount: 30, disputed_amount: 30 }], disputed_amount: 30, protective_hold: true,
+  links: [{ type: "invoice", id: "pinv-1", verified: true }], evidence: [], responses: [], information_requests: [],
+  outcome: null, outcome_history: [], treatment: null, events: SENT_EVENTS, created_at: "2026-12-01T10:00:00Z", closed_at: null, ...over,
+});
+// Sent in one go (version 1), acknowledged by the provider (2), who then asked a question (3): core acknowledge,
+// request_information.
+const ASKED = caseRow({ status: "awaiting_information", version: 3,
+  information_requests: [{ question: "Which day was the visit?", asked_by: "prov-1", asked_at: "2026-12-03T09:00:00Z", answer: null }],
+  events: [...SENT_EVENTS, event("received", "prov-1", "2026-12-02T09:00:00Z"), event("information_requested", "prov-1", "2026-12-03T09:00:00Z")] });
+// The same case once the payer's answer is recorded (core provide_information): back under review.
+const ANSWERED = caseRow({ ...ASKED, status: "under_review", version: 4,
+  information_requests: [{ ...ASKED.information_requests[0], answer: "On the 3rd", answered_at: "2026-12-04T09:00:00Z" }],
+  events: [...ASKED.events, event("information_provided", "payer-1", "2026-12-04T09:00:00Z")] });
+// Acknowledged and nothing else (version 2); and the same case once the payer's evidence is recorded (core add_evidence).
+const RECEIVED = caseRow({ status: "received", version: 2, events: [...SENT_EVENTS, event("received", "prov-1", "2026-12-02T09:00:00Z")] });
+const WITH_EVIDENCE = caseRow({ ...RECEIVED, version: 3,
+  evidence: [{ by: "payer-1", party: "opener", note: "The visit log shows no vaccine", links: [], at: "2026-12-04T09:00:00Z" }],
+  events: [...RECEIVED.events, event("evidence", "payer-1", "2026-12-04T09:00:00Z")] });
+
+const refused = (status, detail) => ({ response: { status, data: { detail } } });
+const page = (title) => `<html>\r\n<head><title>${title}</title></head>\r\n<body>\r\n<center><h1>${title}</h1></center>\r\n</body>\r\n</html>\r\n`;
+const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
+const ERRORED = "An error came back, so it is not known whether this step was recorded.";
+// The answers a write can get that do not say whether it was recorded, and the screen's first sentence for each.
+const LOST = [
+  ["no answer at all", () => new Error("Network Error"), UNKNOWN],
+  ["the server's own failure (500, plain text)", () => ({ response: { status: 500, data: "Internal Server Error" } }), ERRORED],
+  ["a gateway's 502 page", () => ({ response: { status: 502, data: page("502 Bad Gateway") } }), ERRORED],
+];
+const READ_CHECK = "The case was read again; check it before trying again.";
+const NOT_READ = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
+
+let caseAnswer;
+let listAnswer;
+function serve(items) {
+  listAnswer = () => Promise.resolve({ data: { items, kinds: KINDS } });
+  api.get.mockImplementation((url) => {
+    if (url === "/provider-invoices") return Promise.resolve({ data: [INV] });
+    if (url === "/provider-invoices/payment-options") return Promise.resolve({ data: { rails: [{ rail: "card", label: "Card", discount_bps: 0 }] } });
+    if (url === "/disputes") return listAnswer();
+    if (url.startsWith("/disputes/")) return caseAnswer(url);
+    return Promise.resolve({ data: [] });
+  });
+}
+async function openCase(row) {
+  serve([row]);
+  render(<OwnerProviderInvoicesCard />);
+  fireEvent.click(await screen.findByTestId(`payer-dispute-toggle-${row.id}`));
+}
+const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const answerBox = () => screen.getByTestId("dispute-information-dsp-1-text");
+async function typeAnAnswer() {
+  await openCase(ASKED);
+  fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
+  fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
+  fireEvent.click(screen.getByTestId("dispute-information-dsp-1-send"));
+}
+
+beforeEach(() => {
+  jest.clearAllMocks(); api.post.mockReset();
+  caseAnswer = () => Promise.reject(refused(404, "Case not found"));
+});
+
+describe("what was typed into a step, when the step's answer did not arrive or was an error", () => {
+  test.each(LOST)("%s, and the case had not moved: the form stays open with what was typed", async (_, error, first) => {
+    api.post.mockRejectedValueOnce(error());
+    caseAnswer = () => Promise.resolve({ data: ASKED });   // the same version: the answer was not recorded
+    await typeAnAnswer();
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe(`${first} ${READ_CHECK}`);
+    expect(answerBox()).toHaveValue("On the 3rd");
+    expect(screen.getByTestId("dispute-information-dsp-1-send")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);   // never sent again on its own
+  });
+
+  test.each(LOST)("%s, and the case cannot be read again either: the form stays open with what was typed", async (_, error, first) => {
+    api.post.mockRejectedValueOnce(error());
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await typeAnAnswer();
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe(`${first} ${NOT_READ}`);
+    expect(answerBox()).toHaveValue("On the 3rd");
+  });
+
+  test.each(LOST)("%s, and the answer had been recorded: the case shows it and the form is gone", async (_, error, first) => {
+    api.post.mockRejectedValueOnce(error());
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });
+    await typeAnAnswer();
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe(`${first} ${READ_CHECK}`);
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(ANSWERED, "payer"));
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
+    expect(screen.queryByTestId("dispute-information-open-dsp-1")).toBeNull();   // no question is waiting now
+  });
+
+  // Evidence can be added again at the same status, so its form is the one that could send the same words twice.
+  test.each(LOST)("%s, and the case had moved while the same step still applies: the form closes, so nothing typed is sent twice unseen", async (_, error, first) => {
+    api.post.mockRejectedValueOnce(error());
+    caseAnswer = () => Promise.resolve({ data: WITH_EVIDENCE });   // the evidence had been recorded
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "The visit log shows no vaccine" } });
+    fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe(`${first} ${READ_CHECK}`);
+    expect(screen.queryByTestId("dispute-evidence-dsp-1-note")).toBeNull();
+    expect(screen.getByTestId("dispute-evidence-open-dsp-1")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(LOST)("%s, evidence, and the case had not moved: the evidence form stays open with what was typed", async (_, error) => {
+    api.post.mockRejectedValueOnce(error());
+    caseAnswer = () => Promise.resolve({ data: RECEIVED });
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "The visit log shows no vaccine" } });
+    fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    await screen.findByTestId("dispute-notice-dsp-1");
+    expect(screen.getByTestId("dispute-evidence-dsp-1-note")).toHaveValue("The visit log shows no vaccine");
+  });
+});
+
+describe("a step the server answers 404", () => {
+  // core/dispute_cases.get answers 404 "Case not found" to anyone who is not a party to the case now.
+  test("when the case's own read is answered 404 too, the reader is no longer a party: the case leaves the list and nothing is said", async () => {
+    api.post.mockRejectedValueOnce(refused(404, "Case not found"));
+    await typeAnAnswer();
+    await waitFor(() => expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull());
+    await flush();
+    expect(api.get).toHaveBeenCalledWith("/disputes/dsp-1", mockConfig);
+    expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
+  });
+
+  test("when the case cannot be read again, it stays listed under the server's sentence, and the notice says it could not be read again", async () => {
+    api.post.mockRejectedValueOnce(refused(404, "Case not found"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await typeAnAnswer();
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe(`Case not found. ${NOT_READ}`);
+    expect(notice).toHaveClass("text-equine-clay");
+    expect(screen.getByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
+    expect(answerBox()).toHaveValue("On the 3rd");   // as before this change: a 404 never emptied the form
+  });
+});
+
+describe("the intake form's notice after a later read", () => {
+  const id = (name) => screen.getByTestId(`dispute-intake-${name}-pinv-1`);
+  const FIRST = "An error came back, so it is not known whether the case was saved";
+  const TAIL = "Sending or saving this form again unchanged never makes a second case.";
+  const NOT_CHECKED = `${FIRST}, and your disputes could not be read again to check. ${TAIL}`;
+  const CHECKED = `${FIRST}. Your disputes were read again: if it was saved, it is listed under Disputes below. ${TAIL}`;
+  const COMPLAINT = caseRow({ id: "dsp-new", kind: "service_complaint", lines: [], disputed_amount: 0, protective_hold: false,
+    summary: "The farrier left early", created_at: "2026-12-06T10:00:00Z",
+    // sent in one go, with no lines to hold: the intake and the one event a send then adds
+    events: [event("intake", "payer-1", "2026-12-06T10:00:00Z", { kind: "service_complaint" }), event("classify", "payer-1", "2026-12-06T10:00:00Z", { kind: "service_complaint" })] });
+  async function sendComplaintIntoAnError() {
+    api.post.mockRejectedValueOnce({ response: { status: 502, data: page("502 Bad Gateway") } });
+    serve([]);
+    render(<OwnerProviderInvoicesCard />);
+    fireEvent.click(await screen.findByTestId("owner-provider-invoice-raise-pinv-1"));
+    fireEvent.click(id("kind-service_complaint"));
+    fireEvent.change(id("summary"), { target: { value: "The farrier left early" } });
+    listAnswer = () => Promise.reject(new Error("Network Error"));
+    fireEvent.click(id("send"));
+    await waitFor(() => expect(id("notice").textContent).toBe(NOT_CHECKED));
+  }
+  const tryAgain = () => fireEvent.click(within(screen.getByTestId("payer-disputes-failed")).getByRole("button", { name: "Try again" }));
+
+  test("a notice that the disputes could not be read again says they were, once Try again has read them", async () => {
+    await sendComplaintIntoAnError();
+    listAnswer = () => Promise.resolve({ data: { items: [COMPLAINT], kinds: KINDS } });   // it had been saved
+    tryAgain();
+    await waitFor(() => expect(id("notice").textContent).toBe(CHECKED));
+    expect(screen.getByTestId("payer-dispute-dsp-new")).toBeInTheDocument();
+    expect(id("summary")).toHaveValue("The farrier left early");
+  });
+
+  test("a Try again that fails as well leaves the notice saying they could not be read again", async () => {
+    await sendComplaintIntoAnError();
+    tryAgain();
+    await flush();
+    expect(id("notice").textContent).toBe(NOT_CHECKED);
+  });
+});
