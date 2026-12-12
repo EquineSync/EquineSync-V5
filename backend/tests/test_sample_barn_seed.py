@@ -37,6 +37,8 @@ PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 
 HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are mailed after the route answers
 
+SERVER_ROWS = "rows_a_server_stored_by_itself"   # a collection of this test's own (see the fixture)
+
 MONTH_END = dt.date(2027, 1, 31)
 CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
 
@@ -115,12 +117,21 @@ def seeded(app_client, mongo_client):
         after_first.untagged = _untagged(database)
         after_first.rows = teardown.count_tagged(database)
 
+        # A server that ran against the first barn would have stored rows of its own for it. Three rows stand in
+        # for them, with no tag, in a collection of this test's own: one names the first barn, one names one of
+        # its accounts, one names another barn. They are taken away again once the second run has counted them.
+        database[SERVER_ROWS].insert_many([{"barn_id": database.barns.find_one(tags.TAG_FILTER)["id"]},
+                                           {"user_id": database.users.find_one(tags.TAG_FILTER)["id"]},
+                                           {"barn_id": "barn_lookalike"}])
+
         env_off = {key: value for key, value in env.items() if key != "FACILITY_FEATURES"}
         # The second run also has the app's invitation hold policy on. An invitation's letter is then composed
         # after the route has answered, and the seed must still find the link in it.
         patch.setenv("COMMS_FEATURES", HOLD_POLICY)
         cast = casting.build(second_sheet)
         second = running.seed(app_client, database, env_off, cast, clock.Anchor(CLOCK_CHANGE_DAY))
+        assert database[SERVER_ROWS].count_documents({}) == 3, "the seed removed none of them"
+        database[SERVER_ROWS].drop()
 
         state = SimpleNamespace(database=database, before=before, first=first, after_first=after_first,
                                 second=second, cast=cast, env=env_off, client=app_client, removed=None)
@@ -353,7 +364,6 @@ def test_every_horse_has_an_emergency_contact_a_turnout_group_and_a_feed_plan(se
     out_together = [name for row in turnout for name in row["data"]["horse_names"].split(", ")]
     # Only horses that live in a stall are turned out in a group; one that lives outdoors is in none.
     assert sorted(out_together) == sorted(horse.name for horse in cast.stalled())
-    assert {row["data"]["pasture"] for row in turnout} <= set(layout.PADDOCKS)
     today = manager.get("/tasks/today")
     fed = {horse_id for group in today["groups"].values() for task in group if task["category"] == "feed"
            for horse_id in task["linked_horse_ids"]}
@@ -363,6 +373,71 @@ def test_every_horse_has_an_emergency_contact_a_turnout_group_and_a_feed_plan(se
         assert contacts[horse.name]["person_name"] == owner.display_name
         assert contacts[horse.name]["phone"] == owner.phone
         assert ids[horse.name] in fed
+
+
+def test_a_horse_goes_out_where_the_cast_says_and_by_the_seeds_own_deal_where_it_does_not(seeded, hands):
+    """The turnout board and the horse list, as the app reads them back. A horse with a turnout of its own is in
+    a group with the horses it names, at the outdoor place it names, by day or by night. Every other stalled
+    horse is in a day group at one of the turnout paddocks."""
+    cast = seeded.cast
+    manager = _as(hands, seeded, "barn_manager")
+    blocks = [row["data"] for row in manager.get("/feature-modules/pasture-schedule")["records"]]
+    block_of = {name: block for block in blocks for name in block["horse_names"].split(", ")}
+    listed = {row["name"]: row for row in manager.get("/horses")}
+    given = [horse for horse in cast.stalled() if horse.turnout is not None]
+    assert given and {horse.turnout.when for horse in given} == set(casting.TURNOUT_WHEN)
+    for horse in cast.stalled():
+        block, row = block_of[horse.name], listed[horse.name]
+        assert row["turnout_group"] == block["group_name"]
+        if horse.turnout is None:
+            assert block["pasture"] in layout.PADDOCKS
+            assert row["turnout_schedule"] == herd.TURNOUT_SCHEDULE
+            assert (block["start_time"], block["end_time"]) == herd.TURNOUT_HOURS
+            continue
+        assert block["pasture"] == horse.turnout.place and block["pasture"] not in layout.PADDOCKS
+        assert set(block["horse_names"].split(", ")) == {horse.name, *horse.turnout.companions}
+        assert row["turnout_schedule"] == horse.turnout.when
+        assert (block["start_time"], block["end_time"]) == herd.HOURS[horse.turnout.when]
+    labels = [block["group_name"] for block in blocks]
+    assert len(set(labels)) == len(labels)
+
+
+def test_a_horse_is_fed_what_the_cast_says_and_one_of_the_barns_rations_where_it_does_not(seeded, hands):
+    """The horse's own feed page, as the app reads it back: the meals it is on, and each meal's ration. Every
+    text of a horse's own feed is on that page in the file's words; nothing is dropped."""
+    cast = seeded.cast
+    manager = _as(hands, seeded, "barn_manager")
+    ids = {row["name"]: row["id"] for row in manager.get("/horses")}
+    own = [horse for horse in cast.horses if horse.feed is not None]
+    assert own
+    special = cast.part_horse(herd.SPECIAL_FEED)
+    fed = herd.rations(herd.on_special_ration(special))
+    on = herd.ration_of(cast.horses, special)
+    for horse in cast.horses:
+        page = manager.get(f"/horses/{ids[horse.name]}/feed")
+        on = [meal for meal in page["meals"] if meal["on_schedule"]]
+        assert sorted(meal["meal"] for meal in on) == sorted(herd.MEALS)
+        # The page lists every meal the barn describes, the other horses' own meals among them (a listed gap).
+        assert len(page["meals"]) == (len(fed) + len(own)) * len(herd.MEALS)
+        if horse.feed is None:
+            ration = fed[on[horse.name]]
+            assert page["feed_plan"] == herd.feed_plan_text(ration)
+            assert all(ration["hay_type"] in meal["ration"] and ration["grain_type"] in meal["ration"] for meal in on)
+            continue
+        for meal in on:
+            for text in (horse.feed.hay, getattr(horse.feed, meal["meal"]), *horse.feed.supplements):
+                assert text in meal["ration"]
+        for text in (horse.feed.hay, horse.feed.morning, horse.feed.evening, *horse.feed.supplements):
+            assert text in page["feed_plan"]
+    # A horse's own meals are its own: no other horse is on them.
+    own_meals = {}
+    for horse in own:
+        page = manager.get(f"/horses/{ids[horse.name]}/feed")
+        own_meals[horse.name] = {meal["feed_template_id"] for meal in page["meals"] if meal["on_schedule"]}
+    names = sorted(own_meals)
+    for index, name in enumerate(names):
+        for other in names[index + 1:]:
+            assert not own_meals[name] & own_meals[other]
 
 
 def test_an_owner_who_signs_in_sees_their_own_horses(seeded, hands):
@@ -468,6 +543,29 @@ def test_with_the_switch_off_an_outdoor_horse_is_placed_nowhere_and_is_never_put
 
 
 # ---- the second run --------------------------------------------------------------------------------------
+
+def test_a_second_run_counts_the_untagged_rows_that_named_the_barn_it_removed(seeded):
+    """Rows a running server stored for the first barn carry no tag and stay. The run that replaces the barn
+    counts those that name it or one of its accounts, by collection, and says nothing else of them."""
+    assert seeded.first.left_first == {}
+    assert seeded.second.left_first == {SERVER_ROWS: 2}
+    said = [line for line in seeded.second.lines() if "the previous sample barn or one of its accounts" in line]
+    assert len(said) == 1 and said[0].endswith("not removed: 2 in 1 collections.")
+    assert f"  {SERVER_ROWS}: 2" in seeded.second.lines()
+
+
+def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
+    """Some horses carry a personality, nicknames, hooves and a care quirk. None is dropped silently."""
+    carried = [horse for horse in seeded.cast.horses if horse.personality or horse.nicknames]
+    assert carried and any(horse.hooves is not None and horse.care_quirk for horse in seeded.cast.horses)
+    for run in (seeded.first, seeded.second):
+        assert herd.NOT_HELD in run.lines() and herd.NOT_YET in run.lines()
+    stored = list(seeded.database.horses.find(tags.TAG_FILTER))
+    for horse in carried:
+        row = next(row for row in stored if row["name"] == horse.name)
+        for text in (*horse.personality, *horse.nicknames):
+            assert text not in json.dumps(row, default=str), "neither is written into some other field"
+
 
 def test_a_second_run_removes_the_first_and_builds_the_barn_again(seeded):
     assert seeded.second.removed_first == seeded.after_first.rows

@@ -62,6 +62,7 @@ class Report:
     anchor: str
     app_env: str = ""                                              # the APP_ENV the run was given
     removed_first: Dict[str, int] = field(default_factory=dict)
+    left_first: Dict[str, int] = field(default_factory=dict)       # untagged rows that named the barn removed first
     built: List[str] = field(default_factory=list)
     off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
     rows_off: List[int] = field(default_factory=list)              # screen rows left as gaps by a switch
@@ -80,6 +81,7 @@ class Report:
                f"Ran with APP_ENV {self.app_env or 'not set'}."]
         if self.removed_first:
             out.append(f"Removed the previous sample barn first: {sum(self.removed_first.values())} rows.")
+        out.extend(left_lines(self.left_first, "the previous sample barn"))
         out.append("Packs built: " + (", ".join(self.built) or "none") + ".")
         for name, switches in sorted(self.off.items()):
             out.append(f"Pack not built (gap): {name}: off or missing in this environment: {', '.join(switches)}.")
@@ -108,6 +110,17 @@ class Report:
                        f"teardown removes them.")
         out.extend(self.notes)
         return out
+
+
+def left_lines(left: Mapping[str, int], whose: str = "the sample barn") -> List[str]:
+    """What a report says about the rows a running server stored by itself
+    for a sample barn or a sample account: how many, by collection, and
+    that they are still there. Counts only."""
+    if not left:
+        return []
+    return ([f"Rows without the tag that name {whose} or one of its accounts, stored by a running server and not "
+             f"removed: {sum(left.values())} in {len(left)} collections."]
+            + [f"  {name}: {count}" for name, count in sorted(left.items())])
 
 
 def settle_notices(driver: Driver, database) -> int:
@@ -262,6 +275,7 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     # Before the guard on sending: the file store is reached over the network, which the guard refuses.
     removed = teardown.teardown(database, delete_file=delete_file)
     report.removed_first = removed["rows"]
+    report.left_first = removed["left"]
     if removed["files_failed"]:
         raise NotRemoved(removed["files_failed"])
     with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:

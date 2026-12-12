@@ -27,8 +27,13 @@ ANCHORS = {
 
 
 @pytest.fixture
-def cast():
-    return casting.build(json.loads(FIXTURE.read_text(encoding="utf-8")))
+def sheet():
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def cast(sheet):
+    return casting.build(sheet)
 
 
 # ---- the packs, as a list --------------------------------------------------------------------------------
@@ -78,11 +83,102 @@ def test_the_app_has_a_pasture_and_no_dry_lot_so_the_dry_lot_is_a_paddock():
 # ---- who goes out together -------------------------------------------------------------------------------
 
 def test_only_horses_that_live_in_a_stall_are_dealt_into_turnout_groups(cast):
+    """The horses the cast says nothing about are dealt across the turnout paddocks. A horse that carries a
+    turnout of its own is not dealt, and neither is a horse that lives outdoors."""
     groups = herd.turnout_groups(cast.horses)
     out_together = [name for names in groups.values() for name in names]
-    assert sorted(out_together) == sorted(horse.name for horse in cast.stalled())
+    assert sorted(out_together) == sorted(horse.name for horse in cast.stalled() if horse.turnout is None)
     assert not set(out_together) & {horse.name for horse in cast.outdoors()}
     assert set(groups) <= set(layout.PADDOCKS) and all(groups.values())
+
+
+def test_a_horse_with_a_turnout_of_its_own_goes_out_with_the_horses_it_names(cast):
+    """The cast's own groups replace the filler for those horses: the group is the horse and the horses it
+    names, at the outdoor place it names, by day or by night."""
+    groups = herd.own_groups(cast.horses)
+    carrying = [horse for horse in cast.horses if horse.turnout is not None]
+    assert carrying and sorted(name for group in groups for name in group.names) == sorted(h.name for h in carrying)
+    for horse in carrying:
+        group = next(group for group in groups if horse.name in group.names)
+        assert set(group.names) == {horse.name, *horse.turnout.companions}
+        assert (group.place, group.when) == (horse.turnout.place, horse.turnout.when)
+        assert layout.outdoor_kind(group.place) is not None and group.place not in layout.PADDOCKS
+    assert sorted((len(group.names), group.when) for group in groups) == [(1, "day"), (2, "day"), (2, "night")]
+    labels = [group.label for group in groups]
+    assert len(set(labels)) == len(labels)
+    assert not set(labels) & {herd.group_name(paddock) for paddock in layout.PADDOCKS}
+
+
+def test_every_stalled_horse_is_in_exactly_one_turnout_group(cast):
+    dealt = [name for names in herd.turnout_groups(cast.horses).values() for name in names]
+    given = [name for group in herd.own_groups(cast.horses) for name in group.names]
+    assert sorted(dealt + given) == sorted(horse.name for horse in cast.stalled())
+
+
+def test_two_groups_at_one_place_and_time_of_day_are_told_apart(sheet):
+    carrying = [row for row in sheet["horses"] if "turnout" in row]
+    solo = next(row for row in carrying if not row["turnout"]["with"])
+    pair = next(row for row in carrying if row["turnout"]["with"] and row["turnout"]["when"] == solo["turnout"]["when"])
+    solo["turnout"]["place"] = pair["turnout"]["place"]
+    groups = [group for group in herd.own_groups(casting.build(sheet).horses)
+              if (group.place, group.when) == (pair["turnout"]["place"], pair["turnout"]["when"])]
+    assert len(groups) == 2 and groups[0].label != groups[1].label
+
+
+def test_night_turnout_goes_out_after_the_evening_feed_and_comes_in_before_the_morning_one():
+    from core import feed_schedule
+    from routes import horses as horse_routes
+
+    assert set(herd.HOURS) == set(horse_routes.TURNOUT_SCHEDULES) == set(casting.TURNOUT_WHEN)
+    out, back = herd.HOURS["night"]
+    assert out > feed_schedule.meal_time("evening") and back < feed_schedule.meal_time("morning")
+    out, back = herd.HOURS["day"]
+    assert feed_schedule.meal_time("morning") < out < back <= feed_schedule.meal_time("evening")
+
+
+# ---- age and height, and what a horse is fed -------------------------------------------------------------
+
+def test_a_horses_age_and_height_go_to_the_horse_route_as_the_file_gives_them(cast, sheet):
+    """One function says how: whole years to ``age``, and the hands notation's own number to ``height_hands``,
+    which the horse's profile prints followed by "hh"."""
+    from routes.horses import HorseIn
+
+    for horse, row in zip(cast.horses, sheet["horses"]):
+        sent = herd.measures(horse)
+        assert sent == {"age": row["age"], "height_hands": row["height_hh"]}
+        taken = HorseIn(name="a horse", **sent)
+        assert (taken.age, taken.height_hands) == (row["age"], row["height_hh"])
+
+
+def test_a_horse_with_a_feed_of_its_own_gets_templates_in_the_files_words(cast):
+    """Every text of the file's ``feed`` is held by a field of the app's feed template, and the app reads the
+    ration out as written."""
+    from core import feed_schedule
+    from routes.onboarding import FeedTemplateIn
+
+    fed = [horse for horse in cast.horses if horse.feed is not None]
+    assert fed
+    for horse in fed:
+        templates = herd.own_templates(horse.feed)
+        assert sorted(templates) == sorted(herd.MEALS)
+        for meal, template in templates.items():
+            assert set(template) <= set(FeedTemplateIn.model_fields)
+            taken = FeedTemplateIn(**template)
+            assert (taken.meal, taken.hay_type, taken.grain_type) == (meal, horse.feed.hay, getattr(horse.feed, meal))
+            read_out = feed_schedule.ration_text(taken.model_dump())
+            for text in (horse.feed.hay, getattr(horse.feed, meal), *horse.feed.supplements):
+                assert text in read_out
+        plan = herd.own_feed_plan_text(horse.feed)
+        for text in (horse.feed.hay, horse.feed.morning, horse.feed.evening, *horse.feed.supplements):
+            assert text in plan
+        assert ".." not in plan
+
+
+def test_a_horse_without_a_feed_of_its_own_is_on_one_of_the_barns_rations(cast):
+    plain = [horse for horse in cast.horses if horse.feed is None]
+    assert plain
+    for horse in plain:
+        assert 0 <= herd.ration_index(cast.horses, horse.name) < len(herd.RATIONS)
 
 
 def test_a_cast_with_nobody_in_a_stall_has_no_turnout_group(cast):

@@ -282,7 +282,8 @@ def test_the_horses_kept_apart_are_never_in_one_turnout_group(sheet):
     groups = herd.turnout_groups(loaded.horses, apart)
     assert all(len(set(names) & set(stalled)) <= 1 for names in groups.values())
     dealt = sorted(name for names in groups.values() for name in names)
-    assert dealt == sorted(horse.name for horse in loaded.stalled()), "every stalled horse is in exactly one group"
+    assert dealt == sorted(horse.name for horse in loaded.stalled() if horse.turnout is None), (
+        "every stalled horse the cast gives no turnout of its own is in exactly one group")
     sizes = [len(names) for names in groups.values()]
     assert max(sizes) - min(sizes) <= 1, "the groups stay even"
 
@@ -290,7 +291,8 @@ def test_the_horses_kept_apart_are_never_in_one_turnout_group(sheet):
 def test_with_nobody_kept_apart_the_groups_are_plain_dealing_in_turn(sheet):
     loaded = cast.build(sheet)
     order = {stall: index for index, stall in enumerate(layout.stalls())}
-    stalled = sorted(loaded.stalled(), key=lambda horse: order[horse.stall])
+    stalled = sorted((horse for horse in loaded.stalled() if horse.turnout is None),
+                     key=lambda horse: order[horse.stall])
     in_turn = {}
     for index, horse in enumerate(stalled):
         in_turn.setdefault(layout.PADDOCKS[index % len(layout.PADDOCKS)], []).append(horse.name)
@@ -309,7 +311,8 @@ def test_a_horse_that_lives_outdoors_is_in_no_group_even_when_it_is_kept_apart(s
 def test_more_stalled_horses_kept_apart_than_paddocks_is_never_dealt(sheet):
     loaded = cast.build(sheet)
     with pytest.raises(ValueError):
-        herd.turnout_groups(loaded.horses, loaded.stalled()[:len(layout.PADDOCKS) + 1])
+        herd.turnout_groups(loaded.horses,
+                            [horse for horse in loaded.stalled() if horse.turnout is None][:len(layout.PADDOCKS) + 1])
 
 
 def test_the_horse_on_the_special_feed_gets_that_feed_and_no_other_horse_does(sheet):
@@ -333,6 +336,65 @@ def test_the_special_feed_follows_the_part_wherever_the_horse_is(sheet, place):
     on = herd.ration_of(loaded.horses, loaded.part_horse(herd.SPECIAL_FEED))
     assert on[row["name"]] == len(herd.RATIONS)
     assert sorted(set(on.values()) - {len(herd.RATIONS)}) == list(range(len(herd.RATIONS)))
+
+
+def test_a_feed_of_the_horses_own_is_its_special_feed(sheet):
+    """The file's own ``feed`` is not filler. Where the horse the cast names for the special feed has one, it is
+    fed that, in the file's words, and the seed's own special ration is not fed to anyone."""
+    row = next(row for row in sheet["horses"] if "feed" in row)
+    sheet["parts"][herd.SPECIAL_FEED] = row["name"]
+    loaded = cast.build(sheet)
+    special = loaded.part_horse(herd.SPECIAL_FEED)
+    assert special.feed is not None and not herd.on_special_ration(special)
+    assert herd.rations(herd.on_special_ration(special)) == herd.RATIONS
+    assert all(ration < len(herd.RATIONS) for ration in herd.ration_of(loaded.horses, special).values())
+    for text in (row["feed"]["hay"], row["feed"]["morning"], row["feed"]["evening"]):
+        assert text in herd.own_feed_plan_text(special.feed)
+
+
+def _turned_out(sheet, size, when):
+    """A horse of the file that carries a turnout, by the size of its group and the time of day."""
+    return next(row for row in sheet["horses"]
+                if "turnout" in row and len(row["turnout"]["with"]) + 1 == size and row["turnout"]["when"] == when)
+
+
+def test_two_kept_apart_that_the_file_turns_out_together_stop_the_run(sheet):
+    """The file's own turnout is not filler either, so the part does not quietly override it."""
+    first = _turned_out(sheet, 2, "day")
+    sheet["parts"][cast.KEPT_APART] = [first["name"], first["turnout"]["with"][0]]
+    assert cast.check(sheet) == [f"parts.{cast.KEPT_APART}[1] is at the same outdoor place as "
+                                 f"parts.{cast.KEPT_APART}[0] at the same time of day"]
+
+
+def test_one_kept_apart_turned_out_where_the_other_lives_stops_the_run(sheet):
+    lives_there = _outdoors(sheet)[0]
+    goes_there = _turned_out(sheet, 1, "day")
+    goes_there["turnout"]["place"] = lives_there["place"]
+    sheet["parts"][cast.KEPT_APART] = [lives_there["name"], goes_there["name"]]
+    assert cast.check(sheet) == [f"parts.{cast.KEPT_APART}[1] is at the same outdoor place as "
+                                 f"parts.{cast.KEPT_APART}[0] at the same time of day"]
+
+
+def test_two_kept_apart_at_one_place_by_day_and_by_night_never_meet(sheet):
+    by_day, by_night = _turned_out(sheet, 2, "day"), _turned_out(sheet, 2, "night")
+    assert by_day["turnout"]["place"] == by_night["turnout"]["place"], "the fixture uses one pasture for both"
+    sheet["parts"][cast.KEPT_APART] = [by_day["name"], by_night["name"]]
+    assert cast.check(sheet) == []
+    loaded = cast.build(sheet)
+    groups = herd.turnout_groups(loaded.horses, loaded.part_horses(cast.KEPT_APART))
+    assert not {by_day["name"], by_night["name"]} & {name for names in groups.values() for name in names}
+    own = herd.own_groups(loaded.horses)
+    assert not any({by_day["name"], by_night["name"]} <= set(group.names) for group in own)
+
+
+def test_one_kept_apart_with_a_turnout_of_its_own_and_one_the_seed_deals_are_apart(sheet):
+    own, dealt = _turned_out(sheet, 1, "day"), next(row for row in _stalled(sheet) if "turnout" not in row)
+    sheet["parts"][cast.KEPT_APART] = [own["name"], dealt["name"]]
+    assert cast.check(sheet) == []
+    loaded = cast.build(sheet)
+    groups = herd.turnout_groups(loaded.horses, loaded.part_horses(cast.KEPT_APART))
+    assert [names for names in groups.values() if dealt["name"] in names]
+    assert not any(own["name"] in names for names in groups.values())
 
 
 def test_with_the_special_feed_left_out_every_horse_is_on_one_of_the_barns_rations(sheet):

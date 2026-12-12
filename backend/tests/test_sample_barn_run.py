@@ -105,6 +105,17 @@ def test_the_report_says_which_environment_name_the_run_was_given():
     assert "Ran with APP_ENV not set." in running.Report(version="v", anchor="2027-01-31").lines()
 
 
+def test_the_report_counts_the_untagged_rows_that_named_the_barn_it_removed_first():
+    report = running.Report(version="v", anchor="2027-01-31", removed_first={"horses": 3},
+                            left_first={"tasks": 2, "user_sessions": 1})
+    lines = report.lines()
+    at = lines.index("Removed the previous sample barn first: 3 rows.")
+    assert lines[at + 1] == ("Rows without the tag that name the previous sample barn or one of its accounts, "
+                             "stored by a running server and not removed: 3 in 2 collections.")
+    assert lines[at + 2:at + 4] == ["  tasks: 2", "  user_sessions: 1"]
+    assert not any("without the tag" in line for line in running.Report(version="v", anchor="2027-01-31").lines())
+
+
 # ---- files of a barn that is being replaced ----------------------------------------------------------------
 
 def _local(mongo_url, mongo_db):
@@ -205,7 +216,7 @@ def test_the_apps_stand_in_store_is_not_a_way_to_remove_a_file(named, mongo_db, 
         remove("sample/one.pdf")
     mongo_db.documents.insert_one({"id": "ours", "storage_key": "sample/ours.pdf", **tags.tag_fields()})
     removed = teardown.teardown(mongo_db, delete_file=remove)
-    assert removed == {"rows": {}, "files": 0, "files_failed": 1}
+    assert removed == {"rows": {}, "files": 0, "files_failed": 1, "left": {}}
     assert mongo_db.documents.count_documents({"id": "ours"}) == 1
 
 

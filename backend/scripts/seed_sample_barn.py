@@ -26,7 +26,9 @@ Nothing is printed about a person, a password or a connection.
 ``seed`` removes the previous sample barn and builds it again around today's
 date at the barn, so a re-run moves every date to the new day. ``teardown``
 removes every row the seed tagged and the files those rows name, and nothing
-else. ``status`` counts the tagged rows. ``check`` signs in as each sample
+else. ``status`` counts the tagged rows. Both also count, by collection, the
+rows without the tag that name a sample barn or a sample account: rows a
+running server stored by itself, which stay. ``check`` signs in as each sample
 person and calls the read routes behind each screen and each home; it writes
 only what a sign-in writes, and names a role and a route where an answer is
 an error, an empty list or a missing value.
@@ -161,6 +163,8 @@ def _teardown(env, dry_run: bool) -> int:
           f"and {removed['files']} files.")
     for name, count in sorted(removed["rows"].items()):
         print(f"  {name}: {count}")
+    for line in run.left_lines(removed["left"]):
+        print(line)
     if removed["files_failed"]:
         print(f"{removed['files_failed']} files could not be removed; their rows were kept. {run.FILES_LEFT_HINT}")
         return FAILED
@@ -168,11 +172,14 @@ def _teardown(env, dry_run: bool) -> int:
 
 
 def _status(env) -> int:
-    from scripts.sample_barn import teardown
-    counts = teardown.count_tagged(_database(env))
+    from scripts.sample_barn import run, teardown
+    database = _database(env)
+    counts = teardown.count_tagged(database)
     print(f"Tagged rows: {sum(counts.values())} in {len(counts)} collections.")
     for name, count in sorted(counts.items()):
         print(f"  {name}: {count}")
+    for line in run.left_lines(teardown.count_left(database)):
+        print(line)
     return 0
 
 

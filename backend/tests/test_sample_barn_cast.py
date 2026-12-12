@@ -95,7 +95,7 @@ def test_keys_the_seed_does_not_know_are_ignored(sheet):
 def test_the_keys_the_fixture_marks_as_not_for_the_seed_change_nothing(sheet):
     plain = cast.build(sheet)
     stripped = copy.deepcopy(sheet)
-    for key in ("about", "consent", "small_print_proposed", "open_questions_for_the_founder", "stall_counts"):
+    for key in ("about", "consent", "small_print", "open_questions_for_the_founder", "stall_counts"):
         assert key in stripped, key
         del stripped[key]
     for row in stripped["people"] + stripped["horses"]:
@@ -106,8 +106,8 @@ def test_the_keys_the_fixture_marks_as_not_for_the_seed_change_nothing(sheet):
 
 def test_optional_fields_may_be_absent_or_to_be_confirmed(sheet):
     loaded = cast.build(sheet)
-    unknown_age = [horse for horse, row in zip(loaded.horses, sheet["horses"]) if row["age"] is None]
-    assert unknown_age and all(horse.age is None for horse in unknown_age)
+    open_sex = [horse for horse in loaded.horses if horse.sex == "(to confirm)"]
+    assert open_sex, "the fixture leaves one horse's sex to be confirmed"
     without_email = [person for person, row in zip(loaded.people, sheet["people"]) if "email" not in row]
     assert without_email and all(person.email is None and not person.signs_in for person in without_email)
 
@@ -188,13 +188,13 @@ def _broken(sheet, case):
         return "people must hold exactly one person who creates the first barn"
     if case == "age that is not a number":
         horses[1]["age"] = MARKER
-        return "horses[1].age is not a number or null"
+        return "horses[1].age is not a whole number"
     if case == "age that is not a finite number":
         horses[1]["age"] = float("nan")
-        return "horses[1].age is not a number or null"
+        return "horses[1].age is not a whole number"
     if case == "height that is not a finite number":
         horses[1]["height_hh"] = float("inf")
-        return "horses[1].height_hh is not a number or null"
+        return "horses[1].height_hh is not a height in hands (whole hands, a point, then inches from 0 to 3)"
     if case == "guardian is of the second barn":
         people[guarded]["guardian"] = people[_index(people, role="second_barn_manager")]["key"]
         return f"people[{guarded}].guardian names a person who is not of the first barn"
@@ -610,6 +610,226 @@ def test_only_something_that_reads_as_a_stall_is_quoted(sheet):
     assert "horses[0].stall is not a stall of the building" in problems
     assert "stalls_on_hold[0].stall is not a stall of the building" in problems
     assert "typed" not in " ".join(problems)
+
+
+# ---- what every horse carries, and what only some do --------------------------------------------------------
+
+HEIGHT_PROBLEM = "is not a height in hands (whole hands, a point, then inches from 0 to 3)"
+
+
+def _turned_out(sheet):
+    """The places in the file of the horses that carry a turnout, by the size of their group and the time of day."""
+    rows = [(index, row) for index, row in enumerate(sheet["horses"]) if "turnout" in row]
+    return {(len(row["turnout"]["with"]) + 1, row["turnout"]["when"]): index for index, row in rows}
+
+
+def test_every_horse_of_the_fixture_has_a_whole_age_and_a_height_in_hands(sheet):
+    built = cast.build(sheet)
+    for horse, row in zip(built.horses, sheet["horses"]):
+        assert isinstance(horse.age, int) and horse.age == row["age"]
+        assert horse.height_hh == row["height_hh"] and round(horse.height_hh * 10) % 10 <= 3
+
+
+@pytest.mark.parametrize("height", [15, 15.0, 15.1, 15.2, 15.3, 10.2, 17.3])
+def test_a_height_in_hands_is_whole_hands_and_inches_from_nought_to_three(sheet, height):
+    sheet["horses"][0]["height_hh"] = height
+    assert cast.check(sheet) == [] and cast.build(sheet).horses[0].height_hh == height
+
+
+@pytest.mark.parametrize("height", [15.4, 15.9, 15.25, 15.05, 0, -15.2, None, "15.2", True, float("nan")],
+                         ids=["four inches", "nine inches", "a quarter", "half an inch", "nought", "below nought",
+                              "null", "text", "true", "not a number"])
+def test_any_other_height_stops_the_run(sheet, height):
+    sheet["horses"][0]["height_hh"] = height
+    assert f"horses[0].height_hh {HEIGHT_PROBLEM}" in cast.check(sheet)
+
+
+@pytest.mark.parametrize("age", [None, 7.5, -1, "7", True, float("inf")],
+                         ids=["null", "a half year", "below nought", "text", "true", "not finite"])
+def test_an_age_that_is_not_a_whole_number_stops_the_run(sheet, age):
+    sheet["horses"][0]["age"] = age
+    assert "horses[0].age is not a whole number" in cast.check(sheet)
+
+
+@pytest.mark.parametrize("field", ["age", "height_hh"])
+def test_a_horse_without_an_age_or_a_height_stops_the_run(sheet, field):
+    del sheet["horses"][3][field]
+    assert [problem for problem in cast.check(sheet) if problem.startswith(f"horses[3].{field} ")]
+
+
+def test_the_fixture_gives_five_stalled_horses_the_keys_only_some_horses_carry(sheet):
+    """Two that turn out together by day, one alone by day, two together at night."""
+    carrying = [row for row in sheet["horses"] if "turnout" in row]
+    assert len(carrying) == 5 and all(row["lives_in"] == layout.STALL for row in carrying)
+    assert sorted((len(row["turnout"]["with"]) + 1, row["turnout"]["when"]) for row in carrying) == [
+        (1, "day"), (2, "day"), (2, "day"), (2, "night"), (2, "night")]
+    for row in carrying:
+        assert {"personality", "nicknames", "feed", "hooves", "care_quirk"} <= set(row)
+    built = cast.build(sheet)
+    for horse, row in zip(built.horses, sheet["horses"]):
+        if "turnout" not in row:
+            assert (horse.personality, horse.nicknames, horse.feed, horse.turnout, horse.hooves, horse.care_quirk) == (
+                (), (), None, None, None, None)
+            continue
+        assert horse.personality == tuple(row["personality"]) and horse.nicknames == tuple(row["nicknames"])
+        assert (horse.feed.hay, horse.feed.morning, horse.feed.evening, list(horse.feed.supplements)) == (
+            row["feed"]["hay"], row["feed"]["morning"], row["feed"]["evening"], row["feed"]["supplements"])
+        assert (horse.turnout.when, horse.turnout.place, list(horse.turnout.companions)) == (
+            row["turnout"]["when"], row["turnout"]["place"], row["turnout"]["with"])
+        assert (horse.hooves.shoes, horse.hooves.farrier_weeks, horse.hooves.note) == (
+            row["hooves"]["shoes"], row["hooves"]["farrier_weeks"], row["hooves"].get("note"))
+        assert horse.care_quirk == row["care_quirk"]
+
+
+def test_an_album_name_and_the_made_up_marks_are_not_read(sheet):
+    """``photos`` and any key ending ``_made_up``, on a horse or inside one of its objects, are record-keeping."""
+    plain = cast.build(copy.deepcopy(sheet))
+    marks = 0
+    for row in sheet["horses"]:
+        for holder in (row, *(value for value in row.values() if isinstance(value, dict))):
+            for key in [key for key in holder if key == "photos" or key.endswith("_made_up")]:
+                del holder[key]
+                marks += 1
+    assert marks >= 4, "the fixture carries an album name and made-up marks at both depths"
+    assert cast.build(sheet) == plain
+
+
+def test_a_nickname_is_one_of_the_words_that_are_never_printed(sheet):
+    built = cast.build(sheet)
+    nicknames = [name for horse in built.horses for name in horse.nicknames]
+    assert nicknames and set(nicknames) <= set(built.private_words())
+
+
+def _details_wrong(sheet, case):
+    horses = sheet["horses"]
+    turned = _turned_out(sheet)
+    pair, solo, night = turned[(2, "day")], turned[(1, "day")], turned[(2, "night")]
+    partner = next(index for index, row in enumerate(horses) if row["name"] in horses[pair]["turnout"]["with"])
+    plain = next(index for index, row in enumerate(horses) if row["lives_in"] == layout.STALL and "turnout" not in row)
+    outdoors = _living(sheet, layout.PASTURE)
+    if case == "personality that is not a list":
+        horses[pair]["personality"] = MARKER
+        return f"horses[{pair}].personality is not a list of text"
+    if case == "a nickname that is blank":
+        horses[pair]["nicknames"] = [MARKER, " "]
+        return f"horses[{pair}].nicknames is not a list of text"
+    if case == "a care quirk that is not text":
+        horses[pair]["care_quirk"] = [MARKER]
+        return f"horses[{pair}].care_quirk is not text"
+    if case == "a key given as null":
+        horses[pair]["feed"] = None
+        return f"horses[{pair}].feed is not an object"
+    if case == "feed without its hay":
+        del horses[pair]["feed"]["hay"]
+        return f"horses[{pair}].feed.hay is not text"
+    if case == "feed with a meal that is not text":
+        horses[pair]["feed"]["evening"] = 2
+        return f"horses[{pair}].feed.evening is not text"
+    if case == "supplements that are not a list":
+        horses[pair]["feed"]["supplements"] = MARKER
+        return f"horses[{pair}].feed.supplements is not a list of text"
+    if case == "hooves that are not an object":
+        horses[pair]["hooves"] = MARKER
+        return f"horses[{pair}].hooves is not an object"
+    if case == "hooves without shoes":
+        del horses[pair]["hooves"]["shoes"]
+        return f"horses[{pair}].hooves.shoes is not text"
+    if case == "farrier weeks that are not whole":
+        horses[pair]["hooves"]["farrier_weeks"] = 6.5
+        return f"horses[{pair}].hooves.farrier_weeks is not a whole number of weeks"
+    if case == "no farrier weeks at all":
+        horses[pair]["hooves"]["farrier_weeks"] = 0
+        return f"horses[{pair}].hooves.farrier_weeks is not a whole number of weeks"
+    if case == "a hoof note that is blank":
+        horses[pair]["hooves"]["note"] = ""
+        return f"horses[{pair}].hooves.note is not text"
+    if case == "turnout on a horse that lives outdoors":
+        horses[outdoors]["turnout"] = {"when": "day", "place": horses[outdoors]["place"], "with": []}
+        return f"horses[{outdoors}].turnout is given for a horse that does not live in a stall"
+    if case == "turnout that is not an object":
+        horses[solo]["turnout"] = MARKER
+        return f"horses[{solo}].turnout is not an object"
+    if case == "turnout at dusk":
+        horses[solo]["turnout"]["when"] = MARKER
+        return f"horses[{solo}].turnout.when is not day or night"
+    if case == "turnout at a place that is not an outdoor place":
+        horses[solo]["turnout"]["place"] = MARKER
+        return f"horses[{solo}].turnout.place is not an outdoor place of the building"
+    if case == "turnout in a turnout paddock":
+        horses[solo]["turnout"]["place"] = layout.PADDOCKS[0]
+        return f"horses[{solo}].turnout.place names an outdoor place the building does not have: {layout.PADDOCKS[0]}"
+    if case == "companions that are not a list":
+        horses[solo]["turnout"]["with"] = MARKER
+        return f"horses[{solo}].turnout.with is not a list of horses' names"
+    if case == "a companion that is not a horse":
+        horses[solo]["turnout"]["with"] = [MARKER]
+        return f"horses[{solo}].turnout.with names a horse that is not in horses (name 1)"
+    if case == "a horse that goes out with itself":
+        horses[solo]["turnout"]["with"] = [horses[solo]["name"]]
+        return f"horses[{solo}].turnout.with names the horse itself (name 1)"
+    if case == "a companion named twice":
+        horses[pair]["turnout"]["with"] = horses[pair]["turnout"]["with"] * 2
+        return f"horses[{pair}].turnout.with names a horse twice (name 2)"
+    if case == "a companion with no turnout of its own":
+        horses[solo]["turnout"]["with"] = [horses[plain]["name"]]
+        return f"horses[{solo}].turnout.with names a horse that has no turnout of its own (name 1)"
+    if case == "a companion that goes out at another time of day":
+        horses[solo]["turnout"]["with"] = [horses[night]["name"]]
+        horses[solo]["turnout"]["place"] = horses[night]["turnout"]["place"]
+        return f"horses[{solo}].turnout.with names a horse that is turned out at another place or time of day (name 1)"
+    if case == "a companion that goes out at another place":
+        horses[solo]["turnout"]["with"] = [horses[pair]["name"]]
+        return f"horses[{solo}].turnout.with names a horse that is turned out at another place or time of day (name 1)"
+    if case == "a companion that does not name the horse back":
+        horses[solo]["turnout"] = {**horses[pair]["turnout"], "with": [horses[pair]["name"]]}
+        return f"horses[{solo}].turnout.with names a horse that does not name this horse back (name 1)"
+    if case == "a companion whose group is other horses":
+        # Three horses at one place and time: the first and second name each other and the third, the third names
+        # only the first.
+        third = horses[solo]
+        third["turnout"] = {**horses[pair]["turnout"], "with": [horses[pair]["name"]]}
+        horses[pair]["turnout"]["with"] = [horses[partner]["name"], third["name"]]
+        horses[partner]["turnout"]["with"] = [horses[pair]["name"], third["name"]]
+        return f"horses[{solo}].turnout.with names a horse whose own group is not the same horses (name 1)"
+    raise AssertionError(case)
+
+
+DETAILS_WRONG = (
+    "personality that is not a list", "a nickname that is blank", "a care quirk that is not text",
+    "a key given as null", "feed without its hay", "feed with a meal that is not text",
+    "supplements that are not a list", "hooves that are not an object", "hooves without shoes",
+    "farrier weeks that are not whole", "no farrier weeks at all", "a hoof note that is blank",
+    "turnout on a horse that lives outdoors", "turnout that is not an object", "turnout at dusk",
+    "turnout at a place that is not an outdoor place", "turnout in a turnout paddock",
+    "companions that are not a list", "a companion that is not a horse", "a horse that goes out with itself",
+    "a companion named twice", "a companion with no turnout of its own",
+    "a companion that goes out at another time of day", "a companion that goes out at another place",
+    "a companion that does not name the horse back", "a companion whose group is other horses",
+)
+
+
+@pytest.mark.parametrize("case", DETAILS_WRONG)
+def test_a_detail_of_the_wrong_shape_stops_the_run_and_names_the_place(sheet, case):
+    expected = _details_wrong(sheet, case)
+    problems = cast.check(sheet)
+    assert expected in problems
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    assert MARKER not in str(stopped.value), "a problem names the place, never the value found there"
+    for row in sheet["horses"]:
+        assert row["name"] not in str(stopped.value)
+
+
+def test_three_horses_that_all_name_each_other_are_one_group(sheet):
+    horses = sheet["horses"]
+    turned = _turned_out(sheet)
+    pair, solo = turned[(2, "day")], turned[(1, "day")]
+    partner = next(index for index, row in enumerate(horses) if row["name"] in horses[pair]["turnout"]["with"])
+    names = [horses[index]["name"] for index in (pair, partner, solo)]
+    for index in (pair, partner, solo):
+        horses[index]["turnout"] = {"when": "day", "place": horses[pair]["turnout"]["place"],
+                                    "with": [name for name in names if name != horses[index]["name"]]}
+    assert cast.check(sheet) == []
 
 
 def test_the_second_barns_manager_has_one_spelling(sheet):

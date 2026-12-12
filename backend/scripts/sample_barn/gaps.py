@@ -36,6 +36,10 @@ GAPS: Tuple[Gap, ...] = (
         "store documents, not a profile photo."),
     Gap((1, 4, 19), "A horse's markings are not shown.",
         "No route writes a horse's markings; the ledger reads the field and nothing sets it.", seen=True),
+    Gap((1, 4), "A horse's nicknames and personality are not shown.",
+        "The horse form has one barn name and no field for further nicknames or for a personality. The nearest "
+        "fields are warnings (behavior_flags, drawn as warning pills) and the care profile's staff-only handling "
+        "notes; a personality is neither."),
     Gap(EVERY_ROW, "After sign-in a groom, a trainer and an owner land on their role's profile form, not their home.",
         "The web app sends these roles to /role-intake until the account carries a completed flag, and no route "
         "sets one. The home screen opens by its own address."),
@@ -73,6 +77,13 @@ GAPS: Tuple[Gap, ...] = (
         "The trainer's calendar reads lessons; fullness and the waitlist belong to group lesson openings."),
     Gap((6,), "No AI proposal awaits review.",
         "A draft job is created only by a live call to the model provider, which the seed refuses."),
+    Gap((7,), "Every meal a barn describes is listed on every horse's feed page, a horse's own meals among them.",
+        "A horse whose feed the cast gives gets feed templates of its own, in the file's words, and the app's "
+        "feed templates belong to the barn: GET /horses/{id}/feed lists them all, each on or off for that "
+        "horse.", seen=True),
+    Gap((7,), "The turnout board names an outdoor place by its text, and day or night by the hours.",
+        "A turnout block's pasture is free text, not a link to the location, and it has no day-or-night field; "
+        "the horse's own turnout_schedule holds day or night.", seen=True),
     Gap((7,), "No turnout incompatibility is flagged.",
         "The app has no compatibility rule: GET /facility-locations/capabilities says group restrictions are not "
         "checked.", seen=True),

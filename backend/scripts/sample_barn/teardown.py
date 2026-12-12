@@ -9,6 +9,12 @@ left by an older seed go too.
 Files first, rows second: a file is found through its row, so the row must
 still be there when the file is removed.
 
+A server that runs against the sample barn stores rows of its own for it (a
+task it makes from a schedule, a session when someone signs in at capture).
+Those rows carry no tag, so the teardown leaves them. It counts them instead:
+the untagged rows that name a sample barn or a sample account, by collection
+(``count_left``). Counts only; no id and no text of such a row is returned.
+
 Uses the plain (blocking) database driver so it runs the same from the script
 and from a test, and leaves no trace of its own: it writes no audit row.
 """
@@ -16,11 +22,15 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
-from scripts.sample_barn.tags import TAG_FILTER
+from scripts.sample_barn.tags import TAG_FIELD, TAG_FILTER
 
 #: Fields a row uses to point at a stored file. A tagged row holding one of
 #: these names a file the seed uploaded.
 STORAGE_KEY_FIELDS = ("storage_key", "document_key")
+
+#: How a row names the barn or the account it belongs to, and the collection whose tagged rows are the sample
+#: barns and the sample accounts. This is the whole of what "names a sample barn or account" means.
+NAMED_BY = {"barn_id": "barns", "user_id": "users"}
 
 
 def _collections(database) -> List[str]:
@@ -51,17 +61,51 @@ def count_tagged(database) -> Dict[str, int]:
     return counts
 
 
+def sample_ids(database) -> Dict[str, List[str]]:
+    """The ids of the tagged barns and of the tagged accounts, by the field
+    another row names them with. Read before the tagged rows go: afterwards
+    nothing says which barns and accounts were the sample's."""
+    found: Dict[str, List[str]] = {}
+    for field, collection in NAMED_BY.items():
+        ids = {row.get("id") for row in database[collection].find(dict(TAG_FILTER), {"id": 1})}
+        found[field] = sorted(value for value in ids if isinstance(value, str) and value)
+    return found
+
+
+def count_left(database, ids: Optional[Mapping[str, List[str]]] = None) -> Dict[str, int]:
+    """Untagged rows that name a sample barn (``barn_id``) or a sample
+    account (``user_id``), by collection (collections with none are left
+    out). These are rows a running server stored by itself; the teardown
+    does not remove them. ``ids`` is ``sample_ids`` as read while the tagged
+    rows were still there; without it the ids are read now."""
+    ids = sample_ids(database) if ids is None else ids
+    naming = [{field: {"$in": list(values)}} for field, values in sorted(ids.items()) if values]
+    if not naming:
+        return {}
+    selector = {TAG_FIELD: {"$ne": True}, "$or": naming}
+    counts: Dict[str, int] = {}
+    for name in _collections(database):
+        found = database[name].count_documents(selector)
+        if found:
+            counts[name] = found
+    return counts
+
+
 def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
              dry_run: bool = False) -> Dict[str, Any]:
     """Remove every tagged row from ``database`` and every file those rows
     name. Returns what was removed: ``{"rows": {collection: count}, "files":
-    count, "files_failed": count}``. With ``dry_run`` nothing is removed and
-    the counts say what would be.
+    count, "files_failed": count, "left": {collection: count}}``. With
+    ``dry_run`` nothing is removed and the counts say what would be.
 
     ``delete_file`` is called with each storage key before the rows go. A file
     that cannot be removed is counted in ``files_failed`` and its row is kept,
     so a later run can find the file again.
+
+    ``left`` counts the untagged rows that name a sample barn or a sample
+    account (``count_left``). They are not removed.
     """
+    ids = sample_ids(database)
     keys = stored_file_keys(database)
     kept_keys: List[str] = []
     removed_files = 0
@@ -88,7 +132,8 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
             found = database[name].delete_many(selector).deleted_count
         if found:
             rows[name] = found
-    return {"rows": rows, "files": len(keys) if dry_run else removed_files, "files_failed": len(kept_keys)}
+    return {"rows": rows, "files": len(keys) if dry_run else removed_files, "files_failed": len(kept_keys),
+            "left": count_left(database, ids)}
 
 
 def snapshot(database, *, ignore: Iterable[str] = (),

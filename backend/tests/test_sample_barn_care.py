@@ -212,7 +212,8 @@ def test_the_horse_on_the_special_feed_is_stored_on_it_and_alone(seeded):
     special = cast.part_horse(herd.SPECIAL_FEED)
     plan = herd.feed_plan_text(herd.SPECIAL_RATION)
     assert [row["name"] for row in seeded.first.horses if row.get("feed_plan") == plan] == [special.name]
-    assert len(seeded.first.templates) == (len(herd.RATIONS) + 1) * len(herd.MEALS)
+    own = [horse for horse in cast.horses if horse.feed is not None]
+    assert len(seeded.first.templates) == (len(herd.RATIONS) + 1 + len(own)) * len(herd.MEALS)
 
 
 def test_todays_board_has_two_jobs_from_yesterday_left_undone_and_one_urgent_job_for_the_whole_day(seeded):
@@ -260,10 +261,17 @@ def test_with_every_part_null_no_update_is_held_and_no_horse_is_for_sale(seeded)
 
 
 def test_with_every_part_null_the_turnout_and_the_feeds_are_the_seeds_own_filler(seeded):
+    """Where the cast gives a horse no turnout or feed of its own. The cast's own groups and feeds are there as
+    well, whatever the parts say."""
     cast = seeded.bare.cast
-    stored = {row["pasture"]: row["horse_names"] for row in seeded.bare.turnout}
-    assert stored == {paddock: ", ".join(names) for paddock, names in herd.turnout_groups(cast.horses).items()}
-    assert len(seeded.bare.templates) == len(herd.RATIONS) * len(herd.MEALS)
+    stored = {(row["pasture"], row["group_name"]): row["horse_names"] for row in seeded.bare.turnout}
+    assert len(stored) == len(seeded.bare.turnout)
+    dealt = {(paddock, herd.group_name(paddock)): ", ".join(names)
+             for paddock, names in herd.turnout_groups(cast.horses).items()}
+    given = {(group.place, group.label): ", ".join(group.names) for group in herd.own_groups(cast.horses)}
+    assert stored == {**dealt, **given}
+    own = [horse for horse in cast.horses if horse.feed is not None]
+    assert len(seeded.bare.templates) == (len(herd.RATIONS) + len(own)) * len(herd.MEALS)
     special = herd.feed_plan_text(herd.SPECIAL_RATION)
     assert not [row for row in seeded.bare.horses if row.get("feed_plan") == special]
 
