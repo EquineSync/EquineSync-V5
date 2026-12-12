@@ -101,8 +101,10 @@ def seeded(app_client, mongo_client):
         # Read now what the second run (the switch off) will not have.
         first_hands = Driver(app_client, first_cast.private_words())
         with tags.tagging(database.name):                # each sign-in stores a session row: tagged, so removed
+            # The anchor is pinned on another day than the one the app's clock is on, so the reads that follow
+            # the app's clock are not made (``today=False``).
             after_first.problems = screens.problems(first_hands, first_cast, lambda key: PASSWORD,
-                                                    screens.row_reads(screens.supplied_rows()), env)
+                                                    screens.row_reads(screens.supplied_rows()), env, today=False)
             after_first.outdoor_problems = screens.outdoor_problems(first_hands, first_cast, lambda key: PASSWORD, env)
         after_first.reads_off = list(first.reads_off)
         after_first.horse_ids = {row["name"]: row["id"] for row in database.horses.find(tags.TAG_FILTER)}
@@ -228,7 +230,7 @@ def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands)
     assert seeded.after_first.problems == [] and seeded.after_first.reads_off == []
     reads = screens.row_reads(screens.supplied_rows())
     with tags.tagging(seeded.database.name):
-        found = screens.problems(hands, seeded.cast, lambda key: PASSWORD, reads, seeded.env)
+        found = screens.problems(hands, seeded.cast, lambda key: PASSWORD, reads, seeded.env, today=False)
     assert found == []
     assert len(screens.reads_off(reads, seeded.env)) == len(screens.screen(12).reads)
 

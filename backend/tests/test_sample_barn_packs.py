@@ -40,6 +40,7 @@ def test_every_pack_says_what_a_pack_must_say():
         assert pack.ROWS and all(screens.screen(row).row == row for row in pack.ROWS)
         assert all(isinstance(switch, Switch) for switch in pack.SWITCHES)
         assert all(isinstance(line, str) and line for line in pack.PRODUCTION_BRANCHES)
+        assert all(part in casting.PARTS for part in pack.PARTS), "a pack needs only parts of the table"
         assert set(getattr(pack, "NEEDS", ())) <= set(names), "a pack needs only packs built before it"
         assert callable(pack.build)
         names.append(pack.NAME)

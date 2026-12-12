@@ -116,6 +116,25 @@ def test_a_wrong_cast_stops_the_seed_and_names_the_place_not_the_value(run_scrip
     assert _nothing_written(mongo_db)
 
 
+@pytest.mark.parametrize("command", ["seed", "check"])
+def test_a_part_a_pack_needs_and_the_file_lacks_stops_the_script_before_anything_is_loaded(run_script, mongo_db,
+                                                                                         tmp_path, command):
+    """The file leaves a part out by giving it the value null. A part that is simply not there stops the run
+    before the app is loaded or the database is reached, and the part is named."""
+    sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    part = sorted(sheet["parts"])[0]
+    del sheet["parts"][part]
+    lacking = tmp_path / "cast.json"
+    lacking.write_text(json.dumps(sheet), encoding="utf-8")
+
+    code, loaded, output = run_script([command, "--cast", str(lacking)])
+    assert code == 2 and loaded == []
+    assert f"parts.{part} is missing" in output and "give it the value null" in output
+    for row in sheet["horses"]:
+        assert row["name"] not in output
+    assert _nothing_written(mongo_db)
+
+
 @pytest.mark.parametrize("value, problem", [("", "is not set"), ("short", "is shorter than the app accepts")],
                          ids=["absent", "too-short"])
 def test_without_a_usable_password_the_seed_stops_before_writing(run_script, mongo_db, value, problem):
@@ -322,11 +341,11 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **{SWITCH: switch})
     assert code == 0, seeded[-2000:]
     if switch:
-        assert "Packs built: people, grounds, places, herd, outdoors." in seeded
+        assert "Packs built: people, grounds, places, herd, outdoors, history, today, updates, sale." in seeded
         assert "Pack not built" not in seeded and "left as gaps by a switch" not in seeded
         assert mongo_db.facility_placements.count_documents({"sample_barn": True}) == len(outdoors)
     else:
-        assert "Packs built: people, grounds, herd." in seeded
+        assert "Packs built: people, grounds, herd, history, today, updates, sale." in seeded
         for pack in ("places", "outdoors"):
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {SWITCH}={LOCATIONS}" in seeded
         assert "Screen rows left as gaps by a switch: 12." in seeded
@@ -345,7 +364,7 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     code, _, checked = run_script(["check", "--cast", str(FIXTURE)], **{SWITCH: switch})
     assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
     assert f"and where {len(outdoors)} horses that live outdoors are shown." in checked
-    assert "behind rows 1, 12 and the homes of" in checked
+    assert "behind rows 1, 2, 3, 4, 12 and the homes of" in checked
     not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
     assert len(not_read) == (0 if switch else 2)
     assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)
