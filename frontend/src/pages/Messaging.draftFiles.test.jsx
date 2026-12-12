@@ -26,7 +26,10 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (opt
   // chosen copy (mockRecovery.writing holds that moment open), and only then restores the copy's form.
   const copies = { conflicts, retainedCopies: mockRecovery.retained, loadConflicts: () => setConflicts(mockRecovery.copies),
     chooseConflict: async (id) => {
+      mockRecovery.chooseCalls += 1;
       const copy = mockRecovery.copies.find((c) => c.id === id);
+      // As the real hook, a failed choice restores nothing and leaves the conflict (it reports the error itself).
+      if (mockRecovery.chooseFails) return;
       setStuck(null); setLater("preserving");
       await mockRecovery.writing;
       options.onRestore({ form: copy.value.form, pendingCreate: null });
@@ -75,7 +78,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false; mockRecovery.stuck = null;
   mockRecovery.preserve = jest.fn().mockResolvedValue(true);
-  Object.assign(mockRecovery, { copies: [], retained: false, writing: Promise.resolve() });
+  Object.assign(mockRecovery, { copies: [], retained: false, writing: Promise.resolve(), chooseCalls: 0, chooseFails: false });
   Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false, offline: false, busy: false, refreshes: 0, server: null, refreshFails: "", retryReads: false, preserveGate: null });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
@@ -694,4 +697,75 @@ test("a chosen file this page can't find isn't called gone, and Check again read
   expect(screen.getByTestId("message-files")).toHaveFocus();
   expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
   expect(sendButton()).not.toBeDisabled();
+});
+
+test("while a chosen copy is written, a form with no files can't be sent either", async () => {
+  // Nothing chosen or listed, so no file holds Send: only the copy choice does.
+  await open();
+  fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Typed" } });
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Being replaced" } });
+  await act(async () => { mockRecovery.become("conflict"); });
+  let written;
+  mockRecovery.writing = new Promise((resolve) => { written = resolve; });
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Chosen", visibility: "staff_only", draft_attachment_ids: [] } } }];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { fireEvent.submit(screen.getByTestId("message-form")); });
+  expect(sends()).toEqual([]);
+  await act(async () => { written(); });
+  expect(sendButton()).not.toBeDisabled();
+});
+
+test("a second click while a copy is written changes nothing, and the hold lasts until the copy arrives", async () => {
+  mockRestore = { subject: "Old", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  await act(async () => { mockRecovery.become("conflict"); });
+  let written;
+  mockRecovery.writing = new Promise((resolve) => { written = resolve; });
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] } } }];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
+  const choose = screen.getByRole("button", { name: "Continue with this copy" });
+  await act(async () => { fireEvent.click(choose); });
+  await act(async () => { fireEvent.click(choose); });
+  expect(mockRecovery.chooseCalls).toBe(1);
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { written(); });
+  expect(sendButton()).not.toBeDisabled();
+});
+
+test("a copy choice that fails returns to the conflict hold, with the copies still there to review", async () => {
+  mockRestore = { subject: "Old", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  await act(async () => { mockRecovery.become("conflict"); });
+  mockRecovery.chooseFails = true;
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Attached", visibility: "staff_only", draft_attachment_ids: [] } } }];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  expect(within(screen.getByTestId("message-attachments-unavailable")).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
+  expect(screen.getByRole("button", { name: "Continue with this copy" })).toBeInTheDocument();
+  expect(sendButton()).toBeDisabled();
+  mockRecovery.chooseFails = false;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  expect(mockRecovery.chooseCalls).toBe(2);   // the failed choice left nothing holding the next one
+});
+
+test("files picked together that reach the cap during a restore say so once, and stop", async () => {
+  mockRestore = { subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  mockRecovery.retained = true;
+  let uploaded;
+  mockFiles.preserveGate = new Promise((resolve) => { uploaded = resolve; });
+  const { toast } = require("sonner");
+  await open();
+  const picked = ["x.pdf", "y.pdf"].map((name) => new File(["%PDF"], name, { type: "application/pdf" }));
+  await act(async () => { fireEvent.change(screen.getByTestId("message-attachments"), { target: { files: picked } }); });
+  const twenty = Array.from({ length: 20 }, (_, i) => `f${i}`);
+  mockFiles.server = twenty.map((id) => row(id, `${id}.pdf`));
+  await chooseCopy({ subject: "Vet report", body: "Attached", visibility: "staff_only", draft_attachment_ids: twenty });
+  await act(async () => { uploaded(); });
+  expect(toast.error.mock.calls.filter(([m]) => m === "A message can carry at most 20 files.")).toHaveLength(1);
+  expect(screen.queryByText(/y\.pdf/)).not.toBeInTheDocument();
 });

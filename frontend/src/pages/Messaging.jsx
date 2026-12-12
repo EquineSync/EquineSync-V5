@@ -144,11 +144,14 @@ function MessagingWorkspace({ user }) {
   // Review retained copies -> Continue with this copy: the hook reports ready while it writes the chosen copy, a moment
   // before that copy's form reaches the page. Until it does, nothing is judged and nothing can be sent, so the form it
   // replaces can't go.
+  // A second click while one copy is written is ignored, so it can't end the hold early or write another copy.
   const [choosingCopy, setChoosingCopy] = useState(false);
+  const choosing = useRef(false);
   const chooseConflict = draft.recovery?.chooseConflict;
   const statusDraft = draft.recovery ? { ...draft, recovery: { ...draft.recovery, chooseConflict: async (id) => {
-    setChoosingCopy(true);
-    try { return await chooseConflict(id); } finally { setChoosingCopy(false); }
+    if (choosing.current) return undefined;
+    choosing.current = true; setChoosingCopy(true);
+    try { return await chooseConflict(id); } finally { choosing.current = false; setChoosingCopy(false); }
   } } } : draft;
   const draftOpened = useRef(false);
   if (recoveryReady) draftOpened.current = true;
@@ -183,15 +186,17 @@ function MessagingWorkspace({ user }) {
     chosenNow.current = chosenNow.current.filter((x) => x !== id);
     setForm((current) => ({ ...current, draft_attachment_ids: (current.draft_attachment_ids || []).filter((x) => x !== id) }));
   };
-  // The cap is checked again here: a copy restored while the file was being preserved may already hold 20.
+  // The cap is checked again here: a copy restored while the file was being preserved may already hold 20. A file it
+  // refuses stays in the draft, shown as not part of the message.
   const chooseFile = (id) => {
-    if (!chosenNow.current.includes(id) && chosenNow.current.length >= MAX_DRAFT_FILES) { toast.error("A message can carry at most 20 files."); return; }
+    if (!chosenNow.current.includes(id) && chosenNow.current.length >= MAX_DRAFT_FILES) return false;
     chosenNow.current = [...chosenNow.current.filter((x) => x !== id), id];
     setForm((current) => {
       const list = current.draft_attachment_ids || [];
       if (!list.includes(id) && list.length >= MAX_DRAFT_FILES) return current;
       return { ...current, draft_attachment_ids: [...list.filter((x) => x !== id), id] };
     });
+    return true;
   };
   // The Add and Remove buttons go once used, so focus moves to the files panel instead of falling to the page.
   const filesPanel = useRef(null);
@@ -199,7 +204,7 @@ function MessagingWorkspace({ user }) {
   const addFile = async (file) => {
     if (draftHolds() >= MAX_DRAFT_FILES) throw new Error("A message can carry at most 20 files.");
     const added = await attachments.preserve(file);
-    chooseFile(added.attachment_id);
+    if (!chooseFile(added.attachment_id)) throw new Error("A message can carry at most 20 files.");   // one notice, and the pick stops
   };
   const removeFile = (id) => attachments.remove(id).then(() => forgetChosenFile(id)).catch((error) => toast.error(error.message));
   // O2: a drafted message joins the compose box only while no send is held (its input stays exactly as sent),
