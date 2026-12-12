@@ -128,7 +128,13 @@ test("a later read that answers takes the out-of-date mark away", async () => {
   expect(screen.getByTestId("document-handoffs-received-pdh1")).toBeInTheDocument();
 });
 
-describe("after the person or barn on screen changes", () => {
+// The context is the signed-in person, the barn and the person's role (hooks/useOperationalRecovery). Two shapes of
+// answer can arrive after it changes:
+// - After a change of person or barn, lib/api itself replaces whatever came back with an error that has no response.
+// - After a change lib/api does not check (the person's role on the same account and barn, a recovery seal), the
+//   server's answer arrives as sent.
+describe("after the context on screen changes", () => {
+  const EARLIER = "The request belongs to an earlier session or barn.";   // lib/api's own words
   const firstCapture = mockContext.capture;
   afterEach(() => { mockContext.capture = firstCapture; });
 
@@ -143,11 +149,14 @@ describe("after the person or barn on screen changes", () => {
     expect(openProtectedFile.mock.calls[0][2].current).toBe(mine);
   });
 
-  test("a document that fails to open after the context changed says nothing and reads nothing again", async () => {
+  test.each([
+    ["is refused by the server", () => refusedOpen(404, "Document not found")],
+    ["is refused by lib/api as an earlier person's or barn's", () => new Error(EARLIER)],
+  ])("a document whose read %s after the context changed says nothing and reads nothing again", async (_, failure) => {
     let live = true;
     mockContext.capture = () => () => live;
     api.get.mockResolvedValue({ data: { items: [handoff()] } });
-    openProtectedFile.mockImplementationOnce(async () => { live = false; throw refusedOpen(404, "Document not found"); });
+    openProtectedFile.mockImplementationOnce(async () => { live = false; throw failure(); });
     render(<DocumentHandoffsReceived horseId="h1" />);
     fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
     await waitFor(() => expect(openProtectedFile).toHaveBeenCalledTimes(1));
@@ -157,7 +166,7 @@ describe("after the person or barn on screen changes", () => {
   });
 
   // A 404's body is read before the card speaks, since the stored file reader's 404 carries a code and the handoff's
-  // own does not. The person or barn can change while it is read.
+  // own does not. The context can change while it is read.
   test("a refused Open whose answer is still being read when the context changes says nothing and reads nothing again", async () => {
     let live = true;
     mockContext.capture = () => () => live;
@@ -184,12 +193,13 @@ describe("after the person or barn on screen changes", () => {
     }
   });
 
-  // The list is read again after an Open refused with 404. If the person or barn changes while that read is out, its
-  // answer is for someone else's screen: it replaces nothing, marks nothing and takes nothing away.
+  // The list is read again after an Open refused with 404. If the context changes while that read is out, its answer
+  // is for another screen: it replaces nothing, marks nothing and takes nothing away.
   test.each([
     ["answers with another list", () => Promise.resolve({ data: { items: [] } })],
     ["fails", () => Promise.reject(refused(500))],
     ["is refused with 404", () => Promise.reject(refused(404))],
+    ["is refused by lib/api as an earlier person's or barn's", () => Promise.reject(new Error(EARLIER))],
   ])("a list read again that %s after the context changed changes nothing", async (_, answer) => {
     let live = true;
     mockContext.capture = () => () => live;

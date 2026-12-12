@@ -151,7 +151,8 @@ describe("a list read again that answers after a later one changes nothing", () 
   });
 
   test("its 404 does not take the newer list away", async () => {
-    // Handoffs were switched off when the earlier read was answered, and on again for the later one.
+    // Reachable while a deploy has two server instances answering with different settings: handoffs off for the
+    // earlier read, on for the later one. The same guard is held by the two tests above.
     const earlier = await twoReadsOut([ONE_LEFT]);
     await waitFor(() => expect(screen.queryByTestId(SECOND)).toBeNull());
     await act(async () => { earlier.reject(refusedList(404, { detail: "Not found" })); });
