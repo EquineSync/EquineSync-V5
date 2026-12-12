@@ -19,6 +19,18 @@ const KIND_LABEL = { vet_report: "Vet report", farrier_report: "Farrier report",
   treatment_plan: "Treatment plan", other: "Other" };
 
 const GONE = new Set([401, 403, 404]);
+// A refused Open, in this card's words. The server's own sentences speak of drafts, retained bytes and policies, which
+// a person handed a document knows nothing of, so they are not shown.
+const STORED = "This document's stored file could not be read, so it was not opened. Ask the provider who handed it to you for the file.";
+const REFUSED = {
+  401: "This document could not be opened.", 403: "This document could not be opened.",
+  404: "This document is no longer available to open here.",   // withdrawn, no longer this person's, or its stored file is gone
+  409: STORED, 422: STORED,                                    // the stored file is incomplete, fails its check or waits on a policy
+  503: "This document cannot be opened right now. Try again later.",
+};
+const refusedWords = (err) => (!err?.response
+  ? "No answer came back, so the document was not opened. Check your connection and try again."
+  : REFUSED[err.response.status] || "This document could not be opened. Try again.");
 
 export default function DocumentHandoffsReceived(props) {
   const { user } = useAuth() || {};
@@ -28,6 +40,7 @@ export default function DocumentHandoffsReceived(props) {
 function Received({ horseId, testid = "document-handoffs-received", className = "" }) {
   const [items, setItems] = useState(null);
   const [stale, setStale] = useState(false);   // shown, but the last read of the list failed
+  const [opening, setOpening] = useState(null);   // the document being read, as "handoff:document". One at a time.
   const scope = useOperationalContext(() => { setItems(null); setStale(false); });
   const { capture, requestConfig } = scope;
   const load = useCallback(async () => {
@@ -43,16 +56,21 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
     }
   }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
+  // While a document is being read every Open is disabled, so a second press sends nothing.
   const open = async (handoff, doc) => {
     const current = capture();
+    setOpening(`${handoff.id}:${doc.id}`);
     try {
       await openProtectedFile(
         `/me/document-handoffs/${encodeURIComponent(handoff.id)}/documents/${encodeURIComponent(doc.id)}/download`,
         doc.filename, { requestConfig, current });
-    } catch {
+    } catch (err) {
       if (!current()) return;
-      toast.error("This document could not be opened, so the list is being read again.");
-      load();
+      toast.error(refusedWords(err));
+      // Only these answers mean the handoff, or this person's place in it, may have changed.
+      if (GONE.has(err?.response?.status)) load();
+    } finally {
+      setOpening(null);
     }
   };
 
@@ -90,8 +108,8 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
                       <span className="text-equine-inkMuted"> · {KIND_LABEL[doc.kind] || "Document"}</span>
                     </span>
                     <button type="button" className="btn-secondary text-[12px] shrink-0" onClick={() => open(handoff, doc)}
-                      data-testid={`${testid}-open-${handoff.id}-${doc.id}`}>
-                      Open
+                      disabled={opening !== null} data-testid={`${testid}-open-${handoff.id}-${doc.id}`}>
+                      {opening === `${handoff.id}:${doc.id}` ? "Opening…" : "Open"}
                     </button>
                   </li>
                 ))}
