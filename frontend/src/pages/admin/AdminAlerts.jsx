@@ -8,6 +8,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertTriangle, RefreshCcw } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 
 const ALERT_LABEL = {
@@ -69,7 +70,7 @@ export default function AdminAlerts() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load alerts.");
+        setErr(adminReadError(e, "Failed to load alerts."));
         setLoading(false);
       });
     return () => { cancelled = true; };
