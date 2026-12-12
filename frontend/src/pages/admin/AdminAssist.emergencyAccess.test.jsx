@@ -11,7 +11,7 @@ import { toast } from "sonner";
 // or a facility's records without the reader's own open grant for that barn (403, detail { code, message }), and marks an
 // account view break_glass_limited. Off, neither answer exists, so the first block is the switched-off screen.
 // Every answer below is in the shape the server sends it, except the three bodies in the group titled "not sent today"
-// and the bodies in the group about a detail that is not text, which no Assist route sends today.
+// and the bodies in the group about what reaches a toast as text, which no Assist route sends today.
 
 let mockUser;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -377,7 +377,7 @@ test("an object with a message of its own is still shown in the server's words w
   expect(toast.error).toHaveBeenCalledTimes(1);
 });
 
-describe("a refusal whose detail is not text is a toast with the page's own line, never the detail itself (none of these is sent today)", () => {
+describe("only text reaches a toast: the page's own line when the detail is not text, the server's words when it is (none of these is sent today)", () => {
   // sonner draws what it is given: a list or an object handed to toast.error would be drawn as a React child.
   const LIST = [{ loc: ["query", "q"], msg: "ensure this value has at least 2 characters", type: "value_error" }];
   test.each([
