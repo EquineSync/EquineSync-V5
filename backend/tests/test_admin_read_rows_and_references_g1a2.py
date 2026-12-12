@@ -73,8 +73,8 @@ def actor(client, isolated_app_database):
     return SimpleNamespace(db=db, client=client, uid=uid, barn=barn, headers=headers, email=email, ticket=ticket)
 
 
-def _view_five_times(actor):
-    for _ in range(5):
+def _view(actor, times: int = 5):
+    for _ in range(times):
         assert actor.client.get(f"/api/admin/portal/users/{actor.uid}", headers=actor.headers).status_code == 200
 
 
@@ -105,7 +105,7 @@ def test_rr0_the_shared_prefixes_name_the_rows_the_portal_writes_for_a_read():
 def test_rr1_the_user_pages_recent_list_shows_what_was_done_and_no_read(actor):
     """Five views of one user and one Assist read leave eleven read rows naming them, all newer
     than the ticket they opened. The list of the newest ten shows the ticket and no read."""
-    _view_five_times(actor)
+    _view(actor)
     _assist_view(actor)
     about = [r["action"] for r in actor.db.audit_log.find(
         {"$or": [{"resource_id": actor.uid, "resource_type": "user"}, {"actor_email": actor.email}]})]
@@ -118,9 +118,13 @@ def test_rr1_the_user_pages_recent_list_shows_what_was_done_and_no_read(actor):
 
 
 def test_rr2_assists_account_view_keeps_its_own_read_rows_and_leaves_out_the_portals(actor):
-    """After five portal views and one Assist read, the Assist view shows the Assist read (who
-    opened this account is its own record) and the ticket, and no portal read."""
-    _view_five_times(actor)
+    """After 26 portal views (52 read rows, more than the view's fifty, all newer than the
+    ticket) and one Assist read, the Assist view shows the Assist read (who opened this account
+    is its own record) and the ticket, and no portal read. The ticket is there only if the
+    portal's rows are left out before the fifty are counted."""
+    _view(actor, 26)
+    assert actor.db.audit_log.count_documents(
+        {"action": {"$regex": "^admin\\.(read\\.access|portal\\.read\\.)"}, "resource_id": actor.uid}) >= 52
     _assist_view(actor)                      # this read's row is written after its own view is built
     actions = [a["action"] for a in _assist_view(actor)["recent_audit"]]
     assert "admin.assist.read.account" in actions, actions
@@ -129,7 +133,7 @@ def test_rr2_assists_account_view_keeps_its_own_read_rows_and_leaves_out_the_por
 
 
 def test_rr3_the_full_trail_still_shows_every_read(actor):
-    _view_five_times(actor)
+    _view(actor)
     _assist_view(actor)
     for prefix, at_least in (("admin.read.access", 5), ("admin.portal.read.", 5), ("admin.assist.read.", 1)):
         r = actor.client.get("/api/admin/portal/audit-logs", headers=actor.headers,
@@ -153,9 +157,11 @@ def test_ref1_the_exact_reference_resolves_for_every_prefix_and_no_other_spellin
         assert _resolve_admin_ref(prefix, exact) == LETTERS
         _refused(prefix, _other_spelling(exact))
         _refused(prefix, f"{prefix}_65A1b2c3d4e5f60718293a4b")     # one letter in upper case
-        _refused(prefix, exact.upper())                             # the prefix too
+        # ObjectId skips spaces in 24 characters of hex and makes a shorter id of what is left
+        _refused(prefix, f"{prefix}_65 a1 b2c3d4e5f60718293a")
         # what was refused before is refused still
-        for bad in (None, "", exact[3:], f"zz_{LETTERS}", f"{prefix}_nothex", f"{prefix}_{str(LETTERS)[:-1]}"):
+        for bad in (None, "", exact[3:], f"zz_{LETTERS}", f"{prefix}_nothex", f"{prefix}_{str(LETTERS)[:-1]}",
+                    exact.upper()):
             _refused(prefix, bad)
 
 
@@ -181,7 +187,8 @@ def test_ref2_each_of_the_three_reads_refuses_another_spelling_and_writes_no_acc
         assert _access_rows(actor.db, template) == 0, template
         # the record is there and the exact reference opens it, with its row
         assert actor.client.get(url.format(exact), headers=actor.headers).status_code == 200, template
-        assert _access_rows(actor.db, template) == 1, template
+        rows = list(actor.db.audit_log.find({"action": ACCESS_ACTION, "metadata.route": f"GET {template}"}))
+        assert [r["resource_id"] for r in rows] == [exact], template    # one row, under the one spelling
 
 
 def test_ref3_the_support_writes_refuse_another_spelling_and_write_nothing(actor):
@@ -222,6 +229,7 @@ def test_ref4_the_webhook_event_note_refuses_another_spelling_and_writes_nothing
                           headers=actor.headers, json={"note": "Checked for G1a-2."})
     assert r.status_code == 200, (r.status_code, r.text[:160])
     assert actor.db.billing_events.find_one({"_id": LETTERS})["operator_note"] == "Checked for G1a-2."
+    assert actor.db.audit_log.count_documents({"action": "admin.billing.webhook_event_note"}) == 1
 
 
 def test_ref5_the_recovery_editors_support_target_refuses_another_spelling_before_it_reads():
@@ -250,3 +258,36 @@ def test_ref5_the_recovery_editors_support_target_refuses_another_spelling_befor
     with pytest.raises(HTTPException) as caught:
         asyncio.run(editors.target({"support_tickets": gone}, context))
     assert (caught.value.status_code, caught.value.detail) == (404, "The administration record is unavailable.")
+
+
+def test_ref6_the_support_drawers_editor_routes_refuse_another_spelling_and_keep_nothing(actor):
+    """The support drawer saves a note through the registered editor, which names the ticket by
+    the portal's reference. Another spelling is refused at the source read and at the command;
+    the ticket is unchanged and no receipt is kept for the refused command."""
+    from core.editor_commands import COLLECTION
+
+    oid = actor.ticket["_id"]
+    exact = _admin_ref("st", oid)
+    other = _other_spelling(exact)
+    source = "/api/editor-sources/admin_support_editor"
+    r = actor.client.get(source, headers=actor.headers, params={"subject_id": other})
+    assert (r.status_code, r.json().get("detail")) == (404, "Not found."), r.text[:200]
+    r = actor.client.get(source, headers=actor.headers, params={"subject_id": exact})
+    assert r.status_code == 200, r.text[:200]
+
+    def command(subject, request_id):
+        return {"request_id": request_id, "base_version": r.json()["source_version"],
+                "context": {"subject_id": subject, "source_version": "everyday-editor:v1", "record_id": "note"},
+                "data": {"body": "A note through the editor."}}
+
+    before = actor.db.support_tickets.find_one({"_id": oid})
+    receipts = actor.db[COLLECTION].count_documents({})
+    refused = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,
+                                json=command(other, "g1a2-other-spelling"))
+    assert (refused.status_code, refused.json().get("detail")) == (404, "Not found."), refused.text[:200]
+    assert actor.db.support_tickets.find_one({"_id": oid}) == before
+    assert actor.db[COLLECTION].count_documents({}) == receipts
+    done = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,
+                             json=command(exact, "g1a2-exact"))
+    assert done.status_code == 200, done.text[:200]
+    assert len(actor.db.support_tickets.find_one({"_id": oid})["internal_notes"]) == 1
