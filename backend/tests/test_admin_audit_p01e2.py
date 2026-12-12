@@ -364,12 +364,14 @@ def test_ae4b_a_routine_read_leaves_a_fail_open_access_row_on_a_working_store(mo
                                "query_keys": ["colour"], "query_keys_total": 1, "required": False}
     # query keys are the caller's text: each is cut to 64 characters and at most 20 are kept;
     # the row says how many distinct keys there were, so a list that was cut shows it
-    many = "&".join(f"k{i:02d}=1" for i in range(25)) + "&" + "x" * 100 + "=1&colour=bay&colour=grey"
+    many = ("&".join(f"k{i:02d}=1" for i in range(25)) + "&" + "x" * 100 + "=1&" + "x" * 64 + "b=1"
+            + "&colour=bay&colour=grey")
     assert c.get(f"/api/test-only/routine/t-2?{many}").status_code == 200
     keys = rows.rows[-1]["metadata"]["query_keys"]
     assert len(keys) == 20 and keys == sorted(keys) and len(set(keys)) == 20 and all(len(k) <= 64 for k in keys)
     assert keys[0] == "colour"
-    assert rows.rows[-1]["metadata"]["query_keys_total"] == 27   # 25 numbered, the long one, colour once
+    # 25 numbered, colour once, and the two long keys once: they are the same key after the cut to 64
+    assert rows.rows[-1]["metadata"]["query_keys_total"] == 27
     # the long key above sorts past the twentieth, so the cut is checked on a request of its own
     assert c.get("/api/test-only/routine/t-3?" + "y" * 100 + "=1").status_code == 200
     assert rows.rows[-1]["metadata"]["query_keys"] == ["y" * 64]
