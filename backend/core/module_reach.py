@@ -24,14 +24,14 @@ from what the record says:
   pasture block lists several, split as turnout plans split them);
 - a name that answers to no horse here could be any horse here (``Comet.`` for Comet), so every horse here someone
   was removed from; except on the waitlist, whose names may be horses not yet in the barn, where it names no horse
-  (the health modules read such a name more widely: also every horse, in any barn, that someone who delegates health
-  writes here was removed from);
+  (the health modules read such a name instead as every horse, in any barn, that someone who delegates health writes
+  here was removed from);
 - a name that isn't text is read for the text names it holds (a list), or else as any horse here someone was removed
   from;
 - for a change, the new version's names read the same way too, whatever ids the row stored, as the change may store
   its horses again from them (turnout plans re-resolve a pasture block; a renamed stall row is stamped again);
 - any horse a client named by id (a training plan's verified ``horse_id`` among them);
-- and, for a horse merged into another, that horse too.
+- and, for a horse merged into another, that horse too (a merge is followed among this barn's horses).
 
 A record that names no horse at all still needs the capability from a source that holds it now. Someone who writes by
 their own role is not asked: these modules have no fence of their own. A refusal is ``core.permissions.require``'s own

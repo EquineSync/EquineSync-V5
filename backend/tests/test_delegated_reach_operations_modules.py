@@ -393,7 +393,8 @@ def test_a_record_naming_no_horse_here_is_fenced_by_no_removal(client, db, reach
 @pytest.mark.parametrize("key", ["stall-map", "pasture-schedule", "competitions", "ride-gps"])
 def test_outside_the_waitlist_a_name_that_answers_to_no_horse_could_be_any_horse(client, db, reach, key):
     # These records are about horses in the barn, so a name that is no horse's here ("Comet." for Comet) could be any
-    # of them: every horse here someone was removed from. (The health modules read it more widely, in any barn.)
+    # of them: every horse here someone was removed from. (The health modules read it instead as every horse, in any
+    # barn, that someone who delegates health writes here was removed from.)
     removed, other, _, actor = CAST[cap(key)]
     delegate(db, removed, actor, (cap(key),))
     for response in (create(client, key, actor, "Comet."),
@@ -428,8 +429,9 @@ def test_a_horse_in_another_barn_is_not_read_so_its_name_left_here_is_open_as_it
     Blaze moved to another barn, where the delegator was removed from it, and left its name behind here. That name
     answers to no horse here, so it counts as every horse here someone was removed from (Comet), which this delegator
     reaches, and as no horse elsewhere (on the waitlist, as no horse at all). So the delegate writes it, as the
-    delegator does by role: the delegate does not exceed the delegator. The health modules differ: their fence closes such a name to the delegator, so the reach closes it to the
-    delegate (#1895, test_a_removed_horse_that_moved_barns_leaves_its_name_only_records_closed_to_the_delegate)."""
+    delegator does by role: the delegate does not exceed the delegator. The health modules differ: their fence closes
+    such a name to the delegator, so the reach closes it to the delegate (#1895,
+    test_a_removed_horse_that_moved_barns_leaves_its_name_only_records_closed_to_the_delegate)."""
     away(db)
     _, other, _, actor = CAST[cap(key)]
     extra = dict(MODULES[key][2])
@@ -451,18 +453,22 @@ def test_a_horse_named_by_id_is_that_horse_wherever_it_is_now(client, db, reach,
     removed the delegator from it. A record here stamped with its id (a stall row, a pasture block), or holding it as a
     plan's verified horse, is Blaze's, and the delegator holds nothing for Blaze, so the delegate writes none of it.
     The delegator still does, by role: these modules have no fence, as for a horse here they were removed from. (A plan
-    names only a horse here, so its edit is refused for anyone; its archive reads the stored horse.)"""
+    names only a horse here, so its edit is refused for anyone; its archive reads the stored horse.) The same record
+    about Dasher, which the delegator reaches, the delegate writes: the delegation itself is live."""
     away(db)
     _, other, _, actor = CAST[cap(key)]
-    extra, fields = dict(MODULES[key][2]), {}
-    if key == "stall-map":
-        fields["horse_id"] = "h_away"
-    if key == "pasture-schedule":
-        fields["horse_ids"] = ["h_away"]
-    if key == "training-plans":
-        extra.update({"trainer_user_id": "tr_other", "trainer_name": "Tr_Other", "horse_id": "h_away"})
-    add_record(db, MODULES[key][0], f"{key}-blaze-id", {**extra, name_field(key): "Blaze"}, **fields)
+    for tag, horse, name in (("blaze-id", "h_away", "Blaze"), ("dasher-id", "h_open", "Dasher")):
+        extra, fields = dict(MODULES[key][2]), {}
+        if key == "stall-map":
+            fields["horse_id"] = horse
+        if key == "pasture-schedule":
+            fields["horse_ids"] = [horse]
+        if key == "training-plans":
+            extra.update({"trainer_user_id": "tr_other", "trainer_name": "Tr_Other", "horse_id": horse})
+        add_record(db, MODULES[key][0], f"{key}-{tag}", {**extra, name_field(key): name}, **fields)
     delegate(db, other, actor, (cap(key),))
+    reached = edit(client, key, f"{key}-dasher-id", actor, status="cancelled")
+    assert reached.status_code == 200, reached.text
     before = row(db, key, f"{key}-blaze-id")
     response = edit(client, key, f"{key}-blaze-id", actor, status="cancelled")
     if key == "training-plans":   # a plan names only a horse here: its edit is refused for anyone, before reach
