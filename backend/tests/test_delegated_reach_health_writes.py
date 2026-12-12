@@ -4,7 +4,8 @@ the delegator's own, for health writes.
 With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving a record in one of the six health feature
 modules needs ``health:write`` for every horse each version of the record may be about. These records name their horse
 in free text, so the horses are read as the fence reads them for someone the owner removed from a horse
-(``health_module_fence``): a server-written horse id decides; otherwise every horse in the barn that answers to the name;
+(``health_module_fence``): a server-written horse_id decides, with any horse_ids beside it; otherwise every horse in the
+barn that answers to the name, with any horse_ids the record holds;
 a name that answers to no horse here (or no name, or one that isn't text) could be any horse, so every horse, here or in
 another barn, that someone who delegates health:write here was removed from, as a delegator's own fence closes such a
 name to them for a removal anywhere; a renamed record, the new name's horses too; and any horse a client named by id. The actor holds it for a
@@ -491,6 +492,101 @@ def test_a_delegation_at_another_barn_brings_no_removal_elsewhere_into_it(client
     db.delegations.update_one({"id": "dlg_elsewhere"}, {"$set": {"barn_id": BARN2}})
     delegate(db, "tr_demoted", "bo_d")   # a trainer here, removed from no horse
     assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+
+
+def test_a_delegators_own_delegator_removed_elsewhere_closes_a_name_that_answers_to_no_horse_here(client, db, reach):
+    # The review of 000abe46: mgr_removed passes health:write to tr_demoted, who holds it only through that delegation
+    # once demoted, and tr_demoted passes it on to bo_d. Comet, which mgr_removed was removed from, has moved away. bo_d
+    # reaches a horse only through mgr_removed, whose own fence closes a name that answers to no horse here, so it is
+    # closed to bo_d too: a delegator at any level of the search counts, not only the actor's own.
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"barn_id": BARN2}})
+    db.users.update_one({"id": "tr_demoted"}, {"$set": {"role": "barn_owner"}})   # no health:write by role
+    delegate(db, "mgr_removed", "tr_demoted")
+    delegate(db, "tr_demoted", "bo_d")
+    assert create(client, "health-reminders", "mgr_removed", "Nobody Known").status_code == 404
+    before = row(db, "health-reminders", "health-reminders-nobody")
+    for response in (create(client, "health-reminders", "bo_d", "Nobody Known"),
+                     edit(client, "health-reminders", "health-reminders-nobody", "bo_d", notes="changed"),
+                     archive(client, "health-reminders", "health-reminders-nobody", "bo_d")):
+        assert refused(response), response.text
+    assert row(db, "health-reminders", "health-reminders-nobody") == before
+    # Through a second delegator of tr_demoted's, removed from nothing, the chain reaches Comet: per horse, as ever.
+    delegate(db, "mgr_other", "tr_demoted")
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+
+
+def test_the_delegators_read_for_a_name_that_answers_to_no_horse_here_are_those_who_delegate_health_write_here(
+        client, db, reach, monkeypatch):
+    # The review of 000abe46: which delegations count changes no answer (each horse is judged on its own), only how much
+    # is read, so it is pinned by whose removals are read. Every delegation of health:write here that is active and not
+    # yet ended counts, whoever it is to (the search may reach any of them) and whether or not it has started; no other.
+    from core import health_module_fence
+    original, read = health_module_fence.fenced_horse_ids, []
+
+    async def recorded(db_, person, *args, **kwargs):
+        if not args and not kwargs:   # a delegator's removals anywhere; the route's own fence asks for one barn
+            read.append(person["id"])
+        return await original(db_, person, *args, **kwargs)
+    monkeypatch.setattr(health_module_fence, "fenced_horse_ids", recorded)
+    delegate(db, "mgr_other", "bo_d")                                         # counts
+    delegate(db, "groom_removed", "tr_demoted")                               # counts: to someone else here
+    delegate(db, "mgr_later", "bo_d", did="dlg_later")                        # counts: it starts later
+    db.delegations.update_one({"id": "dlg_later"}, {"$set": {
+        "starts_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}})
+    delegate(db, "tr_demoted", "bo_d", caps=("operations:write",))            # another capability
+    delegate(db, "mgr_removed", "bo_d", did="dlg_elsewhere")                  # at another barn
+    db.delegations.update_one({"id": "dlg_elsewhere"}, {"$set": {"barn_id": BARN2}})
+    delegate(db, "mgr_removed", "tr_demoted", did="dlg_revoked")              # revoked
+    db.delegations.update_one({"id": "dlg_revoked"}, {"$set": {"status": "revoked"}})
+    delegate(db, "groom_direct", "bo_d", did="dlg_pending")                   # offered, not accepted
+    db.delegations.update_one({"id": "dlg_pending"}, {"$set": {"status": "pending"}})
+    delegate(db, "owner_f", "bo_d", did="dlg_ended")                          # active, but its window has ended
+    db.delegations.update_one({"id": "dlg_ended"}, {"$set": {
+        "ends_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()}})
+    assert create(client, "health-reminders", "bo_d", "Nobody Known").status_code == 200
+    assert read == ["groom_removed", "mgr_later", "mgr_other"]
+
+
+def test_the_delegators_read_for_a_name_that_answers_to_no_horse_here_tells_the_time_as_the_search_does(
+        client, db, reach, monkeypatch):
+    # The review of f90db54b: a delegation counts until it has ended by the clock the search reads
+    # (core.delegation._now), so the read is never narrower than the search it stands for. Here that clock is an hour
+    # behind the wall: mgr_removed's delegation, ended half an hour ago by the wall, is live to the search, so its
+    # removal from Comet closes the name to bo_d.
+    from core import delegation
+    wall = datetime.now(timezone.utc)
+    monkeypatch.setattr(delegation, "_now", lambda: wall - timedelta(hours=1))
+    delegate(db, "mgr_removed", "bo_d", did="dlg_clock")
+    db.delegations.update_one({"id": "dlg_clock"}, {"$set": {
+        "starts_at": (wall - timedelta(hours=2)).isoformat(), "ends_at": (wall - timedelta(minutes=30)).isoformat()}})
+    assert refused(create(client, "health-reminders", "bo_d", "Nobody Known"))
+    assert records_named(db, "health-reminders", "Nobody Known") == 1   # the seeded one alone
+    # The positive control (the review of ac6dab2b): by the same clock the delegation is live to the capability gate,
+    # so the refusal above is the reach's, not the gate's 403.
+    assert create(client, "health-reminders", "bo_d", "Dasher").status_code == 200
+
+
+def test_a_record_with_horse_ids_and_no_horse_id_is_read_by_its_name_too_as_the_fence_reads_it(client, db, reach):
+    # The review of 000abe46: the fence lets only a server-written horse_id decide a record's horse alone. A record with
+    # horse_ids and no horse_id is read by its name as well (Fence.hides), and so is the delegate's reach. No writer
+    # stores that shape today (the task engine writes both); it is read the same way all the same.
+    add_record(db, "farrier_history", "visit-ids-comet", "Comet", {"farrier_name": "Pat"}, horse_id=None,
+               horse_ids=["h_open"])
+    add_record(db, "farrier_history", "visit-ids-dasher", "Dasher", {"farrier_name": "Pat"}, horse_ids=["h_open"])
+    add_record(db, "farrier_history", "visit-ids-fenced", "Dasher", {"farrier_name": "Pat"}, horse_id=None,
+               horse_ids=["h_fenced"])   # and by its horse_ids too (the review of f90db54b)
+    for record_id in ("visit-ids-comet", "visit-ids-fenced"):
+        assert edit(client, "farrier-history", record_id, "mgr_removed", notes="x").status_code == 404
+    delegate(db, "mgr_removed", "bo_d")
+    for record_id in ("visit-ids-comet", "visit-ids-fenced"):
+        before = row(db, "farrier-history", record_id)
+        for response in (edit(client, "farrier-history", record_id, "bo_d", notes="changed"),
+                         archive(client, "farrier-history", record_id, "bo_d")):
+            assert refused(response), (record_id, response.text)
+        assert row(db, "farrier-history", record_id) == before
+    # Its name and its ids both reached: open, as the delegator's own fence leaves it open.
+    assert edit(client, "farrier-history", "visit-ids-dasher", "mgr_removed", notes="x").status_code == 200
+    assert edit(client, "farrier-history", "visit-ids-dasher", "bo_d", notes="changed").status_code == 200
 
 
 def test_a_name_that_answers_to_a_horse_here_reads_nothing_about_other_barns(client, db, reach, monkeypatch):

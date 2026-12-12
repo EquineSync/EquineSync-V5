@@ -5,12 +5,12 @@ training plans, competitions and ride GPS (``training:write``).
 
 With ``IDENTITY_FEATURES=delegated_reach``, creating, changing or archiving one of their records needs the module's
 capability for every horse each version of the record may be about, each judged on its own
-(``core.delegation.require_for_horse_ids``). So a delegate writes no record stamped with, or naming, a horse here
-their delegator was removed from, and a delegator demoted to a role without the capability passes on nothing. Only
-this barn's horses are read: these modules have no fence, so the delegator writes their records by role whatever
-horse they name, and a name left here by a horse now in another barn is open to the delegate as it is to the
-delegator. The stall-map and pasture setup commands ask it before they claim a receipt. Someone who holds the
-capability by role is not asked.
+(``core.delegation.require_for_horse_ids``). So a delegate writes no record about a horse their delegator was removed
+from (``core.module_reach`` says how a record's horses are read), and a delegator demoted to a role without the
+capability passes on nothing. Names are read against this barn's horses only, and an id is that horse wherever it is
+now: these modules have no fence, so the delegator writes their records by role whatever horse they name, and a name
+left here by a horse now in another barn is not read as that horse. The stall-map and pasture
+setup commands ask it before they claim a receipt. Someone who holds the capability by role is not asked.
 
 Real app and MongoDB, with synthetic people, horses and records."""
 from __future__ import annotations
@@ -313,6 +313,46 @@ def test_a_horse_merged_into_another_is_that_horse_too(client, db, reach):
         assert refused(response), response.text
 
 
+def test_a_merge_is_followed_through_every_hop_and_a_merge_cycle_ends(client, db, reach):
+    # The review of 881386f6: a row stamped with a horse merged into one later merged into Comet is Comet's too; a row
+    # stamped with a horse in a merge cycle that reaches no fenced horse is answered, not followed for ever.
+    db.horses.insert_many([
+        {"id": "h_dup1", "barn_id": BARN, "name": "Comet (first copy)", "status": "archived",
+         "lifecycle_state": "merged", "merged_into_horse_id": "h_fenced", "owner_user_id": "owner_f"},
+        {"id": "h_dup2", "barn_id": BARN, "name": "Comet (second copy)", "status": "archived",
+         "lifecycle_state": "merged", "merged_into_horse_id": "h_dup1", "owner_user_id": "owner_f"},
+        {"id": "h_loop_a", "barn_id": BARN, "name": "Loop A", "status": "archived", "lifecycle_state": "merged",
+         "merged_into_horse_id": "h_loop_b", "owner_user_id": "owner_f"},
+        {"id": "h_loop_b", "barn_id": BARN, "name": "Loop B", "status": "archived", "lifecycle_state": "merged",
+         "merged_into_horse_id": "h_loop_a", "owner_user_id": "owner_f"}])
+    add_record(db, "stall_assignments", "stall-two-hops", {"stall_id": "S8", "horse_name": "Comet (second copy)"},
+               horse_id="h_dup2")
+    add_record(db, "stall_assignments", "stall-loop", {"stall_id": "S9", "horse_name": "Loop A"}, horse_id="h_loop_a")
+    delegate(db, "mgr_removed", "ws_d", (OPS,))
+    for response in (edit(client, "stall-map", "stall-two-hops", "ws_d", status="cancelled"),
+                     archive(client, "stall-map", "stall-two-hops", "ws_d")):
+        assert refused(response), response.text
+    assert row(db, "stall-map", "stall-two-hops").get("archived_at") is None
+    response = archive(client, "stall-map", "stall-loop", "ws_d")
+    assert response.status_code == 200, response.text
+
+
+def test_an_archive_reads_a_stamped_row_by_its_stamp_not_its_name(client, db, reach):
+    # The review of 881386f6. An archive reads the record as it stands, and a stored id decides it: a stall row stamped
+    # Dasher whose name is Comet's, and a pasture block resolved to Dasher whose name answers to no horse here, are
+    # Dasher's, which the delegator reaches. A change reads its names too, as it may store its horses again from them
+    # (see the change test above), so it is refused here even when it only sets a status: conservative, not a leak.
+    add_record(db, "stall_assignments", "stall-stamped-open", {"stall_id": "S6", "horse_name": "Comet"},
+               horse_id="h_open")
+    add_record(db, "pasture_schedules", "block-stored-open", {"pasture": "East", "horse_names": "Nobody Known"},
+               horse_ids=["h_open"])
+    delegate(db, "mgr_removed", "ws_d", (OPS,))
+    assert refused(edit(client, "stall-map", "stall-stamped-open", "ws_d", status="cancelled"))
+    for key, record_id in (("stall-map", "stall-stamped-open"), ("pasture-schedule", "block-stored-open")):
+        response = archive(client, key, record_id, "ws_d")
+        assert response.status_code == 200, (record_id, response.text)
+
+
 def test_a_horse_a_client_names_by_id_must_be_reached_too(client, db, reach):
     delegate(db, "mgr_removed", "ws_d", (OPS,))
     for extra in ({"horse_id": "h_fenced"}, {"horse_ids": ["h_open", "h_fenced"]}):
@@ -393,7 +433,8 @@ def test_a_record_naming_no_horse_here_is_fenced_by_no_removal(client, db, reach
 @pytest.mark.parametrize("key", ["stall-map", "pasture-schedule", "competitions", "ride-gps"])
 def test_outside_the_waitlist_a_name_that_answers_to_no_horse_could_be_any_horse(client, db, reach, key):
     # These records are about horses in the barn, so a name that is no horse's here ("Comet." for Comet) could be any
-    # of them: every horse here someone was removed from, as the health modules read it.
+    # of them: every horse here someone was removed from. (The health modules read it instead as every horse, in any
+    # barn, that someone who delegates health writes here was removed from.)
     removed, other, _, actor = CAST[cap(key)]
     delegate(db, removed, actor, (cap(key),))
     for response in (create(client, key, actor, "Comet."),
@@ -413,20 +454,25 @@ def test_a_training_plan_naming_no_horse_here_could_be_any_horse(client, db, rea
 
 
 BARN2 = "barn_ops_reach_2"
-AWAY_KEYS = [key for key in MODULE_KEYS if key != "waitlist"]   # the waitlist reads such a name as no horse anyway
 
 
-@pytest.mark.parametrize("key", AWAY_KEYS)
-def test_a_horse_in_another_barn_is_not_read_so_its_name_left_here_is_open_as_it_is_to_the_delegator(client, db, reach, key):
-    """The lead's review of 831d74c2 on #1906 (wording 1, and #1895's any-barn question). These modules have no fence,
-    so their records are written by role whatever horse they name, and only this barn's horses are read. Blaze moved to
-    another barn, where the delegator was removed from it, and left its name behind here. That name answers to no horse
-    here, so it counts as every horse here someone was removed from (Comet), which this delegator reaches, and as no
-    horse elsewhere. So the delegate writes it, as the delegator does by role: the delegate does not exceed the
-    delegator. The health modules differ: their fence closes such a name to the delegator, so the reach closes it to the
-    delegate (#1895, test_a_removed_horse_that_moved_barns_leaves_its_name_only_records_closed_to_the_delegate)."""
+def away(db):
+    """Blaze, in another barn now, where the owner removed mgr_other and tr_other from it."""
     db.horses.insert_one({"id": "h_away", "barn_id": BARN2, "name": "Blaze", "status": "active",
                           "owner_user_id": "owner_f", "removed_custodian_user_ids": ["mgr_other", "tr_other"]})
+
+
+@pytest.mark.parametrize("key", MODULE_KEYS)   # the waitlist too: there a name that answers to no horse here is none
+def test_a_horse_in_another_barn_is_not_read_so_its_name_left_here_is_open_as_it_is_to_the_delegator(client, db, reach, key):
+    """The lead's review of 831d74c2 on #1906 (wording 1, and #1895's any-barn question). These modules have no fence,
+    so their records are written by role whatever horse they name, and names are read against this barn's horses only.
+    Blaze moved to another barn, where the delegator was removed from it, and left its name behind here. That name
+    answers to no horse here, so it counts as every horse here someone was removed from (Comet), which this delegator
+    reaches, and as no horse elsewhere (on the waitlist, as no horse at all). So the delegate writes it, as the
+    delegator does by role: the delegate does not exceed the delegator. The health modules differ: their fence closes
+    such a name to the delegator, so the reach closes it to the delegate (#1895,
+    test_a_removed_horse_that_moved_barns_leaves_its_name_only_records_closed_to_the_delegate)."""
+    away(db)
     _, other, _, actor = CAST[cap(key)]
     extra = dict(MODULES[key][2])
     if key == "training-plans":
@@ -438,6 +484,51 @@ def test_a_horse_in_another_barn_is_not_read_so_its_name_left_here_is_open_as_it
         responses = [create(client, key, other, "Blaze"), create(client, key, actor, "Blaze")] + responses
     for response in responses:
         assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("key", ["stall-map", "pasture-schedule", "training-plans"])
+def test_a_horse_named_by_id_is_that_horse_wherever_it_is_now(client, db, reach, key):
+    """The review of 9facd49d. Only names are read against this barn's horses: an id is that horse wherever it is now
+    (``core.delegation.require_for_horse_ids``, as in every family). Blaze moved to another barn, where its owner
+    removed the delegator from it. A record here stamped with its id (a stall row, a pasture block), or holding it as a
+    plan's verified horse, is Blaze's, and the delegator holds nothing for Blaze, so the delegate writes none of it.
+    The delegator still does, by role: these modules have no fence, as for a horse here they were removed from. (A plan
+    names only a horse here, so its edit is refused for anyone; its archive reads the stored horse.) The same record
+    about Dasher, which the delegator reaches, the delegate writes: the delegation itself is live."""
+    away(db)
+    _, other, _, actor = CAST[cap(key)]
+    for tag, horse, name in (("blaze-id", "h_away", "Blaze"), ("dasher-id", "h_open", "Dasher")):
+        extra, fields = dict(MODULES[key][2]), {}
+        if key == "stall-map":
+            fields["horse_id"] = horse
+        if key == "pasture-schedule":
+            fields["horse_ids"] = [horse]
+        if key == "training-plans":
+            extra.update({"trainer_user_id": "tr_other", "trainer_name": "Tr_Other", "horse_id": horse})
+        add_record(db, MODULES[key][0], f"{key}-{tag}", {**extra, name_field(key): name}, **fields)
+    delegate(db, other, actor, (cap(key),))
+    reached = edit(client, key, f"{key}-dasher-id", actor, status="cancelled")
+    assert reached.status_code == 200, reached.text
+    before = row(db, key, f"{key}-blaze-id")
+    response = edit(client, key, f"{key}-blaze-id", actor, status="cancelled")
+    if key == "training-plans":   # a plan names only a horse here: its edit is refused for anyone, before reach
+        assert response.status_code == 422 and "Unknown horse" in response.text, response.text
+    else:
+        assert refused(response), response.text
+    assert refused(archive(client, key, f"{key}-blaze-id", actor))
+    assert row(db, key, f"{key}-blaze-id") == before
+    if key == "training-plans":
+        assert archive(client, key, f"{key}-blaze-id", other).status_code == 200
+    else:
+        assert edit(client, key, f"{key}-blaze-id", other, status="cancelled").status_code == 200
+
+
+def test_a_horse_in_another_barn_a_client_names_by_id_must_be_reached_too(client, db, reach):
+    away(db)
+    delegate(db, "mgr_other", "ws_d", (OPS,))
+    response = create(client, "waitlist", "ws_d", "Blaze", horse_id="h_away")
+    assert refused(response), response.text
+    assert create(client, "waitlist", "ws_d", "Blaze").status_code == 200   # the name alone names no horse here
 
 
 def test_a_record_naming_no_horse_at_all_is_about_none(client, db, reach):

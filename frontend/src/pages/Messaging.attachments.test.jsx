@@ -20,7 +20,8 @@ test("a reader acknowledges another's message; the sender sees who read theirs",
   api.post.mockResolvedValue({ data: {} });
   render(<Messaging />);
   expect(await screen.findByTestId("message-ack-m1")).toBeInTheDocument();
-  expect(screen.getByTestId("message-read-by-m2")).toHaveTextContent("Read by Max");
+  expect(screen.getByTestId("message-read-by-m2")).toHaveTextContent("Acknowledged by Max");
+  expect(screen.getByTestId("message-read-by-m2")).not.toHaveTextContent("Read by");
   expect(screen.queryByTestId("message-ack-m2")).not.toBeInTheDocument();
   expect(screen.getByTestId("message-attachment-a1")).toHaveTextContent("schedule.pdf");
   fireEvent.click(screen.getByTestId("message-ack-m1"));

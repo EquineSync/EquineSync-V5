@@ -24,6 +24,8 @@ CONNECT_RESYNC = "connect_resync"  # FF-33-R004: an operator re-reads a Connect 
 CHECKOUT_LOOKUP = "checkout_lookup"  # FF-33-R001: an operator finds the session of a barn-invoice checkout whose Stripe reply was lost
 # FF-33-R001 PR 3: the same for a provider-invoice checkout, on a switch of its own (Q36 on #1714, FD-2026-09-20-13: each
 # surface goes live on its own evidence and its own dated PASS), so switching on the barn lookup never opens this one.
+# FF-33-R001 PR 4 (the row's "same switch"): it also turns on the release of a provider invoice by its recorded
+# session's unpaid checkout.session.expired (routes/service_provider_payments.py, expire_provider_checkout).
 PROVIDER_CHECKOUT_LOOKUP = "provider_checkout_lookup"
 CO_OWNER_PAYERS = "co_owner_payers"  # C98: any one co-owner designates or ends a provider payer
 EXPORT_PROVENANCE = "export_provenance"  # FF-36-R004: the accounting CSV names barn, created time and mapping version

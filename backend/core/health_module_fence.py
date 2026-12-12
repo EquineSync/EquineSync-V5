@@ -169,11 +169,16 @@ async def _removed_from_by_grantors(db, barn_id: str, capability: str) -> Set[st
     delegations at the actor's barn, and the routes write only in the actor's barn), and each one's own fence keeps from
     them every name that answers to no horse here once they were removed from a horse anywhere: a horse that moved away
     leaves its name behind. So these are the horses such a name could be, for the delegate, read as each one's own fence
-    reads them (``fenced_horse_ids``: any barn, never a horse they own). Every active delegation of it counts, inside its
-    window or not, so this is never narrower than the search it stands for; a horse that fences none of the delegate's
+    reads them (``fenced_horse_ids``: any barn, never a horse they own). Every active delegation of it here that has not
+    yet ended counts, whoever it is to, as the search may reach any of them, and whether or not it has started. The time
+    is read from the search's own clock (``core.delegation._now``), and the search reads it later: a delegation ended
+    then has ended now, so by the clock this is never narrower than the search it stands for. The store can still
+    change between the two reads: a delegation made live after this one (an offer accepted meanwhile), or a removal
+    recorded meanwhile, is not seen here, as with any read before a write. A horse that fences none of the delegate's
     own delegators passes the per-horse check anyway."""
-    found = await db[delegation.COLLECTION].distinct(
-        "from_user_id", {"barn_id": barn_id, "status": "active", "capabilities": capability})
+    found = await db[delegation.COLLECTION].distinct("from_user_id", {
+        "barn_id": barn_id, "status": "active", "capabilities": capability,
+        "ends_at": {"$gt": delegation._now().isoformat()}})
     horses: Set[str] = set()
     for grantor in sorted({grantor for grantor in found if isinstance(grantor, str) and grantor}):
         horses.update(await fenced_horse_ids(db, {"id": grantor}))
@@ -185,8 +190,9 @@ async def require_reach(db, user: Dict[str, Any], collection: str, barn_id: str,
     """#1780, with ``IDENTITY_FEATURES=delegated_reach``: writing one of these records (``record``, as it will be, and
     for a change ``before``, as it stands) needs ``health:write`` for every horse it may be about, each judged on its own
     (``core.delegation.require_for_horse_ids``). So a delegate writes no record their delegator's own fence keeps from
-    them. The horses are read as the fence reads them (``Fence.hides``, ``check_change``): a server-written horse id
-    decides; otherwise every horse here, archived ones included, that answers to the name; a name that answers to no
+    them. The horses are read as the fence reads them (``Fence.hides``, ``check_change``): a server-written
+    ``horse_id`` decides, with any ``horse_ids`` beside it; otherwise every horse here, archived ones included, that
+    answers to the name, with any ``horse_ids`` the record holds; a name that answers to no
     horse here (or no name, or one that isn't text) could be any horse, so every horse, here or in another barn, that
     someone who delegates health:write here was removed from (``_removed_from_by_grantors``, read only for such a
     name), as a delegator's own fence closes that name to them for a removal anywhere; for a renamed record, the new
@@ -225,8 +231,9 @@ async def require_reach(db, user: Dict[str, Any], collection: str, barn_id: str,
     async def about(row: Dict[str, Any], *, by_its_name: bool) -> Set[str]:
         data = row.get("data") or {}
         ids = set() if by_its_name else _ids(row.get("horse_id")) | _ids(row.get("horse_ids"))
-        if not ids:
-            ids = set(by_name.get(_normal(data.get("horse_name")), ())) or await any_horse()
+        horse_id = row.get("horse_id")
+        if by_its_name or not (isinstance(horse_id, str) and horse_id):   # only a horse_id decides alone (Fence.hides)
+            ids |= set(by_name.get(_normal(data.get("horse_name")), ())) or await any_horse()
         return ids | client_horse_ids(data)
 
     horse_ids = await about(record, by_its_name=False)

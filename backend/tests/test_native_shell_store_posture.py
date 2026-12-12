@@ -225,7 +225,7 @@ def test_native_crashes_reach_sentry_through_the_capacitor_sdk():
 def test_the_backend_receives_the_store_and_push_sides_and_the_expo_app_is_a_retired_harness():
     webhook = _read("backend/routes/store_subscriptions_webhook.py")
     assert 'WEBHOOK_PATH = "/webhook/store-subscriptions"' in webhook
-    assert 'SECRET_ENV = "REVENUECAT_WEBHOOK_SECRET"' in webhook
+    assert "revenuecat_webhook_secret()" in webhook
     notifications = _read("backend/notifications.py")
     assert "from core import fcm_push" in notifications
     assert 'provider: str = Field(default="expo", max_length=16)' in notifications
