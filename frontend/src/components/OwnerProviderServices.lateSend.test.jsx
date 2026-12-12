@@ -32,6 +32,15 @@ const service = (over = {}) => ({
 const SHOEING = service({ id: "psv_2", name: "Full set of shoes", description: "Four shoes, hot fitted.", price_cents: 18000 });
 const NOTE = "Describe what you need; the provider reviews it like any request.";
 const publicMenu = (services) => ({ provider: { id: "p1", name: "Dr Avery Vet" }, services, custom_request: { available: true, note: NOTE } });
+// A request for the shoes this person sent earlier, still waiting for the provider (my_requests' row shape).
+const WAITING_ROW = {
+  id: "psr_7", provider_user_id: "p1", provider_name: "Dr Avery Vet", service_id: "psv_2", custom_title: null,
+  service: { id: "psv_2", name: "Full set of shoes", location_type: "barn_visit", price_type: "fixed", price_cents: 18000,
+    agreement_link: null, terms_version: 2, terms: "Cancel 24 hours ahead.", seller_kind: "provider", seller_id: "p1" },
+  horse_id: HORSE, horse_name: "Bella", barn_id: "b1", requester_user_id: "o1", requester_name: "Olive Owner",
+  details: null, status: "submitted", decision: null, revision: 1,
+  created_at: "2026-12-05T09:00:00+00:00", updated_at: "2026-12-05T09:00:00+00:00",
+};
 const refused = (status, detail) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: { detail } } });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const reads = (route) => api.get.mock.calls.filter(([url]) => url === route).length;
@@ -105,6 +114,35 @@ test("a send from before the section hid, still reading the menu, does not relea
   const button = screen.getByTestId("owner-provider-request-send");
   expect(button).toHaveTextContent("Sending...");
   expect(button).toBeDisabled();
+  fireEvent.submit(screen.getByTestId("owner-provider-request-form"));
+  await act(settle);
+  expect(api.post).toHaveBeenCalledTimes(3);
+});
+
+test("a send from before the section hid, still reading the menu, does not release a newer withdrawal", async () => {
+  mine = [WAITING_ROW];
+  const post = await hiddenMidSend();
+  // The provider took the trim off their menu. The earlier send is refused for that, reads the list (answered, so the
+  // section is back with the waiting request) and then reads the menu, which stays out.
+  const earlierMenuRead = held();
+  mine = [WAITING_ROW]; menuAnswers = [earlierMenuRead.promise, publicMenu([SHOEING])];
+  await act(async () => { post.reject(refused(404, "That service is not on this provider's menu.")); });
+  expect(await screen.findByTestId("owner-provider-request-psr_7")).toBeInTheDocument();
+  await waitFor(() => expect(reads(MENU)).toBe(2));
+
+  // The person opens the provider again and starts on a custom request, then withdraws the waiting one; that is out.
+  await openMenu();
+  fireEvent.click(await screen.findByTestId("owner-provider-custom-open"));
+  fireEvent.change(screen.getByTestId("owner-provider-request-title"), { target: { value: "Check a loose shoe" } });
+  const withdrawal = held();
+  api.post.mockReturnValueOnce(withdrawal.promise);
+  fireEvent.click(screen.getByTestId("owner-provider-request-withdraw-psr_7"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][0]).toBe(`${MINE}/psr_7/withdraw`);
+
+  // The earlier send's menu read answers, and that send ends. The withdrawal is still out, so nothing else is sent.
+  await act(async () => { earlierMenuRead.resolve({ data: publicMenu([SHOEING]) }); await settle(); });
+  expect(screen.getByTestId("owner-provider-request-withdraw-psr_7")).toHaveTextContent("Withdrawing...");
   fireEvent.submit(screen.getByTestId("owner-provider-request-form"));
   await act(settle);
   expect(api.post).toHaveBeenCalledTimes(3);
