@@ -94,7 +94,9 @@ def test_rr0_the_shared_prefixes_name_the_rows_the_portal_writes_for_a_read():
     assert ACCESS_ACTION.startswith(PORTAL_READS)
     # the filter keeps an action that starts with none of the prefixes and drops one that does
     kept = re.compile(audit.action_not_starting_with(PORTAL_READS + ASSIST_READS)["$regex"])
-    for action in ("support.ticket.create", "admin.portal.support.add_note", "admin.user.suspend", "admin.readiness"):
+    # "admin.portal.readiness" differs from a prefix only where the prefix has a dot: a prefix is text, not a pattern
+    for action in ("support.ticket.create", "admin.portal.support.add_note", "admin.user.suspend", "admin.readiness",
+                   "admin.portal.readiness", "xadmin.read.access"):
         assert kept.search(action), action
     for action in ("admin.read.access", "admin.portal.read.user_detail", "admin.assist.read.account"):
         assert not kept.search(action), action
