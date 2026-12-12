@@ -66,7 +66,13 @@ def _emptied(database) -> None:
     """The app's database with no row in it, the way the suite's own ``isolated_app_database`` leaves it. The
     session's app keeps its background jobs running (the notice dispatcher every few seconds, the task
     materializer), and they act on whatever rows earlier tests left behind. A comparison of every collection
-    needs a database nobody else has work in."""
+    needs a database nobody else has work in.
+
+    Only on this machine: the seed's own two locks must pass for the database, and it must not be the one remote
+    database they let the seed write to."""
+    env = {**os.environ, "DB_NAME": database.name, locks.SECOND_SETTING: database.name}
+    assert locks.refusal(env) is None and database.name != locks.STAGING_DATABASE, (
+        "this module empties the app's database, so it runs only against a MongoDB on this machine")
     for name in database.list_collection_names():
         if not name.startswith("system."):
             database[name].delete_many({})
