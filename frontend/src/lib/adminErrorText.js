@@ -21,7 +21,7 @@ export const AUDIT_UNAVAILABLE = "audit_unavailable";
 // actions ("so it was not performed"), which is wrong for a list or a detail.
 // The four Assist reads are refused this way on main today, so AdminAssist.jsx's
 // two toasts are where an admin can meet these words now; the other reads that
-// use them are not audited yet.
+// use them do not refuse on a lost audit row yet.
 export const READ_NOT_SHOWN =
   "Not shown. The record of this view could not be saved, so nothing was returned. Try again in a moment.";
 export const EXPORT_NOT_MADE =

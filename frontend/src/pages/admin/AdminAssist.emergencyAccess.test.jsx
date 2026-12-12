@@ -10,7 +10,8 @@ import { toast } from "sonner";
 // FF-42-R006 on the Assist screen. With IDENTITY_FEATURES=break_glass on, routes/admin_portal/assist.py refuses a horse's
 // or a facility's records without the reader's own open grant for that barn (403, detail { code, message }), and marks an
 // account view break_glass_limited. Off, neither answer exists, so the first block is the switched-off screen.
-// Every answer below is in the shape the server sends it, except the three bodies in the group titled "not sent today".
+// Every answer below is in the shape the server sends it, except the three bodies in the group titled "not sent today"
+// and the bodies in the group about a detail that is not text, which no Assist route sends today.
 
 let mockUser;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -366,7 +367,17 @@ test("a search the audit store did not confirm is a toast with the read's own li
   expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
 });
 
-describe("a refusal whose detail is not text is a toast with the page's own line, never the detail itself", () => {
+test("an object with a message of its own is still shown in the server's words when a record is opened", async () => {
+  // core/platform_assist.clean_case_ref: a reference that is too long or carries an unsafe character.
+  const said = "A ticket or incident reference is optional; when given it must be one line of at most 120 characters.";
+  reads["horses/h-1"] = () => Promise.reject(refused(422, { code: "assist_case_ref_invalid", message: said }));
+  show();
+  ask("horses", "h-1");
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(said));
+  expect(toast.error).toHaveBeenCalledTimes(1);
+});
+
+describe("a refusal whose detail is not text is a toast with the page's own line, never the detail itself (none of these is sent today)", () => {
   // sonner draws what it is given: a list or an object handed to toast.error would be drawn as a React child.
   const LIST = [{ loc: ["query", "q"], msg: "ensure this value has at least 2 characters", type: "value_error" }];
   test.each([
@@ -384,6 +395,7 @@ describe("a refusal whose detail is not text is a toast with the page's own line
   test.each([
     ["a validation list", LIST, "Search failed."],
     ["an object with no message", { code: "unexpected" }, "Search failed."],
+    ["an object whose message is not text", { code: "unexpected", message: { nested: true } }, "Search failed."],
     ["an object with a message", { code: "unexpected", message: "Search is closed." }, "Search is closed."],
     ["a string", "Platform role required", "Platform role required"],
   ])("searching: %s", async (_, detail, words) => {
