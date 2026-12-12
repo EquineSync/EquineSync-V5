@@ -676,6 +676,10 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
             pairs.append(({"id": horse["id"], "barn_id": ctx.barn_id}, day))
     rules = await training_log_authority.import_rules(db, user, ctx.barn_id, pairs)
     ctx.lookups["not_loggable"], ctx.lookups["may_name"] = rules["refusals"], rules["may_name"]
+    # #1780: for someone who holds training:write only by delegation, a row for a horse their delegator's authority
+    # doesn't reach is refused, as POST /training refuses it. A store that can't answer refuses the import (503).
+    from core import lesson_reach
+    ctx.lookups["out_of_reach"] = await lesson_reach.out_of_reach(db, user, [horse["id"] for horse, _ in pairs])
     return ctx
 
 
@@ -716,6 +720,9 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     horse = ctx.lookups.get("horses", {}).get(horse_name.lower())
     if not horse:
         return RowResult(STATUS_ERROR, [f"Horse {horse_name!r} not found in this barn."])
+    if horse.get("id") in ctx.lookups.get("out_of_reach", set()):
+        from core.lesson_reach import OUT_OF_REACH
+        return RowResult(STATUS_ERROR, [OUT_OF_REACH], display=f"{horse_name} {date_value}")
     refused = ctx.lookups.get("not_loggable", {}).get((horse.get("id"), date_value))
     if refused:
         return RowResult(STATUS_ERROR, [refused], display=f"{horse_name} {date_value}")

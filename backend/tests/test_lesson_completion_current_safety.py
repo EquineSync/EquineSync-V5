@@ -26,6 +26,7 @@ from pymongo.errors import CollectionInvalid, DuplicateKeyError, NetworkTimeout
 
 from core import barn_scope, billing_responsibility, editor_commands, finance_editor_commands
 from core import lesson_coverage_safety as coverage
+from core import lesson_reach  # #1780: the routes below ask it; a trainer by role reads nothing
 from core.permissions import require_capability
 from core.tenancy import barn_filter
 
@@ -274,7 +275,8 @@ def h(monkeypatch):
           'HTTPException': HTTPException, 'Request': Request, 'get_current_user': actor,
           'db': db, 'barn_filter': barn_filter, 'barn_grants': grants,
           'new_id': lambda: str(uuid4()), 'clean': lambda row: {k: v for k, v in row.items() if k != '_id'},
-          'audit': SimpleNamespace(record=audit_record), 'proven_update': finance_editor_commands.proven_update}
+          'audit': SimpleNamespace(record=audit_record), 'proven_update': finance_editor_commands.proven_update,
+          'lesson_reach': lesson_reach}
     extract('routes/operations.py', {'LessonCompleteIn', 'LessonReopenIn', '_now_utc', '_iso', '_is_trainer',
                                    '_trainer_ids_for', '_session_scope', 'complete_lesson', 'reopen_lesson'}, ns)
     router = APIRouter()

@@ -56,7 +56,7 @@ from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope, service_request_fence
+from core import audit, barn_grants, barn_scope, lesson_reach, service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -936,6 +936,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(422, "A late cancellation has no actual horse.")
             if not await db.horses.find_one(horse_read_filter(user, {"id": actual_horse_id}), {"_id": 0, "id": 1}):
                 raise HTTPException(422, "Choose a horse from this barn.")
+        # #1780: the delegator's reach, for every horse the lesson names and the one recorded as ridden
+        await lesson_reach.require(db, user, lesson, also=(actual_horse_id,))
         start_time = lesson.get("start_time")
         # Only actuals recorded for this start time are current; a reschedule begins a fresh record.
         current_entries = [h for h in history if h.get("lesson_start_time") == start_time]
@@ -1214,9 +1216,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
+        from core.delegation import ReachUnchecked
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
-            doc = await _prepare_lesson(body, request, user)
+        # its checks, then one transaction that a refusal aborts; a reach the store couldn't check is read before both
+        async with refusal_writes_nothing(also=(ReachUnchecked,)):
+            doc = await _prepare_lesson(body, request, user, reach=True)
             overlaps, _ = await _insert_lesson_fenced(user, doc)
         # The insert has committed. A direct booking is the one way to make a lesson that kept no record of who made
         # it; an approved request, a group join and a calendar import keep their own. So management can read it where
@@ -1230,9 +1234,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # except a lessee's planned ride on the horse (horse_busy, _insert_lesson_in_session).
         return {**clean(doc), "overlaps": overlaps}
 
-    async def _prepare_lesson(body: LessonIn, request: Request, user) -> Dict[str, Any]:
+    async def _prepare_lesson(body: LessonIn, request: Request, user, *, reach: bool = False) -> Dict[str, Any]:
         """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.
-        Returns the lesson to insert; nothing is written here."""
+        Returns the lesson to insert; nothing is written here. ``reach``: the booking is the writer's own, under
+        training:write (POST /lessons), so a delegate's reach is asked (#1780). A group join books as the family and an
+        approved request or an import as staff who hold training:write by role, so they don't pass it."""
         # #1736: the lesson's own tie to a student profile is barn management's to write, to a current profile in this
         # barn. First, so a writer who may not tie is refused before any other check reads anything.
         from core import student_profile_ties
@@ -1259,6 +1265,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc["horse_name"] = horse["name"] if horse else None
         else:
             horse = None
+        if reach:   # #1780: the delegator's reach, for the horse or, with none, a source that holds it now
+            await lesson_reach.require(db, user, {"horse_id": body.horse_id})
         await _enforce_safety_stop(
             user=user,
             horse=horse,
@@ -1309,6 +1317,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
+        await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the lesson names
         from core.finance_editor_commands import assert_source_record
         assert_source_record("lessons", existing)
         from core import lesson_op_identity as op_identity
@@ -1677,6 +1686,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled lessons cannot be substituted")
         substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        # #1780: the delegator's reach, for every horse the lesson names and the one it would move to. Here, so the
+        # Lessons screen's command is refused before it is accepted (core/lesson_substitution_guard.py).
+        await lesson_reach.require(db, user, existing, also=((substitute_horse or {}).get("id"),))
         substitute_rider = await _require_same_barn_rider(user, body.substitute_rider_id)
         substitute_trainer = (
             await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
@@ -1755,6 +1767,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         initial = await db.lessons.find_one(scope, {"_id": 0})
         if not initial:
             raise HTTPException(404, "Lesson not found")
+        # #1780: the delegator's reach, for every horse the lesson names (and again in the write, for a horse named since)
+        await lesson_reach.require(db, user, initial, completion=lesson_id)
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         completed_at = body.completed_at or now
@@ -1782,6 +1796,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             try: assert_source_record("lessons", existing)
             except HTTPException:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Completion not recorded. The lesson changed; review its current state.")
+            # #1780: a horse recorded since the first check is asked too; after the source check, so a Lessons screen
+            # command whose lesson changed since its review says so when it is "not applied".
+            await lesson_reach.require_again(db, user, initial, existing, completion=lesson_id)
             if coverage.parties_review(existing):
                 coverage.reject(user,lesson_id,"lesson_parties_review_required","Completion not recorded — the substituted lesson parties and coverage need review.")
             # FF-14-R002: with allowance_counting on, rider and student agreements are counted, not refused, and
@@ -1870,6 +1887,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
+        await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the lesson names
         from core.finance_editor_commands import assert_source_record
         assert_source_record("lessons", existing)
         if existing.get("cancelled") or existing.get("status") == "cancelled":
@@ -1954,6 +1972,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     lesson_reschedule_guard.attach(router, _reschedule_conflicts, _reschedule_in_scope)
     from core import lesson_substitution_guard
     lesson_substitution_guard.attach(router, _substitution_plan, _reschedule_in_scope)
+
+    async def _training_substitution_reach(user, existing, body) -> None:
+        """#1780: the delegator's reach for a training substitution, the horse it would move to included, for its
+        editor command's preflight; substitute_training asks the same itself, after the same horse lookup."""
+        substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        await lesson_reach.require(db, user, existing, also=((substitute_horse or {}).get("id"),))
+
+    lesson_substitution_guard.attach_training(router, _training_substitution_reach)
 
     async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None, also=None):
         """The one lesson move: compare-and-set on the lesson as read, the time kept in
@@ -2086,6 +2112,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         initial_scope = await _session_scope(user, lesson_id)
         initial = await db.lessons.find_one(initial_scope, {"_id":0})
         if not initial: raise HTTPException(404,"Lesson not found")
+        await lesson_reach.require(db, user, initial, completion=lesson_id)   # #1780: the delegator's reach, for every horse the lesson names
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         event_id = new_id()
@@ -2105,6 +2132,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             try: assert_source_record("lessons",existing)
             except HTTPException:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson changed; review its current state.")
+            await lesson_reach.require_again(db, user, initial, existing, completion=lesson_id)   # #1780: as in complete, after the source check
             if existing.get("reopen_command"):
                 coverage.reject(user,lesson_id,"lesson_restore_review_required","An earlier undo still needs review. No new undo was recorded.")
             await coverage.bind_authority(db,user,existing,session)
@@ -2191,6 +2219,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Not found")
         if not initial:
             raise HTTPException(404, "Lesson not found")
+        await lesson_reach.require(db, user, initial)   # #1780: the delegator's reach, for every horse the lesson names
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         note = (body.reason or "")[:500] or None
@@ -2221,6 +2250,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             existing = await db.lessons.find_one(scope, {"_id": 0}, session=session)
             if not existing:
                 raise HTTPException(404, "Lesson not found")
+            await lesson_reach.require_again(db, user, initial, existing)   # #1780: a horse recorded since the first check is asked too
             if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
                 raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
             if await recorded(existing, session):
@@ -2435,8 +2465,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/training", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_training(body: TrainingSessionIn, request: Request, user=Depends(get_current_user)):
+        from core.delegation import ReachUnchecked
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
+        # its checks, then one transaction that a refusal aborts; a reach the store couldn't check is read before both
+        async with refusal_writes_nothing(also=(ReachUnchecked,)):
             doc = await _write_training(body, request, user)
         if doc.get("owner_visible"):
             await _record_lesson_training_event(
@@ -2452,6 +2484,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
+        await lesson_reach.require(db, user, {"horse_id": horse["id"]})   # #1780: the delegator's reach for the horse
         from core import training_log_authority  # founder 19d: with the switch on, only a horse this trainer may log on
         needs_grant = await training_log_authority.require_may_log(db, user, horse, body.date, body.trainer_id)
         doc["horse_name"] = horse["name"] if horse else None
@@ -2547,6 +2580,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
+        await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the session names
         from core.finance_editor_commands import assert_source_record
         assert_source_record("training", existing)
         from core import training_secondary_grants  # PR B: a cancelled session gives its grant session back
@@ -2604,6 +2638,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             existing = await db.training.find_one(scope, {"_id": 0}, session=session)
             if not existing:
                 raise HTTPException(404, "Training session not found")
+            await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the session names
             if existing.get("cancelled") or existing.get("status") == "cancelled":
                 raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
             settled = has_requested_choice(existing)
@@ -2658,6 +2693,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled training sessions cannot be substituted")
         substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        # #1780: the delegator's reach, for every horse the session names and the one it would move to
+        await lesson_reach.require(db, user, existing, also=((substitute_horse or {}).get("id"),))
         substitute_trainer = (
             await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
             if body.substitute_trainer_id else None
