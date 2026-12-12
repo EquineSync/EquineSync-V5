@@ -125,6 +125,19 @@ def _client_meta(request: Optional[Request]) -> Tuple[Optional[str], Optional[st
 
 PLATFORM_AUDIT_BARN_ID = "platform"
 
+# Rows that record that something was read, by action prefix. A list of recent activity about
+# one person leaves them out, so that views of a record do not crowd out what was done to it
+# (G1a-2: since G1a each view of a user leaves two rows naming them). The full trail
+# (GET /api/admin/portal/audit-logs) shows every row.
+PORTAL_READ_ACTION_PREFIXES = ("admin.read.access", "admin.portal.read.")
+ASSIST_READ_ACTION_PREFIXES = ("admin.assist.read.",)
+
+
+def action_not_starting_with(prefixes) -> dict:
+    """A Mongo condition on ``action``: rows whose action starts with none of ``prefixes``.
+    Put it inside the query, before any limit, so the limit counts the rows that are kept."""
+    return {"$regex": "^(?!" + "|".join(re.escape(p) for p in prefixes) + ")"}
+
 
 def build_entry(
     *,

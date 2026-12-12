@@ -367,11 +367,15 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         except Exception:
             horses_count, horses_recent = 0, []
 
-        # Recent audit entries that reference this user.
+        # Recent audit entries that reference this user: what was done, not who looked.
+        # Read rows (the portal's and Assist's) are left out inside the query, so the ten
+        # are the newest rows that are kept; the Audit Logs trail shows the reads.
         try:
             recent_audit = await db.audit_log.find(
                 {"$or": [{"resource_id": user_id, "resource_type": "user"},
-                         {"actor_email": target.get("email")}]},
+                         {"actor_email": target.get("email")}],
+                 "action": audit.action_not_starting_with(
+                     audit.PORTAL_READ_ACTION_PREFIXES + audit.ASSIST_READ_ACTION_PREFIXES)},
                 {"_id": 0, "id": 1, "ts": 1, "action": 1, "actor_email": 1,
                  "outcome": 1, "metadata": 1},
             ).sort("ts", -1).limit(10).to_list(length=10)
