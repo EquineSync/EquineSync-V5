@@ -692,9 +692,12 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     audience = None
     try:
         from core import message_notices
-        audience = await message_notices.readers(db, doc)
+        from core.message_ack_required import FIELD
+        # FF-28-R009 PR 2: a message that asks also learns, in the same pass, who reads it where Acknowledge is offered.
+        seen = await message_notices.admissions(db, doc, acknowledging=doc.get(FIELD) is True)
+        audience = sorted(seen)
         from core import message_outcomes
-        await message_outcomes.record_send(db, doc, audience)
+        await message_outcomes.record_send(db, doc, seen)
     except Exception:
         logger.exception("message outcomes not recorded for %s", doc["id"])
     try:

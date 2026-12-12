@@ -96,16 +96,19 @@ async function contextualDrafts(root, request) {
 }
 // FF-28-R011: a reader tells the sender they have read the corrected wording. The request names the version on screen, so
 // the server refuses it if a newer correction arrived, and a retry of the same version changes nothing.
-function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) {
+const CORRECTION_WORDS = { done: "You acknowledged this version.", prompt: "The sender will see that you acknowledged this version.", action: "Acknowledge this version" };
+// FF-28-R009 PR 2 (COMMS_FEATURES=message_ack_required): the same, for a message the sender asked people to acknowledge.
+const ASKED_WORDS = { done: "You acknowledged this message.", prompt: "The sender asked you to acknowledge this message.", action: "Acknowledge" };
+function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused, acknowledged = message.correction?.acknowledged, version = message.correction?.version, words = CORRECTION_WORDS }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const done = useRef(null), justDone = useRef(false), acknowledgedNow = message.correction.acknowledged === true;
+  const done = useRef(null), justDone = useRef(false), acknowledgedNow = acknowledged === true;
   useEffect(() => { if (acknowledgedNow && justDone.current) done.current?.focus(); }, [acknowledgedNow]);
-  if (acknowledgedNow) return <p ref={done} tabIndex={-1} role="status" className="text-sm mt-3" data-testid={`participant-acknowledged-${message.id}`}>You acknowledged this version.</p>;
+  if (acknowledgedNow) return <p ref={done} tabIndex={-1} role="status" className="text-sm mt-3" data-testid={`participant-acknowledged-${message.id}`}>{words.done}</p>;
   const acknowledge = async () => {
     if (busy) return;
     setBusy(true); setError("");
     try {
-      await api.post(`/messages/${encodeURIComponent(message.id)}/read`, { expected_version: message.correction.version }, request);
+      await api.post(`/messages/${encodeURIComponent(message.id)}/read`, { expected_version: version }, request);
       justDone.current = true;
       onAcknowledged(message.id);
     } catch (e) {
@@ -120,8 +123,8 @@ function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) 
     }
   };
   return <div className="mt-3" data-testid={`participant-acknowledge-${message.id}`}>
-    <p className="text-sm">The sender will see that you acknowledged this version.</p>
-    <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={acknowledge}>{busy ? "Saving" : "Acknowledge this version"}</button>
+    <p className="text-sm">{words.prompt}</p>
+    <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={acknowledge}>{busy ? "Saving" : words.action}</button>
     {error && <p role="alert" className="text-sm mt-2">{error}</p>}
   </div>;
 }
@@ -224,7 +227,10 @@ function Conversation({ root, barn, request }) {
   useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   // Shown in place: a full read would move focus and briefly take a reply in progress off the screen.
-  const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id === id ? { ...m, correction: { ...m.correction, acknowledged: true } } : m) } } : old); };
+  // A corrected message keeps its acknowledgment on the correction; one the sender asked about (FF-28-R009 PR 2), on its own.
+  const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id !== id ? m
+    : m.correction ? { ...m, correction: { ...m.correction, acknowledged: true } }
+    : m.acknowledgment ? { ...m, acknowledgment: { ...m.acknowledgment, acknowledged: true } } : m) } } : old); };
   const discarded = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   const acknowledgmentRefused = text => { keepAckNotice.current = true; setAckNotice(text); load(); };
   const current = view.phase === "loaded", dto = view.data;
@@ -247,6 +253,7 @@ function Conversation({ root, barn, request }) {
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
+        {!m.correction && m.acknowledgment?.requested === true && !m.author.is_self && (dto.capabilities.acknowledge === true || m.acknowledgment.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} acknowledged={m.acknowledgment.acknowledged} version={1} words={ASKED_WORDS} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}

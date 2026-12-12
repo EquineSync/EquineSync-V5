@@ -328,6 +328,9 @@ function MessagingWorkspace({ user }) {
           {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
+      {m.acknowledgment_required === true && (
+        <div className="mt-2 text-[12px] text-equine-ink" data-testid={`${scope}message-ack-requested-${m.id}`}>Acknowledgment requested</div>
+      )}
       {Array.isArray(m.opened_by) && (
         <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`${scope}message-opened-by-${m.id}`}>
           {m.opened_by.length > 0 ? `Opened by ${m.opened_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet opened" : ""}
