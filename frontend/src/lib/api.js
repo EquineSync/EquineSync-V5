@@ -199,14 +199,18 @@ const requestContextIsCurrent = (config) => {
     && (!config?._expectedUser || config._expectedUser === currentSessionIdentity?.userId)
     && (!config?._expectedBarn || config._expectedBarn === (activeBarn.get() || currentSessionIdentity?.barnId));
 };
+// What came back for a request sent before the session, its identity version or the barn moved is refused here, so
+// whether the server applied that request is not known. Each such error is marked refusedOnReturn, which tells it apart
+// from a refusal before sending, for which nothing was sent (DelegationCard says no failure for it).
+const refusedOnReturn = (message) => Object.assign(new Error(message), { refusedOnReturn: true });
 api.interceptors.response.use(
-  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(new Error("The response belongs to an earlier session or barn.")); return r; },
+  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(refusedOnReturn("The response belongs to an earlier session or barn.")); return r; },
   async (error) => {
     // A local request barrier has no dispatched config or server response.
     if (!error?.config) return Promise.reject(error);
     const original = error?.config || {};
     const status = error?.response?.status;
-    if (!requestContextIsCurrent(original)) return Promise.reject(new Error("The request belongs to an earlier session or barn."));
+    if (!requestContextIsCurrent(original)) return Promise.reject(refusedOnReturn("The request belongs to an earlier session or barn."));
     // The chosen barn is no longer one this person belongs to (the membership
     // ended): fall back to the home barn rather than fail every request.
     if (status === 403 && error?.response?.data?.detail === "You are not a member of that barn" && activeBarn.get()) {
