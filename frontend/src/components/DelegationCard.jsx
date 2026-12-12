@@ -53,15 +53,16 @@ import CareEditorStatus from "./CareEditorStatus";
 // changed since), and only while the card is mounted. An accept reads the list once all of that is done, still
 // ME_WAIT_MS at most after its own read began; a read that answers later than that can still have the list read
 // refused (the card offers Check again).
-// The lead's follow-up to #1870 (its known limits 2 and 3), with its review: an accept and the editor's commands (Offer,
-// Confirm revoke, Confirm withdraw) are not sent together, as a read of the signed-in user landing while one is out has
-// its response refused. Those are held from the moment an accept is sent until it is done: while its own request is out
-// (the client sets no time limit on it), then while its reads are, ME_WAIT_MS at most for those. Accept is held while any
-// of them is on its way. A click that lands before the render that turns its control off sends nothing. A read that
-// lands after the hold ends (one that answers after ME_WAIT_MS, or the one more read the card may start once the reads
-// it overlapped are done, which can be after the hold) can still have a command's response refused, as it can the
-// list's; the editor then holds the command as unknown until it is checked. (A check of a pending command, from the editor's status line, is not held either: its response can still
-// be refused, and the editor keeps it pending.) When the client refuses what came back
+// The lead's follow-up to #1870 (its known limits 2 and 3), with its review: an accept and the editor's commands
+// (Offer, Confirm revoke, Confirm withdraw) are not sent together, as a read of the signed-in user landing while one is
+// out has its response refused. Those are held from the moment an accept is sent until it is done: while its own
+// request is out (the client sets no time limit on it), then while its reads are, ME_WAIT_MS at most for those. Accept
+// is held while any of them is on its way. A click that lands before the render that turns its control off sends
+// nothing. A read that lands after the hold ends (one that answers after ME_WAIT_MS, or the one more read the card may
+// start, alone, once reads that overlapped each other are done, which can be after the accepts waiting have stopped
+// waiting at ME_WAIT_MS) can still have a command's response refused, as it can the list's; the editor then holds the
+// command as unknown until it is checked. (A check of a pending command, from the editor's status line, is not held
+// either: its response can still be refused, and the editor keeps it pending.) When the client refuses what came back
 // for an answer as belonging to an earlier session or barn (lib/api.js marks it: refusedOnReturn), as when a read of
 // the signed-in user landed while the answer was on its way, the answer may have been saved: no toast says it failed,
 // and the card reads as it does for a lost response.

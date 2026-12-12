@@ -1750,8 +1750,8 @@ test("Accept is held while a revoke is on its way: an Accept in the same frame a
 
 test("Accept stays held while one command is on its way though another sent with it is back", async () => {
   // The review of fd78e2e5: Accept is held while any Offer, revoke or withdrawal is out, not only the last one sent.
-  // The revoke comes back with nothing, as the editor answers a second command sent in the same frame as the first
-  // (useCareEditor returns null while it is still preparing the first).
+  // The revoke comes back with nothing, as the editor answers a command sent before an earlier one is back
+  // (useCareEditor returns null until the first is back).
   delegatorWithBoth();
   const grant = deferred(); const revoked = deferred();
   mockAccessExecute.mockImplementation((action) => (action === "grant" ? grant.promise : revoked.promise));
@@ -1769,6 +1769,30 @@ test("Accept stays held while one command is on its way though another sent with
   await act(async () => { grant.resolve({ data: { id: "d9" } }); });
   await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
   fireEvent.click(screen.getByTestId("delegation-accept-d2"));   // and a click is sent, not only shown as free
-  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
-  expect(api.post.mock.calls[0][0]).toBe("/delegations/d2/respond");
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("Accept stays held while a revoke is on its way though an Offer sent with it is back", async () => {
+  // The review of b2aba8dc: the other way round. Confirm revoke is sent first, and the Offer sent in the same frame comes
+  // back with nothing, as the editor answers it before the revoke is back.
+  delegatorWithBoth();
+  const granted = deferred(); const revoked = deferred();
+  mockAccessExecute.mockImplementation((action) => (action === "grant" ? granted.promise : revoked.promise));
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-revoke-d1"));
+  fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Cover ended" } });
+  offerForm();
+  act(() => { fireEvent.click(screen.getByText("Confirm revoke")); fireEvent.submit(screen.getByTestId("delegation-form")); });
+  await act(async () => {});
+  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["revoke", "grant"]);
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  await act(async () => { granted.resolve(null); });
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();   // the Offer is back, the revoke is not
+  await act(async () => { revoked.resolve({ data: { id: "d1", status: "revoked" } }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
