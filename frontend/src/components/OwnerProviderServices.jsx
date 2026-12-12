@@ -25,7 +25,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const [eligible, setEligible] = useState(false);  // the request route's checks admit this person for this horse
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(null);           // the provider whose menu is open
-  const [menu, setMenu] = useState(null);           // { providerId, data } or { providerId, error }
+  const [menu, setMenu] = useState(null);           // the open provider's menu: { data } or { error }
   const [choice, setChoice] = useState(null);       // a service id, or CUSTOM
   const [form, setForm] = useState(EMPTY_FORM);
   const [sending, setSending] = useState(false);
@@ -34,13 +34,17 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const [rowNotice, setRowNotice] = useState(null);  // { id, text }
   const gate = useRef(false);       // one write at a time: a double click sends once
   const pending = useRef({});       // request key -> the operation id of a request not yet answered, kept for a retry
-  const opened = useRef(null);
+  // Reads can answer out of order, so each read of a menu, and of the list of requests, takes a number, and only the
+  // latest one's answer or failure is used. Close services and a reset make a menu read still out unused too.
+  const menuRead = useRef(0);
+  const listRead = useRef(0);
   const horse = useRef(horseId); horse.current = horseId;
   const loaded = useRef(false);
   const reset = useCallback(() => {
+    menuRead.current += 1; listRead.current += 1;
     setRequests(null); setEligible(false); setOpen(null); setMenu(null); setChoice(null); setForm(EMPTY_FORM); setSending(false);
     setFormNotice(null); setWithdrawing(null); setRowNotice(null);
-    gate.current = false; pending.current = {}; opened.current = null; loaded.current = false;
+    gate.current = false; pending.current = {}; loaded.current = false;
   }, []);
   const { capture: captureScope, requestConfig } = useOperationalContext(reset);
   // An answer counts only for the person, role, barn and horse it was asked for.
@@ -51,13 +55,18 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
 
   const loadRequests = useCallback(async () => {
     const current = capture();
+    // "Try again" reads the list whenever it is pressed, so its read can be out while a send or a withdrawal is saved
+    // and reads the list itself, or while a second Try again does. The earlier read may have been served first.
+    const read = listRead.current + 1;
+    listRead.current = read;
+    const latest = () => current() && listRead.current === read;
     try {
       const { data } = await api.get(MINE, requestConfig);
-      if (!current()) return;
+      if (!latest()) return;
       loaded.current = true;
       setRequests(Array.isArray(data?.items) ? data.items : []); setFailed(false);
     } catch (error) {
-      if (!current()) return;
+      if (!latest()) return;
       if ([403, 404].includes(error?.response?.status)) { loaded.current = false; reset(); return; }   // switched off
       if (loaded.current) setFailed(true);   // a failed first load says nothing about the switch, so nothing shows
     }
@@ -78,23 +87,27 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   }, [capture, requestConfig, horseId]);
   useEffect(() => { loadEligibility(); }, [loadEligibility]);
 
+  // Every menu read is for the provider that is open, and opening a provider starts one. So the menu held is always
+  // the open provider's: a provider closed and opened again, or opened after another, shows its own latest read.
   const loadMenu = useCallback(async (providerId) => {
     const current = capture();
+    const read = menuRead.current + 1;
+    menuRead.current = read;
+    const latest = () => current() && menuRead.current === read;
     try {
       const { data } = await api.get(menuRoute(providerId), requestConfig);
-      if (current() && opened.current === providerId) setMenu({ providerId, data });
+      if (latest()) setMenu({ data });
     } catch (error) {
-      if (current() && opened.current === providerId) {
-        setMenu({ providerId, error: refusal(error, "This provider's services could not be loaded. Try again.") });
-      }
+      if (latest()) setMenu({ error: refusal(error, "This provider's services could not be loaded. Try again.") });
     }
   }, [capture, requestConfig]);
 
   const toggle = (providerId) => {
     if (sending) return;
     setChoice(null); setForm(EMPTY_FORM); setFormNotice(null);
-    if (open === providerId) { opened.current = null; setOpen(null); setMenu(null); return; }
-    opened.current = providerId; setOpen(providerId); setMenu(null);
+    setMenu(null);
+    if (open === providerId) { menuRead.current += 1; setOpen(null); return; }   // Close services
+    setOpen(providerId);
     loadMenu(providerId);
   };
 
@@ -148,7 +161,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         answered();
         setFormNotice(refusal(error, "Your request could not be sent. Check the details and try again."));
         if (error?.response?.status === 404) await loadRequests();   // switched off meanwhile: its 404 hides the section
-        if (error?.response?.status === 404 && choice !== CUSTOM) await loadMenu(providerId);   // the menu changed
+        // The menu changed. Not when that list read said the menus are off: nothing more is asked then.
+        if (error?.response?.status === 404 && choice !== CUSTOM && loaded.current) await loadMenu(providerId);
         if (error?.response?.status === 409) await loadRequests();
       }
     } finally {
@@ -184,7 +198,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const asking = eligible && providers.length > 0;
   if (!asking && mine.length === 0 && !failed) return null;
   const busy = sending || withdrawing !== null;
-  const shown = menu && menu.providerId === open ? menu : null;
+  const shown = menu;
   const providerName = shown?.data?.provider?.name || providers.find((p) => p.id === open)?.name || "This provider";
   const services = shown?.data?.services || [];
   const chosen = services.find((service) => service.id === choice);
