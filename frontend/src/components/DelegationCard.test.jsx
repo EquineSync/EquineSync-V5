@@ -1743,3 +1743,20 @@ test("Accept is held while a revoke is on its way: an Accept in the same frame a
   await act(async () => { revoked.resolve({ data: { id: "d1", status: "revoked" } }); });
   await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
 });
+
+test("Accept stays held while one command is on its way though another sent with it is back", async () => {
+  // The review of fd78e2e5: Accept is held while any Offer, revoke or withdrawal is out, not only the last one sent.
+  delegatorWithBoth();
+  const grant = deferred();
+  mockAccessExecute.mockImplementation((action) => (action === "grant" ? grant.promise : Promise.resolve(null)));
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-revoke-d1"));
+  fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Cover ended" } });
+  offerForm();
+  act(() => { fireEvent.submit(screen.getByTestId("delegation-form")); fireEvent.click(screen.getByText("Confirm revoke")); });
+  await act(async () => {});
+  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["grant", "revoke"]);   // the revoke is back
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();   // the Offer is not
+  await act(async () => { grant.resolve({ data: { id: "d9" } }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
+});
