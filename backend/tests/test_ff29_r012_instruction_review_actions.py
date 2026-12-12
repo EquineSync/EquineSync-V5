@@ -297,19 +297,52 @@ def test_a_member_who_is_not_staff_in_the_needs_barn_is_not_asked(on, on_mongo):
         await db.users.update_one({"id": "groom_a"}, {"$set": {"role": "horse_owner"}})   # and at home
         await db.care_instruction_reviews.insert_one(need(GROOM, "cic_a", 1, "open"))
         await db.notifications.insert_one(note("n_a", GROOM, REVIEW_NEEDED, "cic_a"))
-        assert await waiting(as_(GROOM)) == []
+        assert await waiting(as_({**GROOM, "role": "horse_owner"})) == []
     on_mongo(scenario)
 
 
-def test_action_needed_only_reads(on):
-    """Care's guard test lists this module among those naming its reviews as one that writes nothing; so do the
-    other resolvers here. Every database call in it is a read."""
-    import re
-    from pathlib import Path
-    source = (Path(actions.__file__)).read_text()
-    writes = re.findall(r"\.(insert_one|insert_many|update_one|update_many|replace_one|delete_one|delete_many|"
-                        r"find_one_and_\w+|bulk_write|create_index|drop)\(", source)
-    assert writes == []
+class _ReadsOnly:
+    """A database that answers reads and refuses anything else, however it is reached (a helper, a getattr)."""
+    READS = {"find", "find_one", "count_documents", "distinct", "aggregate"}
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getitem__(self, name):
+        return _ReadsOnlyCollection(self._db[name])
+
+    def __getattr__(self, name):
+        return _ReadsOnlyCollection(getattr(self._db, name))
+
+
+class _ReadsOnlyCollection:
+    def __init__(self, collection):
+        self._collection = collection
+
+    def __getattr__(self, name):
+        if name not in _ReadsOnly.READS:
+            raise AssertionError(f"{name} is not a read")
+        if name == "aggregate":
+            def aggregate(pipeline, *args, **kwargs):
+                assert not any("$out" in stage or "$merge" in stage for stage in pipeline)
+                return self._collection.aggregate(pipeline, *args, **kwargs)
+            return aggregate
+        return getattr(self._collection, name)
+
+
+def test_the_review_resolver_only_reads(on, on_mongo):
+    """Care's guard test lists this module as one that writes nothing. A write anywhere on the resolver's path,
+    helpers included, would be refused here, the batch would answer no, and these notices would not wait."""
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h_b", "barn_id": "barn-b"})
+        await db.account_memberships.insert_one({"user_id": "groom_a", "barn_id": "barn-b", "account_type": "facility",
+                                                 "membership_status": "active", "role": "groom", "role_status": "active"})
+        await db.care_instruction_reviews.insert_many([need(GROOM, "cic_a", 1, "open"),
+                                                       {**need(GROOM, "cic_b", 1, "open"), "horse_id": "h_b", "barn_id": "barn-b"}])
+        notes = [note("n_a", GROOM, REVIEW_NEEDED, "cic_a"), note("n_b", GROOM, REVIEW_NEEDED, "cic_b")]
+        annotated = await actions.annotate(_ReadsOnly(db), notes, GROOM)
+        assert [n["action_needed"] for n in annotated] == [True, True]   # home barn and a second barn, read only
+    on_mongo(scenario)
 
 
 def test_a_guardians_copy_never_waits(on, on_mongo):
