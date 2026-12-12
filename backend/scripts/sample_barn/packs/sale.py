@@ -2,7 +2,7 @@
 started and waiting for that barn's answer.
 
 Which horse it is comes from the cast (``parts.sale_horse``). Where the cast
-names none, nothing here is built and the run says so.
+leaves that part out, nothing here is built and the run's report says so.
 
 The barn's manager lists the horse (``PUT /horses/{id}/listing``) and starts
 its move to the second barn (``POST /horse-moves/facility``). The app asks
@@ -36,8 +36,7 @@ AWAITING_DESTINATION = "awaiting_destination"
 
 def build(run) -> None:
     horse = run.cast.part_horse(PART)
-    if horse is None:
-        run.note("No horse is named as the one being sold (parts.sale_horse), so no sale is shown.")
+    if horse is None:                        # left out by the cast: the run's report says so
         return
     keeper = run.driver.as_(run.made["keeper"])
     horse_id = run.made["horses"][horse.name]

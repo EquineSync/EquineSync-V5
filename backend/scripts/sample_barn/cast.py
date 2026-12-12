@@ -522,6 +522,11 @@ def check(sheet: Any) -> List[str]:
                 problems.append(f"{where}.part repeats skit_moments[{carried[part]}].part")
             else:
                 carried[part] = index
+                given = sheet.get("parts")
+                if not isinstance(given, Mapping) or given.get(part) is None:
+                    # A moment cannot be about a piece the file leaves out, or does not have.
+                    problems.append(f"{where}.part is a part the file's parts leaves out")
+                    part = None
         horse = row.get("horse")
         if not isinstance(horse, str) or not horse.strip():
             problems.append(f"{where}.horse is missing")

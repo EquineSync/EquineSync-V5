@@ -525,7 +525,12 @@
   ],
   "parts": {
     "sale_horse": "Aurelia",
-    "held_update_horse": "Vesper"
+    "held_update_horse": "Vesper",
+    "kept_apart": [
+      "Beacon",
+      "Vesper"
+    ],
+    "special_feed_horse": "Cinder"
   },
   "outdoor_places": [
     {

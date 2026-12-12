@@ -136,11 +136,16 @@ def _check(env, cast_path) -> int:
         found = run.check(client, database, env, cast)
     reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
     off = screens.reads_off(reads, env)
-    print(f"Checked {len(reads) - len(off)} reads behind rows "
+    left = screens.reads_left_out(reads, cast)
+    made = [entry for entry in reads
+            if not screens.reads_off([entry], env) and not screens.reads_left_out([entry], cast)]
+    print(f"Checked {len(made)} reads behind rows "
           f"{', '.join(str(row) for row in screens.supplied_rows())} and the homes of {len(cast.sign_ins())} "
           f"sign-ins, and where {len(cast.outdoors())} horses that live outdoors are shown.")
     for line in off:
         print(f"  Not read (gap): {line}.")
+    for line in left:
+        print(f"  Not read: {line}.")
     for problem in found:
         print(f"  {problem}")
     print("Every read answered and held what its screen shows." if not found else f"{len(found)} problems.")

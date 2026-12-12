@@ -1,0 +1,371 @@
+"""Which horse or person each piece of the story is about is said by the cast's ``parts``, never chosen by position.
+
+The table of parts is fixed in code (``cast.PARTS``), each with its kind, the pack that uses it and one line on
+what it is. A part a pack of the run needs and the file lacks stops the run before any write. A part given the
+value null is left out on purpose: its pack leaves that piece out and the report says so. Where a part says
+otherwise than the seed's own filler, the part wins.
+
+Every expectation is read from the fixture. Horses and people are named by their place in the file.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.sample_barn import cast, layout, screens
+from scripts.sample_barn import run as running
+from scripts.sample_barn.packs import all_packs, herd, to_build, updates
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
+MARKER = "DO-NOT-ECHO-THIS-VALUE"
+EVERY_SWITCH_ON = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection"}
+
+
+@pytest.fixture
+def sheet():
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def _stalled(sheet):
+    return [row for row in sheet["horses"] if row["lives_in"] == layout.STALL]
+
+
+def _outdoors(sheet):
+    return [row for row in sheet["horses"] if row["lives_in"] != layout.STALL]
+
+
+# ---- the table ---------------------------------------------------------------------------------------------
+
+def test_every_part_has_a_kind_a_pack_that_names_it_and_a_line_on_what_it_is():
+    packs = {pack.NAME: pack for pack in all_packs()}
+    for name, kind, pack, what in cast.parts_table():
+        assert kind in (cast.ONE_HORSE, cast.SEVERAL_HORSES, cast.ONE_PERSON)
+        assert name in packs[pack].PARTS, "the pack the table names for a part is the pack that needs it"
+        assert what and what == what.strip()
+    assert [name for name, *_ in cast.parts_table()] == list(cast.PARTS)
+
+
+def test_a_pack_needs_only_parts_of_the_table_and_no_part_is_needed_twice():
+    needed = [part for pack in all_packs() for part in pack.PARTS]
+    assert sorted(needed) == sorted(cast.PARTS), "every part is needed by exactly one pack"
+
+
+def test_the_fixture_gives_every_part_a_value_of_its_kind(sheet):
+    loaded = cast.build(sheet)
+    names = [row["name"] for row in sheet["horses"]]
+    assert sorted(sheet["parts"]) == sorted(cast.PARTS), "the fixture plays every part"
+    for name, part in cast.PARTS.items():
+        value = sheet["parts"][name]
+        if part.kind == cast.ONE_HORSE:
+            assert value in names and loaded.part_horse(name).name == value
+            assert [horse.name for horse in loaded.part_horses(name)] == [value]
+        elif part.kind == cast.SEVERAL_HORSES:
+            assert len(value) >= 2 and set(value) <= set(names)
+            assert [horse.name for horse in loaded.part_horses(name)] == value
+        assert loaded.has_part(name) and not loaded.left_out(name)
+
+
+def test_asking_for_a_part_as_another_kind_is_a_mistake_in_the_code(sheet):
+    loaded = cast.build(sheet)
+    with pytest.raises(KeyError):
+        loaded.part_horse("not_a_part")
+    with pytest.raises(KeyError):
+        loaded.part_horse(cast.KEPT_APART)          # several horses, asked for as one
+    with pytest.raises(KeyError):
+        loaded.part_person(herd.SPECIAL_FEED)       # a horse, asked for as a person
+
+
+# ---- a part the file lacks, and a part left out on purpose ---------------------------------------------------
+
+@pytest.mark.parametrize("part", sorted(cast.PARTS))
+def test_a_part_a_pack_needs_and_the_file_lacks_stops_the_run_and_is_named(sheet, part):
+    del sheet["parts"][part]
+    loaded = cast.build(sheet)                      # the file itself is in order: the part is simply not there
+    with pytest.raises(cast.CastError) as stopped:
+        running.require_parts(loaded, EVERY_SWITCH_ON)
+    pack = cast.PARTS[part].pack
+    assert stopped.value.problems == [
+        f"parts.{part} is missing: the {pack} pack needs it (to leave it out on purpose, give it the value null)"]
+
+
+def test_a_cast_with_no_parts_at_all_names_every_part_a_pack_needs(sheet):
+    del sheet["parts"]
+    with pytest.raises(cast.CastError) as stopped:
+        running.require_parts(cast.build(sheet), EVERY_SWITCH_ON)
+    assert len(stopped.value.problems) == len(cast.PARTS)
+
+
+class _Untouchable:
+    """Stands where the app's client would: any use of it fails the test."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"used before the cast's parts were checked: {name}")
+
+
+def test_a_part_is_asked_for_only_by_a_pack_that_will_be_built(sheet):
+    """A pack that is not built (its switch is off, or a pack it needs is) asks for nothing."""
+    built = {pack.NAME for pack in to_build({})}
+    del sheet["parts"]
+    try:
+        running.require_parts(cast.build(sheet), {})
+        missing = []
+    except cast.CastError as stopped:
+        missing = stopped.problems
+    assert len(missing) == len([part for part, entry in cast.PARTS.items() if entry.pack in built])
+
+
+@pytest.mark.parametrize("part", sorted(cast.PARTS))
+def test_a_part_given_null_is_left_out_on_purpose_and_the_report_says_so(sheet, part):
+    sheet["parts"][part] = None
+    loaded = cast.build(sheet)
+    running.require_parts(loaded, EVERY_SWITCH_ON)                  # present, so nothing is missing
+    assert loaded.has_part(part) and loaded.left_out(part)
+    assert loaded.part_horses(part) == ()
+    entry = cast.PARTS[part]
+    assert running.left_out(loaded, [pack.NAME for pack in all_packs()]) == [
+        f"parts.{part} (the {entry.pack} pack): {entry.what}"]
+    assert running.left_out(loaded, []) == [], "a pack that was not built leaves nothing out"
+
+
+def test_a_read_whose_part_is_left_out_is_not_made_and_is_listed(sheet):
+    sheet["parts"][screens.SALE_HORSE] = None
+    loaded = cast.build(sheet)
+    reads = screens.row_reads([4])
+    depend = [(label, read) for label, read in reads if screens.needed_part(read) == screens.SALE_HORSE]
+    assert depend, "row 4 has reads about the horse being sold"
+    listed = screens.reads_left_out(reads, loaded)
+    assert len(listed) == len(depend)
+    assert all(line.endswith(f"left out by the cast: parts.{screens.SALE_HORSE}") for line in listed)
+    assert screens.problems(_Untouchable(), loaded, lambda key: "unused", depend) == [], "none of them is made"
+    assert screens.reads_left_out(reads, cast.build(json.loads(FIXTURE.read_text(encoding="utf-8")))) == []
+
+
+def test_a_read_that_follows_the_apps_clock_is_made_only_on_the_seeded_day(sheet):
+    loaded = cast.build(sheet)
+    clocked = [(label, read) for label, read in screens.row_reads(screens.supplied_rows()) if read.at_today]
+    assert clocked and {label for label, _ in clocked} == {"row 3"}
+    assert screens.problems(_Untouchable(), loaded, lambda key: "unused", clocked, today=False) == []
+    assert len(screens.reads_another_day(clocked)) == len(clocked)
+
+
+# ---- a wrong value stops the run and names the place --------------------------------------------------------
+
+def _one_horse_part():
+    return next(name for name, part in cast.PARTS.items() if part.kind == cast.ONE_HORSE)
+
+
+def _set(part, value):
+    return lambda sheet: sheet["parts"].__setitem__(part, value(sheet) if callable(value) else value)
+
+
+def _names(sheet, rows):
+    return [row["name"] for row in rows]
+
+
+ONE = _one_horse_part()
+APART = cast.KEPT_APART
+WRONG = {
+    "parts is not an object": (lambda sheet: sheet.__setitem__("parts", [MARKER]), "parts is not an object"),
+    "a part the seed does not know": (lambda sheet: sheet["parts"].__setitem__(MARKER, sheet["horses"][0]["name"]),
+                                      f"parts holds a part the seed does not know (entry {len(cast.PARTS) + 1})"),
+    "one horse's part names no horse": (_set(ONE, MARKER), f"parts.{ONE} does not name a horse"),
+    "one horse's part is a number": (_set(ONE, 7), f"parts.{ONE} is not one horse's name or null"),
+    "one horse's part is a list": (_set(ONE, lambda sheet: [sheet["horses"][0]["name"]]),
+                                   f"parts.{ONE} is not one horse's name or null"),
+    "several horses' part is one name": (_set(APART, lambda sheet: sheet["horses"][0]["name"]),
+                                         f"parts.{APART} is not a list of horses' names or null"),
+    "several horses' part holds a number": (_set(APART, lambda sheet: [sheet["horses"][0]["name"], 7]),
+                                            f"parts.{APART} is not a list of horses' names or null"),
+    "several horses' part names one horse": (_set(APART, lambda sheet: [sheet["horses"][0]["name"]]),
+                                             f"parts.{APART} names fewer than two horses"),
+    "several horses' part names no horse": (_set(APART, lambda sheet: [sheet["horses"][0]["name"], MARKER]),
+                                            f"parts.{APART}[1] does not name a horse"),
+    "several horses' part repeats a horse": (_set(APART, lambda sheet: [sheet["horses"][0]["name"]] * 2),
+                                             f"parts.{APART}[1] repeats parts.{APART}[0]"),
+    "more stalled horses kept apart than paddocks": (
+        _set(APART, lambda sheet: _names(sheet, _stalled(sheet))[:len(layout.PADDOCKS) + 1]),
+        f"parts.{APART} names more horses that live in a stall than the building has turnout paddocks"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(WRONG))
+def test_a_wrong_part_stops_the_run_and_names_the_place_not_the_value(sheet, case):
+    change, expected = WRONG[case]
+    change(sheet)
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    assert expected in stopped.value.problems
+    assert MARKER not in str(stopped.value), "neither an unknown part's name nor a value is echoed"
+
+
+def test_the_fixture_has_enough_stalled_horses_for_the_paddock_case(sheet):
+    assert len(_stalled(sheet)) > len(layout.PADDOCKS)
+
+
+def test_two_horses_kept_apart_may_not_live_in_one_outdoor_place(sheet):
+    by_place = {}
+    for row in _outdoors(sheet):
+        by_place.setdefault(row["place"], []).append(row["name"])
+    together = next(names for names in by_place.values() if len(names) >= 2)
+    sheet["parts"][APART] = together[:2]
+    assert f"parts.{APART}[1] lives in the same outdoor place as parts.{APART}[0]" in cast.check(sheet)
+
+
+# ---- a skit moment's part ----------------------------------------------------------------------------------
+
+def _moment(sheet, **more):
+    """The first skit moment that names one horse, as a copy with ``more``."""
+    row = next(entry for entry in sheet["skit_moments"] if cast.SKIT_HORSE_SEPARATOR not in entry["horse"])
+    return {**copy.deepcopy(row), **more}
+
+
+def test_a_moment_reaches_a_pack_only_through_its_part_and_only_its_typed_words(sheet):
+    horse = sheet["parts"][ONE]
+    plain = _moment(sheet, horse=horse, exact_text=MARKER)
+    assert "part" not in plain, "the fixture's moments carry no part of their own"
+
+    sheet["skit_moments"] = [{**plain, "part": ONE, "text_kind": cast.TYPED}]
+    assert cast.build(sheet).typed_text(ONE) == MARKER
+
+    sheet["skit_moments"] = [{**plain, "part": ONE, "text_kind": "app-composed"}]
+    assert cast.build(sheet).typed_text(ONE) is None, "words the app composes are the screen's own"
+
+    sheet["skit_moments"] = [{**plain, "text_kind": cast.TYPED}]
+    assert cast.build(sheet).typed_text(ONE) is None, "a moment that carries no part reaches no pack"
+
+
+MOMENTS_WRONG = {
+    "a part the seed does not know": (
+        lambda sheet: [_moment(sheet, part=MARKER)], "skit_moments[0].part is not a part the seed knows"),
+    "the same part on two moments": (
+        lambda sheet: [_moment(sheet, horse=sheet["parts"][ONE], part=ONE)] * 2,
+        "skit_moments[1].part repeats skit_moments[0].part"),
+    "a part the file gives the value null": (
+        lambda sheet: (sheet["parts"].__setitem__(ONE, None), [_moment(sheet, part=ONE)])[1],
+        "skit_moments[0].part is a part the file's parts leaves out"),
+    "a part the file does not have": (
+        lambda sheet: (sheet["parts"].pop(ONE), [_moment(sheet, part=ONE)])[1],
+        "skit_moments[0].part is a part the file's parts leaves out"),
+    "a horse the part does not name": (
+        lambda sheet: [_moment(sheet, part=ONE, horse=next(
+            row["name"] for row in sheet["horses"] if row["name"] != sheet["parts"][ONE]))],
+        f"skit_moments[0].horse names a horse that parts.{ONE} does not (name 1)"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MOMENTS_WRONG))
+def test_a_wrong_part_on_a_skit_moment_stops_the_run_and_names_the_place(sheet, case):
+    change, expected = MOMENTS_WRONG[case]
+    sheet["skit_moments"] = change(sheet)
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    assert expected in stopped.value.problems
+    assert MARKER not in str(stopped.value)
+
+
+# ---- where a part says otherwise than the filler, the part wins ---------------------------------------------
+
+def test_the_horses_kept_apart_are_never_in_one_turnout_group(sheet):
+    """The fixture keeps apart horses that plain dealing in turn would put together, so the part decides it."""
+    loaded = cast.build(sheet)
+    apart = loaded.part_horses(cast.KEPT_APART)
+    stalled = [horse.name for horse in apart if horse.lives_in == layout.STALL]
+    assert len(stalled) >= 2
+
+    plain = herd.turnout_groups(loaded.horses)
+    assert any(len(set(names) & set(stalled)) >= 2 for names in plain.values()), (
+        "the fixture's kept-apart horses would share a group without the part")
+
+    groups = herd.turnout_groups(loaded.horses, apart)
+    assert all(len(set(names) & set(stalled)) <= 1 for names in groups.values())
+    dealt = sorted(name for names in groups.values() for name in names)
+    assert dealt == sorted(horse.name for horse in loaded.stalled()), "every stalled horse is in exactly one group"
+    sizes = [len(names) for names in groups.values()]
+    assert max(sizes) - min(sizes) <= 1, "the groups stay even"
+
+
+def test_with_nobody_kept_apart_the_groups_are_plain_dealing_in_turn(sheet):
+    loaded = cast.build(sheet)
+    order = {stall: index for index, stall in enumerate(layout.stalls())}
+    stalled = sorted(loaded.stalled(), key=lambda horse: order[horse.stall])
+    in_turn = {}
+    for index, horse in enumerate(stalled):
+        in_turn.setdefault(layout.PADDOCKS[index % len(layout.PADDOCKS)], []).append(horse.name)
+    assert herd.turnout_groups(loaded.horses) == in_turn
+    assert herd.turnout_groups(loaded.horses, ()) == in_turn
+
+
+def test_a_horse_that_lives_outdoors_is_in_no_group_even_when_it_is_kept_apart(sheet):
+    stalled, outdoors = _stalled(sheet), _outdoors(sheet)
+    sheet["parts"][cast.KEPT_APART] = [stalled[0]["name"], outdoors[0]["name"]]
+    loaded = cast.build(sheet)
+    groups = herd.turnout_groups(loaded.horses, loaded.part_horses(cast.KEPT_APART))
+    assert not any(outdoors[0]["name"] in names for names in groups.values())
+
+
+def test_more_stalled_horses_kept_apart_than_paddocks_is_never_dealt(sheet):
+    loaded = cast.build(sheet)
+    with pytest.raises(ValueError):
+        herd.turnout_groups(loaded.horses, loaded.stalled()[:len(layout.PADDOCKS) + 1])
+
+
+def test_the_horse_on_the_special_feed_gets_that_feed_and_no_other_horse_does(sheet):
+    loaded = cast.build(sheet)
+    special = loaded.part_horse(herd.SPECIAL_FEED)
+    fed = herd.rations(True)
+    on = herd.ration_of(loaded.horses, special)
+    assert fed[on[special.name]] is herd.SPECIAL_RATION
+    assert [name for name, ration in on.items() if fed[ration] is herd.SPECIAL_RATION] == [special.name]
+    assert herd.SPECIAL_RATION not in herd.RATIONS
+    assert herd.feed_plan_text(herd.SPECIAL_RATION) not in [herd.feed_plan_text(ration) for ration in herd.RATIONS]
+
+
+@pytest.mark.parametrize("place", ["first in the file", "last in the file", "lives outdoors", "lives in a stall"])
+def test_the_special_feed_follows_the_part_wherever_the_horse_is(sheet, place):
+    horses = sheet["horses"]
+    row = {"first in the file": horses[0], "last in the file": horses[-1], "lives outdoors": _outdoors(sheet)[0],
+           "lives in a stall": _stalled(sheet)[0]}[place]
+    sheet["parts"][herd.SPECIAL_FEED] = row["name"]
+    loaded = cast.build(sheet)
+    on = herd.ration_of(loaded.horses, loaded.part_horse(herd.SPECIAL_FEED))
+    assert on[row["name"]] == len(herd.RATIONS)
+    assert sorted(set(on.values()) - {len(herd.RATIONS)}) == list(range(len(herd.RATIONS)))
+
+
+def test_with_the_special_feed_left_out_every_horse_is_on_one_of_the_barns_rations(sheet):
+    sheet["parts"][herd.SPECIAL_FEED] = None
+    loaded = cast.build(sheet)
+    on = herd.ration_of(loaded.horses, loaded.part_horse(herd.SPECIAL_FEED))
+    assert herd.rations(False) == herd.RATIONS
+    assert all(ration < len(herd.RATIONS) for ration in on.values())
+    assert [on[horse.name] for horse in loaded.horses] == [
+        index % len(herd.RATIONS) for index in range(len(loaded.horses))]
+
+
+# ---- what the barn writes about a horse that lives outdoors -------------------------------------------------
+
+STALL_WORDS = ("stall", "paddock", "{group}", "turnout", "bringing-in")
+
+
+def test_an_update_about_a_horse_that_lives_outdoors_names_its_place_and_no_stall_or_group(sheet):
+    loaded = cast.build(sheet)
+    outdoor = next(horse for horse in loaded.horses if horse.lives_in != layout.STALL)
+    stalled = loaded.stalled()[0]
+    assert updates.texts(outdoor) is updates.OUTDOOR_UPDATES and updates.texts(stalled) is updates.UPDATES
+    assert len(updates.OUTDOOR_UPDATES) == len(updates.UPDATES)
+    assert [kind for kind, _ in updates.OUTDOOR_UPDATES] == [kind for kind, _ in updates.UPDATES]
+    for _, body in updates.OUTDOOR_UPDATES + (("", updates.held_text(outdoor)),):
+        assert not [word for word in STALL_WORDS if word in body.lower()]
+    assert any("{place}" in body for _, body in updates.OUTDOOR_UPDATES)
+    assert updates.held_text(stalled) == updates.HELD_BODY
+
+
+def test_a_horse_gets_as_many_updates_wherever_it_lives(sheet):
+    loaded = cast.build(sheet)
+    lead = next(person.key for person in loaded.people if person.arrives == cast.CREATES_FIRST_BARN)
+    for horse in loaded.horses:
+        count = updates.how_many(loaded, horse, lead)
+        assert count == 0 if horse.owner == lead else updates.HORSE_MINIMUM <= count <= len(updates.texts(horse))

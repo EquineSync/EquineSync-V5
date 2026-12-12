@@ -13,14 +13,20 @@ itself owns has no owner to tell, and gets none.
 
 An update says only what the barn's own records say: the horse's turnout
 group and feed plan (the herd pack) and its farrier dates (the history
-pack). The app dates an update when it is published and has no field for an
-earlier day, so every update carries the day the seed ran.
+pack). A horse that lives outdoors has no stall and no turnout group, so
+its updates are a set of their own that names the place it lives in, the
+way the others name a group. The app dates an update when it is published
+and has no field for an earlier day, so every update carries the day the
+seed ran.
+
+Which horse's update is held comes from the cast (``parts.held_update_horse``).
+Where the cast leaves that part out, no update is held.
 """
 from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
 
-from scripts.sample_barn import screens
+from scripts.sample_barn import layout, screens
 
 NAME = "updates"
 ROWS = (2,)
@@ -52,10 +58,30 @@ UPDATES: Tuple[Tuple[str, str], ...] = (
     ("wellness", "Quiet day for {name}: ate well, drank well and dozed in the sun at the back of the paddock."),
 )
 
+#: The same, for a horse that lives outdoors: ``{place}`` is the pasture or dry lot it lives in.
+OUTDOOR_UPDATES: Tuple[Tuple[str, str], ...] = (
+    ("routine", "{name} was grazing quietly in the {place} at the morning check. Both meals eaten up."),
+    ("wellness", "Weekly check on {name}: bright eyes, good appetite, legs cool and tight. Weight is holding steady."),
+    ("routine", "The farrier saw {name} on {last_farrier}. Stood quietly, and the feet look good. "
+                "The next visit is booked for {next_farrier}."),
+    ("routine", "{name} had a thorough groom today: curry, brush and feet picked out. The coat is looking glossy."),
+    ("routine", "The water trough in the {place} was scrubbed and refilled today, and the fence line walked."),
+    ("wellness", "{name} cleaned up the morning hay and is drinking well. No change to the feed plan: {feed_plan}"),
+    ("routine", "{name} lives out in the {place}: checked at the morning and evening feeds, and all is well."),
+    ("wellness", "{name} was a little fresh at feed time today, then settled as soon as the hay went out."),
+    ("routine", "Feet picked out and legs checked at the evening feed. Nothing to report for {name}."),
+    ("recap", "This week for {name}: out in the {place} every day, two grooming sessions and a clean bill from the "
+              "daily checks."),
+    ("routine", "{name} was first to the gate at feed time and waited politely."),
+    ("wellness", "Quiet day for {name}: ate well, drank well and dozed in the sun."),
+)
+
 #: The update that is held. A scrape is the barn's to describe carefully, so it goes to review first.
 HELD_KIND = "incident"
 HELD_BODY = ("{name} came in from turnout with a small scrape on the near hind. Cleaned and dressed, and sound at "
              "the walk. We will keep an eye on it and ask the vet to look at the next visit.")
+HELD_BODY_OUTDOORS = ("{name} had a small scrape on the near hind at the morning check. Cleaned and dressed, and "
+                      "sound at the walk. We will keep an eye on it and ask the vet to look at the next visit.")
 
 
 def day_words(day) -> str:
@@ -69,13 +95,23 @@ def how_many(cast, horse, barn_owner_key: str) -> int:
     if horse.owner == barn_owner_key:
         return 0
     shared = len(cast.horses_of(horse.owner))
-    return min(len(UPDATES), max(HORSE_MINIMUM, -(-FEED_MINIMUM // shared)))
+    return min(len(texts(horse)), max(HORSE_MINIMUM, -(-FEED_MINIMUM // shared)))
+
+
+def texts(horse) -> Tuple[Tuple[str, str], ...]:
+    """What the barn writes about ``horse``, oldest first: by where it lives."""
+    return UPDATES if horse.lives_in == layout.STALL else OUTDOOR_UPDATES
+
+
+def held_text(horse) -> str:
+    return HELD_BODY if horse.lives_in == layout.STALL else HELD_BODY_OUTDOORS
 
 
 def _words(run, horse) -> Dict[str, Any]:
     history = run.made["history"][horse.name]
     herd = run.made["herd"][horse.name]
-    return {"name": horse.barn_name or horse.name, "group": herd["group"], "feed_plan": herd["feed_plan"],
+    return {"name": horse.barn_name or horse.name, "group": herd["group"], "place": horse.place,
+            "feed_plan": herd["feed_plan"],
             "last_farrier": day_words(history["last_farrier"]), "next_farrier": day_words(history["next_farrier"])}
 
 
@@ -88,18 +124,16 @@ def build(run) -> None:
     for horse in cast.horses:
         horse_id = run.made["horses"][horse.name]
         words = _words(run, horse)
-        for kind, body in UPDATES[:how_many(cast, horse, run.made["lead"])]:
+        for kind, body in texts(horse)[:how_many(cast, horse, run.made["lead"])]:
             update = keeper.post("/owner-updates", {"horse_id": horse_id, "kind": kind, "body": body.format(**words)})
             keeper.post(f"/owner-updates/{update['id']}/publish")
             counts[horse.name] = counts.get(horse.name, 0) + 1
 
     held: List[str] = []
-    if held_horse is None:
-        run.note("No horse is named for the held update (parts.held_update_horse), so no update is held for review.")
-    else:
+    if held_horse is not None:               # left out by the cast: the run's report says so
         update = keeper.post("/owner-updates", {
             "horse_id": run.made["horses"][held_horse.name], "kind": HELD_KIND, "sensitive": True,
-            "body": HELD_BODY.format(**_words(run, held_horse))})
+            "body": held_text(held_horse).format(**_words(run, held_horse))})
         keeper.post(f"/owner-updates/{update['id']}/submit")
         held.append(update["id"])
 

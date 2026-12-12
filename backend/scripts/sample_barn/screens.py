@@ -45,6 +45,13 @@ class Read:
     held when it is a non-empty list, object or text, a number other than
     zero, or true. ``needs`` are the switches the route sits behind: where
     one is off the read cannot be made, and the check says so.
+
+    ``part`` is the cast's part the piece behind the read depends on; a read
+    whose ``{horse}`` is a part's horse depends on that part. Where the cast
+    leaves the part out the piece was not built, so the read is not made and
+    the check says so. ``at_today`` marks a read whose answer follows the
+    app's own clock (what is due now): it holds on the day the barn was
+    seeded for, and is not made on any other.
     """
     role: str
     path: str
@@ -53,6 +60,8 @@ class Read:
     at_least: Tuple[Tuple[str, int], ...] = ()
     equals: Tuple[Tuple[str, Any], ...] = ()
     horses: str = ""
+    part: str = ""
+    at_today: bool = False
     needs: Tuple[Switch, ...] = ()
 
 
@@ -68,7 +77,10 @@ class Screen:
 #: at least this many care entries (the capture list's own numbers).
 FEED_MINIMUM = 10
 CARE_ENTRIES_MINIMUM = 6
-#: The part whose horse row 4 is about, and the switch the passport read sits behind.
+#: Today's board holds two overdue jobs and one urgent one (row 3).
+PENDING_MINIMUM = 3
+#: The parts rows 2 and 4 depend on, and the switch the passport read sits behind.
+HELD_UPDATE_HORSE = "held_update_horse"
 SALE_HORSE = "sale_horse"
 PASSPORT_SWITCH = Switch("HLC_FEATURES", "passport_projection")
 #: The switch the facility map's reads sit behind.
@@ -87,11 +99,13 @@ SCREENS: Tuple[Screen, ...] = (
     )),
     Screen(2, "Owner's update feed", "ten or more updates from barn entries, one sensitive update held", (
         Read("horse_owner", "/owner-updates", at_least=(("", FEED_MINIMUM),)),
-        Read("barn_manager", "/owner-updates?status=pending_review", present=("",)),
+        Read("barn_manager", "/owner-updates?status=pending_review", present=("",), part=HELD_UPDATE_HORSE),
     )),
     Screen(3, "Task list with pending items", "today's tasks with two overdue and one urgent (data only)", (
-        Read("barn_manager", "/tasks/today", present=("groups.due_now",)),
-        Read("barn_staff", "/tasks/today", present=("groups.due_now",)),
+        # The board puts an overdue job that is not critical, and a job that is due, in one group: the two
+        # overdue jobs and the urgent one are there all of the seeded day.
+        Read("barn_manager", "/tasks/today", at_least=(("groups.due_now", PENDING_MINIMUM),), at_today=True),
+        Read("barn_staff", "/tasks/today", at_least=(("groups.due_now", PENDING_MINIMUM),), at_today=True),
     )),
     Screen(4, "Horse passport and ledger", "18 months of care, vaccinations, Coggins, farrier, vet visits, a sale in "
                                            "progress with its transfer step", (
@@ -99,7 +113,7 @@ SCREENS: Tuple[Screen, ...] = (
         Read("barn_manager", "/farrier-history?horse_id={horse}", horses=EVERY_HORSE, present=("",)),
         Read("barn_manager", "/horse-ledger/{horse}", horses=SALE_HORSE,
              present=("identity.name", "health.vet_records_recent"), equals=(("listing", "for_sale"),)),
-        Read("barn_manager", "/horse-moves", present=("",)),
+        Read("barn_manager", "/horse-moves", present=("",), part=SALE_HORSE),
         Read("barn_manager", "/horses/{horse}/passport", horses=SALE_HORSE, present=("fields.name.value",),
              needs=(PASSPORT_SWITCH,)),
         Read("horse_owner", "/horse-ledger/{horse}/owner-summary", horses=OWN_HORSES, present=("summary_cards",)),
@@ -229,6 +243,26 @@ def _horse_ids(session, cast, read: Read) -> Tuple[List[str], Optional[str]]:
     return ids, None if ids else f"the horse of the part {read.horses} is not among the person's horses"
 
 
+def needed_part(read: Read) -> str:
+    """The cast's part ``read`` depends on, or the empty text."""
+    return read.part or (read.horses if read.horses not in ("", EVERY_HORSE, OWN_HORSES) else "")
+
+
+def reads_left_out(reads: Iterable[Tuple[str, Read]], cast) -> List[str]:
+    """The reads that are not made because the cast leaves their part out
+    on purpose: one line each, naming the row, the role, the route and the
+    part."""
+    return [f"{label}: {read.role} GET {read.path}: left out by the cast: parts.{part}"
+            for label, read in reads for part in (needed_part(read),) if part and cast.left_out(part)]
+
+
+def reads_another_day(reads: Iterable[Tuple[str, Read]]) -> List[str]:
+    """The reads that hold only on the day the barn was seeded for: one line
+    each. A check made for another day does not make them."""
+    return [f"{label}: {read.role} GET {read.path}: follows the app's clock, so it is read on the seeded day only"
+            for label, read in reads if read.at_today]
+
+
 def _off(read: Read, env: Optional[Mapping[str, str]]) -> List[str]:
     """The switches ``read`` sits behind that are off in ``env``. With no
     environment given, none is counted off."""
@@ -244,15 +278,21 @@ def reads_off(reads: Iterable[Tuple[str, Read]], env: Mapping[str, str]) -> List
 
 
 def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[Tuple[str, Read]],
-             env: Optional[Mapping[str, str]] = None) -> List[str]:
+             env: Optional[Mapping[str, str]] = None, *, today: bool = True) -> List[str]:
     """Sign in as every sample person each read names and check it. ``reads``
     pairs a label (``row 1``, ``home``) with a read. ``env`` is the
     environment the check runs with: a read behind a switch that is off
-    there is not made (``reads_off`` lists it as a gap)."""
+    there is not made (``reads_off`` lists it as a gap). A read whose part
+    the cast leaves out is not made (``reads_left_out``). ``today`` says the
+    barn was seeded for the day the check runs; where it was not, a read
+    that follows the app's clock is not made (``reads_another_day``)."""
     found: List[str] = []
     for label, read in reads:
         where = f"{label}: {read.role} GET {read.path}"
-        if _off(read, env):
+        if _off(read, env) or (read.at_today and not today):
+            continue
+        part = needed_part(read)
+        if part and cast.left_out(part):
             continue
         people = [person for person in cast.sign_ins() if person.role == read.role]
         if not people:

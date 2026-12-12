@@ -228,13 +228,16 @@ def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool 
     return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run)
 
 
-def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
+def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool = True) -> List[str]:
     """Sign in as each sample person and call the reads behind each supplied
     screen and each home, then look at where the horses that live outdoors
     are shown. A sign-in stores a session row, so every lock comes first,
     the rows are tagged, and nothing can leave. Returns the problems, each
     naming a role and a route. A read behind a switch that is off in ``env``
-    is not made (``screens.reads_off`` lists those)."""
+    is not made (``screens.reads_off`` lists those), nor one whose part the
+    cast leaves out (``screens.reads_left_out``). ``today`` says the barn was
+    seeded for the day this runs; a test that pins another day says so, and
+    the reads that follow the app's clock are then not made."""
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     require_parts(cast, env)
@@ -245,5 +248,5 @@ def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
         def password_for(key: str) -> str:
             return settings.password_for(key, env)
 
-        return (screens.problems(driver, cast, password_for, reads, env)
+        return (screens.problems(driver, cast, password_for, reads, env, today=today)
                 + screens.outdoor_problems(driver, cast, password_for, env))
