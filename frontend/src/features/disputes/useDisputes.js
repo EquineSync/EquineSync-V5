@@ -25,14 +25,14 @@ export default function useDisputes() {
   const reads = useRef(0);
   // Reads can answer out of order (a list read sent before a step and answered after it). So: a list is put in place
   // only if no list read sent after it already has been (applied); a case keeps its newer version (newerThan); a case
-  // a step's or an intake's answer put in place is not removed by a list read that was already out then (placed); and
+  // a step's, an intake's or a re-read's answer put in place is not removed by a list read that was already out then (placed); and
   // a case the server said this reader is no party to is not put back by one (left). Each stamp is the number of
   // list reads sent at that moment, so "sent after" is a larger number.
   const applied = useRef(0);
   const placed = useRef({});
   const left = useRef({});
   const scope = useOperationalContext(() => {
-    loaded.current = false; inflight.current.clear(); placed.current = {}; left.current = {}; setSteps({}); setState(HIDDEN);
+    loaded.current = false; inflight.current.clear(); setSteps({}); setState(HIDDEN);
   });
   const { capture, requestConfig, locked, user } = scope;
 
@@ -58,9 +58,10 @@ export default function useDisputes() {
         return { available: true, items: [...kept, ...rows], failed: false, kinds };
       });
       // The list is every case as the server had it at some moment after this read was sent. A notice that said its
-      // case could not be read again carries the words for once it has been (onceRead); a list read sent after that
-      // notice was set has read the case again, so the notice stops saying the case may be out of date. One sent
-      // before it may have read the case before the refusal, so it changes nothing.
+      // case could not be read again carries the words for once it has been (onceRead) and the count of list reads
+      // sent when its step's refusal arrived (since). A list read sent after that has read the case again, so the
+      // notice stops saying the case may be out of date. One sent before it may have read the case before the
+      // refusal, so it changes nothing.
       const waited = (step) => Boolean(step.notice?.onceRead) && step.notice.since < sent;
       setSteps((before) => (Object.values(before).some(waited)
         ? Object.fromEntries(Object.entries(before).map(([id, step]) => [id, waited(step)
