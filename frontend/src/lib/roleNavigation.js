@@ -6,6 +6,7 @@ import { platformDashboardFirst } from "./roleLanding";
 const dashboardFor = (profile) => DASHBOARD_PATHS[profile] || "/dashboard";
 
 const item = (to, label, icon, extra = {}) => ({ to, label, icon, ...extra });
+export const FINANCIAL_DASHBOARD_ROUTE = "/financial-dashboard";
 
 export const PLATFORM_NAVIGATION = [
   {
@@ -53,6 +54,8 @@ export const FACILITY_ADMIN_NAVIGATION = [
     label: "Business",
     items: [
       item("/billing", "Billing", "billing"),
+      // FF-37-R009 PR A: the page has been live for the financial roles (App.js, ROLE_GROUPS.financial); now it is linked.
+      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/forms-signatures", "Documents", "documents"),
       item("/inventory", "Inventory", "clipboard"),
@@ -97,6 +100,7 @@ export const MANAGER_NAVIGATION = [
       item("/stall-map", "Stalls & Locations", "map"),
       item("/inventory", "Inventory", "clipboard"),
       item("/billing", "Billing", "billing"),
+      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/forms-signatures", "Documents", "documents"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/reports", "Reports", "reports"),
@@ -167,6 +171,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/inventory", "Inventory", "clipboard"),
       item("/equipment", "Equipment", "facility"),
       item("/reports", "Reports", "reports"),
+      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/forms-signatures", "Documents", "documents"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
@@ -365,7 +370,8 @@ export const PLATFORM_RETURN_SECTION = {
 };
 
 const withoutFinancialNavigation = (nav) => nav.map((section) => ({ ...section, items: section.items.filter((entry) =>
-  entry.icon !== "billing" && entry.to !== "/lesson-packages" && !entry.to.startsWith("/billing"))
+  entry.icon !== "billing" && entry.to !== "/lesson-packages" && !entry.to.startsWith("/billing")
+  && entry.to !== FINANCIAL_DASHBOARD_ROUTE)   // the page refuses a minor account (FinancialDashboard.jsx)
 })).filter((section) => section.items.length);
 
 export const getRoleNavigation = (user) => {
