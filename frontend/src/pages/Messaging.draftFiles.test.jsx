@@ -827,3 +827,20 @@ test("while a chosen copy is being read, before it is written, the files are bei
   expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
   expect(sendButton()).not.toBeDisabled();
 });
+
+test("a file list that can't be read while a copy is opened still says so, with Try again", async () => {
+  mockRestore = { subject: "Old", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  await act(async () => { mockRecovery.become("conflict"); });
+  let fetched;
+  mockRecovery.fetching = new Promise((resolve) => { fetched = resolve; });
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] } } }];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
+  mockFiles.offline = true;   // the connection drops as the copy is opened
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  const held = screen.getByTestId("message-attachments-unavailable");
+  expect(within(held).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
+  expect(within(held).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  await act(async () => { fetched(); });
+});
