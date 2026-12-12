@@ -13,6 +13,7 @@ route is in that set yet.
 from __future__ import annotations
 
 import csv
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -88,6 +89,34 @@ def test_ae1b_each_of_the_19_is_served_by_the_audited_route_class_under_the_poli
         assert isinstance(served[key], AuditedRoute), key
 
 
+# The resource each of the 19 names on its access row: the six with a path parameter. The other
+# thirteen (the lists and the export) name none.
+RESOURCE = {
+    "/api/admin/portal/users/{user_id}": ("user", "{user_id}"),
+    "/api/admin/portal/facilities/{barn_id}": ("barn", "{barn_id}"),
+    "/api/admin/portal/horses/{horse_id}/ledger-summary": ("horse", "{horse_id}"),
+    "/api/admin/portal/subscriptions/{admin_ref}": ("subscription_ref", "{admin_ref}"),
+    "/api/admin/portal/support/{ticket_ref}": ("support_ticket_ref", "{ticket_ref}"),
+    "/api/admin/portal/audit-logs/{audit_ref}": ("audit_log_ref", "{audit_ref}"),
+}
+
+
+def test_ae1c_every_path_parameter_of_a_route_with_an_access_row_has_a_named_resource_type():
+    """The row's resource type comes from a table, by parameter, and the rows are permanent. A
+    route added to either set with a parameter the table does not name, or one whose parameter
+    would give it another route's label, fails here until its label is stated."""
+    from core import audit_route
+    named = {}
+    for method, template in sorted(ap.GENERIC_ACCESS_ROWS | ap._D08A_ROUTINE_READS):
+        names = re.findall(r"\{([^}:]+)", template)
+        assert len(names) <= 1, template
+        for name in names:
+            assert name in audit_route._RESOURCE_TYPES, (template, name)
+            named[template] = (audit_route._RESOURCE_TYPES[name], "{%s}" % name)
+    assert named == RESOURCE
+    assert sorted(audit_route._RESOURCE_TYPES) == sorted(n.strip("{}") for _, n in RESOURCE.values())
+
+
 # ---------------------------------------------------------------------------
 # AE-2, AE-3: the fail-closed reads through the real application.
 
@@ -159,8 +188,9 @@ def _access_rows(db, template: str):
 def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_answers(actor):
     """On the local store every one of the 19, read against a record that exists, answers 200 and
     leaves exactly one `admin.read.access` row, filed with the platform, holding the route, the
-    path ids and the query keys and nothing else. A read of a record that does not exist answers
-    404 and leaves none."""
+    path ids, the query keys and their number, and nothing else; the six that read one record
+    name it by the table's type. A read of a record that does not exist answers 404 and leaves
+    none."""
     for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
         before = len(_access_rows(actor.db, template))
         r = actor.client.get(_url(template, actor.ids), headers=actor.headers)
@@ -170,16 +200,16 @@ def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_
         row = rows[-1]
         assert row["actor_user_id"] == actor.uid and row["outcome"] == "success", template
         assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID, template
-        assert set(row["metadata"]) == {"route", "params", "query_keys", "required"}, template
+        assert set(row["metadata"]) == {"route", "params", "query_keys", "query_keys_total", "required"}, template
+        assert row["metadata"]["query_keys_total"] == len(row["metadata"]["query_keys"]), template
         assert row["metadata"]["required"] is True, template
         want = {n.strip("{}"): v for n, v in actor.ids.items() if n in template}
         assert row["metadata"]["params"] == want, template
+        kind, name = RESOURCE.get(template, (None, None))
+        assert (row.get("resource_type"), row.get("resource_id")) == (kind, actor.ids.get(name)), template
     # the export's row names its query key and not the value
     export = _access_rows(actor.db, "/api/admin/portal/reports/export.csv")[-1]
     assert export["metadata"]["query_keys"] == ["type"] and "facilities" not in str(export["metadata"])
-    # a detail read's row names the record by its path id
-    detail = _access_rows(actor.db, "/api/admin/portal/users/{user_id}")[-1]
-    assert (detail["resource_type"], detail["resource_id"]) == ("user", actor.uid)
     # a record that does not exist: 404 and no row
     before = len(_access_rows(actor.db, "/api/admin/portal/users/{user_id}"))
     assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
@@ -279,6 +309,10 @@ def _class_app():
     async def routine(thing_id: str):
         return {"thing": thing_id}
 
+    @router.get("/test-only/routine-user/{user_id}")
+    async def routine_user(user_id: str):
+        return {"user": user_id}
+
     @router.get("/test-only/unlisted")
     async def unlisted():
         return {"ok": True}
@@ -323,24 +357,34 @@ def test_ae4b_a_routine_read_leaves_a_fail_open_access_row_on_a_working_store(mo
     assert len(rows.rows) == 1
     row = rows.rows[0]
     assert row["action"] == ACCESS_ACTION and row["outcome"] == "success"
-    assert (row["resource_type"], row["resource_id"]) == ("thing", "t-1")
+    # `thing_id` is not in the table of resource types, so the row names no resource
+    assert (row.get("resource_type"), row.get("resource_id")) == (None, None)
     assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
     assert row["metadata"] == {"route": "GET /api/test-only/routine/{thing_id}", "params": {"thing_id": "t-1"},
-                               "query_keys": ["colour"], "required": False}
-    # query keys are the caller's text: each is cut to 64 characters and at most 20 are kept
+                               "query_keys": ["colour"], "query_keys_total": 1, "required": False}
+    # query keys are the caller's text: each is cut to 64 characters and at most 20 are kept;
+    # the row says how many distinct keys there were, so a list that was cut shows it
     many = "&".join(f"k{i:02d}=1" for i in range(25)) + "&" + "x" * 100 + "=1&colour=bay&colour=grey"
     assert c.get(f"/api/test-only/routine/t-2?{many}").status_code == 200
     keys = rows.rows[-1]["metadata"]["query_keys"]
     assert len(keys) == 20 and keys == sorted(keys) and len(set(keys)) == 20 and all(len(k) <= 64 for k in keys)
     assert keys[0] == "colour"
+    assert rows.rows[-1]["metadata"]["query_keys_total"] == 27   # 25 numbered, the long one, colour once
     # the long key above sorts past the twentieth, so the cut is checked on a request of its own
     assert c.get("/api/test-only/routine/t-3?" + "y" * 100 + "=1").status_code == 200
     assert rows.rows[-1]["metadata"]["query_keys"] == ["y" * 64]
-    # a path id is the caller's text too: 64 characters are kept, in the row's resource and in its params
+    assert rows.rows[-1]["metadata"]["query_keys_total"] == 1
+    # a path id is the caller's text too: 64 characters are kept in the row's params
     long_id = "t" * 100
     assert c.get(f"/api/test-only/routine/{long_id}").status_code == 200
     last = rows.rows[-1]
-    assert last["resource_id"] == "t" * 64 and last["metadata"]["params"] == {"thing_id": "t" * 64}
+    assert last.get("resource_id") is None and last["metadata"]["params"] == {"thing_id": "t" * 64}
+    # and in the row's resource, for a parameter the table names
+    monkeypatch.setattr(ap, "_D08A_ROUTINE_READS", frozenset({("GET", "/api/test-only/routine-user/{user_id}")}))
+    assert c.get("/api/test-only/routine-user/" + "u" * 100).status_code == 200
+    last = rows.rows[-1]
+    assert (last["resource_type"], last["resource_id"]) == ("user", "u" * 64)
+    assert last["metadata"]["params"] == {"user_id": "u" * 64}
 
 
 def test_ae4c_the_same_route_refuses_once_it_is_in_the_fail_closed_set(monkeypatch):

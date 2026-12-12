@@ -23,9 +23,10 @@ P01-E2 (ADM-005 part 2, D-08a): the same route class is where the
 Founder-classified fail-closed reads in ``audit_policy.GENERIC_ACCESS_ROWS``
 get their **acknowledged access row**.
 Once the handler has produced a success response and before anything is sent,
-``admin.read.access`` (the route template, the path ids, the query keys; no
-query values, no record content; filed with the platform, not in the acting
-administrator's barn) is written with ``audit.record_required``; a store
+``admin.read.access`` (the route template, the path ids, the query keys and
+how many there were; no query values, no record content; filed with the
+platform, not in the acting administrator's barn; its resource named by
+``_RESOURCE_TYPES``) is written with ``audit.record_required``; a store
 that does not acknowledge raises ``AuditUnavailable`` (503) and the response
 is discarded, so nothing is disclosed without its row. A D-08a routine read
 (``audit_policy._D08A_ROUTINE_READS``) gets the same row fail-open
@@ -49,11 +50,27 @@ _KEY_MAX = 64    # characters kept of each query key, as for a path id
 _KEYS_MAX = 20   # query keys kept in one row
 
 
-def _resource(path_params: dict) -> tuple:
-    """(resource_type, resource_id) from the first path id, e.g. user_id -> user."""
-    for name, value in path_params.items():
-        kind = name[:-3] if name.endswith("_id") else name.replace("_ref", "")
-        return kind, str(value)[:64]
+# The resource type an access row carries, by path parameter. Named here and never made from the
+# parameter's name: the rows are permanent. A ``*_ref`` value is the portal's opaque reference to a
+# record, not the record's id, and its type says so.
+_RESOURCE_TYPES = {
+    "user_id": "user",
+    "barn_id": "barn",
+    "horse_id": "horse",
+    "admin_ref": "subscription_ref",
+    "ticket_ref": "support_ticket_ref",
+    "audit_ref": "audit_log_ref",
+}
+
+
+def _resource(params: dict) -> tuple:
+    """(resource_type, resource_id) for the first path parameter ``_RESOURCE_TYPES`` names.
+    A parameter it does not name gives the row no resource: the route and the params in the
+    row's metadata still say what was read."""
+    for name, value in params.items():
+        kind = _RESOURCE_TYPES.get(name)
+        if kind:
+            return kind, value
     return None, None
 
 
@@ -64,14 +81,16 @@ async def _access_row(request: Request, template: str, *, required: bool) -> Non
     write = audit.record_required if required else audit.record
     # Filed with the platform, not under the acting administrator's own barn (build_entry's default):
     # a barn's audit readers (GET /api/audit-logs) are served their barn's rows, and this row names
-    # a platform route and the ids it read. Query keys are the caller's text, so they are bounded.
-    query_keys = sorted({str(k)[:_KEY_MAX] for k in request.query_params.keys()})[:_KEYS_MAX]
+    # a platform route and the ids it read. Query keys are the caller's text, so they are bounded:
+    # each is cut, at most _KEYS_MAX are kept, and the row says how many distinct keys there were.
+    query_keys = sorted({str(k)[:_KEY_MAX] for k in request.query_params.keys()})
     await write(
         action=ACCESS_ACTION, user=user if isinstance(user, dict) else None, request=request,
         barn_id=audit.PLATFORM_AUDIT_BARN_ID,
         resource_type=resource_type, resource_id=resource_id, outcome="success", status_code=200,
         metadata={"route": f"{request.method.upper()} {template}", "params": params,
-                  "query_keys": query_keys, "required": required},
+                  "query_keys": query_keys[:_KEYS_MAX], "query_keys_total": len(query_keys),
+                  "required": required},
     )
 
 
