@@ -1,9 +1,10 @@
-// FF-46-R002: two things the owner's service requests must not do. With service_menu off, the list of requests is the
-// one read that says so (its 404 or 403), so whether this person may ask is read only after that list has answered.
-// And a notice about one attempt does not stay beside the next: a send or a withdrawal tried again and saved, or
-// another service chosen, clears it. Shapes as the server returns them (see OwnerProviderServices.test.jsx).
+// FF-46-R002: three things the owner's service requests must not do. With service_menu off, the list of requests is
+// the one read that says so (its 404), so whether this person may ask is read only after that list has answered.
+// A notice about one attempt does not stay beside the next: a send or a withdrawal tried again and saved, or another
+// service chosen, clears it. And a section hidden by a refused list read, then listed again within one send, comes
+// back with no provider open and no menu drawn. Shapes as the server returns them (see OwnerProviderServices.test.jsx).
 import React from "react";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import OwnerProviderServices from "./OwnerProviderServices";
 import { api } from "../lib/api";
 import { toast } from "sonner";
@@ -58,10 +59,13 @@ beforeEach(() => {
 const show = () => render(<OwnerProviderServices horseId={HORSE} providers={PROVIDERS} />);
 const openMenu = async () => { fireEvent.click(await screen.findByTestId("owner-provider-services-open-p1")); return screen.findByTestId("owner-provider-menu"); };
 
-describe("with service_menu off", () => {
-  // The routes' own answer while the switch is off is 404 "Not found" (routes/provider_service_menu.py); a 403 is
-  // taken the same way.
-  test.each([[404, "Not found"], [403, "Not allowed"]])("the list's %i is the only read: whether this person may ask is not read", async (status, detail) => {
+// A 403 before the route is reached: this person is no member of the barn they are signed in to (core/active_barn.py).
+const NOT_A_MEMBER = "You are not a member of that barn";
+
+describe("when the first list of requests is refused", () => {
+  // With service_menu off the routes answer 404 "Not found" (routes/provider_service_menu.py). Either way nothing is
+  // drawn and nothing more is asked.
+  test.each([[404, "Not found"], [403, NOT_A_MEMBER]])("the list's %i is the only read: whether this person may ask is not read", async (status, detail) => {
     mine = refused(status, detail);
     const { container } = show();
     await waitFor(() => expect(reads(MINE)).toBe(1));
@@ -112,8 +116,9 @@ test("a withdrawal that could not be confirmed, tried again and saved: the notic
   expect(await screen.findByTestId("owner-provider-request-row-notice")).toHaveTextContent("We couldn't confirm the withdrawal.");
   await waitFor(() => expect(screen.getByTestId("owner-provider-request-withdraw-psr_1")).toBeEnabled());
   // The first try was not saved (the list read after it still had the request waiting). The second is.
-  api.post.mockResolvedValueOnce({ data: request({ status: "withdrawn", revision: 2 }) });
-  mine = [request({ status: "withdrawn", revision: 2, updated_at: "2026-12-06T09:00:00+00:00" })];
+  const withdrawn = request({ status: "withdrawn", revision: 2, updated_at: "2026-12-06T09:00:00+00:00" });
+  api.post.mockResolvedValueOnce({ data: withdrawn });
+  mine = [withdrawn];
   fireEvent.click(screen.getByTestId("owner-provider-request-withdraw-psr_1"));
   await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
   expect(screen.queryByTestId("owner-provider-request-row-notice")).toBeNull();
@@ -133,4 +138,83 @@ test("a refusal about a service that left the menu is gone once another service 
   fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_2"));
   expect(screen.getByTestId("owner-provider-request-form")).toHaveTextContent("Ask Dr Avery Vet for Full set of shoes");
   expect(screen.queryByTestId("owner-provider-request-notice")).toBeNull();
+});
+
+test("a list read again that is refused with 403 hides the section, as a 404 does", async () => {
+  mine = [request()];
+  const { container } = show();
+  const withdraw = await screen.findByTestId("owner-provider-request-withdraw-psr_1");
+  // The membership ended meanwhile: the withdrawal is refused, and so is the list read after it.
+  api.post.mockRejectedValueOnce(refused(403, NOT_A_MEMBER));
+  mine = refused(403, NOT_A_MEMBER);
+  fireEvent.click(withdraw);
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  expect(reads(MINE)).toBe(2);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+// "Try again" on the out-of-date line can be pressed while a send is out. If its list read is then refused (404: the
+// server that answered it has service_menu off, as during a deploy) the section hides, with the send still out. The
+// send's own answer comes next and reads the list again; if that read is answered, the section is back.
+const held = () => { const read = {}; read.promise = new Promise((resolve, reject) => { read.resolve = resolve; read.reject = reject; }); return read; };
+const hiddenMidSend = async () => {
+  const { container } = show();
+  await openMenu();
+  fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
+  // A first try gets no answer, and neither does the list read after it: the out-of-date line shows.
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  mine = new Error("Network Error");
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  const stale = await screen.findByTestId("owner-provider-requests-stale");
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-send")).toBeEnabled());
+  // The same request is sent again, and Try again is pressed while it is out.
+  const post = held(); const list = held();
+  api.post.mockReturnValueOnce(post.promise);
+  fireEvent.click(screen.getByTestId("owner-provider-request-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  mine = list.promise;
+  fireEvent.click(within(stale).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(reads(MINE)).toBe(3));
+  await act(async () => { list.reject(refused(404, "Not found")); });
+  expect(container).toBeEmptyDOMElement();
+  return post;
+};
+const closedProvider = () => {
+  const button = screen.getByTestId("owner-provider-services-open-p1");
+  expect(button).toHaveTextContent("Services from Dr Avery");
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  return button;
+};
+
+test("hidden mid-send and listed again after the send was refused for a service gone from the menu: no menu is drawn with no provider open", async () => {
+  const post = await hiddenMidSend();
+  // The provider took the trim off their menu; the list read after that refusal is answered.
+  mine = []; menuAnswer = publicMenu([SHOEING]);
+  await act(async () => { post.reject(refused(404, "That service is not on this provider's menu.")); });
+  expect(await screen.findByTestId("owner-provider-services-ask")).toBeInTheDocument();
+  await act(settle);
+  const button = closedProvider();
+  expect(screen.queryByTestId("owner-provider-menu")).toBeNull();
+  expect(screen.queryByTestId("owner-provider-request-form")).toBeNull();
+  expect(screen.queryByTestId("owner-provider-request-notice")).toBeNull();
+  expect(screen.queryByTestId("owner-provider-menu-error")).toBeNull();
+  // Opening the provider shows its menu as it is now.
+  fireEvent.click(button);
+  expect(await screen.findByTestId("owner-provider-service-psv_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-provider-service-psv_1")).toBeNull();
+  expect(screen.getByTestId("owner-provider-services-open-p1")).toHaveTextContent("Close services");
+});
+
+test("hidden mid-send and listed again after the send was saved: the request is listed and no provider is open", async () => {
+  const post = await hiddenMidSend();
+  mine = [request()];
+  await act(async () => { post.resolve({ data: request() }); });
+  expect(await screen.findByTestId("owner-provider-request-psr_1")).toHaveTextContent("Routine trim");
+  expect(await screen.findByTestId("owner-provider-services-ask")).toBeInTheDocument();
+  await act(settle);
+  closedProvider();
+  expect(screen.queryByText("Loading services...")).toBeNull();
+  expect(screen.queryByTestId("owner-provider-menu")).toBeNull();
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledTimes(2);
 });
