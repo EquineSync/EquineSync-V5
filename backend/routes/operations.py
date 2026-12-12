@@ -2734,11 +2734,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core import message_ack_required
 
     @router.get("/messages")
-    async def list_messages(user=Depends(get_current_user)):
+    async def list_messages(view: Optional[str] = None, user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
         from core.minor_communication import with_minor_reader
         user = await with_minor_reader(db, user)   # founder C47: a minor reads only what names them
-        rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
+        # FF-28-R001 Unread (switched): only the rows this reader was sent and hasn't opened. The rows that name them go
+        # into the query, so the list's 500-row cap counts only those.
+        from core import message_unread
+        unread = message_unread.wanted(view)
+        visible = barn_scope.message_visibility_clause(user)
+        if unread:
+            named = message_unread.addressed_clause(user.get("id"))
+            visible = {"$and": [visible, named]} if visible else named
+        if unread:
+            rows = await message_unread.staff_unread_rows(db, barn_filter(user, visible), resolve_barn_id(user), user.get("id"))
+        else:
+            rows = await list_collection("messages", barn_filter(user, visible), sort_field="created_at")
         from core import attachment_scan
         rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
         items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])

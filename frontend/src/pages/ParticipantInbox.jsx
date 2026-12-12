@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, activeBarn, SESSION_INVALIDATED_EVENT } from "../lib/api";
+import { afterOpens } from "../lib/messageViews";
 import { sealRecovery } from "../lib/recoveryLifecycle";
 import { createDraftJournal } from "../lib/protectedDraftJournal";
 import { Card, PageHeader } from "../components/Primitives";
@@ -12,30 +13,40 @@ import OwnerConversationStart from "../components/OwnerConversationStart";
 import { OPENS_NOTE } from "../lib/messageOpens";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
-export default function ParticipantInbox() {
+// `view` (FF-28-R001 Unread): "unread" reads the inbox as Unread, only conversations with a message this reader was sent
+// and hasn't opened.
+export default function ParticipantInbox({ view } = {}) {
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
-  return <InboxWorkspace key={JSON.stringify([user?.id, barn, user?.role])} user={user} barn={barn} />;
+  return <InboxWorkspace key={JSON.stringify([user?.id, barn, user?.role, view])} user={user} barn={barn} view={view} />;
 }
-function InboxWorkspace({ user, barn }) {
+function InboxWorkspace({ user, barn, view }) {
   const location = useLocation(), target = conversationTarget(location.search);
   const request = useMemo(() => ({ _expectedUser: user?.id, _expectedBarn: barn }), [user?.id, barn]);
   const [list, setList] = useState({ state: "loading", items: [], next_cursor: null, error: "" });
   const listEpoch = useRef(0);
+  // FF-28-R001 Unread: an open recorded after this page has gone reads nothing (closing a conversation is not leaving).
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
   const load = useCallback(async (cursor = null) => {
     const epoch = ++listEpoch.current;
     setList(old => ({ ...old, state: "loading", items: cursor ? old.items : [], error: "" }));
     try {
-      const { data } = await api.get("/messages/inbox", { ...request, params: { limit: 25, ...(cursor ? { cursor } : {}) } });
+      const { data } = await api.get("/messages/inbox", { ...request, params: { limit: 25, ...(view ? { view } : {}), ...(cursor ? { cursor } : {}) } });
       const result = currentInbox(data, barn);
       if (epoch !== listEpoch.current) return;
       setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "" }));
     } catch (e) {
       if (epoch !== listEpoch.current) return;
+      // FF-28-R001 Unread: a 404 for Unread means it isn't offered now (a switch went off), not that access was lost.
+      if (view === "unread" && e?.response?.status === 404) {
+        setList({ state: "unavailable", items: [], next_cursor: null, error: "" });
+        return;
+      }
       if ([403, 404].includes(e?.response?.status)) sealRecovery();
       setList({ state: "error", items: [], next_cursor: null, error: inboxError(e) });
     }
-  }, [request, barn]);
+  }, [request, barn, view]);
   useEffect(() => {
     load();
     const invalidate = () => { listEpoch.current += 1; setList({ state: "error", items: [], next_cursor: null, error: "Confirm your current session before opening Messages." }); };
@@ -45,24 +56,30 @@ function InboxWorkspace({ user, barn }) {
     return () => { listEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate); window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
   }, [load]);
   return <div data-testid="participant-inbox">
-    <PageHeader eyebrow="Communication" title="Messages" subtitle="Conversations available to your account in this facility." />
-    {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to="/messaging">Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
+    <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread messages" : "Messages"}
+      subtitle={view === "unread" ? "Conversations with a message sent to you that you haven't opened." : "Conversations available to your account in this facility."} />
+    {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to={view === "unread" ? "/messaging/unread" : "/messaging"}>Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
       <Card className={target.root ? "hidden lg:block" : ""}>
         {user?.role === "horse_owner" && <OwnerConversationStart request={request} onStarted={() => load()} />}
         <h2 className="font-display text-2xl">Conversations</h2>
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
+        {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
+        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}
         {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}
         {list.state === "context_required" && <p>Choose an authorized facility or program using your profile menu to view its conversations. No private workspace conversations are available here.</p>}
-        {list.state === "empty" && !list.items.length && <p>No authorized conversations in this context yet.</p>}
-        {list.state === "partial_page" && !list.items.length && <p>More records need to be checked before an available conversation can be shown.</p>}
-        <ul className="space-y-3 mt-3">{list.items.map(item => <li key={item.conversation_id}><Link to={conversationHref(item.conversation_id)} className="block rounded-lg border p-3 min-h-11 break-words focus-visible:outline focus-visible:outline-2" aria-current={target.root === item.conversation_id ? "page" : undefined}>
+        {list.state === "empty" && !list.items.length && <p>{view === "unread" ? "No unread conversations." : "No authorized conversations in this context yet."}</p>}
+        {list.state === "partial_page" && !list.items.length && <p>{view === "unread"
+          ? "None of the conversations checked so far are unread. Show more to check older ones."
+          : "More records need to be checked before an available conversation can be shown."}</p>}
+        <ul className="space-y-3 mt-3">{list.items.map(item => <li key={item.conversation_id}><Link to={view === "unread" ? `/messaging/unread?${new URLSearchParams({ conversation: item.conversation_id })}` : conversationHref(item.conversation_id)} className="block rounded-lg border p-3 min-h-11 break-words focus-visible:outline focus-visible:outline-2" aria-current={target.root === item.conversation_id ? "page" : undefined}>
           <span className="block font-semibold text-[color:var(--es-text)]">{item.messages[0].subject || "Conversation"}</span>
           <span className="block text-sm">{item.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</span>
           <span className="block text-xs">{item.context.label} · {messageTime(item.messages[item.messages.length - 1].created_at)}</span>
         </Link></li>)}</ul>
         {list.next_cursor && <button className="btn-secondary min-h-11 mt-4" disabled={list.state === "loading"} onClick={() => load(list.next_cursor)}>Show more conversations</button>}
       </Card>
-      {target.root ? <Conversation key={target.root} root={target.root} barn={barn} request={request} /> : <Card><p>Select a conversation to read its messages.</p></Card>}
+      {target.root ? <Conversation key={target.root} root={target.root} barn={barn} request={request} listView={view}
+        onOpened={view === "unread" ? () => { if (shown.current) load(); } : undefined} /> : <Card><p>Select a conversation to read its messages.</p></Card>}
     </div>}
   </div>;
 }
@@ -167,7 +184,11 @@ function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRe
     </>}
   </div>;
 }
-function Conversation({ root, barn, request }) {
+// FF-28-R001 Unread: opened from Unread (`listView`), it goes back to Unread, and `onOpened` reads Unread again once an open
+// is recorded.
+function Conversation({ root, barn, request, listView, onOpened }) {
+  const opened = useRef(onOpened);   // the latest, without making the read below depend on it
+  opened.current = onOpened;
   const [view, setView] = useState({ phase: "loading", data: null, error: "" });
   const [reviewed, setReviewed] = useState([]);
   // Every read clears `reviewed`. This remembers what was reviewed on this page, so a read can't undo it.
@@ -201,15 +222,19 @@ function Conversation({ root, barn, request }) {
       // FF-28-R009 PR 1 (dormant): once shown, the reader's first open of each message they didn't send and haven't
       // opened in this wording (`opened`), once per page. A refusal (4xx) isn't tried again on this page; an open that
       // failed otherwise is, on the next read. It never acknowledges, and nothing on screen waits for it.
+      const posts = [];
       if (dto.capabilities.record_open === true) for (const m of dto.messages) {
         const wording = m.correction?.version || 1, key = `${m.id}:${wording}`;
         if (m.author.is_self || m.opened === true || openedHere.current.has(key)) continue;
         let path;
         try { path = `/messages/${encodeURIComponent(m.id)}/opened`; } catch { continue; }   // an id that can't be sent
         openedHere.current.add(key);
-        api.post(path, { expected_version: wording }, request)
-          .catch(e => { const status = e?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); });
+        posts.push(api.post(path, { expected_version: wording }, request).then(() => true, e => {
+          const status = e?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); return false;
+        }));
       }
+      // FF-28-R001 Unread: once this conversation's opens are recorded, Unread is read again, once (lib/messageViews afterOpens).
+      if (posts.length && opened.current) afterOpens(posts, () => opened.current?.());
     } catch (e) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
@@ -240,7 +265,8 @@ function Conversation({ root, barn, request }) {
   const rebind = useCallback(() => setBinding({ subject_id: root, record_id: latestMessage, source_version: latestVersion }), [root, latestMessage, latestVersion]);
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
-    <Link to="/messaging" className="inline-flex min-h-11 items-center underline">Back to Messages</Link>
+    <Link to={listView === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex min-h-11 items-center underline">
+      {listView === "unread" ? "Back to unread messages" : "Back to Messages"}</Link>
     {view.phase === "loading" && <p role="status">Checking current conversation…</p>}
     {view.phase === "error" && <><p role="alert">{view.error}</p><button className="btn-secondary min-h-11" onClick={load}>Retry conversation</button></>}
     {current && <>

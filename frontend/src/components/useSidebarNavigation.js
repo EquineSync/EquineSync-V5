@@ -132,11 +132,14 @@ export const ESTIMATE_REVIEWS_ITEM = { to: "/estimate-reviews", label: "Estimate
 const isMessagesItem = (item) => item.to === "/messaging" && item.label === "Messages";
 export const ALL_MESSAGES_ITEM = { to: "/messaging", label: "All messages", icon: "messages", end: true };
 export const MESSAGE_DRAFTS_ITEM = { to: "/messaging/drafts", label: "Message drafts", icon: "documents" };
+// FF-28-R001 Unread: offered where the opened record is kept too (opened_state).
+export const UNREAD_MESSAGES_ITEM = { to: "/messaging/unread", label: "Unread messages", icon: "messages" };
 
 export function withMessageViews(sections, views) {
   if (!views?.includes("all") || !views.includes("drafts")) return sections;
   return sections.map((section) => ({ ...section,
-    items: section.items.flatMap((item) => (isMessagesItem(item) ? [ALL_MESSAGES_ITEM, MESSAGE_DRAFTS_ITEM] : [item])) }));
+    items: section.items.flatMap((item) => (isMessagesItem(item)
+      ? [ALL_MESSAGES_ITEM, ...(views.includes("unread") ? [UNREAD_MESSAGES_ITEM] : []), MESSAGE_DRAFTS_ITEM] : [item])) }));
 }
 
 export function useSidebarNavigation(user, pathname) {

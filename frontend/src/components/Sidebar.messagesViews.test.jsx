@@ -39,8 +39,23 @@ test.each(["barn_manager", "admin", "barn_owner", "groom", "working_student", "t
     expect(all).toHaveAttribute("href", "/messaging");
     expect(screen.getByRole("link", { name: "Message drafts" })).toHaveAttribute("href", "/messaging/drafts");
     expect(screen.queryByRole("link", { name: "Messages" })).not.toBeInTheDocument();
+    // Unread waits for the opened record (opened_state): not offered here, so not shown.
+    expect(screen.queryByRole("link", { name: "Unread messages" })).not.toBeInTheDocument();
     expect(links("/messaging")).toHaveLength(1);
     expect(links("/messaging/drafts")).toHaveLength(1);
+  });
+
+test.each(["barn_manager", "horse_owner"])("with Unread offered too, a %s's menu has All, Unread and Drafts, in that order",
+  async (role) => {
+    mockActor = { id: `synthetic-${role}`, role, barn_id: "barn" };
+    serve(() => Promise.resolve({ data: { views: ["all", "unread", "drafts"] } }));
+    draw();
+    openMenu();
+    const unread = await screen.findByRole("link", { name: "Unread messages" });
+    expect(unread).toHaveAttribute("href", "/messaging/unread");
+    const order = screen.getAllByRole("link").map((link) => link.textContent.trim())
+      .filter((name) => ["All messages", "Unread messages", "Message drafts"].includes(name));
+    expect(order).toEqual(["All messages", "Unread messages", "Message drafts"]);
   });
 
 test("with the switch off the menu keeps Messages, and a remount does not ask again", async () => {
@@ -126,14 +141,14 @@ test.each(["service_provider", "veterinarian"])("a %s has no Messages item and i
   expect(screen.queryByRole("link", { name: "Message drafts" })).not.toBeInTheDocument();
 });
 
-test.each([["/messaging", "All messages"], ["/messaging?conversation=c1", "All messages"], ["/messaging/drafts", "Message drafts"]])(
+test.each([["/messaging", "All messages"], ["/messaging?conversation=c1", "All messages"], ["/messaging/unread", "Unread messages"], ["/messaging/drafts", "Message drafts"]])(
   "at %s only %s is the current page", async (at, current) => {
     mockActor = { id: "synthetic-owner", role: "horse_owner", barn_id: "barn" };
-    serve(ON);
+    serve(() => Promise.resolve({ data: { views: ["all", "unread", "drafts"] } }));
     draw(at);
     openMenu();
     await screen.findByRole("link", { name: "Message drafts" });
-    for (const name of ["All messages", "Message drafts"]) {
+    for (const name of ["All messages", "Unread messages", "Message drafts"]) {
       const link = screen.getByRole("link", { name });
       if (name === current) expect(link).toHaveAttribute("aria-current", "page");
       else expect(link).not.toHaveAttribute("aria-current");
