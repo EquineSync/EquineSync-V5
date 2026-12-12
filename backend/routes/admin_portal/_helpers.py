@@ -127,6 +127,10 @@ _ACTIVITY_EXCLUDE_PREFIXES = (
     # FD-31 assist reads (core/platform_assist.py): audited in full, kept
     # out of the curated feed so support work does not flood it.
     "admin.assist.read.",
+    # D-08a access rows (core/audit_route.ACCESS_ACTION): one per fail-closed
+    # read, the feed's own read included. They match the "admin." allowlist
+    # prefix, so without this line every page view would land in the feed.
+    "admin.read.access",
 )
 
 

@@ -5,6 +5,9 @@ behaviours and requires every classification to be explicit:
 
 * **FAIL_CLOSED_READS** — Assist customer-data reads: the audit row must be
   acknowledged before anything is disclosed (``audit.record_required``).
+  D-08a (Founder, 18 Oct 2026) adds the portal reads that return per-customer
+  rows or the audit trail: ``core/audit_route.AuditedRoute`` writes their
+  acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
 * **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
   critical actions: an intent row must be acknowledged before the action
   starts; an outcome row is linked by ``action_id`` (``audit.required_action``).
@@ -16,8 +19,10 @@ behaviours and requires every classification to be explicit:
   and failure count from ``/admin/portal/health`` when their rows are lost.
   Being a list or a report does not make a route routine.
 * **UNRESOLVED** — every other privileged route. Behaviour is unchanged by
-  P01-E (fail-open, counted in ``audit.health``) until the Founder classifies
-  it; the list is kept here so the gap is visible, not implied.
+  P01-E (fail-open, counted in ``audit.health``). The Founder classified the 77
+  routes P01-E left here on 18 Oct 2026 (D-08a); a route stays in this set, with
+  P01-E's behaviour, until the change that implements its class moves it out.
+  The list is kept here so the gap is visible, not implied.
 
 Paths are the full mounted paths. The tested boundary (AD-19) is: **every**
 route the admin-portal router mounts, whatever its URL (so the #406 editor
@@ -29,12 +34,51 @@ inventory by rule; they are not privileged routes.
 """
 from __future__ import annotations
 
-FAIL_CLOSED_READS = frozenset({
+_ASSIST_READS = frozenset({
     ("GET", "/api/admin/portal/assist/search"),
     ("GET", "/api/admin/portal/assist/accounts/{user_id}"),
     ("GET", "/api/admin/portal/assist/horses/{horse_id}"),
     ("GET", "/api/admin/portal/assist/facilities/{barn_id}"),
 })
+
+# D-08a fail-closed reads implemented so far (19 of the table's 45: the portal
+# reads). A sanitised access row is acknowledged before any customer, financial,
+# support or security data leaves the server. core/audit_route.AuditedRoute
+# writes that row (``admin.read.access``) for every route in GENERIC_ACCESS_ROWS
+# once the handler has produced its response and before it is sent; a store that
+# does not acknowledge turns the read into a 503 with nothing disclosed. The
+# aggregate CSV export is included under the stricter export rule. Each handler
+# keeps its own fail-open row; the access row is a second row, not a replacement.
+_D08A_FAIL_CLOSED_READS = frozenset({
+    ("GET", "/api/admin/portal/activity"),
+    ("GET", "/api/admin/portal/alerts"),                  # R-420-05: names customers (admin_ref), facilities, actor emails
+    ("GET", "/api/admin/portal/approvals"),
+    ("GET", "/api/admin/portal/audit-logs"),
+    ("GET", "/api/admin/portal/audit-logs/{audit_ref}"),
+    ("GET", "/api/admin/portal/billing-events"),
+    ("GET", "/api/admin/portal/dunning"),
+    ("GET", "/api/admin/portal/facilities"),
+    ("GET", "/api/admin/portal/facilities/{barn_id}"),
+    ("GET", "/api/admin/portal/horses"),
+    ("GET", "/api/admin/portal/horses/{horse_id}/ledger-summary"),
+    ("GET", "/api/admin/portal/payments"),
+    ("GET", "/api/admin/portal/reports/export.csv"),
+    ("GET", "/api/admin/portal/subscriptions"),
+    ("GET", "/api/admin/portal/subscriptions/{admin_ref}"),
+    ("GET", "/api/admin/portal/support"),
+    ("GET", "/api/admin/portal/support/{ticket_ref}"),
+    ("GET", "/api/admin/portal/users"),
+    ("GET", "/api/admin/portal/users/{user_id}"),
+})
+GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS
+
+# D-08a routine reads: static or default configuration with no customer record.
+# AuditedRoute writes the same access row for them fail-open. None is implemented
+# yet: the table's three (billing fee defaults, retention policy) are still in
+# UNRESOLVED below.
+_D08A_ROUTINE_READS: frozenset = frozenset()
+
+FAIL_CLOSED_READS = _ASSIST_READS | _D08A_FAIL_CLOSED_READS
 
 # money
 _MONEY = {
@@ -89,28 +133,10 @@ ROUTINE_READS = frozenset({
     ("GET", "/api/admin/portal/assist/naming"),           # no audit row by design
 })
 
-# Named, not implied. Unchanged by P01-E; each needs a Founder classification.
+# Named, not implied. Unchanged by P01-E. The D-08a routes among them keep that behaviour until their
+# class is implemented; the routes main added after D-08a need a Founder classification.
 UNRESOLVED = frozenset({
-    # portal reads that return per-customer rows or the audit trail
-    ("GET", "/api/admin/portal/alerts"),                  # R-420-05: names customers (admin_ref), facilities, actor emails
-    ("GET", "/api/admin/portal/activity"),
-    ("GET", "/api/admin/portal/reports/export.csv"),
-    ("GET", "/api/admin/portal/users"),
-    ("GET", "/api/admin/portal/users/{user_id}"),
-    ("GET", "/api/admin/portal/approvals"),
-    ("GET", "/api/admin/portal/facilities"),
-    ("GET", "/api/admin/portal/facilities/{barn_id}"),
-    ("GET", "/api/admin/portal/horses"),
-    ("GET", "/api/admin/portal/horses/{horse_id}/ledger-summary"),
-    ("GET", "/api/admin/portal/subscriptions"),
-    ("GET", "/api/admin/portal/subscriptions/{admin_ref}"),
-    ("GET", "/api/admin/portal/support"),
-    ("GET", "/api/admin/portal/support/{ticket_ref}"),
-    ("GET", "/api/admin/portal/billing-events"),
-    ("GET", "/api/admin/portal/payments"),
-    ("GET", "/api/admin/portal/dunning"),
-    ("GET", "/api/admin/portal/audit-logs"),
-    ("GET", "/api/admin/portal/audit-logs/{audit_ref}"),
+    # (the portal reads that return per-customer rows or the audit trail are D-08a fail-closed reads, above)
     # portal mutations not in the critical list (user-state and configuration changes)
     ("POST", "/api/admin/portal/users/{user_id}/approve"),
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
