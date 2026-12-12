@@ -14,6 +14,7 @@ from scripts.sample_barn import layout
 
 NAME = "grounds"
 ROWS = (1,)
+PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people",)
 

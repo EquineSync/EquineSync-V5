@@ -6,8 +6,10 @@ environment, the cast and the anchor) and reads nothing else. The script
 
 Order, and why:
 
-1. Both locks. Before anything else, every time, even though the script has
-   already checked them: this function is the only way rows get written.
+1. Every lock (``require_locks``). The environment's two, again, even though
+   the script has already checked them, and then both asked of the server
+   that was actually reached. The functions here are the only way rows get
+   written.
 2. The passwords of the people who sign in. A missing one stops the run here,
    before any write.
 3. The old sample barn is removed. A re-run builds the barn again around
@@ -55,6 +57,7 @@ class Report:
     person, a password or a connection."""
     version: str
     anchor: str
+    app_env: str = ""                                              # the APP_ENV the run was given
     removed_first: Dict[str, int] = field(default_factory=dict)
     built: List[str] = field(default_factory=list)
     off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
@@ -67,7 +70,8 @@ class Report:
     notes: List[str] = field(default_factory=list)
 
     def lines(self) -> List[str]:
-        out = [f"Sample barn {self.version}, anchored on {self.anchor}."]
+        out = [f"Sample barn {self.version}, anchored on {self.anchor}.",
+               f"Ran with APP_ENV {self.app_env or 'not set'}."]
         if self.removed_first:
             out.append(f"Removed the previous sample barn first: {sum(self.removed_first.values())} rows.")
         out.append("Packs built: " + (", ".join(self.built) or "none") + ".")
@@ -123,6 +127,23 @@ def notices_waiting(database) -> int:
     return database[sends.NOTICE_COLLECTION].count_documents({**tags.TAG_FILTER, "dispatched_at": {"$exists": False}})
 
 
+def _database_names(database) -> Any:
+    """The databases the connected user may see, or None when the server
+    will not say."""
+    try:
+        return database.client.list_database_names()
+    except Exception:       # whatever the reason, the answer is "could not be read": the run is refused
+        return None
+
+
+def require_locks(env: Mapping[str, str], database) -> None:
+    """Every lock, before a write: the environment's two, the connected
+    database being the one they checked, then both again of the server."""
+    locks.require_unlocked(env)
+    locks.require_same_database(env, database.name)
+    locks.require_server_unlocked(env, _database_names(database))
+
+
 def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -> Report:
     """Build the sample barn in ``database`` through ``client`` (the app).
 
@@ -130,11 +151,10 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -
     writes to. Raises ``locks.Refused``, ``settings.MissingSetting`` or
     ``driver.StepFailed``; nothing is written before the first two can.
     """
-    locks.require_unlocked(env)
-    locks.require_same_database(env, database.name)
+    require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
 
-    report = Report(version=VERSION, anchor=anchor.today.isoformat())
+    report = Report(version=VERSION, anchor=anchor.today.isoformat(), app_env=(env.get("APP_ENV") or "").strip())
     with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice) as tally:
         report.removed_first = teardown.teardown(database)["rows"]
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
@@ -165,7 +185,21 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -
 
 def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool = False) -> Dict[str, Any]:
     """Remove the sample barn from ``database``: every tagged row and the
-    files those rows name. Both locks first, as for a seed."""
-    locks.require_unlocked(env)
-    locks.require_same_database(env, database.name)
+    files those rows name. Every lock first, as for a seed."""
+    require_locks(env, database)
     return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run)
+
+
+def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
+    """Sign in as each sample person and call the reads behind each supplied
+    screen and each home. A sign-in stores a session row, so every lock comes
+    first, the rows are tagged, and nothing can leave. Returns the problems,
+    each naming a role and a route."""
+    from scripts.sample_barn import screens
+
+    require_locks(env, database)
+    settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice):
+        reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
+        return screens.problems(Driver(client, cast.private_words()), cast,
+                                lambda key: settings.password_for(key, env), reads)

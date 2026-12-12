@@ -12,7 +12,10 @@ It never runs against production, and no option makes it. Two locks are
 checked before the app is imported or a connection is opened
 (``scripts/sample_barn/locks.py``): the environment must not be production,
 and ``SAMPLE_BARN_DATABASE`` must name the same database as ``DB_NAME``, which
-must be the staging database or a database on this machine.
+must be the staging database or a database on this machine. Both are then
+asked again of the server that was reached, before the app is imported and
+before anything is written: a server that holds a production database is
+refused, and so is a remote server that does not already hold the target.
 
 The cast (the people and horses) is input: a JSON file named with ``--cast``.
 None is kept in this repository except a test fixture. Passwords come from
@@ -70,14 +73,20 @@ def _load_settings_file() -> None:
 
 
 def _database(env):
-    """The plain (blocking) handle on the database the locks passed."""
+    """The plain (blocking) handle on the database the environment's locks
+    passed, once the server itself has passed them too."""
     from pymongo import MongoClient
-    return MongoClient(env["MONGO_URL"], serverSelectionTimeoutMS=15000)[env["DB_NAME"]]
+    from scripts.sample_barn import run
+    database = MongoClient(env["MONGO_URL"], serverSelectionTimeoutMS=15000)[env["DB_NAME"]]
+    run.require_locks(env, database)
+    return database
 
 
 def _seed(env, cast_path) -> int:
     cast = cast_file.load(cast_path)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+
+    database = _database(env)
 
     # From here the app is loaded. Outside services are blanked first, so the app's own "not configured"
     # branches run, and its start-up (which would start its background jobs) is never run.
@@ -92,7 +101,7 @@ def _seed(env, cast_path) -> int:
     from scripts.sample_barn import driver, run
 
     with driver.open_app(app) as client:
-        report = run.seed(client, _database(env), env, cast, clock.anchor_now())
+        report = run.seed(client, database, env, cast, clock.anchor_now())
     for line in report.lines():
         print(line)
     print("Gaps: what the app cannot produce, so the sample barn does not show it.")
@@ -104,19 +113,18 @@ def _seed(env, cast_path) -> int:
 def _check(env, cast_path) -> int:
     cast = cast_file.load(cast_path)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    database = _database(env)
     sends.quiet_environment(env)
     env["RATE_LIMIT_ENABLED"] = "false"
     logging.disable(logging.CRITICAL)
     from core.db import db as app_database
     locks.require_same_database(env, app_database.name)
     from server import app
-    from scripts.sample_barn import driver, screens, tags
+    from scripts.sample_barn import driver, run, screens
 
-    # A sign-in stores a session row: tagged like everything else, and nothing can leave.
-    with driver.open_app(app) as client, sends.nothing_leaves(), tags.tagging(app_database.name):
-        hands = driver.Driver(client, cast.private_words())
-        reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
-        found = screens.problems(hands, cast, lambda key: settings.password_for(key, env), reads)
+    with driver.open_app(app) as client:
+        found = run.check(client, database, env, cast)
+    reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
     print(f"Checked {len(reads)} reads behind rows {', '.join(str(row) for row in screens.supplied_rows())} "
           f"and the homes of {len(cast.sign_ins())} sign-ins.")
     for problem in found:

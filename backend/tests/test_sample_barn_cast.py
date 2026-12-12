@@ -130,7 +130,7 @@ def _broken(sheet, case):
         horses[2]["owner"] = people[guarded]["key"]
         return "horses[2].owner names a person who cannot own a horse of the first barn"
     if case == "horse owned by the second barn's manager":
-        horses[2]["owner"] = people[_index(people, role="maple_hill_manager")]["key"]
+        horses[2]["owner"] = people[_index(people, role="second_barn_manager")]["key"]
         return "horses[2].owner names a person who cannot own a horse of the first barn"
     if case == "guardian key does not resolve":
         people[guarded]["guardian"] = MARKER
@@ -174,7 +174,7 @@ def _broken(sheet, case):
         return "horses[4].stall repeats horses[1].stall"
     if case == "stall not in the building":
         horses[0]["stall"] = MARKER
-        return "horses[0].stall is not a stall of the barn"
+        return "horses[0].stall is not a stall of the building"
     if case == "horse in a stall on hold":
         horses[0]["stall"] = sheet["stalls_on_hold"][0]["stall"]
         return "horses[0].stall is on hold"
@@ -289,3 +289,32 @@ def test_the_barns_place_is_read_where_the_file_gives_one(sheet):
     sheet["barn"].update({"address": "1 Barn Lane", "state": "NY", "country": "US"})
     built = cast.build(sheet)
     assert (built.address, built.state, built.country) == ("1 Barn Lane", "NY", "US")
+
+
+@pytest.mark.parametrize("where", ["horses", "stalls_on_hold"])
+def test_a_stall_the_building_does_not_have_stops_the_run_and_is_named(sheet, where):
+    """The building is the property, kept in code (``layout``). A horse or a hold in a stall it does not have
+    stops the run, and the stall is named: a stall is part of the building, not of anyone's details."""
+    missing = "C3"
+    assert missing not in layout.stalls()
+    sheet[where][0]["stall"] = missing
+    expected = (f"{where}[0].stall names a stall the building does not have: {missing}")
+    assert expected in cast.check(sheet)
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    assert expected in stopped.value.problems
+
+
+def test_only_something_that_reads_as_a_stall_is_quoted(sheet):
+    sheet["horses"][0]["stall"] = "a name typed into the wrong field"
+    sheet["stalls_on_hold"][0]["stall"] = {"not": "text"}
+    problems = cast.check(sheet)
+    assert "horses[0].stall is not a stall of the building" in problems
+    assert "stalls_on_hold[0].stall is not a stall of the building" in problems
+    assert "typed" not in " ".join(problems)
+
+
+def test_the_second_barns_manager_has_one_spelling(sheet):
+    index = _index(sheet["people"], role="second_barn_manager")
+    sheet["people"][index]["role"] = "maple_hill_manager"
+    assert f"people[{index}].role is not a role the seed knows" in cast.check(sheet)

@@ -19,6 +19,7 @@ Nothing here imports from the app.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -56,7 +57,7 @@ ROLES: Dict[str, Role] = {
     "minor_rider": Role(None, GUARDED_RIDER),
     "provider_vet": Role(INVITED, None, "veterinarian"),
     "provider_farrier": Role(INVITED, None, "farrier"),
-    "maple_hill_manager": Role(CREATES_SECOND_BARN, None),
+    "second_barn_manager": Role(CREATES_SECOND_BARN, None),
 }
 
 
@@ -200,6 +201,18 @@ def _number(value: Any) -> Optional[float]:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+_STALL_NAME = re.compile(r"[A-Za-z]{1,3}[0-9]{1,3}")
+
+
+def _not_a_stall(where: str, stall: Any) -> str:
+    """A stall the building does not have. The stall is named when what the
+    file holds reads as one (a letter or two and a number): a stall is part
+    of the building, not of anyone's details. Anything else is not quoted."""
+    if isinstance(stall, str) and _STALL_NAME.fullmatch(stall):
+        return f"{where} names a stall the building does not have: {stall}"
+    return f"{where} is not a stall of the building"
+
+
 def _rows(sheet: Mapping[str, Any], name: str, problems: List[str]) -> List[Mapping[str, Any]]:
     rows = sheet.get(name)
     if not isinstance(rows, list):
@@ -291,8 +304,8 @@ def check(sheet: Any) -> List[str]:
     for index, row in enumerate(_rows(sheet, "stalls_on_hold", problems)):
         where = f"stalls_on_hold[{index}].stall"
         stall = row.get("stall")
-        if stall not in building:
-            problems.append(f"{where} is not a stall of the barn")
+        if not isinstance(stall, str) or stall not in building:
+            problems.append(_not_a_stall(where, stall))
         elif stall in held:
             problems.append(f"{where} repeats stalls_on_hold[{held[stall]}].stall")
         else:
@@ -319,8 +332,8 @@ def check(sheet: Any) -> List[str]:
                 # The app takes a member of the barn or one of its owner records as a horse's owner.
                 problems.append(f"{where}.owner names a person who cannot own a horse of the first barn")
         stall = row.get("stall")
-        if stall not in building:
-            problems.append(f"{where}.stall is not a stall of the barn")
+        if not isinstance(stall, str) or stall not in building:
+            problems.append(_not_a_stall(f"{where}.stall", stall))
         elif stall in stalls:
             problems.append(f"{where}.stall repeats horses[{stalls[stall]}].stall")
         elif stall in held:

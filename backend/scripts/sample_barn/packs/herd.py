@@ -21,6 +21,7 @@ from scripts.sample_barn.packs import grounds
 
 NAME = "herd"
 ROWS = (1,)
+PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people", "grounds")
 

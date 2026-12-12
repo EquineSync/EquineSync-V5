@@ -163,6 +163,7 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     assert "Packs built: people, grounds, herd." in seeded            # no switch is on in this process
     assert "Pack not built (gap): places" in seeded and "FACILITY_FEATURES=locations" in seeded
     assert "Sent: nothing." in seeded and "Outbound requests refused: 0." in seeded
+    assert "Ran with APP_ENV test." in seeded
     assert mongo_db.horses.count_documents({"sample_barn": True}) == len(sheet["horses"])
     assert not [name for name in mongo_db.list_collection_names()
                 if mongo_db[name].count_documents({"sample_barn": {"$ne": True}})], "every row is tagged"

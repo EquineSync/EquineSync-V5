@@ -203,3 +203,102 @@ def test_there_is_no_override_flag():
         lowered = text.lower()
         for word in ("allow-prod", "allow_prod", "--force", "--override", "skip_lock", "skip-lock", "no_lock"):
             assert word not in lowered, word
+
+
+# ---- the locks, asked again of the server ----------------------------------------------------------------
+#
+# The environment can pass both locks and still point at the wrong server: a ``mongodb://`` address names a
+# cluster's member hosts, which carry no production prefix, and a port on this machine can be forwarded to
+# another server. So each lock is asked again of the server itself, after connecting and before the first write.
+
+# A member-host address of a cluster, with the staging database's name: both environment locks pass.
+MEMBER_HOSTS = _with(STAGING, MONGO_URL="mongodb://seed:not-a-real-secret@member-00.example.net:27017,"
+                                        "member-01.example.net:27017/?tls=true")
+STAGING_SERVER = ["admin", "local", locks.STAGING_DATABASE]
+LOCAL_SERVER = ["admin", "config", "local", "equinesync_local"]
+
+
+def test_a_local_and_a_staging_server_pass_both_server_checks():
+    assert locks.server_production_refusal(LOCAL_SERVER) is None
+    assert locks.server_target_refusal(LOCAL, LOCAL_SERVER) is None
+    assert locks.server_production_refusal(STAGING_SERVER) is None
+    assert locks.server_target_refusal(STAGING, STAGING_SERVER) is None
+    locks.require_server_unlocked(LOCAL, LOCAL_SERVER)
+    locks.require_server_unlocked(STAGING, STAGING_SERVER)
+
+
+@pytest.mark.parametrize("name", ["equinesync_production", "equinesync", "equinesync_app", "Copy_Of_PROD"],
+                         ids=["the production database", "an older production name", "another older name",
+                              "prod in a name"])
+def test_the_server_check_of_lock_one_refuses_a_server_that_holds_a_production_database(name):
+    names = STAGING_SERVER + [name]
+    assert locks.server_production_refusal(names) == "the server holds a production database"
+    assert locks.server_target_refusal(STAGING, names) is None, "lock two's check does not decide this"
+    with pytest.raises(locks.Refused) as refused:
+        locks.require_server_unlocked(STAGING, names)
+    assert name not in str(refused.value)
+
+
+def test_a_member_host_address_with_the_staging_name_is_refused_by_the_server():
+    """The environment passes both locks; the server it reaches holds production's database, and says so."""
+    assert locks.refusal(MEMBER_HOSTS) is None
+    on_the_server = ["admin", "local", "equinesync_production"]
+    assert locks.server_production_refusal(on_the_server) == "the server holds a production database"
+    with pytest.raises(locks.Refused):
+        locks.require_server_unlocked(MEMBER_HOSTS, on_the_server)
+
+
+def test_a_forwarded_port_to_a_production_server_is_refused_by_the_server():
+    """A database on this machine passes lock two; the server behind the port holds production's database."""
+    assert locks.refusal(LOCAL) is None
+    with pytest.raises(locks.Refused) as refused:
+        locks.require_server_unlocked(LOCAL, LOCAL_SERVER + ["equinesync_production"])
+    assert str(refused.value) == "the server holds a production database"
+
+
+def test_the_server_check_of_lock_two_refuses_a_remote_database_that_does_not_exist_yet():
+    """The seed never creates a database on a remote server."""
+    names = ["admin", "local", "some_other_database"]
+    assert locks.server_production_refusal(names) is None, "lock one's check does not decide this"
+    assert locks.server_target_refusal(STAGING, names) == "the target database does not exist on the remote server"
+    assert locks.server_target_refusal(MEMBER_HOSTS, names) == "the target database does not exist on the remote server"
+    with pytest.raises(locks.Refused):
+        locks.require_server_unlocked(STAGING, names)
+
+
+def test_a_database_on_this_machine_may_be_created_by_the_seed():
+    assert locks.server_target_refusal(LOCAL, ["admin", "local"]) is None
+
+
+def test_the_server_checks_and_the_environment_checks_share_one_name_rule():
+    for name in sorted(locks.PRODUCTION_DATABASES) + ["copy_of_prod"]:
+        assert locks.production_database_name(name)
+        assert locks.production_refusal(_with(LOCAL, DB_NAME=name)) == "DB_NAME names a production database"
+        assert locks.server_production_refusal([name]) is not None
+    assert not locks.production_database_name(locks.STAGING_DATABASE)
+
+
+@pytest.mark.parametrize("names", [None, "not a list"], ids=["could not be read", "not a list of names"])
+def test_names_that_cannot_be_read_refuse(names):
+    assert locks.server_production_refusal(names) == "the server's database names could not be read"
+    assert locks.server_target_refusal(STAGING, names) == "the server's database names could not be read"
+    with pytest.raises(locks.Refused):
+        locks.require_server_unlocked(LOCAL, names)
+
+
+# ---- an address with a zone -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("address, on_this_machine", [
+    ("::1%lo", True), ("::1", True), ("127.0.0.1", True),
+    ("fe80::1%eth0", False), ("fe80::1", False), ("fe80::1%lo", False), ("%", False), ("10.0.0.5%eth0", False),
+], ids=["loopback with a zone", "loopback", "loopback v4", "link-local with a zone", "link-local",
+        "link-local on the loopback interface", "only a zone mark", "a private address with a zone"])
+def test_an_address_is_judged_without_its_zone(address, on_this_machine):
+    """A zone id names the interface an address is reached through; a link-local address there can be another
+    machine. Link-local is not loopback."""
+    assert locks._loopback_address(address) is on_this_machine
+
+
+def test_a_link_local_host_does_not_pass_lock_two_as_this_machine():
+    env = _with(LOCAL, MONGO_URL="mongodb://[fe80::1%25eth0]:27017/")
+    assert locks.second_lock_refusal(env) is not None

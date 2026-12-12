@@ -10,6 +10,13 @@ A pack is a module with:
               faked.
 ``NEEDS``     optional: the names of packs that must have been built first.
               Where one was not, this pack is not built either.
+``PRODUCTION_BRANCHES``
+              the routes the pack calls whose result depends on
+              ``core.config.is_production()``, each with what differs. The
+              seed's own shell is never production (lock one), so it always
+              takes the other branch: a state only that branch can produce
+              is not seeded, and each entry says why the rows are the same
+              either way.
 ``build``     ``build(run)`` builds the pack's rows through the app's own
               routes, as the sample people themselves.
 

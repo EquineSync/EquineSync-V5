@@ -24,6 +24,11 @@ from scripts.sample_barn.driver import StepFailed
 
 NAME = "people"
 ROWS = (1,)
+PRODUCTION_BRANCHES = (
+    "POST /invites: outside production, and only where no mail service is configured, the answer also carries "
+    "the invitation link (dev_accept_url). The seed never reads it: it takes the link from the letter the app "
+    "composes, which both branches compose. The stored rows are the same.",
+)
 SWITCHES = ()
 
 #: The country the sign-up names when the cast's barn names none.

@@ -91,7 +91,7 @@ HOMES: Dict[str, Tuple[Read, ...]] = {
     "horse_owner": (Read("horse_owner", "/owner/horses", present=("items",)),),
     "provider_vet": (Read("provider_vet", "/service-provider/operating-center", present=("provider",)),),
     "provider_farrier": (Read("provider_farrier", "/service-provider/operating-center", present=("provider",)),),
-    "maple_hill_manager": (Read("maple_hill_manager", "/dashboard/summary"),),
+    "second_barn_manager": (Read("second_barn_manager", "/dashboard/summary"),),
 }
 
 
