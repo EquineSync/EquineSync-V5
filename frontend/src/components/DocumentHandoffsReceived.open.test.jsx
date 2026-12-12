@@ -109,43 +109,52 @@ test("while one document is being read a second press sends nothing, and no othe
 
 // Each Open refused with 404 reads the list again, and Open is offered again while that read is still out, so two such
 // reads can be out together and answer in either order. Only the later read's answer or failure is used.
+// The story: the provider archives the second document, so its Open is refused with 404 and the list is read again
+// (the earlier read). Before that answers the person presses its Open once more: refused again, and the list is read
+// again (the later read), which answers first.
 describe("a list read again that answers after a later one changes nothing", () => {
-  const twoReadsOut = async () => {
+  const ONE_LEFT = { ...HANDOFF, documents: [document("d1")] };
+  const CARD = "document-handoffs-received";
+  // A list is not asked for as a blob, so its refusal carries the body as the server (or what stands in front) sent it.
+  const refusedList = (status, data) => Object.assign(new Error(`status ${status}`), { response: { status, data } });
+  const twoReadsOut = async (later) => {
     const reads = [];
     api.get.mockResolvedValueOnce({ data: { items: [HANDOFF] } })
       .mockImplementation(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }));
     openProtectedFile.mockRejectedValue(refusedOpen(404, { detail: "Document not found" }));
     render(<DocumentHandoffsReceived horseId="h1" />);
-    fireEvent.click(await screen.findByTestId(FIRST));
+    fireEvent.click(await screen.findByTestId(SECOND));
     await waitFor(() => expect(reads).toHaveLength(1));
-    await waitFor(() => expect(screen.getByTestId(FIRST)).toBeEnabled());
-    fireEvent.click(screen.getByTestId(FIRST));
+    await waitFor(() => expect(screen.getByTestId(SECOND)).toBeEnabled());
+    fireEvent.click(screen.getByTestId(SECOND));
     await waitFor(() => expect(reads).toHaveLength(2));
-    // The later read answers first: the provider archived the second document meanwhile.
-    await act(async () => { reads[1].resolve({ data: { items: [{ ...HANDOFF, documents: [document("d1")] }] } }); });
-    await waitFor(() => expect(screen.queryByTestId(SECOND)).toBeNull());
+    await act(async () => { reads[1].resolve({ data: { items: later } }); });
     return reads[0];
   };
 
-  test("its older list does not replace the newer one", async () => {
-    const earlier = await twoReadsOut();
-    await act(async () => { earlier.resolve({ data: { items: [HANDOFF] } }); });
+  test("its older list does not bring back a handoff the provider withdrew meanwhile", async () => {
+    // Between the two reads the provider withdrew the handoff: the later read has nothing, the earlier one still has it.
+    const earlier = await twoReadsOut([]);
+    await waitFor(() => expect(screen.queryByTestId(CARD)).toBeNull());
+    await act(async () => { earlier.resolve({ data: { items: [ONE_LEFT] } }); });
     await settle();
-    expect(screen.queryByTestId(SECOND)).toBeNull();
-    expect(screen.getByTestId(FIRST)).toBeInTheDocument();
+    expect(screen.queryByTestId(CARD)).toBeNull();
   });
 
   test("its failure does not mark the newer list as out of date", async () => {
-    const earlier = await twoReadsOut();
-    await act(async () => { earlier.reject(refusedOpen(500, "Internal Server Error")); });
+    const earlier = await twoReadsOut([ONE_LEFT]);
+    await waitFor(() => expect(screen.queryByTestId(SECOND)).toBeNull());
+    await act(async () => { earlier.reject(refusedList(500, "Internal Server Error")); });
     await settle();
-    expect(screen.queryByTestId("document-handoffs-received-stale")).toBeNull();
-    expect(screen.queryByTestId(SECOND)).toBeNull();
+    expect(screen.queryByTestId(`${CARD}-stale`)).toBeNull();
+    expect(screen.getByTestId(FIRST)).toBeInTheDocument();
   });
 
   test("its 404 does not take the newer list away", async () => {
-    const earlier = await twoReadsOut();
-    await act(async () => { earlier.reject(refusedOpen(404, { detail: "Not found" })); });
+    // Handoffs were switched off when the earlier read was answered, and on again for the later one.
+    const earlier = await twoReadsOut([ONE_LEFT]);
+    await waitFor(() => expect(screen.queryByTestId(SECOND)).toBeNull());
+    await act(async () => { earlier.reject(refusedList(404, { detail: "Not found" })); });
     await settle();
     expect(screen.getByTestId(FIRST)).toBeInTheDocument();
   });
