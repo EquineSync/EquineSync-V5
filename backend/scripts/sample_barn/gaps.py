@@ -72,6 +72,16 @@ GAPS: Tuple[Gap, ...] = (
         "Handoff reports are written by management; there is no claim route."),
     Gap((11,), "There is no shift swap request.",
         "The staff schedule module has shifts only."),
+    Gap((12,), "The dry lot is recorded as a paddock.",
+        "The app's kinds of place have a pasture and no dry lot (core/facility_locations.KINDS, and the setup "
+        "form's own list). It keeps the building's name for it.", seen=True),
+    Gap((1, 7, 12), "A horse that lives outdoors shows no place on the horse list, its profile or its ledger, and "
+                    "is on neither the stall board nor the turnout board.",
+        "Those screens read a horse's stall and turnout group, which such a horse does not have. Its place is "
+        "on the location board, as a dated placement at its pasture or dry lot.", seen=True),
+    Gap((12,), "Where FACILITY_FEATURES=locations is off, where a horse that lives outdoors lives is not recorded.",
+        "The app's path for it is a dated placement at a location, and those routes answer 404 with the switch "
+        "off. The seed does not put such a horse in a stall or write a place's name into a stall field."),
     Gap((13,), "A provider's visit list needs the provider's paid plan.",
         "The visit routes need the premium entitlement, which comes from a subscription.", seen=True),
     Gap((14,), "A provider's directory listing cannot be published, and a profile has no available times.",

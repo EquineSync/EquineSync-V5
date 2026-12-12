@@ -8,14 +8,20 @@ screen.
 
 ``problems`` is the check itself: it signs in as every sample person a read
 names, calls the route, and reports an error answer, an empty list or a
-missing value. It names roles and routes, never a person.
+missing value. It names roles and routes, never a person. A read behind a
+switch that is off where the check runs is not made; ``reads_off`` lists it
+as a gap. ``outdoor_problems`` checks where the horses that live outdoors
+are shown.
 
 Nothing here imports from the app.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from scripts.sample_barn import layout
+from scripts.sample_barn.packs import Switch
 
 
 @dataclass(frozen=True)
@@ -26,12 +32,15 @@ class Read:
     under ``/api``. ``present`` are dotted paths into the answer that must
     each hold a value; ``any_of`` are paths of which at least one must. The
     empty path is the answer itself. A value is held when it is a non-empty
-    list, object or text, a number other than zero, or true.
+    list, object or text, a number other than zero, or true. ``needs`` are
+    the switches the route sits behind: where one is off the read cannot be
+    made, and the check lists it as a gap.
     """
     role: str
     path: str
     present: Tuple[str, ...] = ()
     any_of: Tuple[str, ...] = ()
+    needs: Tuple[Switch, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,9 @@ class Screen:
     shows: str
     reads: Tuple[Read, ...] = ()
 
+
+#: The switch the facility map's reads sit behind.
+LOCATIONS_SWITCH = Switch("FACILITY_FEATURES", "locations")
 
 _TASK_GROUPS = ("groups.overdue_critical", "groups.due_now", "groups.upcoming_next_4h", "groups.later_today",
                 "groups.completed_today")
@@ -66,7 +78,11 @@ SCREENS: Tuple[Screen, ...] = (
     Screen(9, "Medication log", "a twice-daily course, given and initialled, one dose coming up"),
     Screen(10, "Shift handoff", "a morning-to-evening note, open work claimed by a groom"),
     Screen(11, "Staff schedule", "staff over two weeks, one swap request"),
-    Screen(12, "Facility map and arena bookings", "the barn's places and the arenas' bookings"),
+    Screen(12, "Facility map and arena bookings", "the barn's places and the arenas' bookings", (
+        Read("barn_manager", "/facility-locations", present=("",), needs=(LOCATIONS_SWITCH,)),
+        Read("barn_manager", "/barn-location-share", present=("planned_occupancy.places",),
+             needs=(LOCATIONS_SWITCH,)),
+    )),
     Screen(13, "Provider visit prepared and done", "a farrier day, a vet visit with notes and results, an order in "
                                                    "the vet's words"),
     Screen(14, "Provider profile and booking", "a provider's profile and a booking"),
@@ -138,11 +154,30 @@ def read_problems(session, read: Read, label: str) -> List[str]:
     return found
 
 
-def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[Tuple[str, Read]]) -> List[str]:
+def _off(read: Read, env: Optional[Mapping[str, str]]) -> List[str]:
+    """The switches ``read`` sits behind that are off in ``env``. With no
+    environment given, none is counted off."""
+    return [] if env is None else [str(switch) for switch in read.needs if not switch.on(env)]
+
+
+def reads_off(reads: Iterable[Tuple[str, Read]], env: Mapping[str, str]) -> List[str]:
+    """The reads that cannot be made in ``env`` because a switch they sit
+    behind is off there: one line each, naming the row, the role, the route
+    and the switch. They are gaps, listed and never faked."""
+    return [f"{label}: {read.role} GET {read.path}: off or missing in this environment: {', '.join(off)}"
+            for label, read in reads for off in (_off(read, env),) if off]
+
+
+def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[Tuple[str, Read]],
+             env: Optional[Mapping[str, str]] = None) -> List[str]:
     """Sign in as every sample person each read names and check it. ``reads``
-    pairs a label (``row 1``, ``home``) with a read."""
+    pairs a label (``row 1``, ``home``) with a read. ``env`` is the
+    environment the check runs with: a read behind a switch that is off
+    there is not made (``reads_off`` lists it as a gap)."""
     found: List[str] = []
     for label, read in reads:
+        if _off(read, env):
+            continue
         people = [person for person in cast.sign_ins() if person.role == read.role]
         if not people:
             found.append(f"{label}: the cast has nobody who signs in as {read.role}")
@@ -150,6 +185,60 @@ def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[T
             session = (driver.as_(person.key) if driver.signed_in(person.key)
                        else driver.sign_in(person.key, person.email, password_for(person.key)))
             found.extend(read_problems(session, read, label))
+    return found
+
+
+#: The reads that show where a horse is: the horse list, and the location
+#: board with its dated placements.
+HORSE_LIST = Read("barn_manager", "/horses", present=("",))
+PLACE_BOARD = Read("barn_manager", "/barn-location-share", present=("planned_occupancy.placements",),
+                   needs=(LOCATIONS_SWITCH,))
+PLACED = "approved"
+
+
+def outdoor_problems(driver, cast, password_for: Callable[[str], str],
+                     env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """What is wrong with how the horses that live outdoors are shown. Each
+    must be on the manager's horse list with no stall, and (where the
+    location board can be read) placed at the place the cast names, with the
+    placement approved. A horse is named by its place in the cast's
+    ``horses``, never by its name."""
+    outdoors = [(index, horse) for index, horse in enumerate(cast.horses) if horse.lives_in != layout.STALL]
+    if not outdoors:
+        return []
+    managers = [person for person in cast.sign_ins() if person.role == HORSE_LIST.role]
+    if not managers:
+        return [f"outdoors: the cast has nobody who signs in as {HORSE_LIST.role}"]
+    person = managers[0]
+    session = (driver.as_(person.key) if driver.signed_in(person.key)
+               else driver.sign_in(person.key, person.email, password_for(person.key)))
+    where = f"outdoors: {HORSE_LIST.role} GET {HORSE_LIST.path}"
+    answer = session.request("GET", HORSE_LIST.path, expect=())
+    if answer.status_code != 200:
+        return [f"{where} answered {answer.status_code}"]
+    listed = {row.get("name"): row for row in answer.json()}
+    found = []
+    for index, horse in outdoors:
+        if horse.name not in listed:
+            found.append(f"{where}: horses[{index}] is not on the list")
+        elif listed[horse.name].get("stall"):
+            found.append(f"{where}: horses[{index}] lives outdoors and is shown in a stall")
+    if _off(PLACE_BOARD, env):
+        return found
+    where = f"outdoors: {PLACE_BOARD.role} GET {PLACE_BOARD.path}"
+    answer = session.request("GET", PLACE_BOARD.path, expect=())
+    if answer.status_code != 200:
+        return found + [f"{where} answered {answer.status_code}"]
+    board = answer.json().get("planned_occupancy") or {}
+    names = {place.get("id"): place.get("name") for place in board.get("places") or []}
+    shown = {(entry.get("horse_id"), names.get(entry.get("location_id"))): entry.get("state")
+             for entry in board.get("placements") or []}
+    for index, horse in outdoors:
+        state = shown.get(((listed.get(horse.name) or {}).get("id"), horse.place))
+        if state is None:
+            found.append(f"{where}: horses[{index}] is not shown at {horse.place}")
+        elif state != PLACED:
+            found.append(f"{where}: the placement of horses[{index}] at {horse.place} is {state}")
     return found
 
 

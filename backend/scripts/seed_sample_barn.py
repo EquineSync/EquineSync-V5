@@ -125,8 +125,12 @@ def _check(env, cast_path) -> int:
     with driver.open_app(app) as client:
         found = run.check(client, database, env, cast)
     reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
-    print(f"Checked {len(reads)} reads behind rows {', '.join(str(row) for row in screens.supplied_rows())} "
-          f"and the homes of {len(cast.sign_ins())} sign-ins.")
+    off = screens.reads_off(reads, env)
+    print(f"Checked {len(reads) - len(off)} reads behind rows "
+          f"{', '.join(str(row) for row in screens.supplied_rows())} and the homes of {len(cast.sign_ins())} "
+          f"sign-ins, and where {len(cast.outdoors())} horses that live outdoors are shown.")
+    for line in off:
+        print(f"  Not read (gap): {line}.")
     for problem in found:
         print(f"  {problem}")
     print("Every read answered and held what its screen shows." if not found else f"{len(found)} problems.")
@@ -162,6 +166,10 @@ def main(argv=None) -> int:
     env = os.environ
     try:
         locks.require_unlocked(env)
+    except locks.Refused as refused:
+        print(f"Refused: {refused}. Nothing was read or written.")
+        return REFUSED
+    try:
         if arguments.command == "seed":
             return _seed(env, arguments.cast)
         if arguments.command == "check":
@@ -170,7 +178,8 @@ def main(argv=None) -> int:
             return _teardown(env, arguments.dry_run)
         return _status(env)
     except locks.Refused as refused:
-        print(f"Refused: {refused}. Nothing was read or written.")
+        # Past the environment's locks. The server has been asked which databases it holds, and nothing else.
+        print(f"Refused: {refused}. Nothing was written.")
         return REFUSED
     except settings.MissingSetting as missing:
         print(f"Stopped before writing anything: {missing}.")

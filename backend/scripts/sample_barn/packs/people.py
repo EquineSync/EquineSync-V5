@@ -15,7 +15,7 @@ Nobody is counted: who there is, and how each arrives, is read from the cast.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from scripts.sample_barn import cast as casting
@@ -31,8 +31,6 @@ PRODUCTION_BRANCHES = (
 )
 SWITCHES = ()
 
-#: The country the sign-up names when the cast's barn names none.
-DEFAULT_COUNTRY = "US"
 #: The sign-up's closed vocabularies (core/signup_requirements).
 FACILITY_ROLE = "owner"
 SECOND_FACILITY_ROLE = "manager"
@@ -65,18 +63,28 @@ def _sign_in(run, person):
     return session
 
 
-def _create_barn(run, person, barn_name: str, facility_role: str) -> str:
-    """``person`` signs up as a barn's owner and creates ``barn_name``."""
+def where(cast, person) -> Tuple[str, str]:
+    """The country and state a sample person gives where the app asks for
+    their own. The cast carries each barn's and nobody else's, so: the
+    person who creates the second barn gives the second barn's, and every
+    other sample person gives the first barn's. This is the one place that
+    says so."""
+    if person.arrives == casting.CREATES_SECOND_BARN:
+        return cast.second_country, cast.second_state
+    return cast.country, cast.state
+
+
+def _create_barn(run, person, barn_name: str, address: str, facility_role: str) -> str:
+    """``person`` signs up as a barn's owner and creates ``barn_name``.
+    Every value the sign-up requires is the cast's (``cast.check`` stops the
+    run before any write where the file lacks one)."""
     cast = run.cast
-    place = cast.address or cast.town
-    region = cast.state or cast.town
-    if not place or not region:
-        raise StepFailed("POST", "/auth/signup", 0, "the cast's barn names no town")
+    country, state = where(cast, person)
     run.driver.call("POST", "/auth/signup", {
         "email": person.email, "password": run.password(person.key), "full_name": person.display_name,
-        "phone": person.phone, "country": cast.country or DEFAULT_COUNTRY, "state": region,
+        "phone": person.phone, "country": country, "state": state,
         "accept_terms": True, "accept_privacy": True, "role": "barn_owner",
-        "profile": {"facility_name": barn_name, "facility_address": place, "facility_role": facility_role},
+        "profile": {"facility_name": barn_name, "facility_address": address, "facility_role": facility_role},
     })
     # Where the app mails a confirmation link, follow it, as the person would.
     token = _letter_link(run, person, "verify_email", "verify_url")
@@ -127,7 +135,7 @@ def build(run) -> None:
         run.made.setdefault(slot, {})
 
     creator = cast.arriving(casting.CREATES_FIRST_BARN)[0]
-    run.made["barns"]["first"] = _create_barn(run, creator, cast.barn_name, FACILITY_ROLE)
+    run.made["barns"]["first"] = _create_barn(run, creator, cast.barn_name, cast.address, FACILITY_ROLE)
     run.made["lead"] = creator.key
     lead = run.driver.as_(creator.key)
 
@@ -144,4 +152,5 @@ def build(run) -> None:
         _guarded_rider(run, keeper, person)
 
     second = cast.arriving(casting.CREATES_SECOND_BARN)[0]
-    run.made["barns"]["second"] = _create_barn(run, second, cast.second_barn_name, SECOND_FACILITY_ROLE)
+    run.made["barns"]["second"] = _create_barn(run, second, cast.second_barn_name, cast.second_address,
+                                               SECOND_FACILITY_ROLE)

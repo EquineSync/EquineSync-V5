@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping
 
-from scripts.sample_barn import VERSION, locks, packs, sends, settings, tags, teardown
+from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
 from scripts.sample_barn.cast import Cast
 from scripts.sample_barn.clock import Anchor
 from scripts.sample_barn.driver import Driver
@@ -62,6 +62,7 @@ class Report:
     built: List[str] = field(default_factory=list)
     off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
     rows_off: List[int] = field(default_factory=list)              # screen rows left as gaps by a switch
+    reads_off: List[str] = field(default_factory=list)             # reads of built rows that a switch leaves out
     rows: Dict[str, int] = field(default_factory=dict)             # tagged rows now in the database, by collection
     foreign: Dict[str, int] = field(default_factory=dict)          # writes that reached a row the seed did not make
     held: Dict[str, Any] = field(default_factory=dict)             # what was stopped from being sent
@@ -79,6 +80,8 @@ class Report:
             out.append(f"Pack not built (gap): {name}: off or missing in this environment: {', '.join(switches)}.")
         if self.rows_off:
             out.append("Screen rows left as gaps by a switch: " + ", ".join(str(row) for row in sorted(self.rows_off)) + ".")
+        for line in self.reads_off:
+            out.append(f"Screen read not available (gap): {line}.")
         out.append(f"Tagged rows: {sum(self.rows.values())} in {len(self.rows)} collections.")
         for name, count in sorted(self.rows.items()):
             out.append(f"  {name}: {count}")
@@ -179,6 +182,9 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -
         report.notes = list(run.notes)
     report.rows_off = [row for row in report.rows_off
                        if not any(row in pack.ROWS for pack in packs.all_packs() if pack.NAME in report.built)]
+    built_rows = [row for row in screens.supplied_rows()
+                  if any(row in pack.ROWS for pack in packs.all_packs() if pack.NAME in report.built)]
+    report.reads_off = screens.reads_off(screens.row_reads(built_rows), env)
     report.rows = teardown.count_tagged(database)
     return report
 
@@ -192,14 +198,19 @@ def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool 
 
 def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
     """Sign in as each sample person and call the reads behind each supplied
-    screen and each home. A sign-in stores a session row, so every lock comes
-    first, the rows are tagged, and nothing can leave. Returns the problems,
-    each naming a role and a route."""
-    from scripts.sample_barn import screens
-
+    screen and each home, then look at where the horses that live outdoors
+    are shown. A sign-in stores a session row, so every lock comes first,
+    the rows are tagged, and nothing can leave. Returns the problems, each
+    naming a role and a route. A read behind a switch that is off in ``env``
+    is not made (``screens.reads_off`` lists those)."""
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice):
         reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
-        return screens.problems(Driver(client, cast.private_words()), cast,
-                                lambda key: settings.password_for(key, env), reads)
+        driver = Driver(client, cast.private_words())
+
+        def password_for(key: str) -> str:
+            return settings.password_for(key, env)
+
+        return (screens.problems(driver, cast, password_for, reads, env)
+                + screens.outdoor_problems(driver, cast, password_for, env))

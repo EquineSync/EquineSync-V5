@@ -2,8 +2,9 @@
 
 One fixture runs the seed twice and leaves the second run's barn in place for the tests to read:
 
-1. anchored at a month end, every switch the packs name on;
-2. anchored at a clock-change day, from a cast with extra unknown keys, with a pack's switch off.
+1. anchored at a month end, every switch the packs name on. What only this run can show (the facility map, and
+   where the horses that live outdoors are placed) is read before the second run replaces it;
+2. anchored at a clock-change day, from a cast with extra unknown keys, with the packs' one switch off.
 
 Then each test looks at one thing: every row is tagged, no row the seed did not make was written to, nothing was
 sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first, and
@@ -29,7 +30,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, gaps, layout, locks, screens, sends, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, grounds, herd, places
+from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people, places
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
@@ -76,8 +77,23 @@ def seeded(app_client, mongo_client):
         before = teardown.snapshot(database)
 
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD}
-        first = running.seed(app_client, database, env, casting.build(sheet), clock.Anchor(MONTH_END))
+        first_cast = casting.build(sheet)
+        first = running.seed(app_client, database, env, first_cast, clock.Anchor(MONTH_END))
         after_first = SimpleNamespace(untagged=_untagged(database), rows=dict(first.rows))
+        # Read now what the second run (the switch off) will not have.
+        first_hands = Driver(app_client, first_cast.private_words())
+        with tags.tagging(database.name):                # each sign-in stores a session row: tagged, so removed
+            after_first.problems = screens.problems(first_hands, first_cast, lambda key: PASSWORD,
+                                                    screens.row_reads(screens.supplied_rows()), env)
+            after_first.outdoor_problems = screens.outdoor_problems(first_hands, first_cast, lambda key: PASSWORD, env)
+        after_first.reads_off = list(first.reads_off)
+        after_first.horse_ids = {row["name"]: row["id"] for row in database.horses.find(tags.TAG_FILTER)}
+        after_first.locations = {row["id"]: row for row in database.facility_locations.find(tags.TAG_FILTER, {"_id": 0})}
+        after_first.placements = list(database.facility_placements.find(tags.TAG_FILTER, {"_id": 0}))
+        # Taken again: the reads above signed in, which must add tagged rows only, and the second run removes
+        # those along with the seed's.
+        after_first.untagged = _untagged(database)
+        after_first.rows = teardown.count_tagged(database)
 
         env_off = {key: value for key, value in env.items() if key != "FACILITY_FEATURES"}
         cast = casting.build(second_sheet)
@@ -186,11 +202,15 @@ def test_each_person_who_signs_in_reaches_their_home(seeded, hands):
 
 
 def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands):
+    """With every switch on (the first run) each read of each supplied row is made and holds what it shows. With
+    the facility map's switch off (the second run) its reads are listed as not made, and the rest still hold."""
+    assert screens.supplied_rows() == [1, 12]
+    assert seeded.after_first.problems == [] and seeded.after_first.reads_off == []
+    reads = screens.row_reads(screens.supplied_rows())
     with tags.tagging(seeded.database.name):
-        found = screens.problems(hands, seeded.cast, lambda key: PASSWORD,
-                                 screens.row_reads(screens.supplied_rows()))
-    assert screens.supplied_rows() == [1]
+        found = screens.problems(hands, seeded.cast, lambda key: PASSWORD, reads, seeded.env)
     assert found == []
+    assert len(screens.reads_off(reads, seeded.env)) == len(screens.screen(12).reads)
 
 
 def test_each_sign_in_holds_the_app_role_its_cast_role_means(seeded, hands):
@@ -255,7 +275,8 @@ def test_the_horses_are_the_casts_with_their_details_and_owners(seeded, hands):
         assert row.get("color") == horse.colour and row.get("discipline") == horse.discipline
         assert row.get("age") == (None if horse.age is None else int(horse.age))
         assert row.get("height_hands") == horse.height_hh
-        assert row.get("feed_plan") and row.get("turnout_group")
+        assert row.get("feed_plan")
+        assert bool(row.get("turnout_group")) == (horse.lives_in == layout.STALL)
         stored = seeded.database.horses.find_one({"id": row["id"]})
         assert stored.get("sex") == (horse.sex if horse.sex not in (None, herd.TO_CONFIRM) else None)
 
@@ -269,8 +290,11 @@ def test_the_stall_board_shows_the_casts_stalls(seeded, hands):
     assert sorted(by_status["occupied"]) == sorted(cast.stalls_filled())
     assert sorted(by_status["hold"]) == sorted(cast.stalls_on_hold())
     assert set(by_status) == {"occupied", "hold"}
-    for horse in cast.horses:
+    for horse in cast.stalled():
         assert by_status["occupied"][horse.stall]["horse_name"] == horse.name
+    # A horse that lives outdoors has no entry on the board, under its own name or its place's.
+    assert not {data.get("horse_name") for data in records} & {horse.name for horse in cast.outdoors()}
+    assert not {data["stall_id"] for data in records} & {place.name for place in layout.OUTDOOR_PLACES}
     for stall, reason in cast.holds:
         assert by_status["hold"][stall]["notes"] == reason
     # An empty stall has no entry: that is how the board shows it open.
@@ -286,8 +310,13 @@ def test_the_building_is_recorded(seeded, hands):
     by_type = {}
     for row in rows:
         by_type.setdefault(row["type"], []).append(row["name"])
+    outdoor = {}
+    for place in layout.OUTDOOR_PLACES:
+        outdoor.setdefault(layout.OUTDOOR_APP_KIND[place.kind], []).append(place.name)
     assert sorted(by_type["stall"]) == sorted(layout.stalls())
-    assert sorted(by_type["paddock"]) == sorted(layout.PADDOCKS)
+    # The six turnout paddocks, and the dry lot, which the app can only record as a paddock.
+    assert sorted(by_type["paddock"]) == sorted(list(layout.PADDOCKS) + outdoor["paddock"])
+    assert sorted(by_type["pasture"]) == sorted(outdoor["pasture"])
     assert sorted(by_type["arena"]) == sorted(layout.ARENAS)
     for room, kind in layout.ROOMS:
         assert by_type[kind] == [room]
@@ -300,7 +329,8 @@ def test_every_horse_has_an_emergency_contact_a_turnout_group_and_a_feed_plan(se
                 for row in manager.get("/feature-modules/emergency-contacts")["records"]}
     turnout = manager.get("/feature-modules/pasture-schedule")["records"]
     out_together = [name for row in turnout for name in row["data"]["horse_names"].split(", ")]
-    assert sorted(out_together) == sorted(horse.name for horse in cast.horses)
+    # Only horses that live in a stall are turned out in a group; one that lives outdoors is in none.
+    assert sorted(out_together) == sorted(horse.name for horse in cast.stalled())
     assert {row["data"]["pasture"] for row in turnout} <= set(layout.PADDOCKS)
     today = manager.get("/tasks/today")
     fed = {horse_id for group in today["groups"].values() for task in group if task["category"] == "feed"
@@ -332,6 +362,89 @@ def test_every_phone_number_stored_is_one_the_cast_gave(seeded):
     assert stored - {None} <= given
 
 
+def test_each_barns_creator_gave_the_casts_address_state_and_country(seeded):
+    """Every value the sign-up requires is the file's: the address, state and country of the barn the person
+    creates. Nobody else is asked for one, so nobody else holds one."""
+    cast = seeded.cast
+    given = {
+        cast.arriving(casting.CREATES_FIRST_BARN)[0].key: (cast.address, cast.state, cast.country, cast.barn_name),
+        cast.arriving(casting.CREATES_SECOND_BARN)[0].key: (cast.second_address, cast.second_state,
+                                                            cast.second_country, cast.second_barn_name),
+    }
+    for person in cast.sign_ins():
+        row = seeded.database.users.find_one({"email": person.email.lower()})
+        if person.key in given:
+            address, state, country, barn_name = given[person.key]
+            assert (row["country"], row["state"]) == (country, state) == people.where(cast, person)
+            assert row["profile"]["facility_address"] == address
+            assert row["profile"]["facility_name"] == barn_name
+        else:
+            assert row.get("country") is None and row.get("state") is None
+    # The town is in the file and is not read: it is nobody's address, state or country.
+    town = json.loads(FIXTURE.read_text())["barn"]["town"]
+    assert town not in {row.get(key) for row in seeded.database.users.find(tags.TAG_FILTER)
+                        for key in ("country", "state", "location")}
+
+
+# ---- the horses that live outdoors -----------------------------------------------------------------------
+
+def _instant(value):
+    """A stored date as an instant, whichever way the app stored it."""
+    moment = value if isinstance(value, dt.datetime) else dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=dt.timezone.utc)
+
+
+def test_the_outdoor_places_are_locations_of_the_kind_the_app_has(seeded):
+    """Seen after the first run, with the switch on. A pasture is a pasture; the dry lot is a paddock, named as
+    the building names it."""
+    by_name = {row["name"]: row for row in seeded.after_first.locations.values()}
+    for place in layout.OUTDOOR_PLACES:
+        assert by_name[place.name]["kind"] == layout.OUTDOOR_APP_KIND[place.kind]
+    assert not {row["kind"] for row in by_name.values()} & {layout.DRY_LOT}
+
+
+def test_a_horse_that_lives_outdoors_is_placed_where_the_cast_says_with_both_dates_off_the_anchor(seeded):
+    cast, first = seeded.cast, seeded.after_first
+    assert cast.outdoors(), "the fixture has horses that live outdoors"
+    start, end = (_instant(text) for text in outdoors.interval(clock.Anchor(MONTH_END)))
+    by_horse = {}
+    for row in first.placements:
+        by_horse.setdefault(row["horse_id"], []).append(row)
+    for horse in cast.outdoors():
+        (row,) = by_horse[first.horse_ids[horse.name]]
+        place = first.locations[row["location_id"]]
+        assert place["name"] == horse.place
+        assert place["kind"] == layout.OUTDOOR_APP_KIND[horse.lives_in]
+        assert row["state"] == outdoors.APPROVED
+        assert (_instant(row["start"]), _instant(row["end"])) == (start, end)
+    # A horse that lives in a stall is placed nowhere by the seed.
+    assert set(by_horse) == {first.horse_ids[horse.name] for horse in cast.outdoors()}
+    assert not any("waiting for approval" in line for line in seeded.first.lines())
+
+
+def test_where_the_outdoor_horses_are_shown_is_in_order_with_the_switch_on_and_with_it_off(seeded, hands):
+    """On: no stall on the horse list and an approved placement at the cast's place on the location board. Off:
+    no stall on the horse list, and the board is not asked."""
+    assert seeded.after_first.outdoor_problems == []
+    with tags.tagging(seeded.database.name):
+        assert screens.outdoor_problems(hands, seeded.cast, lambda key: PASSWORD, seeded.env) == []
+
+
+def test_with_the_switch_off_an_outdoor_horse_is_placed_nowhere_and_is_never_put_in_a_stall(seeded, hands):
+    """The second run. The horse's place is a gap: no placement, no stall, and no outdoor place's name in a
+    stall field. It still has its feed plan and its emergency contact (asserted for every horse above)."""
+    cast = seeded.cast
+    assert seeded.database.facility_placements.count_documents(tags.TAG_FILTER) == 0
+    assert outdoors.NAME not in seeded.second.built
+    outdoor_names = {place.name for place in layout.OUTDOOR_PLACES}
+    listed = {row["name"]: row for row in _as(hands, seeded, "barn_manager").get("/horses")}
+    for horse in cast.outdoors():
+        assert listed[horse.name]["stall"] is None and not listed[horse.name].get("turnout_group")
+        stored = seeded.database.horses.find_one({"id": listed[horse.name]["id"]})
+        assert not stored.get("stall") and not stored.get("stall_id")
+    assert not {row.get("stall") for row in listed.values()} & outdoor_names
+
+
 # ---- the second run --------------------------------------------------------------------------------------
 
 def test_a_second_run_removes_the_first_and_builds_the_barn_again(seeded):
@@ -347,16 +460,19 @@ def test_each_run_is_anchored_on_the_day_it_was_given(seeded):
 
 def test_a_pack_whose_switch_is_off_is_not_built_and_its_rows_are_gaps(seeded):
     assert seeded.first.rows.get("facility_locations", 0) > 0
-    assert seeded.second.off == {places.NAME: [str(switch) for switch in places.SWITCHES]}
+    switch = [str(switch) for switch in places.SWITCHES]
+    assert seeded.second.off == {places.NAME: switch, outdoors.NAME: switch + [f"pack {places.NAME}"]}
     assert seeded.second.rows_off == list(places.ROWS)
-    assert places.NAME not in seeded.second.built
+    assert places.NAME not in seeded.second.built and outdoors.NAME not in seeded.second.built
     assert seeded.database.facility_locations.count_documents(tags.TAG_FILTER) == 0
-    assert any(places.NAME in line and "FACILITY_FEATURES=locations" in line for line in seeded.second.lines())
+    for name in (places.NAME, outdoors.NAME):
+        assert any(name in line and "FACILITY_FEATURES=locations" in line for line in seeded.second.lines())
 
 
 def test_a_cast_with_keys_the_seed_does_not_know_still_seeds(seeded):
     """The second run's cast carried an unknown top-level key and an unknown field on a person and on a horse."""
-    assert seeded.second.built == [pack.NAME for pack in all_packs() if pack.NAME != places.NAME]
+    assert seeded.second.built == [pack.NAME for pack in all_packs()
+                                   if pack.NAME not in (places.NAME, outdoors.NAME)]
 
 
 def test_the_report_names_no_person_horse_or_barn(seeded):

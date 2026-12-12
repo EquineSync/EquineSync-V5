@@ -57,6 +57,6 @@ def switches_off(pack, env: Mapping[str, str]) -> Tuple[Switch, ...]:
 
 def all_packs() -> Tuple:
     """Every pack, in build order."""
-    from scripts.sample_barn.packs import grounds, herd, people, places
+    from scripts.sample_barn.packs import grounds, herd, outdoors, people, places
 
-    return (people, grounds, places, herd)
+    return (people, grounds, places, herd, outdoors)

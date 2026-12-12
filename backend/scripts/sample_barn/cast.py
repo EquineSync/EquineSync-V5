@@ -7,7 +7,7 @@ the tests read.
 
 Nothing is counted here or anywhere else in the package. How many people,
 horses and skit moments there are, which stalls are filled and which are on
-hold, is whatever the file says.
+hold, and which horses live outdoors and where, is whatever the file says.
 
 ``load`` checks the whole file before the seed writes anything, and reports
 every problem it finds at once. A problem names the place in the file
@@ -25,6 +25,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from scripts.sample_barn import clock, layout
+
+#: Where each barn is, as the app's sign-up asks for it: the first barn's
+#: keys, then the second's.
+BARN_PLACE_FIELDS: Tuple[str, ...] = ("address", "state", "country",
+                                      "second_barn_address", "second_barn_state", "second_barn_country")
 
 #: A skit moment's ``horse`` is one string; one that names several horses
 #: separates them with this.
@@ -99,7 +104,9 @@ class Person:
 class Horse:
     name: str
     owner: str
-    stall: str
+    lives_in: str                       # layout.STALL, layout.PASTURE or layout.DRY_LOT
+    stall: Optional[str] = None         # its stall, for a horse that lives in one
+    place: Optional[str] = None         # its outdoor place, for a horse that does not
     barn_name: Optional[str] = None
     breed: Optional[str] = None
     colour: Optional[str] = None
@@ -136,10 +143,12 @@ class Cast:
     horses: Tuple[Horse, ...]
     skit_moments: Tuple[SkitMoment, ...]
     holds: Tuple[Tuple[str, str], ...]          # (stall, reason)
-    town: Optional[str] = None                  # barn.town, as written
-    address: Optional[str] = None               # barn.address, where the file has one
-    state: Optional[str] = None                 # barn.state, where the file has one
-    country: Optional[str] = None               # barn.country, where the file has one
+    address: str = ""                           # barn.address
+    state: str = ""                             # barn.state
+    country: str = ""                           # barn.country
+    second_address: str = ""                    # barn.second_barn_address
+    second_state: str = ""                      # barn.second_barn_state
+    second_country: str = ""                    # barn.second_barn_country
 
     # ---- people ----------------------------------------------------------
     def person(self, key: str) -> Person:
@@ -179,8 +188,17 @@ class Cast:
     def horses_of(self, owner_key: str) -> List[Horse]:
         return [entry for entry in self.horses if entry.owner == owner_key]
 
+    def stalled(self) -> List[Horse]:
+        """The horses that live in a stall, in the file's order."""
+        return [entry for entry in self.horses if entry.lives_in == layout.STALL]
+
+    def outdoors(self) -> List[Horse]:
+        """The horses that live in a pasture or a dry lot, in the file's order."""
+        return [entry for entry in self.horses if entry.lives_in != layout.STALL]
+
     def stalls_filled(self) -> List[str]:
-        return [entry.stall for entry in self.horses]
+        """The stalls with a horse in them. A horse that lives outdoors fills none."""
+        return [entry.stall for entry in self.stalled()]
 
     def stalls_on_hold(self) -> List[str]:
         return [stall for stall, _ in self.holds]
@@ -211,6 +229,23 @@ def _not_a_stall(where: str, stall: Any) -> str:
     if isinstance(stall, str) and _STALL_NAME.fullmatch(stall):
         return f"{where} names a stall the building does not have: {stall}"
     return f"{where} is not a stall of the building"
+
+
+_PLACE_NAME = re.compile(r"[A-Za-z]+(?: [A-Za-z]+){0,2}")
+_PLACE_WORDS = ("Pasture", "Lot", "Paddock", "Field")
+
+
+def _not_an_outdoor_place(where: str, place: Any) -> str:
+    """An outdoor place the building does not have. It is named when what
+    the file holds reads as one (a word or two ending in Pasture, Lot,
+    Paddock or Field): like a stall, it is part of the building. Anything
+    else is not quoted."""
+    if isinstance(place, str) and _PLACE_NAME.fullmatch(place) and place.split()[-1] in _PLACE_WORDS:
+        return f"{where} names an outdoor place the building does not have: {place}"
+    return f"{where} is not an outdoor place of the building"
+
+
+_KIND_WORDS = {layout.PASTURE: "pasture", layout.DRY_LOT: "dry lot"}
 
 
 def _rows(sheet: Mapping[str, Any], name: str, problems: List[str]) -> List[Mapping[str, Any]]:
@@ -246,6 +281,11 @@ def check(sheet: Any) -> List[str]:
         problems.append("barn.second_barn is the same as barn.name")
     if barn.get("time_zone") != clock.BARN_ZONE_NAME:
         problems.append(f"barn.time_zone is not {clock.BARN_ZONE_NAME}")
+    # Every value the app's sign-up requires of a barn comes from the file. None is borrowed from another key
+    # and none is assumed.
+    for field in BARN_PLACE_FIELDS:
+        if not _text(barn.get(field)):
+            problems.append(f"barn.{field} is missing")
 
     people = _rows(sheet, "people", problems)
     keys: Dict[str, int] = {}
@@ -331,18 +371,45 @@ def check(sheet: Any) -> List[str]:
             if how in (GUARDED_RIDER, CREATES_SECOND_BARN, None):
                 # The app takes a member of the barn or one of its owner records as a horse's owner.
                 problems.append(f"{where}.owner names a person who cannot own a horse of the first barn")
-        stall = row.get("stall")
-        if not isinstance(stall, str) or stall not in building:
-            problems.append(_not_a_stall(f"{where}.stall", stall))
-        elif stall in stalls:
-            problems.append(f"{where}.stall repeats horses[{stalls[stall]}].stall")
-        elif stall in held:
-            problems.append(f"{where}.stall is on hold")
+        stall, lives_in = row.get("stall"), row.get("lives_in")
+        if not isinstance(lives_in, str) or lives_in not in layout.LIVES_IN:
+            # There is no default: a horse with no word on where it lives stops the run.
+            problems.append(f"{where}.lives_in is not {', '.join(layout.LIVES_IN[:-1])} or {layout.LIVES_IN[-1]}")
+        elif lives_in == layout.STALL:
+            if "place" in row:
+                problems.append(f"{where}.place is given for a horse that lives in a stall")
+            if not isinstance(stall, str) or stall not in building:
+                problems.append(_not_a_stall(f"{where}.stall", stall))
+            elif stall in stalls:
+                problems.append(f"{where}.stall repeats horses[{stalls[stall]}].stall")
+            elif stall in held:
+                problems.append(f"{where}.stall is on hold")
+            else:
+                stalls[stall] = index
         else:
-            stalls[stall] = index
+            if stall is not None:
+                problems.append(f"{where}.stall is not null for a horse that does not live in a stall")
+            place = row.get("place")
+            if "place" not in row or place is None:
+                problems.append(f"{where}.place is missing for a horse that does not live in a stall")
+            elif layout.outdoor_kind(place) is None:
+                problems.append(_not_an_outdoor_place(f"{where}.place", place))
+            elif layout.outdoor_kind(place) != lives_in:
+                problems.append(f"{where}.place names {place}, which is not a {_KIND_WORDS[lives_in]}")
         for field in ("age", "height_hh"):
             if row.get(field) is not None and _number(row.get(field)) is None:
                 problems.append(f"{where}.{field} is not a number or null")
+
+    # The file may list the outdoor places it means. The building is the authority: an entry must be one of
+    # its places, of the building's kind.
+    if "outdoor_places" in sheet:
+        for index, row in enumerate(_rows(sheet, "outdoor_places", problems)):
+            where = f"outdoor_places[{index}]"
+            kind = layout.outdoor_kind(row.get("name"))
+            if kind is None:
+                problems.append(_not_an_outdoor_place(f"{where}.name", row.get("name")))
+            elif row.get("kind") != kind:
+                problems.append(f"{where}.kind is not the building's kind for {row['name']}")
 
     for index, row in enumerate(_rows(sheet, "skit_moments", problems)):
         where = f"skit_moments[{index}]"
@@ -369,7 +436,8 @@ def build(sheet: Any) -> Cast:
                practice=_text(row.get("practice")), business=_text(row.get("business")))
         for row in sheet["people"])
     horses = tuple(
-        Horse(name=row["name"].strip(), owner=row["owner"], stall=row["stall"],
+        Horse(name=row["name"].strip(), owner=row["owner"], lives_in=row["lives_in"], stall=row["stall"],
+              place=row.get("place"),
               barn_name=_text(row.get("barn_name")), breed=_text(row.get("breed")), colour=_text(row.get("colour")),
               markings=_text(row.get("markings")), age=_number(row.get("age")),
               height_hh=_number(row.get("height_hh")), sex=_text(row.get("sex")),
@@ -384,8 +452,9 @@ def build(sheet: Any) -> Cast:
     barn = sheet["barn"]
     return Cast(barn_name=barn["name"].strip(), second_barn_name=barn["second_barn"].strip(),
                 time_zone=barn["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds,
-                town=_text(barn.get("town")), address=_text(barn.get("address")), state=_text(barn.get("state")),
-                country=_text(barn.get("country")))
+                address=_text(barn["address"]), state=_text(barn["state"]), country=_text(barn["country"]),
+                second_address=_text(barn["second_barn_address"]), second_state=_text(barn["second_barn_state"]),
+                second_country=_text(barn["second_barn_country"]))
 
 
 def load(path: Any) -> Cast:

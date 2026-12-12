@@ -54,7 +54,7 @@ def run_script(mongo_url, mongo_db):
         }
         env.update(changes)
         done = subprocess.run([sys.executable, "-c", PROBE.format(backend=str(BACKEND), argv=list(argv))],
-                              env=env, capture_output=True, text=True, timeout=120, cwd=str(BACKEND.parent))
+                              env=env, capture_output=True, text=True, timeout=300, cwd=str(BACKEND.parent))
         output = done.stdout + done.stderr
         probe = [line for line in done.stdout.splitlines() if line.startswith("PROBE ")]
         assert probe, output
@@ -150,28 +150,76 @@ def test_status_and_teardown_report_counts_only(run_script, mongo_db):
     assert "a-name-that-is-never-printed" not in output and PASSWORD not in output and "mongodb://" not in output
 
 
-def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_script, mongo_db):
+def test_a_refusal_by_the_server_says_nothing_was_written(monkeypatch, capsys, mongo_db):
+    """Past the environment's locks the server has been asked which databases it holds, so the script no longer
+    says nothing was read. The reason is the lock's own words."""
+    from scripts import seed_sample_barn
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DB_NAME", mongo_db.name)
+    monkeypatch.setenv(locks.SECOND_SETTING, mongo_db.name)
+    monkeypatch.setenv(settings.PASSWORD_SETTING, PASSWORD)
+    monkeypatch.setenv("STRIPE_API_KEY", "")
+    locks.require_unlocked(os.environ)                   # the environment's locks pass: the refusal is the server's
+
+    def refused(env):
+        raise locks.Refused("the server holds a production database")
+    monkeypatch.setattr(seed_sample_barn, "_database", refused)
+    for command in (["seed", "--cast", str(FIXTURE)], ["check", "--cast", str(FIXTURE)], ["teardown"], ["status"]):
+        assert seed_sample_barn.main(command) == seed_sample_barn.REFUSED
+        printed = capsys.readouterr().out
+        assert "Refused: the server holds a production database. Nothing was written." in printed
+        assert "Nothing was read or written." not in printed and PASSWORD not in printed
+    assert _nothing_written(mongo_db)
+
+
+SWITCH = "FACILITY_FEATURES"
+LOCATIONS = "locations"
+
+
+@pytest.mark.parametrize("switch", ["", LOCATIONS], ids=["switch-off", "switch-on"])
+def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_script, mongo_db, switch):
     """The script itself, start to finish, in processes of its own against an empty database: it builds the barn
-    without running the app's start-up, its check finds every read in order, and its teardown leaves nothing."""
+    without running the app's start-up, its check finds every read in order, and its teardown leaves nothing.
+    Once with the packs' one switch off in the process and once with it on."""
     sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
     names = {row["name"] for row in sheet["horses"]} | {sheet["barn"]["name"], sheet["barn"]["second_barn"]}
+    names |= {sheet["barn"][key] for key in ("address", "second_barn_address", "town")}
     for row in sheet["people"]:
         names |= {row[field] for field in ("display_name", "email", "phone") if row.get(field)}
+    outdoors = [row for row in sheet["horses"] if row["lives_in"] != "stall"]
+    assert outdoors, "the fixture has horses that live outdoors"
 
-    code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)])
+    code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **{SWITCH: switch})
     assert code == 0, seeded[-2000:]
-    assert "Packs built: people, grounds, herd." in seeded            # no switch is on in this process
-    assert "Pack not built (gap): places" in seeded and "FACILITY_FEATURES=locations" in seeded
+    if switch:
+        assert "Packs built: people, grounds, places, herd, outdoors." in seeded
+        assert "Pack not built" not in seeded and "left as gaps by a switch" not in seeded
+        assert mongo_db.facility_placements.count_documents({"sample_barn": True}) == len(outdoors)
+    else:
+        assert "Packs built: people, grounds, herd." in seeded
+        for pack in ("places", "outdoors"):
+            assert f"Pack not built (gap): {pack}: off or missing in this environment: {SWITCH}={LOCATIONS}" in seeded
+        assert "Screen rows left as gaps by a switch: 12." in seeded
+        assert "facility_placements" not in mongo_db.list_collection_names()
+    assert "waiting for approval" not in seeded
     assert "Sent: nothing." in seeded and "Outbound requests refused: 0." in seeded
     assert "Ran with APP_ENV test." in seeded
     assert mongo_db.horses.count_documents({"sample_barn": True}) == len(sheet["horses"])
+    assert mongo_db.horses.count_documents({"sample_barn": True, "stall": {"$nin": [None, ""]}}) == (
+        len(sheet["horses"]) - len(outdoors))
     assert not [name for name in mongo_db.list_collection_names()
                 if mongo_db[name].count_documents({"sample_barn": {"$ne": True}})], "every row is tagged"
     # The app's start-up was not run: it is what provisions the plan catalog.
     assert mongo_db.subscription_plans.count_documents({}) == 0
 
-    code, _, checked = run_script(["check", "--cast", str(FIXTURE)])
+    code, _, checked = run_script(["check", "--cast", str(FIXTURE)], **{SWITCH: switch})
     assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
+    assert f"and where {len(outdoors)} horses that live outdoors are shown." in checked
+    assert "behind rows 1, 12 and the homes of" in checked
+    not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
+    assert len(not_read) == (0 if switch else 2)
+    assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)
 
     code, _, removed = run_script(["teardown"])
     assert code == 0, removed[-2000:]
