@@ -172,8 +172,8 @@
       "breed": "(to confirm)",
       "colour": "black",
       "markings": "(to confirm)",
-      "age": null,
-      "height_hh": null,
+      "age": 12,
+      "height_hh": 16.1,
       "sex": "mare",
       "discipline": "dressage",
       "owner": "priya",
@@ -197,7 +197,36 @@
       "lives_in": "stall",
       "story": "The Diva. Her turnout changes are in one owner update feed instead of 47 messages; entered in the upcoming show with ride times and hauling.",
       "founder_named": false,
-      "name_approved": true
+      "name_approved": true,
+      "personality": [
+        "Bold",
+        "Likes a job"
+      ],
+      "nicknames": [
+        "Boss"
+      ],
+      "feed": {
+        "hay": "Two flakes of timothy",
+        "morning": "One scoop of performance pellets",
+        "evening": "One scoop of performance pellets and a handful of beet pulp",
+        "supplements": [
+          "Electrolytes in summer",
+          "Joint supplement"
+        ]
+      },
+      "turnout": {
+        "when": "day",
+        "place": "North Pasture",
+        "with": [
+          "Pepper"
+        ]
+      },
+      "hooves": {
+        "shoes": "Shod all round",
+        "farrier_weeks": 6
+      },
+      "care_quirk": "Drinks better from a bucket than from the automatic waterer",
+      "photos": "A made-up album name"
     },
     {
       "name": "Pepper",
@@ -214,7 +243,36 @@
       "lives_in": "stall",
       "story": "The New Kid. Arrived this week and stabled in B9: records imported, an intake checklist in progress, and a care note about the blue bucket.",
       "founder_named": false,
-      "name_approved": true
+      "name_approved": true,
+      "personality": [
+        "Curious",
+        "Mouthy with zippers"
+      ],
+      "nicknames": [
+        "Peanut"
+      ],
+      "feed": {
+        "hay": "Three flakes of orchard grass",
+        "morning": "Half a scoop of ration balancer",
+        "evening": "Half a scoop of ration balancer",
+        "supplements": [],
+        "hay_made_up": true
+      },
+      "turnout": {
+        "when": "day",
+        "place": "North Pasture",
+        "with": [
+          "Duchess"
+        ]
+      },
+      "hooves": {
+        "shoes": "Front shoes only",
+        "farrier_weeks": 6,
+        "note": "Stands better with a hay net",
+        "note_made_up": true
+      },
+      "care_quirk": "Fly spray is wiped on, not sprayed",
+      "feed_made_up": true
     },
     {
       "name": "Beacon",
@@ -248,7 +306,34 @@
       "lives_in": "stall",
       "story": "Being sold to a rider at Maple Hill Farm: 18 months of care in her passport and ledger, and a transfer in progress with her history carried over.",
       "founder_named": false,
-      "name_approved": true
+      "name_approved": true,
+      "personality": [
+        "Steady",
+        "Food-motivated"
+      ],
+      "nicknames": [
+        "Duchess",
+        "Dee"
+      ],
+      "feed": {
+        "hay": "Soaked timothy in a slow-feed net",
+        "morning": "One scoop of low-starch pellets",
+        "evening": "One scoop of low-starch pellets",
+        "supplements": [
+          "Magnesium"
+        ]
+      },
+      "turnout": {
+        "when": "day",
+        "place": "Dry Lot",
+        "with": []
+      },
+      "hooves": {
+        "shoes": "Barefoot",
+        "farrier_weeks": 8,
+        "note": "Trim only"
+      },
+      "care_quirk": "Comes in early when the flies are bad"
     },
     {
       "name": "Cinder",
@@ -274,8 +359,8 @@
       "breed": "Thoroughbred",
       "colour": "bay",
       "markings": "(to confirm)",
-      "age": null,
-      "height_hh": null,
+      "age": 9,
+      "height_hh": 15.3,
       "sex": "mare",
       "discipline": "in training",
       "owner": "priya",
@@ -326,8 +411,8 @@
       "breed": "Paint",
       "colour": "paint (pattern to confirm)",
       "markings": "(to confirm)",
-      "age": null,
-      "height_hh": null,
+      "age": 13,
+      "height_hh": 16.0,
       "sex": "(to confirm)",
       "discipline": "lesson horse",
       "owner": "priya",
@@ -369,7 +454,35 @@
       "lives_in": "stall",
       "story": "Boarder; regular farrier visits and dental due within 60 days.",
       "founder_named": false,
-      "name_approved": true
+      "name_approved": true,
+      "personality": [
+        "Sensitive",
+        "Bonds with one person"
+      ],
+      "nicknames": [
+        "Tank"
+      ],
+      "feed": {
+        "hay": "Two flakes of timothy and one of alfalfa",
+        "morning": "One and a half scoops of senior feed, soaked",
+        "evening": "One and a half scoops of senior feed, soaked",
+        "supplements": [
+          "Probiotic",
+          "Flax oil"
+        ]
+      },
+      "turnout": {
+        "when": "night",
+        "place": "North Pasture",
+        "with": [
+          "Marlowe"
+        ]
+      },
+      "hooves": {
+        "shoes": "Shod all round, pads in front",
+        "farrier_weeks": 5
+      },
+      "care_quirk": "Blanket goes on below forty degrees"
     },
     {
       "name": "Marlowe",
@@ -386,7 +499,34 @@
       "lives_in": "stall",
       "story": "Boarder; one vaccination overdue (one of the two overdue items).",
       "founder_named": false,
-      "name_approved": true
+      "name_approved": true,
+      "personality": [
+        "Laid-back",
+        "Easy to catch"
+      ],
+      "nicknames": [
+        "Mouse"
+      ],
+      "feed": {
+        "hay": "Two flakes of timothy",
+        "morning": "One scoop of sport-horse pellets",
+        "evening": "One scoop of sport-horse pellets",
+        "supplements": [
+          "Biotin"
+        ]
+      },
+      "turnout": {
+        "when": "night",
+        "place": "North Pasture",
+        "with": [
+          "Sterling"
+        ]
+      },
+      "hooves": {
+        "shoes": "Barefoot",
+        "farrier_weeks": 7
+      },
+      "care_quirk": "Stall chain goes up at feeding time"
     },
     {
       "name": "Fig",
@@ -428,8 +568,8 @@
       "breed": "Thoroughbred",
       "colour": "chestnut (red)",
       "markings": "(to confirm)",
-      "age": null,
-      "height_hh": null,
+      "age": 7,
+      "height_hh": 15.2,
       "sex": "mare",
       "discipline": "(to confirm)",
       "owner": "marisol",
@@ -444,8 +584,8 @@
       "breed": "Thoroughbred",
       "colour": "chestnut (red)",
       "markings": "(to confirm)",
-      "age": null,
-      "height_hh": null,
+      "age": 15,
+      "height_hh": 14.3,
       "sex": "gelding",
       "discipline": "(to confirm)",
       "owner": "marisol",
@@ -548,5 +688,5 @@
     "covers": "fixture: not a record of anyone's consent",
     "founder_words": "fixture: not a record of anyone's consent"
   },
-  "small_print_proposed": "Sample barn for illustration."
+  "small_print": "Sample barn for illustration."
 }

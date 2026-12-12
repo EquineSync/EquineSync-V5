@@ -148,6 +148,36 @@ def test_status_and_teardown_report_counts_only(run_script, mongo_db):
     assert code == 0 and "Removed 1 rows in 1 collections and 0 files." in output
     assert [row["id"] for row in mongo_db.horses.find({})] == ["theirs"]
     assert "a-name-that-is-never-printed" not in output and PASSWORD not in output and "mongodb://" not in output
+    assert "without the tag" not in output, "no sample barn or account was there for a row to name"
+
+
+def test_status_and_teardown_count_the_rows_a_running_server_stored_for_the_sample_barn(run_script, mongo_db):
+    """Rows with no tag that name a sample barn (``barn_id``) or a sample account (``user_id``): counted by
+    collection by ``status`` and by the removal, never removed, and nothing of theirs but the count is printed."""
+    mongo_db.barns.insert_many([{"id": "barn-ours", "sample_barn": True}, {"id": "barn-theirs"}])
+    mongo_db.users.insert_many([{"id": "user-ours", "sample_barn": True}, {"id": "user-theirs"}])
+    mongo_db.tasks.insert_many([{"id": "task-a", "barn_id": "barn-ours", "title": "text-that-is-never-printed"},
+                                {"id": "task-b", "barn_id": "barn-ours"},
+                                {"id": "task-c", "barn_id": "barn-theirs"}])
+    mongo_db.user_sessions.insert_many([{"id": "session-a", "user_id": "user-ours"},
+                                        {"id": "session-b", "user_id": "user-theirs"}])
+    said = "Rows without the tag that name the sample barn or one of its accounts, stored by a running server and "
+    said += "not removed: 3 in 2 collections."
+    kept = sorted(row["id"] for name in ("tasks", "user_sessions") for row in mongo_db[name].find({}))
+
+    for command, first_line in ((["status"], "Tagged rows: 2 in 2 collections."),
+                                (["teardown", "--dry-run"], "Would remove 2 rows in 2 collections and 0 files."),
+                                (["teardown"], "Removed 2 rows in 2 collections and 0 files.")):
+        code, _, output = run_script(command)
+        assert code == 0 and first_line in output and said in output, command
+        assert "  tasks: 2" in output and "  user_sessions: 1" in output
+        for never in ("task-a", "task-b", "session-a", "barn-ours", "user-ours", "text-that-is-never-printed"):
+            assert never not in output, command
+        assert sorted(row["id"] for name in ("tasks", "user_sessions") for row in mongo_db[name].find({})) == kept
+
+    assert sorted(row["id"] for row in mongo_db.barns.find({})) == ["barn-theirs"]
+    code, _, output = run_script(["status"])
+    assert code == 0 and "Tagged rows: 0 in 0 collections." in output and "without the tag" not in output
 
 
 def test_a_refusal_by_the_server_says_nothing_was_written(monkeypatch, capsys, mongo_db):

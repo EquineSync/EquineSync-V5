@@ -343,7 +343,7 @@ def test_the_teardown_puts_every_collection_back(motor, mongo_db):
     deleted = []
     removed = teardown.teardown(mongo_db, delete_file=deleted.append)
     assert removed == {"rows": {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3},
-                       "files": 2, "files_failed": 0}
+                       "files": 2, "files_failed": 0, "left": {}}
     assert sorted(deleted) == ["sample/coggins.pdf", "sample/photo-1.jpg"]
     assert teardown.snapshot(mongo_db) == before
     assert teardown.count_tagged(mongo_db) == {}
@@ -386,7 +386,7 @@ def test_a_dry_run_removes_nothing_and_says_what_would_go(motor, mongo_db):
     deleted = []
     would = teardown.teardown(mongo_db, delete_file=deleted.append, dry_run=True)
     assert would == {"rows": {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3},
-                     "files": 2, "files_failed": 0}
+                     "files": 2, "files_failed": 0, "left": {}}
     assert deleted == [] and teardown.snapshot(mongo_db) == seeded
 
 
@@ -403,7 +403,7 @@ def test_a_file_that_cannot_be_removed_keeps_its_row_for_the_next_run(motor, mon
     assert teardown.stored_file_keys(mongo_db) == ["sample/coggins.pdf"]
 
     second = teardown.teardown(mongo_db, delete_file=lambda key: None)
-    assert second == {"rows": {"documents": 1}, "files": 1, "files_failed": 0}
+    assert second == {"rows": {"documents": 1}, "files": 1, "files_failed": 0, "left": {}}
     assert teardown.count_tagged(mongo_db) == {}
 
 
@@ -422,3 +422,94 @@ def test_the_teardown_leaves_no_row_of_its_own(motor, mongo_db):
     teardown.teardown(mongo_db, delete_file=lambda key: None)
     teardown.teardown(mongo_db, delete_file=lambda key: None)      # a second run finds nothing and changes nothing
     assert teardown.snapshot(mongo_db) == before
+
+
+# ---- rows a running server stored by itself --------------------------------------------------------------
+
+# Rows with no tag, stored the way a server that runs against the sample barn stores them. Some name the sample
+# barn or a sample account of ``_seed_some_rows``; the rest name another barn or account, or nothing.
+SERVER_ROWS = {
+    "tasks": [{"id": "task_1", "barn_id": "barn_sample", "title": "text-that-is-never-reported"},
+              {"id": "task_2", "barn_id": "barn_sample"},
+              {"id": "task_elsewhere", "barn_id": "barn_lookalike"},
+              {"id": "task_nowhere"}],
+    "user_sessions": [{"id": "session_1", "user_id": "user_sample_0"},
+                      {"id": "session_elsewhere", "user_id": "user_lookalike"}],
+    # One row that names both is one row.
+    "notifications": [{"id": "notice_1", "barn_id": "barn_sample", "user_id": "user_sample_1"}],
+    # A row that names a sample barn in some other field is not counted: two fields are the whole rule.
+    "audit_log": [{"id": "audit_other_field", "resource_id": "barn_sample", "actor_id": "user_sample_0"}],
+    "horses": [{"id": "horse_elsewhere", "barn_id": "barn_lookalike"}],
+}
+LEFT = {"notifications": 1, "tasks": 2, "user_sessions": 1}
+
+
+def _store_server_rows(database) -> None:
+    for name, rows in SERVER_ROWS.items():
+        database[name].insert_many([dict(row) for row in rows])
+
+
+def _untagged(database):
+    return teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}})
+
+
+def test_the_ids_of_the_sample_barns_and_accounts_are_read_from_the_tagged_rows_only(motor, mongo_db):
+    _plant_look_alikes(mongo_db)
+    assert teardown.sample_ids(mongo_db) == {"barn_id": [], "user_id": []}
+    _seed_some_rows(motor, mongo_db)
+    assert teardown.sample_ids(mongo_db) == {"barn_id": ["barn_sample"],
+                                             "user_id": ["user_sample_0", "user_sample_1", "user_sample_2"]}
+
+
+def test_untagged_rows_that_name_a_sample_barn_or_account_are_counted_by_collection(motor, mongo_db):
+    _plant_look_alikes(mongo_db)
+    _seed_some_rows(motor, mongo_db)
+    assert teardown.count_left(mongo_db) == {}
+    _store_server_rows(mongo_db)
+    assert teardown.count_left(mongo_db) == LEFT
+    # A tagged row that names the sample barn is the seed's own, and is removed, so it is not counted here.
+    mongo_db.tasks.insert_one({"id": "task_ours", "barn_id": "barn_sample", **TAG})
+    assert teardown.count_left(mongo_db) == LEFT
+
+
+def test_with_no_sample_barn_nothing_is_counted_as_left(mongo_db):
+    _plant_look_alikes(mongo_db)
+    _store_server_rows(mongo_db)
+    assert teardown.count_left(mongo_db) == {}
+    assert teardown.teardown(mongo_db, delete_file=lambda key: None)["left"] == {}
+
+
+def test_the_teardown_counts_those_rows_and_leaves_every_one_of_them(motor, mongo_db):
+    """The ids are read before the tagged rows go: afterwards no row says which barn was the sample's. The rows
+    themselves are not removed, and neither is a row that names another barn or account."""
+    _plant_look_alikes(mongo_db)
+    _seed_some_rows(motor, mongo_db)
+    _store_server_rows(mongo_db)
+    untagged = _untagged(mongo_db)
+
+    would = teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=True)
+    assert would["left"] == LEFT and _untagged(mongo_db) == untagged
+
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert removed["left"] == LEFT
+    assert removed["rows"] == {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3}
+    assert _untagged(mongo_db) == untagged, "no row without the tag was removed or changed"
+    assert teardown.count_tagged(mongo_db) == {}
+    assert teardown.count_left(mongo_db) == {}, "with the tagged barns gone, nothing says whose those rows were"
+
+
+def test_what_is_reported_about_those_rows_is_counts_and_collection_names(motor, mongo_db):
+    from scripts.sample_barn import run as running
+
+    _seed_some_rows(motor, mongo_db)
+    _store_server_rows(mongo_db)
+    left = teardown.teardown(mongo_db, delete_file=lambda key: None)["left"]
+    assert set(left) <= set(SERVER_ROWS) and all(isinstance(count, int) for count in left.values())
+    lines = running.left_lines(left)
+    assert lines[0].endswith("4 in 3 collections.")
+    assert lines[1:] == ["  notifications: 1", "  tasks: 2", "  user_sessions: 1"]
+    said = "\n".join(lines)
+    for rows in SERVER_ROWS.values():
+        for row in rows:
+            assert not any(str(value) in said for key, value in row.items() if key != "_id")
+    assert running.left_lines({}) == []

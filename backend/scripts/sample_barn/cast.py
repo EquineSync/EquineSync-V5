@@ -104,6 +104,36 @@ class Person:
         return ROLES[self.role].app_role
 
 
+#: When a stalled horse is turned out (a horse's ``turnout.when``).
+TURNOUT_WHEN: Tuple[str, ...] = ("day", "night")
+
+
+@dataclass(frozen=True)
+class Feed:
+    """What a horse is fed, in the file's own words (a horse's ``feed``)."""
+    hay: str
+    morning: str
+    evening: str
+    supplements: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Turnout:
+    """Where a stalled horse is turned out, by day or by night, and the
+    horses it goes out with (a horse's ``turnout``; the file's ``with``)."""
+    when: str
+    place: str
+    companions: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Hooves:
+    """How a horse is shod and how often the farrier comes (a horse's ``hooves``)."""
+    shoes: str
+    farrier_weeks: int
+    note: Optional[str] = None
+
+
 @dataclass(frozen=True)
 class Horse:
     name: str
@@ -115,11 +145,18 @@ class Horse:
     breed: Optional[str] = None
     colour: Optional[str] = None
     markings: Optional[str] = None
-    age: Optional[float] = None
-    height_hh: Optional[float] = None
+    age: int = 0                        # whole years; every horse has one
+    height_hh: float = 0.0              # hands notation: 15.2 is 15 hands 2 inches; every horse has one
     sex: Optional[str] = None
     discipline: Optional[str] = None
     story: Optional[str] = None
+    # Carried by some horses only. Absent in the file, these are empty or None here.
+    personality: Tuple[str, ...] = ()
+    nicknames: Tuple[str, ...] = ()
+    feed: Optional[Feed] = None
+    turnout: Optional[Turnout] = None   # only a horse that lives in a stall has one
+    hooves: Optional[Hooves] = None
+    care_quirk: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -182,7 +219,7 @@ class Cast:
             words.update(value for value in (person.display_name, person.email, person.phone, person.practice,
                                              person.business) if value)
         for horse in self.horses:
-            words.update(value for value in (horse.name, horse.barn_name) if value)
+            words.update(value for value in (horse.name, horse.barn_name, *horse.nicknames) if value)
         for whole in list(words):
             words.update(part for part in whole.replace(",", " ").split() if len(part) >= 3)
         return tuple(sorted(words))
@@ -229,6 +266,105 @@ def _number(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return value
+
+
+def _whole(value: Any) -> Optional[int]:
+    """A whole number that is not negative, or None. True and False are not numbers here."""
+    number = _number(value)
+    if number is None or number < 0 or number != int(number):
+        return None
+    return int(number)
+
+
+def _hands(value: Any) -> Optional[float]:
+    """A height in hands notation, or None: whole hands, a point, and the
+    inches over, which run from 0 to 3 (15.2 is 15 hands 2 inches; there is
+    no 15.4, and 15.25 is not a height)."""
+    number = _number(value)
+    if number is None or number <= 0:
+        return None
+    tenths = round(number * 10)
+    if abs(number * 10 - tenths) > 1e-6 or tenths % 10 > 3:
+        return None
+    return tenths / 10
+
+
+def _texts(value: Any) -> Optional[Tuple[str, ...]]:
+    """A list of text, each entry holding something, or None where it is anything else."""
+    if not isinstance(value, list) or not all(_text(entry) for entry in value):
+        return None
+    return tuple(entry.strip() for entry in value)
+
+
+def _feed(where: str, value: Any, problems: List[str]) -> None:
+    if not isinstance(value, Mapping):
+        problems.append(f"{where} is not an object")
+        return
+    for field in ("hay", "morning", "evening"):
+        if not _text(value.get(field)):
+            problems.append(f"{where}.{field} is not text")
+    if "supplements" in value and _texts(value["supplements"]) is None:
+        problems.append(f"{where}.supplements is not a list of text")
+
+
+def _hooves(where: str, value: Any, problems: List[str]) -> None:
+    if not isinstance(value, Mapping):
+        problems.append(f"{where} is not an object")
+        return
+    if not _text(value.get("shoes")):
+        problems.append(f"{where}.shoes is not text")
+    if not _whole(value.get("farrier_weeks")):
+        problems.append(f"{where}.farrier_weeks is not a whole number of weeks")
+    if "note" in value and not _text(value["note"]):
+        problems.append(f"{where}.note is not text")
+
+
+def _turnout_shape(where: str, value: Any, sheet: Mapping[str, Any], problems: List[str]) -> bool:
+    """Whether a horse's ``turnout`` has its shape: an object, by day or by
+    night, at an outdoor place of the building, with a list of names."""
+    if not isinstance(value, Mapping):
+        problems.append(f"{where} is not an object")
+        return False
+    before = len(problems)
+    if value.get("when") not in TURNOUT_WHEN:
+        problems.append(f"{where}.when is not {' or '.join(TURNOUT_WHEN)}")
+    place = value.get("place")
+    if not isinstance(place, str) or layout.outdoor_kind(place) is None:
+        problems.append(_not_an_outdoor_place(f"{where}.place", place, _name_words(sheet)))
+    if "with" in value and _texts(value["with"]) is None:
+        problems.append(f"{where}.with is not a list of horses' names")
+    return len(problems) == before
+
+
+def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mapping[str, Any]],
+                    names: Mapping[str, int], problems: List[str]) -> None:
+    """A horse goes out with the horses its ``turnout.with`` names: each of
+    them is a horse of the file with a turnout of its own, at the same place
+    and time of day, whose own group is the same horses."""
+    def group(index: int) -> set:
+        return {horses[index].get("name")} | set(shaped[index].get("with") or [])
+
+    for index, turnout in shaped.items():
+        where = f"horses[{index}].turnout.with"
+        seen: set = set()
+        for position, name in enumerate(turnout.get("with") or []):
+            place = f"(name {position + 1})"
+            other = names.get(name)
+            if other is None:
+                problems.append(f"{where} names a horse that is not in horses {place}")
+            elif other == index:
+                problems.append(f"{where} names the horse itself {place}")
+            elif name in seen:
+                problems.append(f"{where} names a horse twice {place}")
+            elif other not in shaped:
+                problems.append(f"{where} names a horse that has no turnout of its own {place}")
+            elif (shaped[other].get("place"), shaped[other].get("when")) != (turnout.get("place"), turnout.get("when")):
+                problems.append(f"{where} names a horse that is turned out at another place or time of day {place}")
+            elif horses[index].get("name") not in (shaped[other].get("with") or []):
+                problems.append(f"{where} names a horse that does not name this horse back {place}")
+            elif group(other) != group(index):
+                problems.append(f"{where} names a horse whose own group is not the same horses {place}")
+            seen.add(name)
 
 
 def _key(value: Any, keys: Mapping[str, int]) -> bool:
@@ -424,7 +560,9 @@ def check(sheet: Any) -> List[str]:
 
     names: Dict[str, int] = {}
     stalls: Dict[str, int] = {}
-    for index, row in enumerate(_rows(sheet, "horses", problems)):
+    horse_rows = _rows(sheet, "horses", problems)
+    turnouts: Dict[int, Mapping[str, Any]] = {}      # the horses whose turnout has its shape, by place in the file
+    for index, row in enumerate(horse_rows):
         where = f"horses[{index}]"
         name = _text(row.get("name"))
         if not name:
@@ -467,9 +605,27 @@ def check(sheet: Any) -> List[str]:
                 problems.append(_not_an_outdoor_place(f"{where}.place", place, _name_words(sheet)))
             elif layout.outdoor_kind(place) != lives_in:
                 problems.append(f"{where}.place names {place}, which is not a {_KIND_WORDS[lives_in]}")
-        for field in ("age", "height_hh"):
-            if row.get(field) is not None and _number(row.get(field)) is None:
-                problems.append(f"{where}.{field} is not a number or null")
+        # Every horse has an age and a height. Neither is left open.
+        if _whole(row.get("age")) is None:
+            problems.append(f"{where}.age is not a whole number")
+        if _hands(row.get("height_hh")) is None:
+            problems.append(f"{where}.height_hh is not a height in hands (whole hands, a point, then inches from 0 to 3)")
+        # What only some horses carry. A key that is there has its shape; one that is absent is simply absent.
+        for field in ("personality", "nicknames"):
+            if field in row and _texts(row[field]) is None:
+                problems.append(f"{where}.{field} is not a list of text")
+        if "care_quirk" in row and not _text(row["care_quirk"]):
+            problems.append(f"{where}.care_quirk is not text")
+        if "feed" in row:
+            _feed(f"{where}.feed", row["feed"], problems)
+        if "hooves" in row:
+            _hooves(f"{where}.hooves", row["hooves"], problems)
+        if "turnout" in row:
+            if lives_in != layout.STALL:
+                problems.append(f"{where}.turnout is given for a horse that does not live in a stall")
+            elif _turnout_shape(f"{where}.turnout", row["turnout"], sheet, problems):
+                turnouts[index] = row["turnout"]
+    _turnout_groups(horse_rows, turnouts, names, problems)
 
     # The file may list the outdoor places it means. The building is the authority: an entry must be one of
     # its places, of the building's kind.
@@ -494,6 +650,26 @@ def check(sheet: Any) -> List[str]:
     return problems
 
 
+def _built_feed(value: Any) -> Optional[Feed]:
+    if value is None:
+        return None
+    return Feed(hay=value["hay"].strip(), morning=value["morning"].strip(), evening=value["evening"].strip(),
+                supplements=_texts(value.get("supplements", [])))
+
+
+def _built_turnout(value: Any) -> Optional[Turnout]:
+    if value is None:
+        return None
+    return Turnout(when=value["when"], place=value["place"], companions=_texts(value.get("with", [])))
+
+
+def _built_hooves(value: Any) -> Optional[Hooves]:
+    if value is None:
+        return None
+    return Hooves(shoes=value["shoes"].strip(), farrier_weeks=_whole(value["farrier_weeks"]),
+                  note=_text(value.get("note")))
+
+
 def build(sheet: Any) -> Cast:
     """The cast a checked sheet describes. Raises ``CastError`` naming every
     problem when the sheet is wrong."""
@@ -510,9 +686,12 @@ def build(sheet: Any) -> Cast:
         Horse(name=row["name"].strip(), owner=row["owner"], lives_in=row["lives_in"], stall=row.get("stall"),
               place=row.get("place"),
               barn_name=_text(row.get("barn_name")), breed=_text(row.get("breed")), colour=_text(row.get("colour")),
-              markings=_text(row.get("markings")), age=_number(row.get("age")),
-              height_hh=_number(row.get("height_hh")), sex=_text(row.get("sex")),
-              discipline=_text(row.get("discipline")), story=_text(row.get("story")))
+              markings=_text(row.get("markings")), age=_whole(row.get("age")),
+              height_hh=_hands(row.get("height_hh")), sex=_text(row.get("sex")),
+              discipline=_text(row.get("discipline")), story=_text(row.get("story")),
+              personality=_texts(row.get("personality", [])), nicknames=_texts(row.get("nicknames", [])),
+              feed=_built_feed(row.get("feed")), turnout=_built_turnout(row.get("turnout")),
+              hooves=_built_hooves(row.get("hooves")), care_quirk=_text(row.get("care_quirk")))
         for row in sheet["horses"])
     moments = tuple(
         SkitMoment(skit=_text(row.get("skit")) or "", horses=tuple(row["horse"].split(SKIT_HORSE_SEPARATOR)),
