@@ -74,7 +74,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   useEffect(() => { loadRequests(); }, [loadRequests]);
 
   // Only an answer of may_request: true offers the form; a refusal (403, 404), no answer, or an answer without the
-  // field is a no. The read is per horse, so a new horse starts from no.
+  // field is a no. The read is per horse, so a new horse starts from no. It is sent once the list of requests has
+  // answered: with service_menu off that list's 404 is the one read that says so, and nothing more is asked.
   const loadEligibility = useCallback(async () => {
     const current = capture();
     setEligible(false);
@@ -85,10 +86,11 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
       // a refusal or no answer: the form stays hidden
     }
   }, [capture, requestConfig, horseId]);
-  useEffect(() => { loadEligibility(); }, [loadEligibility]);
+  const listed = requests !== null;
+  useEffect(() => { if (listed) loadEligibility(); }, [listed, loadEligibility]);
 
-  // Every menu read is for the provider that is open, and opening a provider starts one. So the menu held is always
-  // the open provider's: a provider closed and opened again, or opened after another, shows its own latest read.
+  // Every menu read is for the provider that is open, and opening a provider starts one. So a menu that is drawn is
+  // always the open provider's: a provider closed and opened again, or opened after another, shows its own latest read.
   const loadMenu = useCallback(async (providerId) => {
     const current = capture();
     const read = menuRead.current + 1;
@@ -161,7 +163,8 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         answered();
         setFormNotice(refusal(error, "Your request could not be sent. Check the details and try again."));
         if (error?.response?.status === 404) await loadRequests();   // switched off meanwhile: its 404 hides the section
-        // The menu changed. Not when that list read said the menus are off: nothing more is asked then.
+        // The menu changed. Not when that list read said the menus are off: nothing more is asked then. (If a later
+        // list read was already out, this one's answer is not used, so the menu is read once more before that one hides it.)
         if (error?.response?.status === 404 && choice !== CUSTOM && loaded.current) await loadMenu(providerId);
         if (error?.response?.status === 409) await loadRequests();
       }
