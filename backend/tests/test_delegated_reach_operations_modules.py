@@ -9,7 +9,7 @@ capability for every horse each version of the record may be about, each judged 
 from (``core.module_reach`` says how a record's horses are read), and a delegator demoted to a role without the
 capability passes on nothing. Names are read against this barn's horses only, and an id is that horse wherever it is
 now: these modules have no fence, so the delegator writes their records by role whatever horse they name, and a name
-left here by a horse now in another barn is open to the delegate as it is to the delegator. The stall-map and pasture
+left here by a horse now in another barn is not read as that horse. The stall-map and pasture
 setup commands ask it before they claim a receipt. Someone who holds the capability by role is not asked.
 
 Real app and MongoDB, with synthetic people, horses and records."""
@@ -462,7 +462,7 @@ def away(db):
                           "owner_user_id": "owner_f", "removed_custodian_user_ids": ["mgr_other", "tr_other"]})
 
 
-@pytest.mark.parametrize("key", MODULE_KEYS)   # the waitlist too: it reads such a name as no horse because of the barn
+@pytest.mark.parametrize("key", MODULE_KEYS)   # the waitlist too: there a name that answers to no horse here is none
 def test_a_horse_in_another_barn_is_not_read_so_its_name_left_here_is_open_as_it_is_to_the_delegator(client, db, reach, key):
     """The lead's review of 831d74c2 on #1906 (wording 1, and #1895's any-barn question). These modules have no fence,
     so their records are written by role whatever horse they name, and names are read against this barn's horses only.

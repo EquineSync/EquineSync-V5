@@ -6,14 +6,16 @@ for every horse each version of the record may be about, each judged on its own
 (``core.delegation.require_for_horse_ids``). The actor holds it for a horse by their own role, or by a live delegation
 whose delegator holds it for that horse now (``core.delegation.holds_for_horse``). So a delegate writes no record that
 is about, as read below, a horse their delegator was removed from, and a delegator demoted to a role without the
-capability passes on nothing. (An archive reads the record as it stands: a stamped row by its stamp, not its name.)
+capability passes on nothing. (An archive reads the record as it stands: a stamped row by its stamp, not its name. A
+change reads its names too, as below, so a status-only change of a stamped row whose name reads as a fenced horse is
+refused where its archive is not: conservative, never wider than the delegator.)
 
 Names are read against this barn's horses only. An id is that horse wherever it is now, as in every family
 (``require_for_horse_ids`` reads horses by id in any barn), so a row stamped with a horse that has since moved is still
 that horse's. These modules have no fence, so the delegator writes their records by role whatever horse they name, and
-a name left here by a horse now in another barn is open to the delegate as it is to the delegator: the delegate does not
-exceed the delegator. The health modules differ, as their fence closes such a name to a delegator removed from that
-horse in any barn, and their reach reads it so.
+a name left here by a horse now in another barn is not read as that horse: it answers to no horse here, so it reads as
+below. The delegate may be refused it where the delegator is not, never the reverse. The health modules differ, as their
+fence closes such a name to a delegator removed from that horse in any barn, and their reach reads it so.
 
 The six health modules keep their own reading (``core.health_module_fence.require_reach``), which mirrors their fence.
 This module adds the six that are written under ``operations:write`` or ``training:write`` and name a horse: stall map,
@@ -23,9 +25,9 @@ from what the record says:
 - otherwise every horse in the barn, archived ones included, whose name or barn name is one of the record's names (a
   pasture block lists several, split as turnout plans split them);
 - a name that answers to no horse here could be any horse here (``Comet.`` for Comet), so every horse here someone
-  was removed from; except on the waitlist, whose names may be horses not yet in the barn, where it names no horse
-  (the health modules read such a name instead as every horse, in any barn, that someone who delegates health writes
-  here was removed from);
+  was removed from (the health modules read such a name, and a blank one, instead as every horse, in any barn, that
+  someone who delegates health writes here was removed from, other than one that person owns); except on the waitlist,
+  whose names may be horses not yet in the barn, where it names no horse;
 - a name that isn't text is read for the text names it holds (a list), or else as any horse here someone was removed
   from;
 - for a change, the new version's names read the same way too, whatever ids the row stored, as the change may store
