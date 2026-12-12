@@ -302,8 +302,10 @@ def test_a_member_who_is_not_staff_in_the_needs_barn_is_not_asked(on, on_mongo):
 
 
 class _ReadsOnly:
-    """A database that answers reads and refuses anything else, however it is reached (a helper, a getattr). Every
-    refusal is also recorded, so a helper that swallows the error can't hide one."""
+    """A database that answers reads of its collections and refuses anything else, by item or by attribute (a helper,
+    a getattr). Anything on the database that is not a collection (command, drop_collection, get_collection, its own
+    aggregate) is refused too. Every refusal is also recorded, so a helper that swallows the error can't hide one.
+    Not covered: a cursor's own ``.collection``, which code would have to reach for on purpose."""
     READS = {"find", "find_one", "count_documents", "distinct", "aggregate"}
 
     def __init__(self, db):
@@ -313,12 +315,20 @@ class _ReadsOnly:
         return _ReadsOnlyCollection(self, self._db[name])
 
     def __getattr__(self, name):
-        return _ReadsOnlyCollection(self, getattr(self._db, name))
+        from motor.motor_asyncio import AsyncIOMotorCollection
+        found = getattr(self._db, name)
+        if not isinstance(found, AsyncIOMotorCollection):
+            self.refused.append(name)
+            raise AssertionError(f"{name} is not a collection to read")
+        return _ReadsOnlyCollection(self, found)
 
 
 class _ReadsOnlyCollection:
     def __init__(self, owner, collection):
         self._owner, self._collection = owner, collection
+
+    def __getitem__(self, name):   # a sub-collection reads and refuses as its parent does
+        return _ReadsOnlyCollection(self._owner, self._collection[name])
 
     def __getattr__(self, name):
         if name not in _ReadsOnly.READS:
@@ -348,6 +358,38 @@ def test_the_review_resolver_only_reads(on, on_mongo):
         annotated = await actions.annotate(reads_only, notes, GROOM)
         assert reads_only.refused == []
         assert [n["action_needed"] for n in annotated] == [True, True]   # home barn and a second barn, read only
+    on_mongo(scenario)
+
+
+def test_the_read_only_check_records_a_refusal_however_it_is_reached(on_mongo):
+    """Review 7: the check above relies on every non-read being recorded, also when a helper swallows the error."""
+    async def scenario(db, as_):
+        reads_only = _ReadsOnly(db)
+        attempts = [
+            ("insert_one", lambda: reads_only.horses.insert_one({"id": "h_x"})),
+            ("delete_many", lambda: reads_only["horses"].delete_many({})),
+            ("aggregate with $out or $merge", lambda: reads_only.horses.aggregate([{"$merge": "elsewhere"}])),
+            ("command", lambda: reads_only.command({"delete": "horses", "deletes": [{"q": {}, "limit": 0}]})),
+            ("drop_collection", lambda: reads_only.drop_collection("horses")),
+            ("create_collection", lambda: reads_only.create_collection("made")),
+            ("get_collection", lambda: reads_only.get_collection("horses").delete_many({})),
+            ("aggregate", lambda: reads_only.aggregate([{"$documents": [{}]}, {"$merge": "elsewhere"}])),
+            ("insert_one", lambda: reads_only.horses["history"].insert_one({"id": "h_y"})),
+        ]
+        for expected, attempt in attempts:
+            before = len(reads_only.refused)
+            try:
+                result = attempt()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:  # noqa: BLE001 - a helper that swallows the refusal, as the check must survive
+                pass
+            assert reads_only.refused[before:] == [expected], expected
+        # Reads still answer, by item, by attribute and through a sub-collection.
+        assert (await reads_only.horses.find_one({"id": "h1"}, {"_id": 0}))["name"] == "Comet"
+        assert await reads_only["horses"].count_documents({}) == 1
+        assert await reads_only.horses["history"].count_documents({}) == 0
+        assert await db.horses.count_documents({}) == 1 and "made" not in await db.list_collection_names()
     on_mongo(scenario)
 
 
