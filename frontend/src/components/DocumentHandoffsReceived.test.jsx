@@ -156,3 +156,15 @@ describe("after the person or barn on screen changes", () => {
     expect(api.get).toHaveBeenCalledTimes(1);
   });
 });
+
+// The server lists a handoff only while it is active, the horse is still in the barn the handoff was made in, and this
+// person is still its owner, its trainer or that barn's admin or manager; it lists a document only while it is not
+// archived (core/provider_document_handoffs.py: _connected, _documents). The card says no more than that.
+test("the card says what ends a handoff here, and that an archived document can no longer be opened", async () => {
+  api.get.mockResolvedValue({ data: { items: [handoff()] } });
+  render(<DocumentHandoffsReceived />);
+  const card = await screen.findByTestId("document-handoffs-received");
+  expect(card).toHaveTextContent("A handoff stays here only while the provider keeps it, the horse is still at the barn it was at when the handoff was made, and you are still the horse's owner, its trainer or an admin or manager of that barn.");
+  expect(card).toHaveTextContent("A document the provider archives can no longer be opened.");
+  expect(card).not.toHaveTextContent("you are connected to the horse");
+});

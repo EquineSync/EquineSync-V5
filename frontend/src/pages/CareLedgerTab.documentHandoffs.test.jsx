@@ -15,16 +15,20 @@ const HANDOFF = { id: "pdh1", horse_id: "h1", horse_name: "Comet", purpose: "cer
     uploaded_at: "2026-12-08T09:30:00+00:00" }] };
 const serve = (handoffs) => api.get.mockImplementation((url) => (url === HANDOFFS ? handoffs() : Promise.resolve({ data: url === "/horse-ledger/h1"
   ? { horse: { id: "h1", name: "Comet" }, profile: {}, daily_checks: [], alerts: [], history: [] } : { items: [] } })));
-const asked = () => api.get.mock.calls.some(([url]) => url === HANDOFFS);
+// The ledger draws its body again after each of its own re-reads, and the card asks again then, as the provider
+// documents list beside it does. Drawn once, it asks once.
+const asks = () => api.get.mock.calls.filter(([url]) => url === HANDOFFS).length;
 
 beforeEach(() => { api.get.mockReset(); });
 
 test("while handoffs are switched off (the route answers 404) the ledger shows nothing new", async () => {
   serve(() => Promise.reject(Object.assign(new Error("404"), { response: { status: 404, data: { detail: "Not found" } } })));
   render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
-  await waitFor(() => expect(asked()).toBe(true));
+  await waitFor(() => expect(asks()).toBe(1));
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByTestId("staff-document-handoffs")).toBeNull();
+  expect(asks()).toBe(1);
+  expect(api.post).not.toHaveBeenCalled();
 });
 
 test("documents handed to this manager show on the horse's ledger, for this horse only", async () => {
@@ -34,4 +38,5 @@ test("documents handed to this manager show on the horse's ledger, for this hors
   const card = await screen.findByTestId("staff-document-handoffs");
   expect(card).toHaveTextContent("Coggins");
   expect(card).not.toHaveTextContent("Dart's Coggins");
+  expect(asks()).toBe(1);
 });

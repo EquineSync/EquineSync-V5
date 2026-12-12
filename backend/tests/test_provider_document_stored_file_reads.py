@@ -107,6 +107,7 @@ def test_the_two_live_reads_of_a_dashboard_upload_answer_its_bytes_and_record_ea
         as_person(actor, "manager", "barn_manager")
         staff = await c.get(HORSE_SIDE.format(docid))
         assert staff.status_code == 200 and staff.content == CONTENT, staff.text
+        assert file_headers(staff) == FILE_HEADERS
         assert reads(record) == [(docid, {"horse_id": "horse", "viewer": "provider"}),
                                  (docid, {"horse_id": "horse", "viewer": "owner"}),
                                  (docid, {"horse_id": "horse", "viewer": "facility"})]
@@ -129,11 +130,13 @@ def test_a_live_read_whose_bytes_are_lost_answers_409_in_the_readers_shape_and_r
 
 def test_a_live_read_of_a_dashboard_upload_not_marked_uploaded_answers_409_before_any_bytes(monkeypatch):
     """No writer leaves a dashboard upload in another status today (the attach command writes "uploaded"); both live
-    routes refuse one all the same, and this holds that refusal where it is."""
+    routes refuse one all the same, and this holds that refusal where it is. The bytes are gone here too, so an answer
+    in the reader's shape would mean the bytes were looked for before the status."""
     async def run(c, db, actor):
         record = await world(c, db, actor, monkeypatch)
-        docid, _, _ = await attach(c)
+        docid, draft, attachment = await attach(c)
         await db.provider_documents.update_one({"id": docid}, {"$set": {"status": "upload_pending"}})
+        await lose_the_bytes(db, draft, attachment)
         own = await c.get(OWN.format(docid))
         assert own.status_code == 409 and own.json() == {"detail": "Document upload is not confirmed"}, own.text
         as_person(actor, "owner", "horse_owner")

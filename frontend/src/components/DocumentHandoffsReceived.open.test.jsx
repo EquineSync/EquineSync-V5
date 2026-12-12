@@ -46,8 +46,10 @@ describe("a refused Open says so in the card's own words", () => {
     ["the handoff was withdrawn, or this person is no longer connected to the horse (404, the handoff's own check)",
       () => refusedOpen(404, { detail: "Document not found" }), GONE, 2],
     ["handoffs were switched off meanwhile (404, the route)", () => refusedOpen(404, { detail: "Not found" }), GONE, 2],
+    // The reader's 404 carries a code, as its other refusals do; a route's 404 carries a sentence. The handoff still
+    // lists the document (the list does not look at the stored file), so the list is not read again for it.
     ["the stored file is no longer there (404, the stored file's reader)",
-      () => refusedOpen(404, reader("file_unavailable", "File unavailable.")), GONE, 2],
+      () => refusedOpen(404, reader("file_unavailable", "File unavailable.")), STORED, 1],
     ["some of the stored bytes are missing (409)",
       () => refusedOpen(409, reader("attachment_incomplete", "Some retained bytes are unavailable.")), STORED, 1],
     ["the stored file's checksum does not match (409)",
@@ -101,4 +103,48 @@ test("while one document is being read a second press sends nothing, and no othe
   await waitFor(() => expect(openProtectedFile).toHaveBeenCalledTimes(2));
   expect(openProtectedFile.mock.calls[1][0]).toBe("/me/document-handoffs/pdh1/documents/d2/download");
   expect(toast.error).not.toHaveBeenCalled();
+});
+
+// Each Open refused with 404 reads the list again, and Open is offered again while that read is still out, so two such
+// reads can be out together and answer in either order. Only the later read's answer or failure is used.
+describe("a list read again that answers after a later one changes nothing", () => {
+  const twoReadsOut = async () => {
+    const reads = [];
+    api.get.mockResolvedValueOnce({ data: { items: [HANDOFF] } })
+      .mockImplementation(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }));
+    openProtectedFile.mockRejectedValue(refusedOpen(404, { detail: "Document not found" }));
+    render(<DocumentHandoffsReceived horseId="h1" />);
+    fireEvent.click(await screen.findByTestId(FIRST));
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId(FIRST)).toBeEnabled());
+    fireEvent.click(screen.getByTestId(FIRST));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    // The later read answers first: the provider archived the second document meanwhile.
+    await act(async () => { reads[1].resolve({ data: { items: [{ ...HANDOFF, documents: [document("d1")] }] } }); });
+    await waitFor(() => expect(screen.queryByTestId(SECOND)).toBeNull());
+    return reads[0];
+  };
+
+  test("its older list does not replace the newer one", async () => {
+    const earlier = await twoReadsOut();
+    await act(async () => { earlier.resolve({ data: { items: [HANDOFF] } }); });
+    await settle();
+    expect(screen.queryByTestId(SECOND)).toBeNull();
+    expect(screen.getByTestId(FIRST)).toBeInTheDocument();
+  });
+
+  test("its failure does not mark the newer list as out of date", async () => {
+    const earlier = await twoReadsOut();
+    await act(async () => { earlier.reject(refusedOpen(500, "Internal Server Error")); });
+    await settle();
+    expect(screen.queryByTestId("document-handoffs-received-stale")).toBeNull();
+    expect(screen.queryByTestId(SECOND)).toBeNull();
+  });
+
+  test("its 404 does not take the newer list away", async () => {
+    const earlier = await twoReadsOut();
+    await act(async () => { earlier.reject(refusedOpen(404, { detail: "Not found" })); });
+    await settle();
+    expect(screen.getByTestId(FIRST)).toBeInTheDocument();
+  });
 });

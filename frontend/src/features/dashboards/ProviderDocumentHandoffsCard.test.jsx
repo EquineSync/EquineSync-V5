@@ -229,3 +229,14 @@ test("a withdraw the server refuses says why and keeps the handoff as it was", a
   expect(await screen.findByTestId("provider-document-handoff-error-pdh1")).toHaveTextContent("This handoff changed. Reload it and try again.");
   expect(screen.getByTestId("provider-document-handoff-status-pdh1")).toHaveTextContent("Active");
 });
+
+// Archiving a document (the documents card above this one) ends its recipients' reading of it: the recipient's list
+// and download leave an archived document out (core/provider_document_handoffs.py: _documents). So does the horse
+// leaving the barn the handoff was made in (_connected).
+test("the card says what ends a recipient's reading, archiving the document included", async () => {
+  serve();
+  show();
+  const card = await screen.findByTestId("provider-document-handoffs");
+  expect(card).toHaveTextContent("They can open a document only while you keep the handoff, you have not archived the document, the horse is still at the barn it was at when you made the handoff, and they are still one of those people.");
+  expect(card).not.toHaveTextContent("they stay connected to the horse");
+});
