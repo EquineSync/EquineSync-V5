@@ -82,7 +82,7 @@ def test_ae1b_each_of_the_19_is_served_by_the_audited_route_class_under_the_poli
     served = {}
     for route in client.app.routes:
         for method in getattr(route, "methods", None) or ():
-            served[(method, getattr(route, "path", None))] = route
+            served.setdefault((method, getattr(route, "path", None)), route)   # the first match is the one served
     for key in sorted(ap.GENERIC_ACCESS_ROWS):
         assert key in served, key
         assert isinstance(served[key], AuditedRoute), key
@@ -128,7 +128,9 @@ def _records(client, db, uid: str, barn: str, headers: dict) -> dict:
                        json={"subject": "P01-E2 ticket", "message": "A ticket for the detail read to open."})
     assert made.status_code == 201, made.text[:200]
     ticket_oid = db.support_tickets.find_one({"submitter_user_id": uid})["_id"]
-    audit_oid = db.audit_log.find_one({"actor_user_id": uid})["_id"]   # the row the ticket left
+    ticket_row = db.audit_log.find_one({"actor_user_id": uid})   # the row the ticket left (written fail-open)
+    assert ticket_row, "the ticket's own audit row was not saved, so there is no audit row to open"
+    audit_oid = ticket_row["_id"]
     return {"{user_id}": uid, "{barn_id}": barn, "{horse_id}": horse, "{admin_ref}": f"as_{sub_oid}",
             "{ticket_ref}": f"st_{ticket_oid}", "{audit_ref}": f"al_{audit_oid}"}
 
@@ -206,6 +208,7 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
     h = audit.health()
     assert h["failures_in_window"] >= 19 and h["degraded"] is True
     assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
+    assert store.actions.count(ACCESS_ACTION) == 19   # the 404 tried no access row
 
 
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
