@@ -22,17 +22,25 @@ jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, defaul
 
 const INV = { id: "pinv-1", horse_id: "h1", horse_name: "Bella", total: 300, status: "open", created_at: "2026-11-20T10:00:00Z",
   items: [{ description: "Vaccine", amount: 30 }, { description: "Farm call", amount: 270 }] };
+// An event as core/dispute_cases._event stores it: the step, who did it, when, then that step's own detail.
+const event = (step, by, at, detail = {}) => ({ step, by, at, ...detail });
+// A case the payer saved as a draft and sent the next day (version 2): its intake, then the two events a send adds
+// (core/dispute_cases._submitted).
+const sentEvents = (amount, saved = "2026-12-01T10:00:00Z", sent = "2026-12-02T10:00:00Z") => [
+  event("intake", "owner-1", saved, { kind: "invoice_dispute" }), event("classify", "owner-1", sent, { kind: "invoice_dispute" }),
+  event("protective_hold", "owner-1", sent, { amount })];
 const caseRow = (over = {}) => ({
   id: "dsp-1", kind: "invoice_dispute", source: "provider_invoice", status: "submitted", version: 2, invoice_id: "pinv-1",
   opened_by: "owner-1", respondent_user_id: "prov-1", respondent_name: "Dr. Vet", summary: "The vaccine was not given",
   lines: [{ index: 0, description: "Vaccine", line_amount: 30, disputed_amount: 30 }], disputed_amount: 30, protective_hold: true,
   links: [{ type: "invoice", id: "pinv-1", verified: true }], evidence: [], responses: [], information_requests: [],
-  outcome: null, outcome_history: [], treatment: null, events: [], created_at: "2026-12-01T10:00:00Z", closed_at: null, ...over,
+  outcome: null, outcome_history: [], treatment: null, events: sentEvents(30), created_at: "2026-12-01T10:00:00Z", closed_at: null, ...over,
 });
 const refused = (status, detail) => ({ response: { status, data: { detail } } });
 const KINDS = ["invoice_dispute", "payment_dispute", "unauthorized_payment_report", "chargeback", "service_complaint", "contractual_dispute"];   // core KINDS
 // The payer withdrew the case (core withdraw()); the provider, who has not reloaded, acknowledges it.
-const WITHDRAWN = caseRow({ status: "withdrawn", version: 3, protective_hold: false, closed_at: "2026-12-05T10:00:00Z" });
+const WITHDRAWN = caseRow({ status: "withdrawn", version: 3, protective_hold: false, closed_at: "2026-12-05T10:00:00Z",
+  events: [...sentEvents(30), event("close", "owner-1", "2026-12-05T10:00:00Z", { status: "withdrawn" })] });
 const STALE = "The case is withdrawn; that step does not apply now.";
 const NOT_READ = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
 const READ_AGAIN = /^The case is withdrawn; that step does not apply now\. The case was read again; this is where it stands now\.$/;
@@ -68,7 +76,7 @@ const acknowledgeRefused = () => {
 const held = () => { const read = {}; read.promise = new Promise((resolve, reject) => { read.resolve = resolve; read.reject = reject; }); return read; };
 const list = (items) => ({ data: { items, kinds: KINDS } });
 // The first list read brought the case as submitted (version 2). Acknowledging it makes it received (version 3).
-const RECEIVED = caseRow({ status: "received", version: 3, events: [{ step: "received", by: "prov-1", at: "2026-12-05T10:00:00Z" }] });
+const RECEIVED = caseRow({ status: "received", version: 3, events: [...sentEvents(30), event("received", "prov-1", "2026-12-05T10:00:00Z")] });
 const reload = async (answer) => {
   const before = listReads();
   listAnswer = answer;
@@ -119,7 +127,8 @@ test("of two list reads out together, the one sent first changes nothing when it
   // Between the two reads the payer sent a second dispute, on the invoice's other line. A provider's list always has
   // every sent case they answer (core/dispute_cases.mine), so the later read brings both and the earlier one only the first.
   const SECOND = caseRow({ id: "dsp-2", summary: "No farm call was made", created_at: "2026-12-06T10:00:00Z",
-    lines: [{ index: 1, description: "Farm call", line_amount: 270, disputed_amount: 270 }], disputed_amount: 270 });
+    lines: [{ index: 1, description: "Farm call", line_amount: 270, disputed_amount: 270 }], disputed_amount: 270,
+    events: sentEvents(270, "2026-12-06T10:00:00Z", "2026-12-06T11:00:00Z") });
   const first = held();
   await openCase();
   await reload(() => first.promise);
@@ -248,11 +257,37 @@ test("a list read sent while the case's re-read was out, and answered before tha
   expect(notice).not.toHaveTextContent("could not be read again");
 });
 
+// The same order when the step was not refused but answered by an error in place of an answer, or by nothing: a list
+// read sent since then is the case read again, whatever the step's answer was.
+const page = (title) => `<html>\r\n<head><title>${title}</title></head>\r\n<body>\r\n<center><h1>${title}</h1></center>\r\n</body>\r\n</html>\r\n`;
+test.each([
+  ["answered by a gateway's 502 page", () => ({ response: { status: 502, data: page("502 Bad Gateway") } }), "An error came back, so it is not known whether this step was recorded."],
+  ["that got no answer", () => new Error("Network Error"), "The answer did not arrive, so it is not known whether this step was recorded."],
+])("after a step %s, a list read sent while the case's re-read was out, and answered before that re-read failed, is the case read again", async (_, answer, first) => {
+  const reread = held();
+  caseAnswer = () => reread.promise;
+  await openCase();
+  api.post.mockRejectedValueOnce(answer());
+  fireEvent.click(screen.getByTestId("dispute-acknowledge-dsp-1"));
+  await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === "/disputes/dsp-1")).toBe(true));
+  // The step had been recorded: the list brings the case as received.
+  await reload(() => Promise.resolve(list([RECEIVED])));
+  await waitFor(() => expect(next()).toHaveTextContent(nextWords(RECEIVED, "provider")));
+  await act(async () => { reread.reject(new Error("Network Error")); });
+  const notice = await screen.findByTestId("dispute-notice-dsp-1");
+  expect(notice).toHaveTextContent(`${first} The case was read again; check it before trying again.`);
+  expect(notice).not.toHaveTextContent("could not be read again");
+  expect(screen.queryByTestId("dispute-acknowledge-dsp-1")).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
 test("a refused step's re-read answered after a list read that brought a newer case does not put the older one back", async () => {
   // The case moved twice: the payer added evidence (version 3, which the re-read read), then withdrew it (version 4,
   // which the list read, sent later, brings first).
-  const EVIDENCED = caseRow({ version: 3, evidence: [{ by: "owner-1", party: "opener", note: "A photo of the unopened vial", links: [], at: "2026-12-04T10:00:00Z" }] });
-  const LATER = caseRow({ ...EVIDENCED, status: "withdrawn", version: 4, protective_hold: false, closed_at: "2026-12-05T10:00:00Z" });
+  const EVIDENCED = caseRow({ version: 3, evidence: [{ by: "owner-1", party: "opener", note: "A photo of the unopened vial", links: [], at: "2026-12-04T10:00:00Z" }],
+    events: [...sentEvents(30), event("evidence", "owner-1", "2026-12-04T10:00:00Z")] });
+  const LATER = caseRow({ ...EVIDENCED, status: "withdrawn", version: 4, protective_hold: false, closed_at: "2026-12-05T10:00:00Z",
+    events: [...EVIDENCED.events, event("close", "owner-1", "2026-12-05T10:00:00Z", { status: "withdrawn" })] });
   const reread = held();
   caseAnswer = () => reread.promise;
   await openCase();

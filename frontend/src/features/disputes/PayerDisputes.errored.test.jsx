@@ -28,15 +28,19 @@ const INV = {
   items: [{ description: "Vaccine", amount: 30 }, { description: "Farm call", amount: 270 }],
   payer_access: { basis: "default_owner", payer_kind: "user", payer_id: "payer-1", payer_name: null, basis_ref: "default_owner", access: "payer", can_pay: true },
 };
+// An event as core/dispute_cases._event stores it: the step, who did it, when, then that step's own detail.
+const event = (step, at, detail = {}) => ({ step, by: "payer-1", at, ...detail });
 const caseRow = (over = {}) => ({
   id: "dsp-1", kind: "invoice_dispute", source: "provider_invoice", status: "draft", version: 1, invoice_id: "pinv-1",
   opened_by: "payer-1", respondent_user_id: "prov-1", respondent_name: "Dr. Vet", summary: "The vaccine was not given",
   lines: [{ index: 0, description: "Vaccine", line_amount: 30, disputed_amount: 30 }], disputed_amount: 30, protective_hold: false,
   links: [{ type: "invoice", id: "pinv-1", verified: true }], evidence: [], responses: [], information_requests: [],
-  outcome: null, outcome_history: [], treatment: null, events: [{ step: "intake", at: "2026-12-01T10:00:00Z" }],
+  outcome: null, outcome_history: [], treatment: null, events: [event("intake", "2026-12-01T10:00:00Z", { kind: "invoice_dispute" })],
   created_at: "2026-12-01T10:00:00Z", closed_at: null, ...over,
 });
-const SENT = caseRow({ status: "submitted", version: 2, protective_hold: true });
+// The draft, sent the next day: a send adds two events (core/dispute_cases._submitted).
+const SENT = caseRow({ status: "submitted", version: 2, protective_hold: true, events: [event("intake", "2026-12-01T10:00:00Z", { kind: "invoice_dispute" }),
+  event("classify", "2026-12-02T10:00:00Z", { kind: "invoice_dispute" }), event("protective_hold", "2026-12-02T10:00:00Z", { amount: 30 })] });
 const refused = (status, detail) => ({ response: { status, data: { detail } } });
 const page = (title) => `<html>\r\n<head><title>${title}</title></head>\r\n<body>\r\n<center><h1>${title}</h1></center>\r\n</body>\r\n</html>\r\n`;
 // The answers a write can get that are not the app's own words.
@@ -48,8 +52,9 @@ const ERRORS = [
 const ERRORED = "An error came back, so it is not known whether this step was recorded.";
 // A 5xx that does carry the server's own sentence. lib/api answers a write's 401 by refreshing the session and sending
 // the write again; when the refresh is answered by anything but 401 or 403, the write is rejected with the refresh's
-// own error. backend/auth_security.py rotate_refresh_token answers 503 in these words when it cannot confirm the
-// rotation. The write itself was answered 401, so it was not recorded.
+// own error (a refresh answered 401 or 403 ends the session instead). backend/auth_security.py rotate_refresh_token
+// answers 503 in these words when it cannot confirm the rotation. The write itself was answered 401, so it was not
+// recorded.
 const REFRESH_FAILED = "Could not confirm the session refresh. Sign in again.";
 // A 4xx is a refusal even when it has no sentence of the app's: a gateway's own 429 page never reached the app.
 const GATEWAY_429 = () => ({ response: { status: 429, data: page("429 Too Many Requests") } });
@@ -184,7 +189,9 @@ describe("an intake answered by a server error", () => {
     fireEvent.change(id("summary"), { target: { value: "The farrier left early" } });
   }
   const COMPLAINT = caseRow({ id: "dsp-new", kind: "service_complaint", status: "submitted", version: 1, lines: [], disputed_amount: 0,
-    summary: "The farrier left early" });
+    summary: "The farrier left early", created_at: "2026-12-06T10:00:00Z",
+    // sent in one go, with no lines to hold: the intake and the one event a send then adds
+    events: [event("intake", "2026-12-06T10:00:00Z", { kind: "service_complaint" }), event("classify", "2026-12-06T10:00:00Z", { kind: "service_complaint" })] });
 
   test.each(ERRORS)("%s: the list is read again, and the form does not say nothing was sent", async (_, error) => {
     let reread;
