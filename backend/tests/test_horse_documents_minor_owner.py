@@ -329,3 +329,181 @@ def test_a_link_that_no_longer_stands_takes_the_page_with_it(client, world):
     hid = world["hid"]
     assert not any(h.get("guarded") for h in client.get("/api/owner/horses", headers=headers).json()["items"])
     assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
+
+
+def _tell_the_minor_owner(client, world):
+    """The manager tells the horse's minor owner, the only owner then, of a care-plan change, with its reason."""
+    hid = world["hid"]
+    change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10"}
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={**change, "notify_owner": True})
+    assert saved.status_code == 200, saved.text
+    update = world["db"].owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+    assert update["audience_user_ids"] == [world["owner_id"]]   # FF11-1: published to the minor owner
+    return update
+
+
+def _reason_read_by(client, world, headers):
+    listed = client.get(f"/api/horse-ledger/{world['hid']}/care-plan-changes", headers=headers)
+    assert listed.status_code == 200, listed.text
+    return listed.json()["changes"][0].get("reason")
+
+
+def test_the_guardian_reads_the_reason_their_ward_was_told(client, world):
+    # FF-11-R005, FF11-1: a care-plan reason released because the owner was told reaches the readers that update was
+    # published to; a verified guardian reads for the minor owner it was published to, as before (C47 off here).
+    headers, _ = guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_a_later_co_owner_does_not_read_the_reason_told_to_the_minor_owner(client, world):
+    # FF-11-R005, FF11-1: reading for a ward is the verified guardian's alone; a co-owner added after the minor owner
+    # was told is not among that update's readers and reads no reason.
+    guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    co = _signup(client)
+    _place(world["db"], co["user"]["id"], world["bid"], "horse_owner")
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"secondary_owner_ids": [co["user"]["id"]]}})
+    assert _reason_read_by(client, world, {"Authorization": f"Bearer {co['token']}"}) is None
+
+
+def test_the_guardian_reads_an_older_told_reason_only_with_proof_their_ward_was_told(client, world):
+    # FF-11-R005, FF11-1 (the lead, 6 Dec 2026; the B12 ruling, 8 Dec 2026): an update told before audiences were
+    # recorded releases its reason only to a reader shown, by dated evidence, to have been told; for a guardian, their
+    # ward. A delivery record naming the ward is not that evidence on its own. No evidence: withheld.
+    from datetime import datetime, timedelta
+    from core import owner_update_email as oue
+    headers, _ = guardian(client, world)
+    update = _tell_the_minor_owner(client, world)
+    db = world["db"]
+    db.owner_updates.update_one({"id": update["id"]}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
+    db.task_events.delete_many({"id": oue.event_id(update["id"])})   # and no delivery record, whatever the save wrote
+    assert _reason_read_by(client, world, headers) is None
+    db.task_events.insert_one({   # the update's delivery record, as emit_care_update wrote it, naming the ward
+        "id": oue.event_id(update["id"]), "tenant_id": oue.TENANT, "barn_id": update["barn_id"], "event_type": oue.EVENT_TYPE,
+        "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [world["owner_id"]],
+        "payload_snapshot": {"owner_update_id": update["id"], "priority": "routine"}, "dispatched_at": update["published_at"]})
+    assert _reason_read_by(client, world, headers) is None   # the record alone proves nothing
+    bought = (datetime.fromisoformat(update["published_at"]) - timedelta(days=1)).isoformat()
+    db.horse_transfer_requests.insert_one({"id": "tr-dated", "horse_id": world["hid"], "status": "accepted",
+                                           "accepted_at": bought, "from_owner_people": ["earlier-owner"],
+                                           "to_owner_user_id": world["owner_id"]})
+    db.horses.update_one({"id": world["hid"]}, {"$set": {"ownership_transfer_last_id": "tr-dated",
+                                                         "ownership_transfer_last_at": bought}})
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"   # the ward's dated ownership proves it
+
+
+def test_a_guardian_is_judged_as_their_ward_for_an_older_told_reason(client, world):
+    # FF-11-R005 (the lead, 6 Dec 2026): "A guardian reads on behalf of a qualifying minor." A delivery record naming
+    # the guardian, not the ward, shows nothing about the ward, as for the update itself (routes/owner_updates).
+    from core import owner_update_email as oue
+    headers, guardian_id = guardian(client, world)
+    update = _tell_the_minor_owner(client, world)
+    db = world["db"]
+    db.owner_updates.update_one({"id": update["id"]}, {"$unset": {"audience_user_ids": ""}})   # as told before 6 Dec
+    db.task_events.delete_many({"id": oue.event_id(update["id"])})   # the only delivery record is the one below
+    db.task_events.insert_one({
+        "id": oue.event_id(update["id"]), "tenant_id": oue.TENANT, "barn_id": update["barn_id"], "event_type": oue.EVENT_TYPE,
+        "category": oue.CATEGORY, "occurred_at": update["published_at"], "recipient_user_ids": [guardian_id],
+        "payload_snapshot": {"owner_update_id": update["id"], "priority": "routine"}, "dispatched_at": update["published_at"]})
+    assert _reason_read_by(client, world, headers) is None
+
+
+def test_a_guardian_reads_no_reason_told_before_their_ward_joined_the_owner_record(client, world):
+    # FF-11-R005: the horse names an owner record; the minor joined it after the owner was told. The update was published
+    # to the record's people then, which the minor was not, so their guardian reads no reason (no record id stands in).
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    db.owners.insert_one({"id": "rec_x", "barn_id": world["bid"], "user_ids": []})
+    db.horses.update_one({"id": hid}, {"$set": {"owner_id": "rec_x"}})
+    change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10"}
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json={**change, "notify_owner": True})
+    assert saved.status_code == 200, saved.text
+    assert db.owner_updates.find_one({"id": saved.json()["owner_update_id"]})["audience_user_ids"] == ["rec_x"]
+    db.owners.update_one({"id": "rec_x"}, {"$push": {"user_ids": world["owner_id"]}})   # the minor joins the record now
+    assert _reason_read_by(client, world, headers) is None
+
+
+# ---------------- From CodeRabbit's first review of A (d4ea9ecf, 7 Dec 2026) ----------------
+
+def test_a_guardian_who_also_co_owns_the_horse_reads_the_reason_their_ward_was_told(client, world):
+    # Owning the horse too adds the guardian's own reading to the ward's; it never takes the ward's away. A co-owner
+    # with no ward it was told to still reads no reason (test_a_later_co_owner_does_not_read_the_reason_told_to_the_minor_owner).
+    headers, guardian_id = guardian(client, world, role="horse_owner")
+    _tell_the_minor_owner(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"secondary_owner_ids": [guardian_id]}})
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_a_guardian_reads_the_reason_told_to_a_ward_stored_alone_on_a_list_owner_field(client, world):
+    # One id stored alone on a list owner field is that owner, for a guardian's ward as for the update's audience
+    # (core/owner_update_publication.audience_at_publish).
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    adult = _signup(client)
+    _place(db, adult["user"]["id"], world["bid"], "horse_owner")
+    db.horses.update_one({"id": hid}, {"$set": {"owner_id": adult["user"]["id"], "secondary_owner_ids": world["owner_id"]}})
+    change = {"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "Kicks the wall at night",
+              "effective_date": "2026-12-10", "notify_owner": True}
+    saved = client.post(f"/api/horse-ledger/{hid}/care-plan-changes", headers=world["mgr"], json=change)
+    assert saved.status_code == 200, saved.text
+    update = db.owner_updates.find_one({"id": saved.json()["owner_update_id"]}, {"_id": 0})
+    assert world["owner_id"] in update["audience_user_ids"]
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_a_guardian_reads_the_reason_told_to_a_ward_stored_as_a_list_on_a_single_owner_field(client, world):
+    # Every owner field is read one way, as core/ownership_period reads it: a list on a single owner field names its ids,
+    # so the minor named that way is still the ward their guardian reads for.
+    headers, _ = guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"owner_id": [world["owner_id"]]}})
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+
+
+def test_a_guardian_reads_a_reason_told_to_their_ward_who_leases_the_horse(client, world, monkeypatch):
+    # FF-11-R005: with C47 on, a guardian also reads for a ward who leases the horse (owner_update_readers.guardian_horses),
+    # as the update itself shows them; the told reason follows the same decision.
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    headers, guardian_id = guardian(client, world)
+    update = _tell_the_minor_owner(client, world)
+    db, hid, bid = world["db"], world["hid"], world["bid"]
+    db.users.insert_one({"id": "kid2", "barn_id": bid, "role": "horse_owner", "account_status": "active",
+                         "role_status": "active", "minor_status": "minor_13_to_17", "full_name": "Sam Lee",
+                         "email": "kid2@example.test"})
+    db.student_profiles.insert_one({"id": "s_kid2", "barn_id": bid, "user_id": "kid2", "minor_status": "minor_13_to_17",
+                                    "birthdate": "2012-05-01"})
+    db.guardian_links.insert_one({"id": "gl_kid2", "barn_id": bid, "guardian_user_id": guardian_id,
+                                  "student_profile_id": "s_kid2", "status": "active", "version": 1,
+                                  "authority_scopes": ["COMMUNICATION"]})
+    db.horses.update_one({"id": hid}, {"$set": {"lessee_user_ids": ["kid2"]}})
+    db.horse_access_grants.insert_one({"id": "lease-kid2", "horse_id": hid, "barn_id": bid, "grant_type": "lessee",
+                                       "grantee_user_id": "kid2", "status": "active", "ends_at": None})
+    db.owner_updates.update_one({"id": update["id"]}, {"$set": {"audience_user_ids": ["kid2"]}})   # told to the lessee only
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+    db.owner_updates.update_one({"id": update["id"]}, {"$set": {"audience_user_ids": ["someone-else"]}})
+    assert _reason_read_by(client, world, headers) is None
+
+
+def test_a_failed_lessee_lookup_does_not_withhold_the_reason_a_guardian_reads_for_their_ward(client, world, monkeypatch):
+    # FF-11-R005, FF11-1: each way a reader may have been told is found on its own. The first lessee lookup is the
+    # history's access check, where the guardian link admits them; when the next, of whether they lease the horse
+    # themselves, fails, they still read the reason told to their ward.
+    headers, _ = guardian(client, world)
+    _tell_the_minor_owner(client, world)
+    from routes import horse_ledger
+    admitted = horse_ledger.is_active_lessee
+    calls = []
+
+    async def fails_after_admission(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return await admitted(*args, **kwargs)
+        raise RuntimeError("lessee lookup unreadable")
+
+    monkeypatch.setattr(horse_ledger, "is_active_lessee", fails_after_admission)
+    assert _reason_read_by(client, world, headers) == "Kicks the wall at night"
+    assert len(calls) == 2   # admitted, then the failed lookup of the guardian's own reading
+

@@ -21,7 +21,7 @@ from fastapi import FastAPI
 BARN = "barn-r13"
 PEOPLE = {
     "mgr": {"role": "barn_manager"},          # management without a training program: may not message minors
-    "tr": {"role": "trainer"},                # any trainer may
+    "tr": {"role": "trainer"},                # any trainer may; the horses' own trainer (FF-11-R005, FF11-2)
     "kid": {"role": "horse_owner", "full_name": "Tia Rider", "birthdate": "2011-05-01", "minor_status": "minor_13_to_17"},
     "adult": {"role": "horse_owner", "birthdate": "1980-01-01", "minor_status": "adult"},
     "mom": {"role": "parent", "birthdate": "1980-01-01", "minor_status": "adult"},
@@ -31,6 +31,11 @@ PEOPLE = {
 }
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _mongo_for_this_module(_require_mongo):
+    """Every scenario here runs on a real MongoDB: the shared gate skips locally without one and fails in CI."""
+
+
 def _scenario(callback, *, c47=True, link=None, seed=None):
     async def run():
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
@@ -38,8 +43,8 @@ def _scenario(callback, *, c47=True, link=None, seed=None):
         for uid, extra in PEOPLE.items():
             await db.users.insert_one({"id": uid, "barn_id": BARN, "email": f"{uid}@example.test", "account_status": "active",
                                        "role_status": "active", "full_name": uid.title(), **extra})
-        await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Halo", "owner_id": "kid"},
-                                     {"id": "h2", "barn_id": BARN, "name": "Mercury", "owner_id": "adult"}])
+        await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Halo", "trainer_id": "tr", "owner_id": "kid"},
+                                     {"id": "h2", "barn_id": BARN, "name": "Mercury", "trainer_id": "tr", "owner_id": "adult"}])
         await db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "user_id": "kid", "birthdate": "2011-05-01",
                                               "minor_status": "minor_13_to_17"})
         await db.guardian_links.insert_one({"id": "gl-mom", "barn_id": BARN, "student_profile_id": "sp-kid",
@@ -74,6 +79,18 @@ def _scenario(callback, *, c47=True, link=None, seed=None):
             os.environ.pop("COMMS_FEATURES", None)
         else:
             os.environ["COMMS_FEATURES"] = old
+
+
+async def _owner_since(db, horse_id, at="2026-09-01T00:00:00+00:00"):
+    """FF-11-R005 (the lead, 6 Dec 2026): the horse's present owner began owning it with a recorded change of hands at
+    ``at`` (core/ownership_period), the evidence that they read an update published since then, before audiences
+    were recorded. The rows these tests insert directly are such older updates."""
+    tid = f"tr-{horse_id}"
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, "owner_id": 1})
+    await db.horse_transfer_requests.insert_one({"id": tid, "horse_id": horse_id, "status": "accepted", "accepted_at": at,
+                                                 "from_owner_people": ["earlier-owner"], "from_owner_user_id": "earlier-owner",
+                                                 "to_owner_user_id": (horse or {}).get("owner_id")})   # its new owner
+    await db.horses.update_one({"id": horse_id}, {"$set": {"ownership_transfer_last_id": tid, "ownership_transfer_last_at": at}})
 
 
 async def _publish(as_, author, horse="h1", body="A good session."):
@@ -148,6 +165,7 @@ def test_an_unstamped_older_update_is_decided_from_the_authors_standing_now():
     async def check(db, as_):
         base = {"barn_id": BARN, "horse_id": "h1", "body": "Old.", "kind": "routine", "visibility": "owner_facing",
                 "status": "published", "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00"}
+        await _owner_since(db, "h1")
         await db.owner_updates.insert_many([{**base, "id": "old-mgr", "author_user_id": "mgr"},
                                             {**base, "id": "old-tr", "author_user_id": "tr"},
                                             {**base, "id": "old-gone", "author_user_id": "nobody"}])
@@ -260,9 +278,40 @@ def test_an_owner_who_is_also_a_guardian_reads_both_and_only_the_childs_are_labe
     _scenario(check, seed=seed)
 
 
+def test_a_guardian_reads_an_older_update_only_with_proof_their_child_was_sent_it():
+    async def check(db, as_):   # FF-11-R005, FF11-1 (the lead, 6 Dec 2026; the B12 ruling, 8 Dec): published before audiences were recorded
+        from core import owner_update_email as oue
+        for uid, at in (("older-a", "2026-10-01T10:00:00+00:00"), ("older-b", "2026-11-01T10:00:00+00:00")):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": BARN, "body": "An older update.", "kind": "routine",
+                "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "tr",
+                "published_by": "tr", "published_at": at, "created_at": at, "updated_at": at, "archived_at": None})
+        await _owner_since(db, "h1", "2026-10-15T10:00:00+00:00")   # Tia's ownership, dated between the two
+        at = "2026-10-01T10:00:00+00:00"
+        await db.task_events.insert_one({   # older-a's delivery record, as emit_care_update wrote it, naming the child
+            "id": oue.event_id("older-a"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
+            "category": oue.CATEGORY, "occurred_at": at, "recipient_user_ids": ["kid"],
+            "payload_snapshot": {"owner_update_id": "older-a", "priority": "routine"}, "dispatched_at": at})
+        assert [u["id"] for u in (await as_("mom").get("/api/owner-updates")).json()] == ["older-b"]
+        assert (await as_("mom").get("/api/owner-updates/older-a")).status_code == 404   # named, but dated after it
+        assert (await as_("mom").get("/api/owner-updates/older-b")).status_code == 200
+    _scenario(check)
+
+
+def test_a_guardian_reads_no_update_published_before_their_child_owned_the_horse():
+    async def check(db, as_):   # FF-11-R005, FF11-1: the audience is fixed at publish, for a ward as for anyone
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "adult"}})
+        earlier = await _publish(as_, "mgr", body="Before Tia owned him.")
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "kid"}})
+        later = await _publish(as_, "mgr", body="After.")
+        assert [u["id"] for u in (await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})).json()] == [later["id"]]
+        assert (await as_("mom").get(f"/api/owner-updates/{earlier['id']}")).status_code == 404
+    _scenario(check)
+
+
 def test_a_guardian_reads_the_horse_their_child_leases_and_two_wards_are_both_named():
     async def seed(db):
-        await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Comet", "owner_id": "adult",
+        await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Comet", "trainer_id": "tr", "owner_id": "adult",
                                     "lessee_user_ids": ["kid"]})
         await db.horse_access_grants.insert_one({"id": "lease-h3", "horse_id": "h3", "barn_id": BARN, "grant_type": "lessee",
                                                  "grantee_user_id": "kid", "status": "active", "ends_at": None})
@@ -279,7 +328,7 @@ def test_a_guardian_reads_the_horse_their_child_leases_and_two_wards_are_both_na
 
 def test_a_guardian_never_reads_care_updates_their_child_could_not():
     async def seed(db):
-        await db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dot", "owner_id": "rkid"})
+        await db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dot", "trainer_id": "tr", "owner_id": "rkid"})
         await _ward(db, "rkid", "sp-rkid")
 
     async def check(db, as_):
@@ -299,7 +348,11 @@ def test_a_failed_author_check_hides_the_update(monkeypatch):
     async def check(db, as_):
         await db.owner_updates.insert_one({"id": "old", "barn_id": BARN, "horse_id": "h1", "body": "Old.", "kind": "routine",
                                            "visibility": "owner_facing", "status": "published", "author_user_id": "tr",
-                                           "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00"})
+                                           "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00",
+                                           "audience_user_ids": ["kid"]})
+        # Published to Tia by an author who may message minors, so only the author check can hide it.
+        assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == ["old"]
+        assert (await as_("kid").get("/api/owner-updates/old")).status_code == 200
         monkeypatch.setattr(readers, "_eligible", broken)
         assert (await as_("kid").get("/api/owner-updates")).json() == []
         assert (await as_("kid").get("/api/owner-updates/old")).status_code == 404
@@ -311,7 +364,7 @@ def test_training_counts_every_ward_who_owns_the_horse_whatever_their_role_and_n
     owns the horse counts, two wards are both read, and a ward who only leases it gives the guardian nothing."""
     async def seed(db):
         await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["rkid"]}})
-        await db.horses.insert_one({"id": "h5", "barn_id": BARN, "name": "Echo", "owner_id": "adult", "lessee_user_ids": ["sib"]})
+        await db.horses.insert_one({"id": "h5", "barn_id": BARN, "name": "Echo", "trainer_id": "tr", "owner_id": "adult", "lessee_user_ids": ["sib"]})
         await db.horse_access_grants.insert_one({"id": "lease-h5", "horse_id": "h5", "barn_id": BARN, "grant_type": "lessee",
                                                  "grantee_user_id": "sib", "status": "active", "ends_at": None})
         await _ward(db, "rkid", "sp-rkid")
@@ -348,6 +401,7 @@ def test_a_minors_ai_weekly_summary_uses_only_the_updates_the_app_shows_them(c47
         recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
         base = {"barn_id": BARN, "horse_id": "h1", "body": "A session.", "kind": "routine", "visibility": "owner_facing",
                 "status": "published", "published_at": recent}
+        await _owner_since(db, "h1")
         await db.owner_updates.insert_many([{**base, "id": "u-mgr", "author_user_id": "mgr", "author_may_reach_minors": False},
                                             {**base, "id": "u-tr", "author_user_id": "tr", "author_may_reach_minors": True},
                                             {**base, "id": "u-old", "author_user_id": "mgr"}])
@@ -365,6 +419,7 @@ def test_an_adults_ai_weekly_summary_is_unchanged_with_c47_on():
         from core import ai_horse_week
         await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
         recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        await _owner_since(db, "h2")
         await db.owner_updates.insert_one({"id": "u-mgr", "barn_id": BARN, "horse_id": "h2", "body": "x", "kind": "routine",
                                            "visibility": "owner_facing", "status": "published", "published_at": recent,
                                            "author_user_id": "mgr", "author_may_reach_minors": False})
@@ -382,6 +437,7 @@ def test_hidden_updates_never_crowd_a_minors_visible_ones_out_of_the_summary():
         await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
         now = datetime.now(timezone.utc)
         base = {"barn_id": BARN, "horse_id": "h1", "body": "x", "kind": "routine", "visibility": "owner_facing", "status": "published"}
+        await _owner_since(db, "h1")
         await db.owner_updates.insert_many(
             [{**base, "id": f"u-mgr{i}", "author_user_id": "mgr", "author_may_reach_minors": False,
               "published_at": (now - timedelta(minutes=i + 1)).isoformat()} for i in range(ai_horse_week.CAP + 2)]
@@ -399,7 +455,7 @@ def test_a_ward_linked_only_through_a_rider_row_is_found():
         await db.users.insert_one({"id": "rr", "barn_id": BARN, "email": "rr@example.test", "account_status": "active",
                                    "role_status": "active", "role": "horse_owner", "full_name": "Ria Rider",
                                    "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
-        await db.horses.insert_one({"id": "h6", "barn_id": BARN, "name": "Fable", "owner_id": "rr"})
+        await db.horses.insert_one({"id": "h6", "barn_id": BARN, "name": "Fable", "trainer_id": "tr", "owner_id": "rr"})
         await db.student_profiles.insert_one({"id": "sp-rr", "barn_id": BARN, "birthdate": "2012-05-01",
                                               "minor_status": "minor_13_to_17"})
         await db.riders.insert_many([{"id": "r-rr", "barn_id": BARN, "user_id": "rr", "student_profile_id": "sp-rr"},
@@ -444,7 +500,7 @@ def test_a_rider_row_alone_never_makes_a_ward_of_someone_with_their_own_profile_
             # account's own and name mom: only the rule tested here keeps her out.
             await db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"birthdate": "2018-05-01",
                                                                             "minor_status": "under_13"}})
-        await db.horses.insert_one({"id": "h7", "barn_id": BARN, "name": "Gale", "owner_id": "other"})
+        await db.horses.insert_one({"id": "h7", "barn_id": BARN, "name": "Gale", "trainer_id": "tr", "owner_id": "other"})
         await db.riders.insert_one({"id": "r-mis", "barn_id": BARN, "user_id": "other", "student_profile_id": "sp-kid"})
 
     async def check(db, as_):
@@ -528,9 +584,171 @@ def test_updates_from_a_care_plan_change_or_the_migration_reach_the_owner_as_the
                 "author_user_id": "tr", "status": "published", "published_at": at, "published_by": "tr",
                 "reviewed_by": None, "review_note": None, "archived_at": None, "archived_by": None,
                 "source": {"kind": "care_plan_change", "id": "cpc-1"}, "created_at": at, "updated_at": at,
-                "author_may_reach_minors": True}
+                "author_may_reach_minors": True, "audience_user_ids": ["adult"]}   # FF-11-R005: recorded as it is told
+        await _owner_since(db, "h2")   # the migrated row has no audience: it reads by the owner's recorded ownership
         await db.owner_updates.insert_many([legacy, care])
         listed = (await as_("adult").get("/api/owner-updates")).json()
         assert sorted(u["id"] for u in listed) == sorted([legacy["id"], "ou_care"])
         assert [set(u) for u in listed] == [OWNER_COPY, OWNER_COPY]
     _scenario(check)
+
+
+# ---------------- From CodeRabbit's first review of FF-11-R005 A (d4ea9ecf, 7 Dec 2026) ----------------
+
+def test_a_guardian_who_later_co_owns_their_childs_horse_still_reads_what_was_published_to_the_child():
+    """Owning the horse too adds the guardian's own reading to the child's; it never takes the child's away. What was
+    published to the child alone stays the child's copy, named; what was published to them both reads as their own."""
+    async def seed(db):
+        await db.guardian_links.insert_one({"id": "gl-adult", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "adult", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"]})
+
+    async def check(db, as_):
+        kids = await _publish(as_, "tr")   # published to Tia alone
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["adult"]}})
+        both = await _publish(as_, "tr", body="After the guardian joined.")
+        got = {u["id"]: u for u in (await as_("adult").get("/api/owner-updates", params={"horse_id": "h1"})).json()}
+        assert set(got) == {kids["id"], both["id"]}
+        assert got[kids["id"]]["for_child"] == "Tia" and "for_child" not in got[both["id"]]
+        alone = await as_("adult").get(f"/api/owner-updates/{kids['id']}")
+        assert alone.status_code == 200 and alone.json()["for_child"] == "Tia"
+        own = await as_("adult").get(f"/api/owner-updates/{both['id']}")
+        assert own.status_code == 200 and "for_child" not in own.json()
+    _scenario(check, seed=seed)
+
+
+def test_a_guardian_reads_for_a_child_stored_alone_on_a_list_owner_field():
+    """One id stored alone on a list owner field is that owner: the child named that way is a ward their guardian reads
+    for, as the update's audience counts them (core/owner_update_publication.audience_at_publish)."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "adult", "secondary_owner_ids": "kid"}})
+        update = await _publish(as_, "tr")
+        assert "kid" in (await db.owner_updates.find_one({"id": update["id"]}))["audience_user_ids"]
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+        single = await as_("mom").get(f"/api/owner-updates/{update['id']}")
+        assert single.status_code == 200 and single.json()["for_child"] == "Tia"
+    _scenario(check)
+
+
+def test_an_unreadable_value_on_a_list_owner_field_does_not_fail_a_guardians_read():
+    """A list owner field holding something that is not an id names nobody: the guardian still reads for the child named
+    elsewhere on the horse, and the read never fails."""
+    async def check(db, as_):
+        update = await _publish(as_, "tr")
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": {"not": "an id"}}})
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+    _scenario(check)
+
+
+@pytest.mark.parametrize("field, value", [("primary_owner_id", {"not": "an id"}), ("owner_id", ["kid"])],
+                         ids=["not_an_id", "a_list"])
+def test_every_owner_field_is_read_the_same_way_for_a_guardian(field, value):
+    """A single owner field is read as the list fields are, and as the ownership period reads it: a value that is not an
+    id names nobody and never fails the read, and a list names its ids."""
+    async def check(db, as_):
+        update = await _publish(as_, "tr")
+        await db.horses.update_one({"id": "h1"}, {"$set": {field: value}})
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+    _scenario(check)
+
+
+# ---------------- From CodeRabbit's second review of FF-11-R005 A (ca6b5f72, 8 Dec 2026) ----------------
+
+def test_a_guardian_reads_an_older_update_only_for_a_ward_who_passes_both_checks():
+    """A guardian's copy names each ward who may read the update on their own: it was published to that ward, and the
+    previous owner's fence lets that ward read it. One ward passing one check and another ward the other is not enough.
+    Tia owned Halo before the last change of hands (1 Sep), and was added back after it with no date, so the fence lets
+    her read what was billed before it; her lease from 20 Jul is what dates her, so nothing dated shows she was sent the
+    bill of 15 Jul (its delivery record names her, which alone proves nothing). Sam leased Halo from 1 Jul and bought it
+    at that change, which left him the sole owner, so the fence hides what was billed before it from him."""
+    sold, before, since = "2026-09-01T00:00:00+00:00", "2026-08-01T00:00:00+00:00", "2026-10-01T00:00:00+00:00"
+    earlier = "2026-07-15T00:00:00+00:00"
+
+    async def seed(db):
+        await _ward(db, "sib", "sp-sib")
+        await db.horse_transfer_requests.insert_one({"id": "tr-h1", "horse_id": "h1", "status": "accepted",
+                                                     "accepted_at": sold, "from_owner_people": ["kid"],
+                                                     "to_owner_user_id": "sib"})   # Sam bought Halo
+        await db.horse_access_grants.insert_one({   # Tia's lease, from 20 Jul
+            "id": "lease-kid", "horse_id": "h1", "barn_id": BARN, "grant_type": "lessee", "grantee_user_id": "kid",
+            "status": "active", "activated_at": "2026-07-20T00:00:00+00:00", "ends_at": None,
+            "history": [{"at": "2026-07-20T00:00:00+00:00", "event": "granted"}]})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "sib", "secondary_owner_ids": ["kid"],   # Tia added back
+                                                           "ownership_transfer_last_id": "tr-h1",
+                                                           "ownership_transfer_last_at": sold}})
+        await db.horse_access_grants.insert_one({   # Sam's lease, active when the older update was published
+            "id": "lease-sib", "horse_id": "h1", "barn_id": BARN, "grant_type": "lessee", "grantee_user_id": "sib",
+            "status": "expired", "activated_at": "2026-07-01T00:00:00+00:00", "ends_at": sold,
+            "history": [{"at": "2026-07-01T00:00:00+00:00", "event": "granted"}, {"at": sold, "event": "expired"}]})
+
+    async def check(db, as_):
+        from core import owner_update_email as oue
+        for uid, at in (("older", earlier), ("older-told", before), ("later", since)):
+            await db.owner_updates.insert_one({
+                "id": uid, "horse_id": "h1", "barn_id": BARN, "body": "An older bill.", "kind": "billing",
+                "visibility": "owner_facing", "status": "published", "sensitive": False, "author_user_id": "tr",
+                "published_by": "tr", "published_at": at, "created_at": at, "updated_at": at, "archived_at": None})
+        await db.task_events.insert_one({   # older's delivery record, naming Tia: on its own it proves nothing
+            "id": oue.event_id("older"), "tenant_id": oue.TENANT, "barn_id": BARN, "event_type": oue.EVENT_TYPE,
+            "category": oue.CATEGORY, "occurred_at": earlier, "recipient_user_ids": ["kid"],
+            "payload_snapshot": {"owner_update_id": "older", "priority": "routine"}, "dispatched_at": earlier})
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert sorted((u["id"], u.get("for_child")) for u in listed.json()) == [("later", "Tia and Sam"),
+                                                                                  ("older-told", "Tia")]
+        assert (await as_("mom").get("/api/owner-updates/older")).status_code == 404
+        single = await as_("mom").get("/api/owner-updates/older-told")
+        assert single.status_code == 200 and single.json()["for_child"] == "Tia"
+    _scenario(check, seed=seed)
+
+
+# ---------------- From CodeRabbit's incremental review of A (ca6b5f72, 8 Dec 2026) ----------------
+
+def test_an_update_published_while_a_single_owner_field_holds_a_list_names_each_id_in_it():
+    """Every owner field is read one way when an update is published, as the ownership period reads it: a list names
+    its ids, and a value that is not an id names nobody. Neither is recorded as text."""
+    async def check(db, as_):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": ["kid"], "primary_owner_id": {"not": "an id"}}})
+        update = await _publish(as_, "tr")
+        assert (await db.owner_updates.find_one({"id": update["id"]}))["audience_user_ids"] == ["kid"]
+        listed = await as_("mom").get("/api/owner-updates", params={"horse_id": "h1"})
+        assert listed.status_code == 200, listed.text
+        assert [(u["id"], u.get("for_child")) for u in listed.json()] == [(update["id"], "Tia")]
+    _scenario(check)
+
+
+@pytest.mark.parametrize("hidden, shown, listed, audit", [
+    (501, 1, 1, {"kind": "care", "hidden": 501, "shown": 1}),   # every hidden one newer: two pages to find the one shown
+    (1, 501, 500, {"kind": "care", "hidden": 1, "shown": 501}),  # the list fills on the second page
+], ids=["hidden_first", "full"])
+def test_a_minor_owners_list_leaves_one_audit_row_however_many_pages_it_reads(hidden, shown, listed, audit):
+    """The list is read a page at a time. The updates hidden from a minor owner are counted across every page, and the
+    read leaves one ids-free audit row, as it did when the list was one read, also when the list fills up. Shown counts
+    the updates the check let through, as before: the whole of the last page read."""
+    hidden_at, shown_at = "2026-11-02T00:00:00+00:00", "2026-11-01T00:00:00+00:00"
+
+    async def seed(db):
+        await db.owner_updates.insert_many([{
+            "id": f"hidden-{n:04d}", "horse_id": "h1", "barn_id": BARN, "body": "Hidden.", "kind": "routine",
+            "visibility": "owner_facing", "status": "published", "author_user_id": "mgr", "published_by": "mgr",
+            "author_may_reach_minors": False, "audience_user_ids": ["kid"], "published_at": hidden_at,
+            "created_at": hidden_at} for n in range(hidden)])
+        await db.owner_updates.insert_many([{
+            "id": f"shown-{n:04d}", "horse_id": "h1", "barn_id": BARN, "body": "Shown.", "kind": "routine",
+            "visibility": "owner_facing", "status": "published", "author_user_id": "tr", "published_by": "tr",
+            "author_may_reach_minors": True, "audience_user_ids": ["kid"], "published_at": shown_at,
+            "created_at": shown_at} for n in range(shown)])
+
+    async def check(db, as_):
+        got = await as_("kid").get("/api/owner-updates")
+        assert got.status_code == 200, got.text
+        assert len(got.json()) == listed and {u["body"] for u in got.json()} == {"Shown."}
+        rows = await db.audit_log.find({"action": "minor_communication.owner_update_hidden"}, {"_id": 0}).to_list(10)
+        assert [r["metadata"] for r in rows] == [audit]
+    _scenario(check, seed=seed)

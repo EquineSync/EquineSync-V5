@@ -62,7 +62,8 @@ def _run(callback, *, c47=True):
 
 def _care(uid, author, **extra):
     return {"id": uid, "barn_id": BARN, "horse_id": "h1", "body": "Session.", "kind": "routine", "visibility": "owner_facing",
-            "status": "published", "author_user_id": author, "published_at": _iso(NOW - timedelta(hours=1)), **extra}
+            "status": "published", "author_user_id": author, "published_at": _iso(NOW - timedelta(hours=1)),
+            "audience_user_ids": ["adult", "kid"], **extra}   # FF-11-R005, FF11-1: the owners it was published to
 
 
 def _training(uid, publisher, **extra):

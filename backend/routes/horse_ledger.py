@@ -1185,7 +1185,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
         await care_ledger_turnout.gate_save(db, user, horse, existing,
                                             cir.profile_after(existing, _field_sets(updates, existing)), horse_changes)
+        from core import owner_update_publication as publication
         now_iso = datetime.now(timezone.utc).isoformat()
+        audience = None
+        if (body or {}).get("notify_owner"):
+            # FF-11-R005, FF11-1: the update's readers are the horse's as it is at its publication time, taken first,
+            # read again after the checks and before anything is written: a change of hands while the save was checked
+            # publishes to the new owner, and one that lands after this read is dated after the update. A read that
+            # fails, finds the horse no longer in this barn, or finds a change of hands dated after the publication
+            # time, saves nothing.
+            current = await db.horses.find_one({"id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0})
+            if current is None:
+                raise HTTPException(409, "The horse changed while this was being saved. Open it again before saving.")
+            if publication.changed_hands_after(current, now_iso):
+                raise HTTPException(409, "The horse's last change of hands is dated after this save. Check who owns "
+                                         "it before telling the owner.")
+            audience = await publication.audience_at_publish(db, current)
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
@@ -1238,6 +1253,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             from core import owner_update_readers  # C47 row 13: may the author reach a minor reader
             update_doc.update(await owner_update_readers.stamp(db, horse["barn_id"], user.get("id")))
+            update_doc[publication.AUDIENCE] = audience   # FF-11-R005, FF11-1: its readers, as read before the writes
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
@@ -1272,6 +1288,47 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The values (and what they replaced) wait for the reviewed notes release.
         # The reason is staff's typed text: it reaches the owner only where it did before (a change touching a
         # field owners already saw, or one the owner was told about, as that update carried it).
+        # FF-11-R005, FF11-1: a reason released because the owner was told goes only to the readers that update was
+        # published to (the reader, or the minors a guardian reads for); one told before audiences were recorded, only
+        # with evidence that they were among them (core/owner_update_publication), and withheld without it.
+        from core import owner_update_publication as publication
+        from core import owner_update_readers
+        told_ids = [r["owner_update_id"] for r in rows if r.get("notify_owner") and r.get("owner_update_id")]
+        # An owner or lessee of the horse reads as themselves. A guardian reads for a ward ("on behalf of a qualifying
+        # minor", the lead, 6 Dec 2026), judged as the ward, as routes/owner_updates judges them: by the C47 link
+        # (owner_update_readers) or, as this view admits them, as the verified guardian of the horse's minor owner
+        # (care_item_instructions). A guardian who also owns or leases the horse is judged both ways, so keeps what was
+        # told to their ward; a co-owner with no such ward reads only what was told to them.
+        # If the updates cannot be read, nothing shows who was told: the history still reads, and only the reasons that
+        # telling them released are withheld. Each way of reading is found on its own: one that cannot be found proves
+        # nothing, and the others still count.
+        import logging
+        try:
+            told = {u["id"]: u for u in await db.owner_updates.find(
+                {"id": {"$in": told_ids}},
+                {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1, "published_at": 1, publication.AUDIENCE: 1}).to_list(len(told_ids) or 1)} \
+                if told_ids else {}
+        except Exception:
+            logging.getLogger(__name__).exception("told updates unreadable for the care history of horse=%s", horse_id)
+            told = {}
+
+        async def own_reading():
+            return [user.get("id")] if owns or await is_active_lessee(db, user, horse) else []
+
+        async def c47_wards():
+            return [uid for uid, _name in (await owner_update_readers.guardian_horses(db, user)).get(horse_id, [])]
+
+        async def verified_wards():
+            return await cii.guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "", known_only=True)
+
+        reader_ids: list = []
+        for source in (own_reading, c47_wards, verified_wards) if told else ():
+            try:
+                reader_ids += await source()
+            except Exception:
+                logging.getLogger(__name__).exception("told readers (%s) unreadable for the care history of horse=%s",
+                                                      source.__name__, horse_id)
+        proof: dict = {}
         projected = []
         for r in rows:
             fields = {}
@@ -1283,7 +1340,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 shown_before = shown_before or any(k in (_OWNER_SAFE_KEYS.get(section) or ()) for k in keys)
             if not fields:
                 continue
-            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if r.get("notify_owner") else None
+            was_told = r.get("notify_owner") and await publication.reaches(db, told.get(r.get("owner_update_id")) or {}, reader_ids, proof)
+            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if was_told else None
             projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": reason,
                               "created_at": r.get("created_at"), "created_by_name": r.get("created_by_name"), "fields": fields})
         return {"owner_view": True, "changes": projected}
@@ -3314,6 +3372,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
             if draft:
                 care_plan_authority.plan_write(draft, existing)
+        if horse and plan_change and body.get("notify_owner"):
+            # FF-11-R005, FF11-1: a horse whose last change of hands is dated after now has owners who were not its
+            # owners at this save's publication time. The save refuses it after its own checks; refused here first, a
+            # change of hands already recorded is a rejection rather than a claimed command left pending.
+            from core import owner_update_publication as publication
+            if publication.changed_hands_after(horse, datetime.now(timezone.utc).isoformat()):
+                raise HTTPException(409, "The horse's last change of hands is dated after now. Check who owns it before "
+                                         "telling the owner.")
     async def validate_policy_editor(body, user, context):
         _validate_policy_sections(body.get("sections"))
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)
