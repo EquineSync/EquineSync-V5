@@ -102,6 +102,40 @@ def test_the_barn_budget_is_shared_by_its_people(client, isolated_app_database, 
     _refused(_invite(client, "d@example.com"), "barn")
 
 
+def test_each_barn_has_its_own_budget_for_one_address(client, isolated_app_database, monkeypatch):
+    """The owed mutant M4 (#1461): the address budget is per barn. One barn spending it on an address leaves another
+    barn free to invite the same person."""
+    from core.auth import create_token
+    db = isolated_app_database
+    _world(db, client)
+    db.users.insert_one({"id": "manager-b", "email": "manager-b@example.com", "full_name": "Other Manager",
+                         "role": "barn_manager", "barn_id": "barn_c103_b", "email_verified": True,
+                         "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
+    made = _invite(client, UNKNOWN)
+    assert made.status_code in (200, 201), made.text
+    assert client.post(f"/api/invites/{made.json()['id']}/revoke", headers=MANAGER).status_code == 200
+    _refused(_invite(client, UNKNOWN), "address")
+    other = {"Authorization": f"Bearer {create_token('manager-b', 'barn_manager', 'barn_c103_b')}"}
+    theirs = client.post("/api/invites", headers=other, json={"email": UNKNOWN, "role": "horse_owner", "barn_id": "barn_c103_b"})
+    assert theirs.status_code in (200, 201), theirs.text
+
+
+def test_a_paid_status_that_cannot_be_read_keeps_the_usual_limits(client, isolated_app_database, monkeypatch):
+    """The owed mutant M7 (#1461): when the plan can't be read, the barn is treated as paid. A lookup failure never
+    lowers anyone's limit to the never-paid number."""
+    from core import paywall_gate
+    db = isolated_app_database
+    _world(db, client)
+    monkeypatch.setenv("OUTBOUND_INVITE_NEVER_PAID_CAP", "1")
+
+    async def unreadable(db_, workspace_id):
+        raise RuntimeError("synthetic plan read failure")
+    monkeypatch.setattr(paywall_gate, "workspace_has_paid", unreadable)
+    assert _invite(client, "a@example.com").status_code in (200, 201)
+    assert _invite(client, "b@example.com").status_code in (200, 201)   # the never-paid 1 would refuse this
+
+
 def test_a_guardian_invitation_counts_and_a_reused_one_does_not(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _world(db, client)
@@ -432,6 +466,34 @@ def test_the_team_steps_staff_invite_command_at_its_cap_answers_with_the_wait(_r
             assert refused.json()["detail"]["message"].startswith("You've sent 1 invitation email in the last 24 hours.")
             assert int(refused.headers["Retry-After"]) > 0
             assert await db.invites.count_documents({"email": "rider@example.com"}) == 0
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_staff_invite_commands_refusal_comes_from_its_preflight_not_from_the_send(_require_mongo, monkeypatch):
+    """The owed mutant M17 (#1461): at the cap, the Team step's staff-invite command is refused by its preflight
+    (routes/invites.py invite_setup_preflight), before the receipt is claimed and before the send path runs, so the
+    refused request never reaches outbound_invites.spend. Without the preflight the send still refuses and the claim
+    is released, so only the path differs, and this pins it."""
+    import httpx
+    from core import outbound_invites
+    from test_onboarding_recovery_commands import actor, body, run_db, setup_app
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+    real, spent = outbound_invites.spend, []
+
+    async def counting(db_, **kw):
+        spent.append(kw.get("address"))
+        return await real(db_, **kw)
+    monkeypatch.setattr(outbound_invites, "spend", counting)
+
+    async def check(db):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, actor())), base_url="http://test") as c:
+            first = await c.post("/onboarding/commands/staff-invite", json=body({"email": "groom@example.com", "role": "groom"}, request_id="request-0001"))
+            assert first.status_code == 200, first.text
+            refused = await c.post("/onboarding/commands/staff-invite", json=body({"email": "rider@example.com", "role": "groom"}, request_id="request-0002"))
+            assert refused.status_code == 429, refused.text
+        assert spent == ["groom@example.com"], spent   # the refused request never reached the send
     run_db(check)
 
 
