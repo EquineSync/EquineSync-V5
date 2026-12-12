@@ -141,6 +141,12 @@ export function refusal(error, fallback) {
   return fallback;
 }
 
+// An error in place of an answer: the app server's own failure (500, plain text) or a gateway's page (502, 504). It
+// does not say whether a write was recorded. A 5xx that carries the server's own sentence is not this: it is shown in
+// those words. One reaches a write through lib/api: a write answered 401 is sent again after a session refresh, and
+// a refresh answered 503 ("Could not confirm the session refresh. Sign in again.") is what the write is rejected with.
+export const errorInPlaceOfAnswer = (error) => error?.response?.status >= 500 && refusal(error, null) === null;
+
 // Dispute amounts are currency units rounded to 2 decimals (core _money), not cents.
 export const dollars = (value) => {
   const n = Number(value);

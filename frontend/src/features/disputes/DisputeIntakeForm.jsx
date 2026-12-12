@@ -1,7 +1,7 @@
 import React, { useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { FIELD, LinksEditor, cleanLinks } from "./DisputeFields";
-import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, newOperationId, refusal } from "./disputeWords";
+import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, errorInPlaceOfAnswer, newOperationId, refusal } from "./disputeWords";
 
 // FF-27-R008: the payer raises a dispute about one invoice (POST /disputes), or
 // saves it as a draft. The operation_id is the attempt's idempotency key: a retry
@@ -11,9 +11,14 @@ import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, newOperationId, refusal } f
 const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 // The server's own words for a bad line amount (core/dispute_cases.py _lines).
 const AMOUNT_WORDS = "A disputed amount is a number above zero and at most the line's amount.";
-const CHECKING = "The answer did not arrive. Reading your disputes again...";
-const LOST = "The answer did not arrive, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.";
-const LOST_UNREAD = "The answer did not arrive, so it is not known whether the case was saved, and your disputes could not be read again to check. Sending or saving this form again unchanged never makes a second case.";
+// No answer, or an error in its place (the app server's own 500 as plain text, a gateway's 502 or 504 page):
+// neither says whether the case was saved. A 5xx with the server's own sentence is shown in those words.
+const NO_ANSWER = "The answer did not arrive";
+const ERROR_BACK = "An error came back";
+const checking = (first) => `${first}. Reading your disputes again...`;
+const notKnown = (first, read) => (read
+  ? `${first}, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.`
+  : `${first}, so it is not known whether the case was saved, and your disputes could not be read again to check. Sending or saving this form again unchanged never makes a second case.`);
 
 export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel }) {
   const kinds = OPENABLE_KINDS.filter(([kind]) => !Array.isArray(disputes.kinds) || disputes.kinds.includes(kind));
@@ -65,11 +70,12 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
       onDone(data);
     } catch (error) {
       if (!current()) return;
-      if (!error?.response) {
+      if (!error?.response || errorInPlaceOfAnswer(error)) {
         // The case may have been saved: read the list again before another send is offered, and say so.
-        setNotice(CHECKING);
+        const first = error?.response ? ERROR_BACK : NO_ANSWER;
+        setNotice(checking(first));
         const read = await disputes.load();
-        if (current()) setNotice(read ? LOST : LOST_UNREAD);
+        if (current()) setNotice(notKnown(first, read));
         return;
       }
       setNotice(refusal(error, "The case could not be saved. Nothing was sent."));
