@@ -85,19 +85,20 @@ test("a handoff whose documents can no longer be opened says so and offers nothi
   expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
 });
 
-test("a document that cannot be opened says so and the list is read again", async () => {
+test("a document that is no longer handed over says so, and the list is read again", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockResolvedValueOnce({ data: { items: [] } });
   openProtectedFile.mockRejectedValueOnce(refusedOpen(404, "Document not found"));
   render(<DocumentHandoffsReceived horseId="h1" />);
   fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This document could not be opened, so the list is being read again."));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This document is no longer available to open here."));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByTestId("document-handoffs-received")).toBeNull());   // withdrawn meanwhile
 });
 
-test("a document that cannot be opened, and a list that cannot be read again, leaves the handoffs shown, marked as possibly out of date", async () => {
+// The list is read again after an Open answered 401, 403 or 404 (DocumentHandoffsReceived.open.test.jsx has each answer).
+test("a document that is no longer handed over, and a list that cannot be read again, leaves the handoffs shown, marked as possibly out of date", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockRejectedValueOnce(refused(502));
-  openProtectedFile.mockRejectedValueOnce(refusedOpen(500));
+  openProtectedFile.mockRejectedValueOnce(refusedOpen(404, "Document not found"));
   render(<DocumentHandoffsReceived horseId="h1" />);
   fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
@@ -117,7 +118,7 @@ test.each([[401], [403], [404]])("a read again refused with %s takes the handoff
 test("a later read that answers takes the out-of-date mark away", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [handoff()] } }).mockRejectedValueOnce(refused(502))
     .mockResolvedValueOnce({ data: { items: [handoff()] } });
-  openProtectedFile.mockRejectedValueOnce(refusedOpen(500)).mockRejectedValueOnce(refusedOpen(500));
+  openProtectedFile.mockRejectedValueOnce(refusedOpen(404, "Document not found")).mockRejectedValueOnce(refusedOpen(404, "Document not found"));
   render(<DocumentHandoffsReceived horseId="h1" />);
   fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
   expect(await screen.findByTestId("document-handoffs-received-stale")).toBeInTheDocument();
