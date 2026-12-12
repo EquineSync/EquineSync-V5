@@ -440,6 +440,59 @@ def _split_by_holds(query: Dict[str, Any], clauses: List[Dict[str, Any]]) -> tup
     return {"$and": [query, {"$nor": clauses}]}, {"$and": [query, {"$or": clauses}]}
 
 
+# FF-30-R011 PR A (behind COMMS_FEATURES=retention_hold_trace): which hold kept what. Counts only, never rows; a row
+# two holds cover counts under each, and the phases' own ``held`` counts are unchanged. Rider health is never traced,
+# in any pass (its own, or the consent ledger in the legal pass: _UNTRACED_COLLECTIONS): which hold kept a person's
+# rider-health records would say that the person used rider health, and more roles can read a run than may be told
+# that (admin_portal/users.py). Their own counts stand, as before.
+def hold_trace_enabled() -> bool:
+    from core import comms_features
+    return comms_features.enabled(comms_features.RETENTION_HOLD_TRACE)
+
+
+def _trace_key(hold: Dict[str, Any]) -> int:
+    """A hold's place in the trace: the row itself, read once per run, so two rows never share one (nothing makes a
+    hold's stored ``id`` unique or present)."""
+    return id(hold)
+
+
+def _tally(trace: Dict[Any, Dict[str, Dict[str, int]]], hold: Dict[str, Any], phase: str, collection: str,
+           n: int) -> None:
+    counts = trace.setdefault(_trace_key(hold), {}).setdefault(phase, {})
+    counts[collection] = counts.get(collection, 0) + n
+
+
+async def _count_by_hold(db, collection: str, query: Dict[str, Any], holds: List[Dict[str, Any]],
+                         trace: Dict[Any, Dict[str, Dict[str, int]]], phase: str, held: int) -> None:
+    """Add to ``trace`` how many rows of ``query`` each hold keeps: the phase's own held query for that hold alone.
+    Each hold keeps a subset of the phase's ``held`` rows, so with none held there is nothing to count, and where only
+    one hold could hold any it keeps them all: no read either way."""
+    if not held or collection in _UNTRACED_COLLECTIONS:
+        return
+    covering = [(hold, clauses) for hold in holds for clauses in [hold_clauses(collection, [hold])] if clauses]
+    if len(covering) == 1:
+        _tally(trace, covering[0][0], phase, collection, held)
+        return
+    for hold, clauses in covering:
+        n = await db[collection].count_documents({"$and": [query, {"$or": clauses}]})
+        if n:
+            _tally(trace, hold, phase, collection, n)
+
+
+def _hold_trace(holds: List[Dict[str, Any]], trace: Dict[Any, Dict[str, Dict[str, int]]]) -> List[Dict[str, Any]]:
+    """One entry per active hold (one keeping nothing too), oldest placed first."""
+    entries = []
+    for hold in sorted(holds, key=lambda h: (str(h.get("placed_at") or ""), str(h.get("id")))):
+        by_phase = trace.get(_trace_key(hold), {})
+        entries.append({
+            "hold_id": hold.get("id"), "reference": hold.get("reference"), "reason": hold.get("reason"),
+            "scope": hold.get("scope") or {},
+            "held": sum(n for counts in by_phase.values() for n in counts.values()),
+            "by_phase": by_phase,
+        })
+    return entries
+
+
 # ---------------------------------------------------------------------------
 # The job
 # ---------------------------------------------------------------------------
@@ -492,6 +545,7 @@ async def _delete_object(key: str) -> bool:
 async def _purge_collection(
     db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
     apply: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
+    trace: Optional[Dict[str, Any]] = None, phase: str = "",
 ) -> Dict[str, Any]:
     # Held rows are left out of the batch, so a hold over more rows than the
     # batch size never stops the rest of the collection from purging. They
@@ -499,6 +553,8 @@ async def _purge_collection(
     open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
     rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
     held = await db[collection].count_documents(held_query) if held_query else 0
+    if trace is not None:
+        await _count_by_hold(db, collection, query, holds, trace, phase, held)
     stats = {
         "candidates": len(rows), "held": held, "purged": 0,
         "objects_deleted": 0, "object_failures": 0,
@@ -543,7 +599,7 @@ async def _purge_collection(
 
 async def _purge_deleted_accounts(
     db, *, cutoff: str, holds: List[Dict[str, Any]], apply: bool, limit: int,
-    run_id: str, actor: Optional[Dict[str, Any]],
+    run_id: str, actor: Optional[Dict[str, Any]], trace: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     query = {
         "account_status": "deleted",
@@ -559,6 +615,8 @@ async def _purge_deleted_accounts(
         "rows_removed": {name: 0 for name in DELETED_ACCOUNT_COLLECTIONS},
         "purged_user_ids": [],
     }
+    if trace is not None:
+        await _count_by_hold(db, "users", query, holds, trace, "deleted_accounts", stats["held"])
     for user in users:
         if hold_for(user, "users", holds):
             stats["held"] += 1  # second check, as in _purge_collection
@@ -600,6 +658,12 @@ RIDER_HEALTH_PERSON_COLLECTIONS: Dict[str, str] = {
 }
 _RIDER_HEALTH_COUNTER = "rider_health_consent_seq"
 _RIDER_HEALTH_READINGS = ("rider_health_sessions", "rider_health_samples")
+# Every rider-health collection: the hold trace (FF-30-R011 PR A) never attributes one to a hold, whichever pass
+# reads it. A rider's ride entries are rider health too (an entry comes only from a saved ride). No pass reads them;
+# one that starts to leaves them out here, as rider health, adds them to test_ff30_r011's pinned set, and adds this
+# file and that test to test_ff48_r005_ride_entries's list of files that may name them.
+_UNTRACED_COLLECTIONS = frozenset({"rider_health_consent_events", *RIDER_HEALTH_PERSON_COLLECTIONS,
+                                   *_RIDER_HEALTH_READINGS})
 _LOOKUP_CHUNK = 500
 
 
@@ -702,6 +766,7 @@ def _abandoned_query(cutoff: str, extra: Dict[str, Any], lease_cutoff: str) -> D
 async def _sweep_abandoned(
     db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
     delete: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
+    trace: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Like ``_purge_collection``, but a row is first claimed (still unconfirmed, then marked abandoned), so a
     confirmation that lands mid-run keeps its file: confirm only accepts an ``upload_pending`` row. The claim is
@@ -710,6 +775,8 @@ async def _sweep_abandoned(
     open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
     rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
     held = await db[collection].count_documents(held_query) if held_query else 0
+    if trace is not None:
+        await _count_by_hold(db, collection, query, holds, trace, "abandoned_uploads", held)
     stats = {"candidates": len(rows), "held": held, "purged": 0, "objects_deleted": 0, "object_failures": 0,
              "confirmed_meanwhile": 0, "claim_lost": 0}
     purged_refs: List[str] = []
@@ -775,6 +842,7 @@ async def run_retention_job(
     # most 500, newest first, so with more active holds an older one was ignored and the rows it holds went. The $nor
     # each phase builds from these stays small at pilot scale.
     holds = await all_active_legal_holds(db)
+    trace: Optional[Dict[str, Any]] = {} if hold_trace_enabled() else None   # FF-30-R011 PR A
 
     soft_cutoff = iso(current - timedelta(days=SOFT_DELETE_RECOVERY_DAYS))
     account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
@@ -790,11 +858,12 @@ async def run_retention_job(
         soft["collections"][name] = await _purge_collection(
             db, name, query,
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+            trace=trace, phase="soft_delete_recovery_expired",
         )
 
     accounts = await _purge_deleted_accounts(
         db, cutoff=account_cutoff, holds=holds, apply=apply,
-        limit=per_collection, run_id=run_id, actor=actor,
+        limit=per_collection, run_id=run_id, actor=actor, trace=trace,
     )
     rider_health_records = await _purge_rider_health_person_records(
         db, cutoff=account_cutoff, holds=holds, apply=apply,
@@ -806,6 +875,7 @@ async def run_retention_job(
         legal["collections"][name] = await _purge_collection(
             db, name, {field: {"$lte": legal_cutoff}},
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+            trace=trace, phase="legal_records_expired",
         )
 
     clinical: Dict[str, Any] = {"cutoff": clinical_cutoff, "collections": {}}
@@ -813,6 +883,7 @@ async def run_retention_job(
         clinical["collections"][name] = await _purge_collection(
             db, name, {"$and": [{field: {"$lte": clinical_cutoff}}, rows]},
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+            trace=trace, phase="clinical_records_expired",
         )
 
     # Abandoned uploads (RETENTION_UPLOAD_SWEEP): deleted only when this run applies and RETENTION_JOB_APPLY is on,
@@ -830,6 +901,8 @@ async def run_retention_job(
                 db, name, _abandoned_query(upload_cutoff, extra, iso(current - timedelta(minutes=ABANDONED_CLAIM_LEASE_MINUTES))),
                 holds=holds, delete=sweep_deletes,
                 limit=per_collection, run_id=run_id, actor=actor,
+                # Only counted (an apply with RETENTION_JOB_APPLY off): left out of the trace, as of the totals.
+                trace=None if uploads["counted_only"] else trace,
             )
 
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
@@ -860,6 +933,8 @@ async def run_retention_job(
         },
         "totals": totals,
     }
+    if trace is not None:
+        run["hold_trace"] = _hold_trace(holds, trace)
     await db[RUNS_COLLECTION].insert_one(dict(run))
     await audit.record(
         action="retention.run_completed" if apply else "retention.dry_run_completed",
