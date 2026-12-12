@@ -628,7 +628,12 @@ def test_a_release_whose_write_cannot_be_confirmed_is_answered_uncertain(monkeyp
         r = await _release(db, row)
         assert r.status_code == 500 and "written whole or not at all" in r.json()["detail"], r.text
         assert await _stored(db, row) == held and await _rows(db) == []
-        assert [a["outcome"] for a in _outcomes(sink)] == ["uncertain"]
+        [outcome] = _outcomes(sink)
+        assert outcome["outcome"] == "uncertain"
+        # The answer names the release's id, by which its billing-actions row (written in the same transaction) is
+        # found; it does not read the outcome from whatever holds the invoice now (CodeRabbit on #1928).
+        detail = r.json()["detail"]
+        assert f"release_id {outcome['metadata']['action_id']}" in detail and "Open the invoice" not in detail, detail
     run(check, monkeypatch)
 
 

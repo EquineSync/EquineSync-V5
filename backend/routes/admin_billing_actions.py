@@ -2758,7 +2758,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 entry = await write(row)
             except Exception:
                 logger.exception("checkout release %s: its transaction could not be confirmed", act.action_id)
-                raise HTTPException(500, release.UNCONFIRMED)
+                raise HTTPException(500, release.unconfirmed(act.action_id))
             if entry is None:
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(verdict=release.CHANGED_DURING_READ, billing_action_id=None, before=before, after=before)
@@ -2835,15 +2835,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         refused = release.barn_refusal(invoice)
         if refused:
             raise HTTPException(409, refused)
-        command = invoice["financial_command"]
-        receipt = await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})
-        if not release.barn_receipt_matches(receipt, invoice):
-            raise HTTPException(409, release.RECEIPT_MOVED)
-        details = receipt.get("details") or {}
+        command = invoice.get("financial_command")
+        details = {}
+        if command:  # a session recorded with no claim has no receipt (CodeRabbit on #1928)
+            receipt = await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})
+            if not release.barn_receipt_matches(receipt, invoice):
+                raise HTTPException(409, release.RECEIPT_MOVED)
+            details = receipt.get("details") or {}
         common = dict(audit_action=release.BARN_AUDIT_ACTION, ledger_action=release.BARN_LEDGER_ACTION,
-                      resource_type="invoice", invoice=invoice, claim_key="command_id", claim_id=command["id"],
-                      reason=body.reason, user=user, request=request, extra={"barn_id": invoice.get("barn_id")})
-        if not command.get("session_id"):  # a lost reply's claim
+                      resource_type="invoice", invoice=invoice, claim_key="command_id",
+                      claim_id=(command or {}).get("id"), reason=body.reason, user=user, request=request,
+                      extra={"barn_id": invoice.get("barn_id")})
+        if command and not command.get("session_id"):  # a lost reply's claim
             early = release.window_open(command["started_at"], release.now())
             if early:
                 raise HTTPException(409, early)
@@ -2863,9 +2866,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 write=lambda row: release.release_barn_claim(db, invoice, row, now=row["created_at"]),
                 before={"command_state": "processing", "session_id": None},
                 after={"command_state": None, "receipt_state": "released"})
-        session_id = command["session_id"]  # a recorded session
+        session_id = command["session_id"] if command else invoice["stripe_checkout_session_id"]  # a recorded session
         session = await _read_session(release, _stripe_client_or_503(), session_id)
-        listed = [lookup.shown(session, details)]
+        listed = [{**lookup.shown(session, details),
+                   **({} if command else {"differs": []})}]  # with no claim, no attempt was frozen to compare
         reason = release.answer([session])
         if reason:
             raise HTTPException(409, release.held(reason, hold=release.SESSION, sessions=listed))
@@ -2876,8 +2880,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _released(
             release, **common, hold=release.SESSION, session_id=session_id, listed=listed, window=None,
             write=lambda row: release.release_barn_session(db, invoice, row, fields=fields, now=row["created_at"]),
-            before={"command_state": command.get("state"), "session_id": session_id},
-            after={"command_state": None, "session_id": None, "receipt_state": "expired"})
+            before={"command_state": (command or {}).get("state"), "session_id": session_id},
+            after={"command_state": None, "session_id": None, "receipt_state": "expired" if command else None})
 
     @router.post("/admin/billing/provider-invoices/{invoice_id}/checkout-release")
     async def release_held_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,

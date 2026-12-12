@@ -23,7 +23,14 @@ Two holds are released:
   The session is read fresh; Stripe must report it expired and unpaid, no delivery of its events may still be being
   processed, and the webhook's own rule for that expiry must accept it (`barn_invoice_payments.expiry_applies`,
   `service_provider_payments.provider_expiry_applies`). The release writes what that expiry writes, and on a barn
-  invoice releases the claim and its receipt as the expiry does (state `expired`).
+  invoice releases the claim and its receipt as the expiry does (state `expired`). A barn invoice that records its
+  session with no claim, as invoices did before claims were kept, is released the same way, with no claim or receipt to
+  release (CodeRabbit on #1928).
+
+With the release's switch on, a barn checkout asks Stripe for its session only within `ASK_STRIPE_WITHIN` of taking its
+claim, and offers a session only once it is recorded on the invoice (`routes/billing.py`, CodeRabbit on #1928): so no
+session a checkout makes can be created after the last second Stripe lists for its attempt, and a release never leaves a
+session it could not see bound to nothing.
 
 Stripe is read, never written, and no money moves. Every refusal is answered before anything is written. A release is
 written in one MongoDB transaction with its billing-actions row, conditioned on the invoice (and a barn claim's receipt)
@@ -33,7 +40,7 @@ provider_checkout_lookup for provider invoices.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from uuid import uuid4
 
@@ -99,8 +106,6 @@ RECEIPT_MOVED = "This checkout's claim receipt is missing or has moved on; nothi
 RECORD_UNREADABLE = ("The webhook record could not be read, so whether a delivery of this session's events is still "
                      "being processed is not known. Nothing was released; run the release again.")
 STRIPE_UNREADABLE = "Stripe could not be read; nothing was changed. Try again."
-UNCONFIRMED = ("The release could not confirm whether it was written; it is written whole or not at all. Open the "
-               "invoice: if it is no longer held, it was released; if it is still held, run the release again.")
 RELEASED_STEP = {
     CLAIM: ("Stripe holds no session for this attempt that can still take a payment, so its claim is released. The "
             "invoice can be paid again, and a new checkout is finished by its own events."),
@@ -110,17 +115,47 @@ RELEASED_STEP = {
 }
 
 
+def unconfirmed(release_id: str) -> str:
+    """The answer when the release's transaction cannot be confirmed. The release and its billing-actions row are written
+    together or not at all, so that row, found by this release's id, says which; whatever holds the invoice now does not,
+    as another hold may have come or gone since (CodeRabbit on #1928)."""
+    return ("The release could not confirm whether it was written; it is written whole or not at all, with its "
+            f"billing-actions row, which has release_id {release_id}. If that row is there, this release was written; "
+            "if not, nothing was written and the release can be run again.")
+
+
+# With the release's switch on, a barn checkout asks Stripe for its session only within this long of taking its claim
+# (CodeRabbit on #1928). Its Stripe call is one attempt that ends within 80 seconds (`core/stripe_client.py`), so the
+# session is created more than ten minutes (the clock difference the window's start allows) before the last second
+# Stripe lists for the attempt: a release, which waits until that second has passed, sees it.
+ASK_STRIPE_WITHIN = timedelta(minutes=45)
+CHECKOUT_LATE = ("This payment took too long to start, so it was stopped before Stripe was asked; nothing was charged. "
+                 "Try again.")
+UNBOUND = ("The payment session could not be recorded on this invoice, so it is not offered; nothing was charged. "
+           "Refresh this bill.")
+
+
 def now() -> datetime:
     """The release's clock (tests set it)."""
     return datetime.now(timezone.utc)
 
 
+def checkout_clock() -> datetime:
+    """The checkout's clock for `checkout_in_time` (tests set it apart from the release's)."""
+    return datetime.now(timezone.utc)
+
+
+def checkout_in_time(started_at: str, at: datetime) -> bool:
+    """Whether a checkout whose claim started at `started_at` may still ask Stripe for its session at `at`."""
+    return at < datetime.fromisoformat(started_at) + ASK_STRIPE_WITHIN
+
+
 def window_open(started_at: str, at: datetime) -> Optional[str]:
     """Why a lost reply's claim cannot be released yet, or None: Stripe's list of the attempt's window is a complete
-    answer only once the window has closed. The checkout request's own Stripe call ends within 80 seconds
-    (`core/stripe_client.py`), so no session it made can be created after the window's hour. Stripe's `created[lte]`
-    takes in the whole of the window's last second, so the window closes one second after it (the second review of
-    PR 5)."""
+    answer only once the window has closed. With this switch on, the checkout asks Stripe within `ASK_STRIPE_WITHIN` of
+    its claim, and that call ends within 80 seconds (`core/stripe_client.py`), so no session it made can be created
+    after the window's hour. Stripe's `created[lte]` takes in the whole of the window's last second, so the window
+    closes one second after it (the second review of PR 5)."""
     _, lte = lookup.window(started_at)
     closes = datetime.fromtimestamp(lte + 1, tz=timezone.utc)
     if at < closes:
@@ -159,6 +194,10 @@ def barn_refusal(invoice: Dict[str, Any]) -> Optional[str]:
         return PROGRAM_BOUND
     command = invoice.get("financial_command")
     if not command:
+        # A session recorded with no claim, as before claims were kept, holds an open invoice as a claimed one does
+        # (`billing_projection`), and its expiry may release it (`webhook_matches`) (CodeRabbit on #1928).
+        if invoice.get("stripe_checkout_session_id") and invoice.get("status") in {"open", "overdue"}:
+            return None
         return NOTHING_TO_RELEASE
     if command.get("kind") != "checkout":
         return OTHER_CHANGE
@@ -244,8 +283,9 @@ async def release_barn_session(db, invoice: Dict[str, Any], row: Dict[str, Any],
                                now: str) -> Optional[Dict[str, Any]]:
     """Write what the barn webhook's expiry writes (`fields`) and release the claim, record the receipt expired as that
     expiry's release does, and write the row, in one transaction. The invoice is conditioned as the webhook conditions
-    it (`webhook_scope`) and on its payment fields as read; the receipt on its session."""
-    command = invoice["financial_command"]
+    it (`webhook_scope`) and on its payment fields as read; the receipt on its session. A session recorded with no claim
+    has no receipt: only the invoice and the row are written."""
+    command = invoice.get("financial_command")
     scope = {**commands.webhook_scope(invoice), "settlement_status": invoice.get("settlement_status"),
              "stripe_payment_intent_id": invoice.get("stripe_payment_intent_id")}
 
@@ -253,12 +293,13 @@ async def release_barn_session(db, invoice: Dict[str, Any], row: Dict[str, Any],
         changed = await db.invoices.update_one(scope, {"$set": {**fields, "financial_command": None}}, session=session)
         if changed.matched_count != 1:
             raise lookup._InvoiceMoved()
-        receipt = await db[commands.COLLECTION].update_one(
-            {"_id": command["id"], "invoice_id": invoice["id"], "session_id": command["session_id"],
-             "state": {"$in": ["provider_pending", "expired"]}},
-            {"$set": {"state": "expired", "updated_at": now, "released_by": row["release_id"]}}, session=session)
-        if receipt.matched_count != 1:
-            raise lookup._InvoiceMoved()
+        if command:
+            receipt = await db[commands.COLLECTION].update_one(
+                {"_id": command["id"], "invoice_id": invoice["id"], "session_id": command["session_id"],
+                 "state": {"$in": ["provider_pending", "expired"]}},
+                {"$set": {"state": "expired", "updated_at": now, "released_by": row["release_id"]}}, session=session)
+            if receipt.matched_count != 1:
+                raise lookup._InvoiceMoved()
         await db.billing_actions.insert_one(dict(row), session=session)
         return row
     return await _write(db, apply)
