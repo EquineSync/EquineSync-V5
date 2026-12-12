@@ -837,10 +837,12 @@ test("a file list that can't be read while a copy is opened still says so, with 
   mockRecovery.fetching = new Promise((resolve) => { fetched = resolve; });
   mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] } } }];
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
-  mockFiles.offline = true;   // the connection drops as the copy is opened
+  mockFiles.offline = true;   // the list was read offline when the copy is chosen
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  expect(screen.getByLabelText("Subject")).toHaveValue("Old");   // the copy is still being opened
   const held = screen.getByTestId("message-attachments-unavailable");
   expect(within(held).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
+  expect(within(held).queryByRole("status")).not.toBeInTheDocument();
   expect(within(held).getByRole("button", { name: "Try again" })).toBeInTheDocument();
   await act(async () => { fetched(); });
 });
