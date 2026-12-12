@@ -198,6 +198,9 @@ def _broken(sheet, case):
     if case == "guardian is of the second barn":
         people[guarded]["guardian"] = people[_index(people, role="second_barn_manager")]["key"]
         return f"people[{guarded}].guardian names a person who is not of the first barn"
+    if case in GUARDIAN_ROLES_THE_APP_REFUSES:
+        people[guarded]["guardian"] = people[_index(people, role=GUARDIAN_ROLES_THE_APP_REFUSES[case], signs_in=True)]["key"]
+        return f"people[{guarded}].guardian names a person whose role the app does not take as a guardian"
     if case == "owner that is not text":
         horses[2]["owner"] = [MARKER]
         return "horses[2].owner does not name a person"
@@ -223,6 +226,12 @@ def _broken(sheet, case):
     raise AssertionError(case)
 
 
+#: The app links a guardian only where their place in the barn is an owner's or a parent's.
+GUARDIAN_ROLES_THE_APP_REFUSES = {
+    "guardian is the barn's owner": "barn_owner", "guardian is the barn's manager": "barn_manager",
+    "guardian is a trainer": "trainer", "guardian is barn staff": "barn_staff", "guardian is a vet": "provider_vet",
+}
+
 WRONG = (
     "unknown role", "owner key does not resolve", "guardian key does not resolve", "guardian is the rider",
     "guardian does not sign in", "guarded rider without a guardian", "skit horse does not exist",
@@ -234,7 +243,7 @@ WRONG = (
     "age that is not a finite number", "height that is not a finite number", "guardian is of the second barn",
     "owner that is not text", "guardian that is not text", "an address the app does not take",
     "an address that is not text", "an owner on record with an address the app does not take",
-    "two sign-ins with one address",
+    "two sign-ins with one address", *GUARDIAN_ROLES_THE_APP_REFUSES,
 )
 
 
@@ -323,6 +332,36 @@ def test_the_addresses_the_seed_accepts_are_the_ones_the_apps_sign_up_takes(shee
         except email_validator.EmailNotValidError:
             seed_takes = False
         assert seed_takes is app_takes
+
+
+def test_the_seed_keeps_each_address_as_the_app_stores_it(sheet):
+    """The app's forms strip the spaces around an address and the app stores it in lower case. The seed keeps
+    that form, so it finds a person by the address the app holds for them."""
+    from pydantic import EmailStr, TypeAdapter
+
+    index = _index(sheet["people"], role="trainer")
+    plain = sheet["people"][index]["email"]
+    sheet["people"][index]["email"] = f"  {plain.upper()} "
+    assert cast.check(sheet) == []
+    assert TypeAdapter(EmailStr).validate_python(sheet["people"][index]["email"]).lower() == plain
+    assert cast.build(sheet).people[index].email == plain
+
+
+def test_a_blank_address_on_a_person_who_does_not_sign_in_reads_as_none(sheet):
+    index = _index(sheet["people"], role="horse_owner", signs_in=False)
+    sheet["people"][index]["email"] = "  "
+    assert cast.check(sheet) == []
+    assert cast.build(sheet).people[index].email is None
+
+
+def test_the_guardian_the_fixture_names_is_one_the_app_takes(sheet):
+    """Read from the app: a guardian is linked only where their role in the barn is one of these."""
+    from routes import student_guardians
+
+    assert set(cast.GUARDIAN_APP_ROLES) <= student_guardians.GUARDIAN_USER_ROLES
+    built = cast.build(sheet)
+    guardians = [built.person(person.guardian) for person in built.people if person.guardian]
+    assert guardians and all(cast.ROLES[person.role].app_role in cast.GUARDIAN_APP_ROLES for person in guardians)
 
 
 def test_a_horse_that_lives_outdoors_may_leave_the_stall_key_out(sheet):
@@ -517,6 +556,29 @@ def test_a_place_that_holds_a_name_from_the_file_is_not_quoted(sheet):
         problems = cast.check(sheet)
         assert f"horses[{pastured}].place is not an outdoor place of the building" in problems
         assert name not in " ".join(problems)
+
+
+@pytest.mark.parametrize("where", ["a hyphenated surname", "a practice", "a business", "a barn's address", "the town"])
+def test_a_word_of_any_name_in_the_file_keeps_a_place_from_being_quoted(sheet, where):
+    """Half of a hyphenated name is a word of it, and a practice, a business, an address and the town are names
+    of the file's too."""
+    word = "Zzyzx"
+    people = sheet["people"]
+    if where == "a hyphenated surname":
+        people[0]["display_name"] = f"Someone Other-{word}"
+    elif where == "a practice":
+        people[_index(people, role="provider_vet")]["practice"] = f"{word} Equine"
+    elif where == "a business":
+        people[_index(people, role="provider_farrier")]["business"] = f"{word} Forge"
+    elif where == "a barn's address":
+        sheet["barn"]["second_barn_address"] = f"12 {word} Road"
+    else:
+        sheet["barn"]["town"] = word
+    pastured = _living(sheet, layout.PASTURE)
+    sheet["horses"][pastured]["place"] = f"{word} Field"
+    problems = cast.check(sheet)
+    assert f"horses[{pastured}].place is not an outdoor place of the building" in problems
+    assert word not in " ".join(problems)
 
 
 def test_a_horse_that_lives_outdoors_is_not_in_a_stall_on_hold_or_counted_as_one(sheet):

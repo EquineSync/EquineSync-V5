@@ -255,11 +255,16 @@ def test_only_a_queued_notice_is_claimed():
     assert "dispatch_claim" not in done
 
 
-def test_a_notice_the_app_queues_with_an_upsert_is_stored_claimed(app_client, mongo_client, isolated_app_database):
+def test_a_notice_the_app_queues_with_an_upsert_is_stored_claimed(app_client, mongo_client, monkeypatch,
+                                                                  isolated_app_database):
     """Some routes queue a notice with an upsert (insert it unless it is there). It is claimed like any other."""
     import notifications
     from core.db import db as app_db
     from scripts.sample_barn import tags
+
+    async def no_pass(*args, **kwargs):                # the session app's own dispatcher stands still: the notice
+        return 0                                       # that was already there is unclaimed, and it would take it
+    monkeypatch.setattr(notifications, "drain_once", no_pass)
 
     database = mongo_client[app_db.name]
     events = database[sends.NOTICE_COLLECTION]
@@ -367,6 +372,41 @@ def test_a_notice_that_could_not_be_delivered_is_not_counted_and_stays_the_seeds
     finally:
         events.delete_many({"id": {"$in": ids}})
         database.notifications.delete_many({"event_id": {"$in": ids}})
+
+
+def test_a_notice_the_app_gave_up_on_is_not_counted_as_delivered(app_client, mongo_client, monkeypatch,
+                                                                 isolated_app_database):
+    """After its last try the app's dispatcher marks a notice done with an error in place of a channel: nobody was
+    told. That is not a delivery. It is counted on its own line, and it is not waiting either."""
+    import notifications
+    from core.db import db as app_db
+    from scripts.sample_barn import run as running
+    from scripts.sample_barn import tags
+    from scripts.sample_barn.driver import Driver
+
+    database = mongo_client[app_db.name]
+    events = database[sends.NOTICE_COLLECTION]
+
+    async def always_fails(db, event, mailer=None):
+        raise RuntimeError("trouble that does not pass")
+
+    monkeypatch.setattr(notifications, "_dispatch_event", always_fails)
+    row = {"id": "notice-given-up", "barn_id": "barn-nobody", "event_type": "task.created", "category": "feed",
+           "occurred_at": "2026-01-01T00:00:00+00:00", **tags.tag_fields()}
+    sends.claim_new_notice(sends.NOTICE_COLLECTION, row)
+    events.insert_one(row)
+    driver = Driver(app_client, ())
+    with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice,
+                                              on_update=sends.keep_notice_claim):
+        counted = [running.settle_notices(driver, database) for _ in range(notifications.MAX_DISPATCH_ATTEMPTS + 1)]
+    assert counted == [0] * (notifications.MAX_DISPATCH_ATTEMPTS + 1)
+    stored = events.find_one({"id": "notice-given-up"})
+    assert stored["dispatched_at"] and stored["dispatched_channels"] == [running.NOTICE_FAILED_CHANNEL]
+    assert running.notices_waiting(database) == 0 and running.notices_failed(database) == 1
+    report = running.Report(version="v", anchor="2026-01-01", notices_settled=sum(counted),
+                            notices_failed=running.notices_failed(database))
+    assert "Notices delivered inside the app only: 0." in report.lines()
+    assert any(line.startswith("Notices the app could not deliver and gave up on: 1.") for line in report.lines())
 
 
 def test_the_quiet_preferences_are_fields_the_apps_preference_route_takes():

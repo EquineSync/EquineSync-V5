@@ -48,7 +48,7 @@ if str(BACKEND) not in sys.path:
 
 from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
 from scripts.sample_barn.driver import StepFailed     # noqa: E402
-from scripts.sample_barn.run import NotRemoved        # noqa: E402
+from scripts.sample_barn.run import FILES_LEFT_HINT, NotRemoved        # noqa: E402
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
 
 REFUSED, FAILED = 2, 1
@@ -148,7 +148,7 @@ def _teardown(env, dry_run: bool) -> int:
     for name, count in sorted(removed["rows"].items()):
         print(f"  {name}: {count}")
     if removed["files_failed"]:
-        print(f"{removed['files_failed']} files could not be removed; their rows were kept. Run the teardown again.")
+        print(f"{removed['files_failed']} files could not be removed; their rows were kept. {run.FILES_LEFT_HINT}")
         return FAILED
     return 0
 
@@ -187,7 +187,7 @@ def main(argv=None) -> int:
         print(f"Stopped before writing anything: {missing}.")
         return REFUSED
     except NotRemoved as left:
-        print(f"Stopped before building anything: {left}. Run the teardown again.")
+        print(f"Stopped before building anything: {left}. {FILES_LEFT_HINT}")
         return FAILED
     except StepFailed as failed:
         print(f"Stopped part way: {failed}. Every row written so far is tagged; run the teardown, or the seed again.")

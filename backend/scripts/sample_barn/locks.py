@@ -39,7 +39,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
-from typing import Any, Mapping, Optional, Set
+from typing import Any, List, Mapping, Optional, Set
 from urllib.parse import unquote_plus
 
 #: The setting lock two needs. Its value is the database the run is meant for.
@@ -95,7 +95,22 @@ def _hosts(url: str) -> Optional[Set[str]]:
         hosts = {host for host, _ in parse_uri(url)["nodelist"]}
     except Exception:   # an unreadable URL is refused, never quoted
         return None
-    return hosts or None
+    # A name is looked up after the system has folded it (a full-width letter becomes a plain one, a soft
+    # hyphen is dropped), so a name that is not plain could lead somewhere its spelling does not say. Such
+    # a URL is not read, and so is refused.
+    return hosts if hosts and all(_spelled_plainly(host) for host in hosts) else None
+
+
+def _spelled_plainly(host: str) -> bool:
+    """A host whose spelling is where it leads: a socket path, an address, or
+    one plain host name (letters, digits, dots and hyphens)."""
+    if host.startswith("/") or host.endswith(".sock"):
+        return True
+    try:
+        ipaddress.ip_address(host.strip("[]").split("%", 1)[0])
+        return True
+    except ValueError:
+        return bool(_PLAIN_HOST.fullmatch(host))
 
 
 def _bare(host: str) -> str:
@@ -131,10 +146,15 @@ def _loopback(host: str) -> bool:
     if host.startswith(_SRV):
         return False
     try:
-        resolved = socket.getaddrinfo(name, None)
+        addresses = _addresses(name)
     except (OSError, UnicodeError):
         return False
-    return bool(resolved) and all(_loopback_address(info[4][0]) for info in resolved)
+    return bool(addresses) and all(_loopback_address(address) for address in addresses)
+
+
+def _addresses(name: str) -> List[str]:
+    """Every address this machine's own lookup gives for a name."""
+    return [info[4][0] for info in socket.getaddrinfo(name, None)]
 
 
 def _production_cluster(host: str) -> bool:

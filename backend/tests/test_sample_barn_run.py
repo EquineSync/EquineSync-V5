@@ -153,6 +153,62 @@ def test_the_seed_removes_the_files_of_the_barn_it_replaces(mongo_url, mongo_db)
     assert [row["id"] for row in mongo_db.documents.find({})] == ["theirs"]
 
 
+def test_the_old_barns_files_are_removed_before_the_guard_on_sending_goes_up(mongo_url, mongo_db, monkeypatch):
+    """A real file store is reached over the network, which the guard on sending refuses. The removal comes
+    first, so the store is reached; the request below would be refused inside the guard and the file kept."""
+    import http.client
+
+    from scripts.sample_barn import tags
+
+    asked = []
+    monkeypatch.setattr(http.client.HTTPConnection, "request",
+                        lambda self, method, url, *args, **kwargs: asked.append((method, url)))
+    mongo_db.documents.insert_one({"id": "ours", "storage_key": "sample/ours.pdf", **tags.tag_fields()})
+
+    def over_the_network(key):
+        http.client.HTTPConnection("store.invalid").request("DELETE", "/" + key)
+
+    class Stop(Exception):
+        pass
+
+    class Client:
+        """Stands where the app's client would: the first use of it ends the test's run."""
+        def __getattr__(self, name):
+            raise Stop()
+
+    with pytest.raises(Stop):
+        running.seed(Client(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now(),
+                     delete_file=over_the_network)
+    assert asked == [("DELETE", "/sample/ours.pdf")]
+    assert mongo_db.documents.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("named", [None, "r2"], ids=["no store named", "a store named without its settings"])
+def test_the_apps_stand_in_store_is_not_a_way_to_remove_a_file(named, mongo_db, monkeypatch):
+    """With no store named, or one named incompletely, the app falls back to a stand-in whose delete removes
+    nothing. Counting that as a removal would take the row and leave the file, so it is refused: the file is
+    counted as not removed and its row is kept."""
+    import storage
+
+    from scripts.sample_barn import tags, teardown
+
+    for name in ("STORAGE_PROVIDER", "STORAGE_ENDPOINT_URL", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
+                 "STORAGE_BUCKET", "STORAGE_PUBLIC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    if named:
+        monkeypatch.setenv("STORAGE_PROVIDER", named)
+    monkeypatch.setattr(storage, "_provider", None)
+    assert isinstance(storage.get_provider(), storage.LocalDevStorage)
+
+    remove = running.app_file_remover()
+    with pytest.raises(running.NoFileStore):
+        remove("sample/one.pdf")
+    mongo_db.documents.insert_one({"id": "ours", "storage_key": "sample/ours.pdf", **tags.tag_fields()})
+    removed = teardown.teardown(mongo_db, delete_file=remove)
+    assert removed == {"rows": {}, "files": 0, "files_failed": 1}
+    assert mongo_db.documents.count_documents({"id": "ours"}) == 1
+
+
 def test_the_way_to_remove_a_file_is_the_apps_own_store(monkeypatch):
     import storage
 

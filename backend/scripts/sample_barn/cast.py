@@ -53,6 +53,9 @@ class Role:
     app_role: Optional[str] = None
 
 
+#: The app roles a guardian may hold in the barn. The app takes ``parent`` too; no cast role gives it.
+GUARDIAN_APP_ROLES = ("horse_owner",)
+
 #: Every role a cast may use. A role that is not here stops the run.
 ROLES: Dict[str, Role] = {
     "barn_owner": Role(CREATES_FIRST_BARN, None),
@@ -238,13 +241,15 @@ def _address_the_app_takes(value: Any) -> Optional[str]:
     would refuse it. Judged by the validator those forms use (sign-up, an
     invitation and an owner on record all take pydantic's ``EmailStr``), so
     an address is refused here, before any write, and not by the app part
-    way through."""
+    way through. ``build`` keeps this form, not the file's spelling, so the
+    seed looks a person up by the address the app holds for them."""
     if not isinstance(value, str):
         return None
     import email_validator
 
     try:
-        return email_validator.validate_email(value, check_deliverability=False).normalized.lower()
+        # The forms strip the spaces around an address, validate it, and the app stores it in lower case.
+        return email_validator.validate_email(value.strip(), check_deliverability=False).normalized.lower()
     except email_validator.EmailNotValidError:
         return None
 
@@ -278,15 +283,17 @@ def _not_an_outdoor_place(where: str, place: Any, names: Any = ()) -> str:
 
 
 def _name_words(sheet: Mapping[str, Any]) -> set:
-    """Every word of a person's, a horse's or a barn's name in the file, in lower case."""
+    """Every word of a name in the file, in lower case: a person's, a horse's
+    or a barn's, a practice's or a business's, and a barn's address and town.
+    A word is a run of letters, so each half of a hyphenated name is one."""
     found = []
     barn = sheet.get("barn") if isinstance(sheet.get("barn"), Mapping) else {}
-    found.extend(barn.get(field) for field in ("name", "second_barn"))
-    for rows, fields in (("people", ("display_name", "key")), ("horses", ("name", "barn_name"))):
+    found.extend(barn.get(field) for field in ("name", "second_barn", "town", "address", "second_barn_address"))
+    for rows, fields in (("people", ("display_name", "key", "practice", "business")), ("horses", ("name", "barn_name"))):
         for row in sheet.get(rows) if isinstance(sheet.get(rows), list) else []:
             if isinstance(row, Mapping):
                 found.extend(row.get(field) for field in fields)
-    return {word for value in found if isinstance(value, str) for word in value.lower().replace(",", " ").split()}
+    return {word for value in found if isinstance(value, str) for word in re.findall(r"[^\W\d_]+", value.lower())}
 
 
 _KIND_WORDS = {layout.PASTURE: "pasture", layout.DRY_LOT: "dry lot"}
@@ -357,9 +364,10 @@ def check(sheet: Any) -> List[str]:
         if row.get("signs_in") is False and role.no_sign_in is None:
             problems.append(f"{where}.signs_in is false for a role that needs a sign-in")
         email = row.get("email")
-        if signs_in and (email is None or (isinstance(email, str) and not email.strip())):
+        blank = email is None or (isinstance(email, str) and not email.strip())     # a blank reads as absent
+        if signs_in and blank:
             problems.append(f"{where}.email is missing for a person who signs in")
-        elif email is not None:
+        elif not blank:
             address = _address_the_app_takes(email)
             if address is None:
                 problems.append(f"{where}.email is not an address the app takes")
@@ -387,6 +395,10 @@ def check(sheet: Any) -> List[str]:
             elif role.signs_in == CREATES_SECOND_BARN:
                 # A rider's profile is kept by the first barn, under a guardian who belongs to it.
                 problems.append(f"{where} names a person who is not of the first barn")
+            elif role.app_role not in GUARDIAN_APP_ROLES:
+                # The app links a guardian only where their place in the barn is an owner's or a parent's
+                # (``routes/student_guardians.py``): staff, a trainer or the barn's own management are refused.
+                problems.append(f"{where} names a person whose role the app does not take as a guardian")
     for how, what in ((CREATES_FIRST_BARN, "the first barn"), (CREATES_SECOND_BARN, "the second barn")):
         makers = [index for index, row in enumerate(people)
                   if ROLES.get(row.get("role") if isinstance(row.get("role"), str) else None,
@@ -490,7 +502,7 @@ def build(sheet: Any) -> Cast:
         raise CastError(problems)
     people = tuple(
         Person(key=row["key"].strip(), display_name=row["display_name"].strip(), role=row["role"],
-               signs_in=row["signs_in"], email=_text(row.get("email")), phone=_text(row.get("phone")),
+               signs_in=row["signs_in"], email=_address_the_app_takes(row.get("email")), phone=_text(row.get("phone")),
                shift=_text(row.get("shift")), note=_text(row.get("note")), guardian=row.get("guardian"),
                practice=_text(row.get("practice")), business=_text(row.get("business")))
         for row in sheet["people"])

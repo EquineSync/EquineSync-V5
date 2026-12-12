@@ -136,6 +136,10 @@ def test_the_insert_hook_also_sees_a_row_an_upsert_would_insert(motor, mongo_db)
             await database.notices.update_one({"id": "new"}, {"$setOnInsert": {"id": "new", "kind": "x"}}, upsert=True)
             await database.notices.update_one({"id": "theirs"}, {"$setOnInsert": {"kind": "y"}}, upsert=True)
             await database.notices.update_one({"id": "set"}, {"$set": {"claimed": "by the update"}}, upsert=True)
+            # Written by another operator, or under the field: storing the hook's value too would be refused by
+            # the database as two writes to one path.
+            await database.notices.update_one({"id": "inc"}, {"$inc": {"claimed": 2}}, upsert=True)
+            await database.notices.update_one({"id": "under"}, {"$set": {"claimed.by": "the update"}}, upsert=True)
             await database.things.update_one({"id": "thing"}, {"$set": {"value": 1}}, upsert=True)
             await database.notices.update_one({"id": "new"}, {"$set": {"kind": "z"}})         # no upsert: no hook
 
@@ -144,6 +148,8 @@ def test_the_insert_hook_also_sees_a_row_an_upsert_would_insert(motor, mongo_db)
     assert rows["new"]["claimed"] is True and rows["new"]["kind"] == "z" and tags.is_tagged(rows["new"])
     assert _clean(rows["theirs"]) == {"id": "theirs", "kind": "x"}, "a row that was already there gains nothing"
     assert rows["set"]["claimed"] == "by the update"
+    assert rows["inc"]["claimed"] == 2 and tags.is_tagged(rows["inc"])
+    assert rows["under"]["claimed"] == {"by": "the update"} and tags.is_tagged(rows["under"])
     assert "claimed" not in mongo_db.things.find_one({"id": "thing"})
 
 

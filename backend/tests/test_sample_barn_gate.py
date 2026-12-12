@@ -68,11 +68,13 @@ def _emptied(database) -> None:
     materializer), and they act on whatever rows earlier tests left behind. A comparison of every collection
     needs a database nobody else has work in.
 
-    Only on this machine: the seed's own two locks must pass for the database, and it must not be the one remote
-    database they let the seed write to."""
+    Only on this machine: the seed's own two locks must pass for the database, asked of the environment and then
+    of the server, and it must not be the one remote database they let the seed write to."""
     env = {**os.environ, "DB_NAME": database.name, locks.SECOND_SETTING: database.name}
     assert locks.refusal(env) is None and database.name != locks.STAGING_DATABASE, (
         "this module empties the app's database, so it runs only against a MongoDB on this machine")
+    # And of the server itself: a port on this machine can lead to a server somewhere else.
+    locks.require_server_unlocked(env, database.client.list_database_names())
     for name in database.list_collection_names():
         if not name.startswith("system."):
             database[name].delete_many({})
