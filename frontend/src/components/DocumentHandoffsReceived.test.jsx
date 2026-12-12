@@ -156,6 +156,34 @@ describe("after the person or barn on screen changes", () => {
     expect(api.get).toHaveBeenCalledTimes(1);
   });
 
+  // A 404's body is read before the card speaks, since the stored file reader's 404 carries a code and the handoff's
+  // own does not. The person or barn can change while it is read.
+  test("a refused Open whose answer is still being read when the context changes says nothing and reads nothing again", async () => {
+    let live = true;
+    mockContext.capture = () => () => live;
+    api.get.mockResolvedValue({ data: { items: [handoff()] } });
+    openProtectedFile.mockRejectedValueOnce(refusedOpen(404, "Document not found"));
+    const readAsText = FileReader.prototype.readAsText;
+    let read;
+    const wasRead = new Promise((resolve) => { read = resolve; });
+    const reading = jest.spyOn(FileReader.prototype, "readAsText").mockImplementation(function start(body) {
+      live = false;
+      this.addEventListener("loadend", read);
+      return readAsText.call(this, body);
+    });
+    try {
+      render(<DocumentHandoffsReceived horseId="h1" />);
+      fireEvent.click(await screen.findByTestId("document-handoffs-received-open-pdh1-d1"));
+      await act(async () => { await wasRead; });
+      await settle();
+      expect(reading).toHaveBeenCalledTimes(1);
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(api.get).toHaveBeenCalledTimes(1);
+    } finally {
+      reading.mockRestore();
+    }
+  });
+
   // The list is read again after an Open refused with 404. If the person or barn changes while that read is out, its
   // answer is for someone else's screen: it replaces nothing, marks nothing and takes nothing away.
   test.each([
