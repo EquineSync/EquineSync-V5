@@ -28,7 +28,10 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (opt
     chooseConflict: async (id) => {
       mockRecovery.chooseCalls += 1;
       const copy = mockRecovery.copies.find((c) => c.id === id);
-      // As the real hook, a failed choice restores nothing and leaves the conflict (it reports the error itself).
+      // As the real hook: it first reads the account copy and archives the others, still in conflict
+      // (mockRecovery.fetching holds that moment open). A failed choice restores nothing and leaves the conflict (the
+      // hook reports the error itself).
+      await mockRecovery.fetching;
       if (mockRecovery.chooseFails) return;
       setStuck(null); setLater("preserving");
       await mockRecovery.writing;
@@ -78,7 +81,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockRestore = null; mockPending = null; mockSaved.value = undefined; mockRecovery.deferred = false; mockRecovery.stuck = null;
   mockRecovery.preserve = jest.fn().mockResolvedValue(true);
-  Object.assign(mockRecovery, { copies: [], retained: false, writing: Promise.resolve(), chooseCalls: 0, chooseFails: false });
+  Object.assign(mockRecovery, { copies: [], retained: false, writing: Promise.resolve(), fetching: Promise.resolve(), chooseCalls: 0, chooseFails: false });
   Object.assign(mockFiles, { initial: [], ready: true, error: "", calls: [], listLater: false, offline: false, busy: false, refreshes: 0, server: null, refreshFails: "", retryReads: false, preserveGate: null });
   api.get.mockResolvedValue({ data: [] });
   api.post.mockResolvedValue({ data: { id: "m-new" } });
@@ -731,8 +734,8 @@ test("a second click while a copy is written changes nothing, and the hold lasts
   await act(async () => { fireEvent.click(choose); });
   expect(mockRecovery.chooseCalls).toBe(1);
   expect(sendButton()).toBeDisabled();
-  // Files hold Send too (f1 is chosen and being checked): their notice is the one Send points to, and the copy
-  // notice isn't shown beside it.
+  // Files hold Send too (f1 is chosen, and isn't judged while the copy is written): their notice is the one Send points
+  // to, and the copy notice isn't shown beside it.
   expect(sendButton()).toHaveAccessibleDescription("Checking the files chosen for this message…");
   expect(screen.queryByText("Opening the chosen copy…")).not.toBeInTheDocument();
   await act(async () => { written(); });
@@ -794,11 +797,33 @@ test("after a copy choice fails, a form with no files is released, and its notic
   await open();
   await act(async () => { mockRecovery.become("conflict"); });
   mockRecovery.chooseFails = true;
+  let fetched;
+  mockRecovery.fetching = new Promise((resolve) => { fetched = resolve; });
   mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Chosen", visibility: "staff_only", draft_attachment_ids: [] } } }];
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  expect(sendButton()).toHaveAccessibleDescription("Opening the chosen copy…");   // held while the choice runs
+  await act(async () => { fetched(); });   // the choice fails
   expect(screen.queryByText("Opening the chosen copy…")).not.toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "Typed" } });
-  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Kept" } });
+  expect(sendButton()).not.toBeDisabled();
+});
+
+test("while a chosen copy is being read, before it is written, the files are being checked: no alert", async () => {
+  // The draft is still in conflict while the hook reads the account copy; that is no reason to alarm.
+  mockRestore = { subject: "Old", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] };
+  mockFiles.initial = [row("f1", "report.pdf")];
+  await open();
+  await act(async () => { mockRecovery.become("conflict"); });
+  let fetched;
+  mockRecovery.fetching = new Promise((resolve) => { fetched = resolve; });
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] } } }];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  const held = screen.getByTestId("message-attachments-unavailable");
+  expect(within(held).getByRole("status")).toHaveTextContent("Checking the files chosen for this message…");
+  expect(within(held).queryByRole("alert")).not.toBeInTheDocument();
+  expect(sendButton()).toBeDisabled();
+  await act(async () => { fetched(); });
+  expect(screen.queryByTestId("message-attachments-unavailable")).not.toBeInTheDocument();
   expect(sendButton()).not.toBeDisabled();
 });

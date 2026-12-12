@@ -160,7 +160,8 @@ function MessagingWorkspace({ user }) {
   const listOffline = Boolean(attachments.offline) || files.some((f) => f.offline);
   const listUnreadable = Boolean(attachments.error) || listOffline;
   const filesSettled = !choosingCopy && attachments.ready && draftOpened.current && listCurrent && !listOffline;
-  const filesUncheckable = listUnreadable || (!draftOpened.current && ["conflict", "error", "unavailable"].includes(recoveryStatus));
+  // While a chosen copy is opened (the draft is still in conflict as the hook reads it), the files are being checked.
+  const filesUncheckable = listUnreadable || (!choosingCopy && !draftOpened.current && ["conflict", "error", "unavailable"].includes(recoveryStatus));
   // A restored draft waits for its file list even with nothing chosen: one saved before this change chose nothing yet.
   const checkingFiles = !filesSettled && (chosenFiles.length > 0 || files.length > 0 || (Boolean(draft.recovery?.restored) && draftOpened.current));
   const unavailableFiles = filesSettled ? chosenFiles.filter((id) => !listedFiles.has(id)) : [];
