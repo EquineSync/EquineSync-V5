@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 NAME = "history"
 ROWS = (4,)
+PARTS = ()
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people", "herd")

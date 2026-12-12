@@ -149,6 +149,11 @@ class Driver:
         self._sessions[key] = session
         return session
 
+    def hold(self, key: str, session: Session) -> Session:
+        """Remember, under ``key``, a session someone else made."""
+        self._sessions[key] = session
+        return session
+
     def as_(self, key: str) -> Session:
         return self._sessions[key]
 

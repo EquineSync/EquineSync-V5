@@ -52,9 +52,10 @@ def test_the_people_who_sign_in_are_the_ones_the_file_says(sheet):
 
 
 def test_stalls_filled_held_and_empty_come_from_the_file(sheet):
+    """Counted from the horses that live in a stall only: a horse that lives outdoors fills none."""
     loaded = cast.build(sheet)
     filled, held, empty = loaded.stalls_filled(), loaded.stalls_on_hold(), loaded.stalls_empty()
-    assert filled == [row["stall"] for row in sheet["horses"]]
+    assert filled == [row["stall"] for row in sheet["horses"] if row["lives_in"] == layout.STALL]
     assert held == [row["stall"] for row in sheet["stalls_on_hold"]]
     assert sorted(filled + held + empty) == sorted(layout.stalls())
     assert len(set(filled + held + empty)) == len(filled) + len(held) + len(empty)
@@ -283,12 +284,157 @@ def test_the_private_words_cover_every_name_address_and_number(sheet):
     assert {sheet["barn"]["name"], sheet["barn"]["second_barn"]} <= words
 
 
-def test_the_barns_place_is_read_where_the_file_gives_one(sheet):
-    assert cast.build(sheet).town == sheet["barn"]["town"]
-    assert cast.build(sheet).address is None and cast.build(sheet).state is None and cast.build(sheet).country is None
-    sheet["barn"].update({"address": "1 Barn Lane", "state": "NY", "country": "US"})
+BARN_PLACE_KEYS = ("address", "state", "country", "second_barn_address", "second_barn_state", "second_barn_country")
+
+
+def test_each_barns_address_state_and_country_come_from_the_file(sheet):
     built = cast.build(sheet)
-    assert (built.address, built.state, built.country) == ("1 Barn Lane", "NY", "US")
+    barn = sheet["barn"]
+    assert (built.address, built.state, built.country) == (barn["address"], barn["state"], barn["country"])
+    assert (built.second_address, built.second_state, built.second_country) == (
+        barn["second_barn_address"], barn["second_barn_state"], barn["second_barn_country"])
+
+
+@pytest.mark.parametrize("key", BARN_PLACE_KEYS)
+@pytest.mark.parametrize("how", ["absent", "blank", "not text"])
+def test_a_barn_place_the_file_lacks_stops_the_run_and_names_the_key(sheet, key, how):
+    """Every value the sign-up requires comes from the file. Nothing is borrowed from another key (the town is
+    still there, and is not an address or a state) and no country is assumed."""
+    assert sheet["barn"].get("town"), "the fixture still carries a town, which must not stand in for anything"
+    if how == "absent":
+        del sheet["barn"][key]
+    else:
+        sheet["barn"][key] = "   " if how == "blank" else 7
+    assert f"barn.{key} is missing" in cast.check(sheet)
+    with pytest.raises(cast.CastError):
+        cast.build(sheet)
+
+
+def test_the_town_is_not_read(sheet):
+    plain = cast.build(sheet)
+    sheet["barn"]["town"] = MARKER
+    assert cast.build(sheet) == plain
+    del sheet["barn"]["town"]
+    assert cast.build(sheet) == plain
+
+
+# ---- where a horse lives ------------------------------------------------------------------------------------
+
+def _living(sheet, lives_in):
+    """The place in ``horses`` of the fixture's first horse that lives in ``lives_in``."""
+    return _index(sheet["horses"], lives_in=lives_in)
+
+
+def test_where_each_horse_lives_comes_from_the_file(sheet):
+    loaded = cast.build(sheet)
+    for horse, row in zip(loaded.horses, sheet["horses"]):
+        assert horse.lives_in == row["lives_in"]
+        assert horse.stall == row["stall"] and horse.place == row.get("place")
+        if row["lives_in"] == layout.STALL:
+            assert horse.stall in layout.stalls() and "place" not in row
+        else:
+            assert horse.stall is None and layout.outdoor_kind(horse.place) == horse.lives_in
+    assert [horse.name for horse in loaded.stalled()] == [
+        row["name"] for row in sheet["horses"] if row["lives_in"] == layout.STALL]
+    assert [horse.name for horse in loaded.outdoors()] == [
+        row["name"] for row in sheet["horses"] if row["lives_in"] != layout.STALL]
+    lived_in = {row["lives_in"] for row in sheet["horses"]}
+    assert lived_in == {layout.STALL, layout.PASTURE, layout.DRY_LOT}, "the fixture has a horse of each kind"
+
+
+def test_the_files_outdoor_places_are_the_buildings(sheet):
+    listed = {row["name"]: row["kind"] for row in sheet["outdoor_places"]}
+    assert listed == {place.name: place.kind for place in layout.OUTDOOR_PLACES}
+    used = {row["place"] for row in sheet["horses"] if row["lives_in"] != layout.STALL}
+    assert used < set(listed), "the fixture has an outdoor place with no horse in it"
+
+
+def test_a_cast_without_the_list_of_outdoor_places_is_accepted(sheet):
+    plain = cast.build(sheet)
+    del sheet["outdoor_places"]
+    assert cast.check(sheet) == [] and cast.build(sheet) == plain
+
+
+def _lives_wrong(sheet, case):
+    horses = sheet["horses"]
+    stalled, pastured = _living(sheet, layout.STALL), _living(sheet, layout.PASTURE)
+    dry_lot = next(place.name for place in layout.OUTDOOR_PLACES if place.kind == layout.DRY_LOT)
+    if case == "lives_in absent":
+        del horses[stalled]["lives_in"]
+        return f"horses[{stalled}].lives_in is not stall, pasture or dry_lot"
+    if case == "lives_in unknown":
+        horses[pastured]["lives_in"] = MARKER
+        return f"horses[{pastured}].lives_in is not stall, pasture or dry_lot"
+    if case == "lives_in not text":
+        horses[pastured]["lives_in"] = ["pasture"]
+        return f"horses[{pastured}].lives_in is not stall, pasture or dry_lot"
+    if case == "stalled horse with no stall":
+        horses[stalled]["stall"] = None
+        return f"horses[{stalled}].stall is not a stall of the building"
+    if case == "stalled horse with a place":
+        horses[stalled]["place"] = layout.OUTDOOR_PLACES[0].name
+        return f"horses[{stalled}].place is given for a horse that lives in a stall"
+    if case == "outdoor horse with a stall":
+        horses[pastured]["stall"] = cast.build(copy.deepcopy(sheet)).stalls_empty()[0]
+        return f"horses[{pastured}].stall is not null for a horse that does not live in a stall"
+    if case == "outdoor horse with no place":
+        del horses[pastured]["place"]
+        return f"horses[{pastured}].place is missing for a horse that does not live in a stall"
+    if case == "outdoor horse in a place the building does not have":
+        horses[pastured]["place"] = MARKER
+        return f"horses[{pastured}].place is not an outdoor place of the building"
+    if case == "outdoor horse in a place of another kind":
+        horses[pastured]["place"] = dry_lot
+        return f"horses[{pastured}].place names {dry_lot}, which is not a pasture"
+    if case == "listed place the building does not have":
+        sheet["outdoor_places"][0]["name"] = MARKER
+        return "outdoor_places[0].name is not an outdoor place of the building"
+    if case == "listed place of another kind":
+        name = sheet["outdoor_places"][0]["name"]
+        sheet["outdoor_places"][0]["kind"] = (layout.DRY_LOT if sheet["outdoor_places"][0]["kind"] == layout.PASTURE
+                                              else layout.PASTURE)
+        return f"outdoor_places[0].kind is not the building's kind for {name}"
+    if case == "outdoor places not a list":
+        sheet["outdoor_places"] = {"name": MARKER}
+        return "outdoor_places is not a list"
+    raise AssertionError(case)
+
+
+LIVES_WRONG = (
+    "lives_in absent", "lives_in unknown", "lives_in not text", "stalled horse with no stall",
+    "stalled horse with a place", "outdoor horse with a stall", "outdoor horse with no place",
+    "outdoor horse in a place the building does not have", "outdoor horse in a place of another kind",
+    "listed place the building does not have", "listed place of another kind", "outdoor places not a list",
+)
+
+
+@pytest.mark.parametrize("case", LIVES_WRONG)
+def test_a_horse_that_lives_where_it_cannot_stops_the_run_and_names_the_place(sheet, case):
+    expected = _lives_wrong(sheet, case)
+    problems = cast.check(sheet)
+    assert expected in problems
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    assert expected in stopped.value.problems
+    assert MARKER not in str(stopped.value), "a problem names the place, never the value found there"
+
+
+def test_an_outdoor_place_the_building_does_not_have_is_named_when_it_reads_as_one(sheet):
+    """An outdoor place is part of the building, so one the building lacks is named, as a stall is. Anything that
+    does not read as a place is not quoted."""
+    pastured = _living(sheet, layout.PASTURE)
+    missing = "West Pasture"
+    assert layout.outdoor_kind(missing) is None
+    sheet["horses"][pastured]["place"] = missing
+    assert f"horses[{pastured}].place names an outdoor place the building does not have: {missing}" in cast.check(sheet)
+
+
+def test_a_horse_that_lives_outdoors_is_not_in_a_stall_on_hold_or_counted_as_one(sheet):
+    loaded = cast.build(sheet)
+    outdoors = loaded.outdoors()
+    assert outdoors
+    assert not {horse.stall for horse in outdoors} & set(layout.stalls())
+    assert len(loaded.stalls_filled()) == len(loaded.horses) - len(outdoors)
 
 
 @pytest.mark.parametrize("where", ["horses", "stalls_on_hold"])

@@ -31,6 +31,7 @@ from scripts.sample_barn.driver import StepFailed
 
 NAME = "today"
 ROWS = (3,)
+PARTS = ()
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people", "herd")

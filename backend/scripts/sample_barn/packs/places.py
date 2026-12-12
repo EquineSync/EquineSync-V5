@@ -1,7 +1,11 @@
 """The same building as places the newer location model knows
 (``/facility-locations``): each aisle a barn, its stalls under it, then the
-paddocks, the arenas and the rooms. Behind ``FACILITY_FEATURES=locations``;
-where that is off the pack is not built and the facility map is a gap.
+paddocks, the outdoor places a horse can live in, the arenas and the rooms.
+Behind ``FACILITY_FEATURES=locations``; where that is off the pack is not
+built and the facility map is a gap.
+
+The app has a pasture kind and no dry lot, so the dry lot is recorded as a
+paddock under its own name (``layout.OUTDOOR_APP_KIND``).
 """
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ from scripts.sample_barn.packs.grounds import PADDOCK_CAPACITY
 
 NAME = "places"
 ROWS = (12,)
+PARTS = ()
 PRODUCTION_BRANCHES = ()
 SWITCHES = (Switch("FACILITY_FEATURES", "locations"),)
 NEEDS = ("people",)
@@ -36,6 +41,8 @@ def build(run) -> None:
             places[stall] = _place(keeper, stall, "stall", parent_id=barn, capacity=1)
     for paddock in layout.PADDOCKS:
         places[paddock] = _place(keeper, paddock, "paddock", capacity=PADDOCK_CAPACITY)
+    for place in layout.OUTDOOR_PLACES:
+        places[place.name] = _place(keeper, place.name, layout.OUTDOOR_APP_KIND[place.kind])
     for arena in layout.ARENAS:
         places[arena] = _place(keeper, arena, "arena")
     for room, kind in layout.ROOMS:

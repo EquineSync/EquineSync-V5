@@ -1,0 +1,247 @@
+"""What the packs and the screen checks work out for themselves, before the app is asked anything.
+
+Nothing here writes to a database. Where a check talks to the app it is handed a stand-in that answers from a
+table, so each case is one answer and what the check makes of it. Expectations about people and horses are read
+from the cast fixture; no person, horse or barn is named in a test id.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.sample_barn import cast as casting
+from scripts.sample_barn import clock, layout, screens
+from scripts.sample_barn.packs import Switch, all_packs, herd, outdoors, people
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
+
+ANCHORS = {
+    "month-end": dt.date(2027, 1, 31),
+    "leap-day": dt.date(2028, 2, 29),
+    "clocks-go-forward": dt.date(2027, 3, 14),
+    "clocks-go-back": dt.date(2027, 11, 7),
+}
+
+
+@pytest.fixture
+def cast():
+    return casting.build(json.loads(FIXTURE.read_text(encoding="utf-8")))
+
+
+# ---- the packs, as a list --------------------------------------------------------------------------------
+
+def test_every_pack_says_what_a_pack_must_say():
+    names = []
+    for pack in all_packs():
+        assert isinstance(pack.NAME, str) and pack.NAME not in names
+        assert pack.ROWS and all(screens.screen(row).row == row for row in pack.ROWS)
+        assert all(isinstance(switch, Switch) for switch in pack.SWITCHES)
+        assert all(isinstance(line, str) and line for line in pack.PRODUCTION_BRANCHES)
+        assert set(getattr(pack, "NEEDS", ())) <= set(names), "a pack needs only packs built before it"
+        assert callable(pack.build)
+        names.append(pack.NAME)
+
+
+def test_the_pack_that_places_outdoor_horses_names_its_switch_and_what_it_needs():
+    assert [str(switch) for switch in outdoors.SWITCHES] == ["FACILITY_FEATURES=locations"]
+    assert {"places", "herd"} <= set(outdoors.NEEDS)
+
+
+# ---- the building's outdoor places -----------------------------------------------------------------------
+
+def test_the_outdoor_places_are_apart_from_the_turnout_paddocks():
+    names = [place.name for place in layout.OUTDOOR_PLACES]
+    assert len(set(names)) == len(names) and not set(names) & set(layout.PADDOCKS)
+    assert {place.kind for place in layout.OUTDOOR_PLACES} == {layout.PASTURE, layout.DRY_LOT}
+    for place in layout.OUTDOOR_PLACES:
+        assert layout.outdoor_kind(place.name) == place.kind
+    assert layout.outdoor_kind(layout.PADDOCKS[0]) is None and layout.outdoor_kind(None) is None
+    assert layout.LIVES_IN == (layout.STALL, layout.PASTURE, layout.DRY_LOT)
+
+
+def test_the_app_has_a_pasture_and_no_dry_lot_so_the_dry_lot_is_a_paddock():
+    """The one mapping from the building's kinds to the app's. If the app gains a dry lot this fails, and the
+    mapping and the gap list change together."""
+    from core import facility_locations
+
+    assert set(layout.OUTDOOR_APP_KIND) == {layout.PASTURE, layout.DRY_LOT}
+    assert set(layout.OUTDOOR_APP_KIND.values()) <= set(facility_locations.KINDS)
+    assert layout.OUTDOOR_APP_KIND[layout.PASTURE] == "pasture"
+    assert not [kind for kind in facility_locations.KINDS if "dry" in kind or "lot" in kind]
+    assert layout.OUTDOOR_APP_KIND[layout.DRY_LOT] == "paddock"
+
+
+# ---- who goes out together -------------------------------------------------------------------------------
+
+def test_only_horses_that_live_in_a_stall_are_dealt_into_turnout_groups(cast):
+    groups = herd.turnout_groups(cast.horses)
+    out_together = [name for names in groups.values() for name in names]
+    assert sorted(out_together) == sorted(horse.name for horse in cast.stalled())
+    assert not set(out_together) & {horse.name for horse in cast.outdoors()}
+    assert set(groups) <= set(layout.PADDOCKS) and all(groups.values())
+
+
+def test_a_cast_with_nobody_in_a_stall_has_no_turnout_group(cast):
+    assert herd.turnout_groups(cast.outdoors()) == {}
+
+
+# ---- where an outdoor horse is placed, and for how long --------------------------------------------------
+
+@pytest.mark.parametrize("name", sorted(ANCHORS))
+def test_an_outdoor_placement_runs_from_the_start_of_the_history_to_a_year_past_the_anchor(name):
+    anchor = clock.Anchor(ANCHORS[name])
+    start, end = (dt.datetime.fromisoformat(text) for text in outdoors.interval(anchor))
+    assert start.utcoffset() is not None and end.utcoffset() is not None, "the app takes a dated interval with an offset"
+    assert end > start
+    local_start, local_end = start.astimezone(clock.BARN_ZONE), end.astimezone(clock.BARN_ZONE)
+    assert (local_start.date(), local_start.hour, local_start.minute) == (anchor.history_start(), 0, 0)
+    assert (local_end.date(), local_end.hour, local_end.minute) == (anchor.day(outdoors.PLACED_UNTIL_DAYS), 0, 0)
+    assert start < anchor.at(0) < end, "the horse is placed on the anchor's day"
+
+
+# ---- whose country and state a person gives --------------------------------------------------------------
+
+def test_a_person_gives_the_first_barns_country_and_state_and_the_second_barns_creator_the_seconds(cast):
+    seconds = cast.arriving(casting.CREATES_SECOND_BARN)
+    assert seconds
+    for person in cast.people:
+        if person in seconds:
+            assert people.where(cast, person) == (cast.second_country, cast.second_state)
+        else:
+            assert people.where(cast, person) == (cast.country, cast.state)
+
+
+# ---- a read behind a switch that is off ------------------------------------------------------------------
+
+class _Untouched:
+    """A driver that must not be used."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"the driver was used ({name})")
+
+
+class _Answer:
+    def __init__(self, status_code, body=None):
+        self.status_code, self._body = status_code, body
+
+    def json(self):
+        return self._body
+
+
+class _Session:
+    """Answers GETs from a table of path -> (status, body), and remembers what was asked."""
+
+    def __init__(self, table):
+        self.table, self.asked = table, []
+
+    def request(self, method, path, expect=()):
+        assert method == "GET"
+        self.asked.append(path)
+        status, body = self.table.get(path, (404, None))
+        return _Answer(status, body)
+
+
+class _Driver:
+    def __init__(self, session):
+        self.session, self.signed = session, []
+
+    def signed_in(self, key):
+        return key in self.signed
+
+    def sign_in(self, key, email, password):
+        self.signed.append(key)
+        return self.session
+
+    def as_(self, key):
+        return self.session
+
+
+ON = {"FACILITY_FEATURES": "locations"}
+OFF = {"FACILITY_FEATURES": "maintenance"}
+
+
+def test_the_facility_maps_reads_name_the_switch_they_sit_behind():
+    reads = screens.row_reads([12])
+    assert reads and all(read.needs == (screens.LOCATIONS_SWITCH,) for _, read in reads)
+    assert screens.reads_off(reads, ON) == []
+    listed = screens.reads_off(reads, OFF)
+    assert len(listed) == len(reads)
+    for line, (label, read) in zip(listed, reads):
+        assert line.startswith(f"{label}: {read.role} GET {read.path}") and "FACILITY_FEATURES=locations" in line
+    assert screens.reads_off(screens.row_reads([1]), {}) == [], "a read behind no switch is never off"
+
+
+def test_a_read_behind_a_switch_that_is_off_is_not_made(cast):
+    assert screens.problems(_Untouched(), cast, lambda key: "unused", screens.row_reads([12]), OFF) == []
+
+
+def test_a_read_behind_a_switch_that_is_on_is_made_and_checked(cast):
+    reads = screens.row_reads([12])
+    held = _Session({"/facility-locations": (200, [{"id": "a"}]),
+                     "/barn-location-share": (200, {"planned_occupancy": {"places": [{"id": "a"}]}})})
+    assert screens.problems(_Driver(held), cast, lambda key: "unused", reads, ON) == []
+    empty = _Session({"/facility-locations": (200, []), "/barn-location-share": (500, None)})
+    found = screens.problems(_Driver(empty), cast, lambda key: "unused", reads, ON)
+    assert found == ["row 12: barn_manager GET /facility-locations: the answer is empty",
+                     "row 12: barn_manager GET /barn-location-share answered 500"]
+
+
+# ---- where the horses that live outdoors are shown -------------------------------------------------------
+
+def _board(cast, *, stall_for=None, leave_out=None, state_of=None):
+    """The horse list and the location board as the app would answer for this cast."""
+    ids = {horse.name: f"id-{index}" for index, horse in enumerate(cast.horses)}
+    places = {place.name: f"loc-{index}" for index, place in enumerate(layout.OUTDOOR_PLACES)}
+    horses = [{"id": ids[horse.name], "name": horse.name,
+               "stall": "A1" if horse.name == stall_for else horse.stall} for horse in cast.horses]
+    placements = [{"horse_id": ids[horse.name], "location_id": places[horse.place],
+                   "state": (state_of or {}).get(horse.name, "approved")}
+                  for horse in cast.outdoors() if horse.name != leave_out]
+    board = {"planned_occupancy": {"places": [{"id": value, "name": key} for key, value in places.items()],
+                                   "placements": placements}}
+    return {"/horses": (200, horses), "/barn-location-share": (200, board)}
+
+
+def test_outdoor_horses_shown_with_no_stall_and_placed_where_the_cast_says_are_in_order(cast):
+    assert cast.outdoors(), "the fixture has horses that live outdoors"
+    session = _Session(_board(cast))
+    assert screens.outdoor_problems(_Driver(session), cast, lambda key: "unused", ON) == []
+    assert session.asked == ["/horses", "/barn-location-share"]
+
+
+def test_with_the_switch_off_the_location_board_is_not_asked(cast):
+    session = _Session(_board(cast))
+    assert screens.outdoor_problems(_Driver(session), cast, lambda key: "unused", OFF) == []
+    assert session.asked == ["/horses"]
+
+
+def test_a_cast_with_no_outdoor_horse_asks_nothing(cast):
+    import dataclasses
+    indoors = dataclasses.replace(cast, horses=tuple(cast.stalled()))
+    assert screens.outdoor_problems(_Untouched(), indoors, lambda key: "unused", ON) == []
+
+
+def test_each_way_an_outdoor_horse_can_be_shown_wrongly_is_a_problem_that_names_no_horse(cast):
+    first = cast.outdoors()[0]
+    index = cast.horses.index(first)
+    cases = {
+        "in a stall": (_board(cast, stall_for=first.name),
+                       f"outdoors: barn_manager GET /horses: horses[{index}] lives outdoors and is shown in a stall"),
+        "not placed": (_board(cast, leave_out=first.name),
+                       f"outdoors: barn_manager GET /barn-location-share: horses[{index}] is not shown at {first.place}"),
+        "waiting": (_board(cast, state_of={first.name: "pending"}),
+                    f"outdoors: barn_manager GET /barn-location-share: the placement of horses[{index}] at "
+                    f"{first.place} is pending"),
+    }
+    for table, expected in cases.values():
+        found = screens.outdoor_problems(_Driver(_Session(table)), cast, lambda key: "unused", ON)
+        assert found == [expected]
+        assert not [horse.name for horse in cast.horses if horse.name in " ".join(found)]
+
+    refused = _board(cast)
+    refused["/barn-location-share"] = (403, None)
+    assert screens.outdoor_problems(_Driver(_Session(refused)), cast, lambda key: "unused", ON) == [
+        "outdoors: barn_manager GET /barn-location-share answered 403"]

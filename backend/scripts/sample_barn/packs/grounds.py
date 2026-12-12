@@ -1,5 +1,6 @@
-"""The building: stalls, paddocks, arenas and rooms, as the barn's setup
-records them (``/locations``), and the stall board (``stall-map``).
+"""The building: stalls, paddocks, outdoor places, arenas and rooms, as the
+barn's setup records them (``/locations``), and the stall board
+(``stall-map``).
 
 The building comes from ``layout``; who stands where comes from the cast. A
 stall with a horse in it is put on the board by the ``herd`` pack, once the
@@ -14,6 +15,7 @@ from scripts.sample_barn import layout
 
 NAME = "grounds"
 ROWS = (1,)
+PARTS = ()
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people",)
@@ -59,6 +61,10 @@ def build(run) -> None:
                                    "notes": layout.aisle_of(stall).name})
     for paddock in layout.PADDOCKS:
         keeper.post("/locations", {"type": "paddock", "name": paddock, "capacity": PADDOCK_CAPACITY})
+    for place in layout.OUTDOOR_PLACES:
+        # No capacity is recorded: the building gives none, and the form's own default is one horse.
+        keeper.post("/locations", {"type": layout.OUTDOOR_APP_KIND[place.kind], "name": place.name,
+                                   "capacity": None})
     for arena in layout.ARENAS:
         keeper.post("/locations", {"type": "arena", "name": arena})
     for room, kind in layout.ROOMS:

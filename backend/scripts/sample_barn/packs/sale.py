@@ -21,6 +21,7 @@ from __future__ import annotations
 
 NAME = "sale"
 ROWS = (4,)
+PARTS = ("sale_horse",)
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people", "herd")

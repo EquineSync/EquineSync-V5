@@ -4,6 +4,12 @@
     "name": "Willow Creek Equestrian",
     "second_barn": "Maple Hill Farm",
     "town": "(to confirm)",
+    "address": "100 Willow Creek Lane",
+    "state": "NY",
+    "country": "US",
+    "second_barn_address": "45 Maple Hill Road",
+    "second_barn_state": "NY",
+    "second_barn_country": "US",
     "time_zone": "America/New_York",
     "founder_named": false
   },
@@ -172,6 +178,7 @@
       "discipline": "dressage",
       "owner": "priya",
       "stall": "B1",
+      "lives_in": "stall",
       "story": "The elegant show horse. Breakfast ticked off once (the 'double breakfast' skit); vet day with notes ready; Priya's feed-change request is reviewed and approved; the source of most of Priya's update feed.",
       "founder_named": false
     },
@@ -187,6 +194,7 @@
       "discipline": "hunter/jumper",
       "owner": "celeste",
       "stall": "B2",
+      "lives_in": "stall",
       "story": "The Diva. Her turnout changes are in one owner update feed instead of 47 messages; entered in the upcoming show with ride times and hauling.",
       "founder_named": false,
       "name_approved": true
@@ -203,6 +211,7 @@
       "discipline": "all-round, in training",
       "owner": "owen",
       "stall": "B9",
+      "lives_in": "stall",
       "story": "The New Kid. Arrived this week and stabled in B9: records imported, an intake checklist in progress, and a care note about the blue bucket.",
       "founder_named": false,
       "name_approved": true
@@ -219,6 +228,7 @@
       "discipline": "eventing",
       "owner": "hannah",
       "stall": "A2",
+      "lives_in": "stall",
       "story": "On stall rest with a twice-daily medication course, each dose given and initialled; one dose coming up.",
       "founder_named": false,
       "name_approved": true
@@ -235,6 +245,7 @@
       "discipline": "dressage",
       "owner": "celeste",
       "stall": "B3",
+      "lives_in": "stall",
       "story": "Being sold to a rider at Maple Hill Farm: 18 months of care in her passport and ledger, and a transfer in progress with her history carried over.",
       "founder_named": false,
       "name_approved": true
@@ -250,7 +261,9 @@
       "sex": "gelding",
       "discipline": "western, semi-retired",
       "owner": "owen",
-      "stall": "A3",
+      "stall": null,
+      "lives_in": "dry_lot",
+      "place": "Dry Lot",
       "story": "Senior on a special feed (soaked senior feed, no hay cubes). Shows a feed change acknowledged by staff this week.",
       "founder_named": false,
       "name_approved": true
@@ -267,6 +280,7 @@
       "discipline": "in training",
       "owner": "priya",
       "stall": "B4",
+      "lives_in": "stall",
       "founder_named": false,
       "story": "In Alex's training programme: sessions logged, progress notes, next goals. Owner provisional: Priya Park."
     },
@@ -281,8 +295,10 @@
       "sex": "gelding",
       "discipline": "retired",
       "owner": "morgan",
-      "stall": "A4",
-      "story": "Retired, turnout only: the gentle anchor of the geldings' turnout group.",
+      "stall": null,
+      "lives_in": "pasture",
+      "place": "North Pasture",
+      "story": "Retired and living out: the gentle anchor of the North Pasture herd.",
       "founder_named": false,
       "name_approved": true
     },
@@ -297,7 +313,9 @@
       "sex": "mare",
       "discipline": "lesson horse",
       "owner": "morgan",
-      "stall": "A5",
+      "stall": null,
+      "lives_in": "pasture",
+      "place": "North Pasture",
       "story": "Lesson horse in Diego's programme; part of the lesson-load rebalance.",
       "founder_named": false,
       "name_approved": true
@@ -314,6 +332,7 @@
       "discipline": "lesson horse",
       "owner": "priya",
       "stall": "A6",
+      "lives_in": "stall",
       "founder_named": false,
       "story": "Lesson favourite in Diego's programme and Emma's usual mount. Her deworming reminder goes out the day before; her farrier date is one shared date, not three sticky notes; the busiest lesson horse in the union-meeting week. Owner provisional: Marisol Delgado."
     },
@@ -328,7 +347,9 @@
       "sex": "mare",
       "discipline": "lesson horse",
       "owner": "morgan",
-      "stall": "A7",
+      "stall": null,
+      "lives_in": "pasture",
+      "place": "North Pasture",
       "story": "The quietest lesson horse; the one that gets lessons moved to her in the rebalance.",
       "founder_named": false,
       "name_approved": true
@@ -345,6 +366,7 @@
       "discipline": "eventing",
       "owner": "hannah",
       "stall": "B5",
+      "lives_in": "stall",
       "story": "Boarder; regular farrier visits and dental due within 60 days.",
       "founder_named": false,
       "name_approved": true
@@ -361,6 +383,7 @@
       "discipline": "trail",
       "owner": "hannah",
       "stall": "A8",
+      "lives_in": "stall",
       "story": "Boarder; one vaccination overdue (one of the two overdue items).",
       "founder_named": false,
       "name_approved": true
@@ -377,6 +400,7 @@
       "discipline": "companion pony",
       "owner": "morgan",
       "stall": "A9",
+      "lives_in": "stall",
       "story": "Turnout buddy and a grazing-muzzle note. Kept out of Duchess's group: the one incompatibility flagged on the turnout board.",
       "founder_named": false,
       "name_approved": true
@@ -393,6 +417,7 @@
       "discipline": "endurance",
       "owner": "morgan",
       "stall": "B6",
+      "lives_in": "stall",
       "story": "Sale or lease prospect; a training ride and conditioning log.",
       "founder_named": false,
       "name_approved": true
@@ -409,6 +434,7 @@
       "discipline": "(to confirm)",
       "owner": "marisol",
       "stall": "A10",
+      "lives_in": "stall",
       "founder_named": false,
       "story": "Marisol's horse: the source of most of Marisol's update feed (turnout, farrier visits with Tom Whitaker, a photo update)."
     },
@@ -424,6 +450,7 @@
       "discipline": "(to confirm)",
       "owner": "marisol",
       "stall": "A11",
+      "lives_in": "stall",
       "founder_named": false,
       "story": "Marisol's horse: Marisol's turnout-change request, reviewed by Nina and approved."
     }
@@ -500,8 +527,25 @@
     "sale_horse": "Aurelia",
     "held_update_horse": "Vesper"
   },
+  "outdoor_places": [
+    {
+      "name": "North Pasture",
+      "kind": "pasture",
+      "note": "the herd that lives out"
+    },
+    {
+      "name": "South Pasture",
+      "kind": "pasture",
+      "note": "resting this season; no horse in it"
+    },
+    {
+      "name": "Dry Lot",
+      "kind": "dry_lot",
+      "note": "for a horse kept off grass"
+    }
+  ],
   "open_questions_for_the_founder": [],
-  "stall_counts": "17 filled, 2 on hold (A14 for a confirmed incoming boarder, B10 for a boarder returning from layup), 5 empty (A1, A12, A13, B7, B8).",
+  "stall_counts": "13 filled, 2 on hold (A14 for a confirmed incoming boarder, B10 for a boarder returning from layup), 9 empty (A1, A3, A4, A5, A7, A12, A13, B7, B8). 4 horses live outdoors and fill no stall.",
   "consent": {
     "recorded": "fixture: not a record of anyone's consent",
     "by": "fixture: not a record of anyone's consent",

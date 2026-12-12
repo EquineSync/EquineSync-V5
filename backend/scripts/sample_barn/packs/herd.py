@@ -11,6 +11,12 @@ form has no field for is recorded the way the app records it afterwards
 A value the cast leaves open is left open here too. A null age or height is
 not sent. Text that reads "(to confirm)" is stored as written, except where
 the app's field is not free text.
+
+A horse that lives outdoors (the cast's ``lives_in``) has no stall: none is
+sent, it has no entry on the stall board, and it is not dealt into a turnout
+group, because it is not turned out from a stall. It has a feed plan and an
+emergency contact like any horse. Where it lives is recorded by the
+``outdoors`` pack, on the app's own path for that.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ from scripts.sample_barn.packs import grounds
 
 NAME = "herd"
 ROWS = (1,)
+PARTS = ("kept_apart", "special_feed_horse")
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people", "grounds")
@@ -56,11 +63,13 @@ def feed_plan_text(ration: Dict[str, Any]) -> str:
 
 
 def turnout_groups(horses) -> Dict[str, List[str]]:
-    """Which horses go out together, by paddock: the horses in stall order,
-    dealt across the paddocks in turn."""
+    """Which horses go out together, by paddock: the horses that live in a
+    stall, in stall order, dealt across the paddocks in turn. A horse that
+    lives outdoors is in no group."""
     order = {stall: index for index, stall in enumerate(layout.stalls())}
     groups: Dict[str, List[str]] = {paddock: [] for paddock in layout.PADDOCKS}
-    for index, horse in enumerate(sorted(horses, key=lambda entry: order[entry.stall])):
+    stalled = [horse for horse in horses if horse.lives_in == layout.STALL]
+    for index, horse in enumerate(sorted(stalled, key=lambda entry: order[entry.stall])):
         groups[layout.PADDOCKS[index % len(layout.PADDOCKS)]].append(horse.name)
     return {paddock: names for paddock, names in groups.items() if names}
 
@@ -96,11 +105,12 @@ def build(run) -> None:
 
     for index, horse in enumerate(cast.horses):
         ration = index % len(RATIONS)
-        body: Dict[str, Any] = {
-            "name": horse.name, "owner_id": _owner_id(run, horse), "stall": horse.stall,
-            "turnout_group": group_name(paddock_of[horse.name]), "turnout_schedule": TURNOUT_SCHEDULE,
-            "feed_plan": feed_plan_text(RATIONS[ration]),
-        }
+        stalled = horse.lives_in == layout.STALL
+        body: Dict[str, Any] = {"name": horse.name, "owner_id": _owner_id(run, horse),
+                                "feed_plan": feed_plan_text(RATIONS[ration])}
+        if stalled:
+            body.update({"stall": horse.stall, "turnout_group": group_name(paddock_of[horse.name]),
+                         "turnout_schedule": TURNOUT_SCHEDULE})
         for field, value in (("barn_name", horse.barn_name), ("breed", horse.breed), ("color", horse.colour),
                              ("discipline", horse.discipline)):
             if value is not None:
@@ -110,7 +120,7 @@ def build(run) -> None:
         if horse.height_hh is not None:
             body["height_hands"] = horse.height_hh
         horse_id = horses[horse.name] = keeper.post("/horses", body)["id"]
-        run.made.setdefault("herd", {})[horse.name] = {"group": body["turnout_group"], "feed_plan": body["feed_plan"]}
+        run.made.setdefault("herd", {})[horse.name] = {"group": body.get("turnout_group"), "feed_plan": body["feed_plan"]}
 
         if _settled(horse.sex):
             keeper.post(f"/horses/{horse_id}/corrections", {"reason": SEX_REASON, "updates": {"sex": horse.sex}})
@@ -119,7 +129,9 @@ def build(run) -> None:
         if _settled(horse.markings):
             run.note("Markings are not recorded: the app has no route that writes a horse's markings.")
 
-        keeper.post("/feature-modules/stall-map/records", grounds.board_entry(horse.stall, horse.name, "occupied"))
+        if stalled:
+            keeper.post("/feature-modules/stall-map/records",
+                        grounds.board_entry(horse.stall, horse.name, "occupied"))
 
         owner = cast.person(horse.owner)
         if owner.phone:

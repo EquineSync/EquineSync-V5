@@ -51,6 +51,7 @@ from scripts.sample_barn.driver import StepFailed     # noqa: E402
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
 
 REFUSED, FAILED = 2, 1
+PAYMENT_ASKED = 402      # the app's answer where payment comes before access
 
 
 def _arguments(argv):
@@ -82,9 +83,17 @@ def _database(env):
     return database
 
 
+def _require_parts(cast, env) -> None:
+    """A part a pack of this run needs and the cast does not have stops the run here, before anything is
+    connected to."""
+    from scripts.sample_barn import run
+    run.require_parts(cast, env)
+
+
 def _seed(env, cast_path) -> int:
     cast = cast_file.load(cast_path)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    _require_parts(cast, env)
 
     database = _database(env)
 
@@ -113,6 +122,7 @@ def _seed(env, cast_path) -> int:
 def _check(env, cast_path) -> int:
     cast = cast_file.load(cast_path)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    _require_parts(cast, env)
     database = _database(env)
     sends.quiet_environment(env)
     env["RATE_LIMIT_ENABLED"] = "false"
@@ -127,7 +137,8 @@ def _check(env, cast_path) -> int:
     reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
     off = screens.reads_off(reads, env)
     print(f"Checked {len(reads) - len(off)} reads behind rows "
-          f"{', '.join(str(row) for row in screens.supplied_rows())} and the homes of {len(cast.sign_ins())} sign-ins.")
+          f"{', '.join(str(row) for row in screens.supplied_rows())} and the homes of {len(cast.sign_ins())} "
+          f"sign-ins, and where {len(cast.outdoors())} horses that live outdoors are shown.")
     for line in off:
         print(f"  Not read (gap): {line}.")
     for problem in found:
@@ -165,6 +176,10 @@ def main(argv=None) -> int:
     env = os.environ
     try:
         locks.require_unlocked(env)
+    except locks.Refused as refused:
+        print(f"Refused: {refused}. Nothing was read or written.")
+        return REFUSED
+    try:
         if arguments.command == "seed":
             return _seed(env, arguments.cast)
         if arguments.command == "check":
@@ -173,13 +188,21 @@ def main(argv=None) -> int:
             return _teardown(env, arguments.dry_run)
         return _status(env)
     except locks.Refused as refused:
-        print(f"Refused: {refused}. Nothing was read or written.")
+        # Past the environment's locks. The server has been asked which databases it holds, and nothing else.
+        print(f"Refused: {refused}. Nothing was written.")
         return REFUSED
     except settings.MissingSetting as missing:
         print(f"Stopped before writing anything: {missing}.")
         return REFUSED
     except StepFailed as failed:
         print(f"Stopped part way: {failed}. Every row written so far is tagged; run the teardown, or the seed again.")
+        if failed.status == PAYMENT_ASKED:
+            print("The app asked for payment before access at that step. Where the target does that for barn "
+                  "owners, a barn made by sign-up cannot be made or managed until it has a plan, and the seed "
+                  "never pays, comps a plan or changes a setting. The gap list says what each sample person "
+                  "meets:")
+            for line in gaps.gate_lines():
+                print(f"  {line}")
         return FAILED
     except cast_file.CastError as wrong:
         print("Stopped before writing anything. The cast file:")

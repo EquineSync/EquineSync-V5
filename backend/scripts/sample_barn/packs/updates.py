@@ -24,6 +24,7 @@ from scripts.sample_barn import screens
 
 NAME = "updates"
 ROWS = (2,)
+PARTS = ("held_update_horse",)
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people", "herd", "history")

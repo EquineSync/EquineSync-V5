@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
-from scripts.sample_barn.cast import Cast
+from scripts.sample_barn.cast import PARTS, Cast, CastError
 from scripts.sample_barn.clock import Anchor
 from scripts.sample_barn.driver import Driver
 
@@ -64,6 +64,7 @@ class Report:
     off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
     rows_off: List[int] = field(default_factory=list)              # screen rows left as gaps by a switch
     reads_off: List[str] = field(default_factory=list)             # reads of built rows that a switch leaves out
+    left_out: List[str] = field(default_factory=list)              # pieces the cast leaves out on purpose
     rows: Dict[str, int] = field(default_factory=dict)             # tagged rows now in the database, by collection
     foreign: Dict[str, int] = field(default_factory=dict)          # writes that reached a row the seed did not make
     held: Dict[str, Any] = field(default_factory=dict)             # what was stopped from being sent
@@ -83,6 +84,8 @@ class Report:
             out.append("Screen rows left as gaps by a switch: " + ", ".join(str(row) for row in sorted(self.rows_off)) + ".")
         for line in self.reads_off:
             out.append(f"Screen read not available (gap): {line}.")
+        for line in self.left_out:
+            out.append(f"Left out by the cast: {line}.")
         out.append(f"Tagged rows: {sum(self.rows.values())} in {len(self.rows)} collections.")
         for name, count in sorted(self.rows.items()):
             out.append(f"  {name}: {count}")
@@ -148,15 +151,35 @@ def require_locks(env: Mapping[str, str], database) -> None:
     locks.require_server_unlocked(env, _database_names(database))
 
 
+def require_parts(cast: Cast, env: Mapping[str, str]) -> None:
+    """Every part a pack of this run needs is in the cast. A part left out
+    on purpose is there too, with the value null. Raises ``CastError``
+    naming each part that is missing; nothing has been written."""
+    missing = [f"parts.{part} is missing: the {pack.NAME} pack needs it (to leave it out on purpose, give it "
+               f"the value null)"
+               for pack in packs.to_build(env) for part in pack.PARTS if not cast.has_part(part)]
+    if missing:
+        raise CastError(missing)
+
+
+def left_out(cast: Cast, built: List[str]) -> List[str]:
+    """The parts the cast leaves out on purpose, of the packs that were
+    built: one line each, naming the part, its pack and what it is."""
+    return [f"parts.{part} (the {pack.NAME} pack): {PARTS[part].what}"
+            for pack in packs.all_packs() if pack.NAME in built for part in pack.PARTS if cast.left_out(part)]
+
+
 def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -> Report:
     """Build the sample barn in ``database`` through ``client`` (the app).
 
     ``database`` is the plain (blocking) handle on the same database the app
-    writes to. Raises ``locks.Refused``, ``settings.MissingSetting`` or
-    ``driver.StepFailed``; nothing is written before the first two can.
+    writes to. Raises ``locks.Refused``, ``settings.MissingSetting``,
+    ``cast.CastError`` (a part a pack needs is missing) or
+    ``driver.StepFailed``; nothing is written before the first three can.
     """
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    require_parts(cast, env)
 
     report = Report(version=VERSION, anchor=anchor.today.isoformat(), app_env=(env.get("APP_ENV") or "").strip())
     with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice) as tally:
@@ -193,6 +216,7 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -
     built_rows = [row for row in screens.supplied_rows()
                   if any(row in pack.ROWS for pack in packs.all_packs() if pack.NAME in report.built)]
     report.reads_off = screens.reads_off(screens.row_reads(built_rows), env)
+    report.left_out = left_out(cast, report.built)
     report.rows = teardown.count_tagged(database)
     return report
 
@@ -206,13 +230,20 @@ def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool 
 
 def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
     """Sign in as each sample person and call the reads behind each supplied
-    screen and each home. A sign-in stores a session row, so every lock comes
-    first, the rows are tagged, and nothing can leave. Returns the problems,
-    each naming a role and a route. A read behind a switch that is off in
-    ``env`` is not made (``screens.reads_off`` lists those)."""
+    screen and each home, then look at where the horses that live outdoors
+    are shown. A sign-in stores a session row, so every lock comes first,
+    the rows are tagged, and nothing can leave. Returns the problems, each
+    naming a role and a route. A read behind a switch that is off in ``env``
+    is not made (``screens.reads_off`` lists those)."""
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    require_parts(cast, env)
     with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice):
         reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
-        return screens.problems(Driver(client, cast.private_words()), cast,
-                                lambda key: settings.password_for(key, env), reads, env)
+        driver = Driver(client, cast.private_words())
+
+        def password_for(key: str) -> str:
+            return settings.password_for(key, env)
+
+        return (screens.problems(driver, cast, password_for, reads, env)
+                + screens.outdoor_problems(driver, cast, password_for, env))

@@ -10,6 +10,10 @@ A pack is a module with:
               faked.
 ``NEEDS``     optional: the names of packs that must have been built first.
               Where one was not, this pack is not built either.
+``PARTS``     the parts of the story (``cast.PARTS``) it reads from the cast. A
+              part a pack of the run needs and the file does not have stops
+              the run before any write; a part the file gives as null is left
+              out, and the pack builds the rest.
 ``PRODUCTION_BRANCHES``
               the routes the pack calls whose result depends on
               ``core.config.is_production()``, each with what differs. The
@@ -55,8 +59,20 @@ def switches_off(pack, env: Mapping[str, str]) -> Tuple[Switch, ...]:
     return tuple(switch for switch in pack.SWITCHES if not switch.on(env))
 
 
+def to_build(env: Mapping[str, str]) -> Tuple:
+    """The packs a run in ``env`` builds, in order: each whose switches are
+    on and whose needed packs are built too."""
+    built = []
+    for pack in all_packs():
+        if not switches_off(pack, env) and all(name in {entry.NAME for entry in built}
+                                               for name in getattr(pack, "NEEDS", ())):
+            built.append(pack)
+    return tuple(built)
+
+
 def all_packs() -> Tuple:
     """Every pack, in build order."""
-    from scripts.sample_barn.packs import grounds, herd, history, people, places, sale, today, updates
+    from scripts.sample_barn.packs import (grounds, herd, history, outdoors, people, places, sale, today,
+                                           updates)
 
-    return (people, grounds, places, herd, history, today, updates, sale)
+    return (people, grounds, places, herd, outdoors, history, today, updates, sale)
