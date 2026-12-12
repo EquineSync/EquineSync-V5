@@ -83,6 +83,9 @@ export default function ProviderServiceMenuCard() {
   const [notice, setNotice] = useState(null);     // { id, text }: id "add" for the add form, else the service's id
   const gate = useRef(false);   // one write at a time: a double click sends once
   const loaded = useRef(false);
+  // Reads can answer out of order: "Try again" reads the menu whenever it is pressed, and every write reads it once it
+  // is saved. So each read takes a number, and only the latest one's answer or failure is used.
+  const menuRead = useRef(0);
   const { capture, requestConfig } = useOperationalContext(() => {
     setItems(null); setAdding(false); setEditing(null); setRetiring(null); setNotice(null); setBusy(null);
     gate.current = false; loaded.current = false;
@@ -90,16 +93,19 @@ export default function ProviderServiceMenuCard() {
 
   const load = useCallback(async () => {
     const current = capture();
+    const read = menuRead.current + 1;
+    menuRead.current = read;
+    const latest = () => current() && menuRead.current === read;
     try {
       const { data } = await api.get(ROUTE, requestConfig);
-      if (!current()) return;
+      if (!latest()) return;
       loaded.current = true;
       setItems(Array.isArray(data?.items) ? data.items : []);
       if (Array.isArray(data?.location_types) && data.location_types.length) setLocations(data.location_types);
       if (Array.isArray(data?.price_types) && data.price_types.length) setPriceTypes(data.price_types);
       setFailed(false);
     } catch (error) {
-      if (!current()) return;
+      if (!latest()) return;
       if ([403, 404].includes(error?.response?.status)) { loaded.current = false; setItems(null); return; }   // off, or not a provider
       if (loaded.current) setFailed(true);   // a failed first load says nothing about the switch, so the card stays away
     }
