@@ -313,6 +313,46 @@ def test_a_horse_merged_into_another_is_that_horse_too(client, db, reach):
         assert refused(response), response.text
 
 
+def test_a_merge_is_followed_through_every_hop_and_a_merge_cycle_ends(client, db, reach):
+    # The review of 881386f6: a row stamped with a horse merged into one later merged into Comet is Comet's too; a row
+    # stamped with a horse in a merge cycle that reaches no fenced horse is answered, not followed for ever.
+    db.horses.insert_many([
+        {"id": "h_dup1", "barn_id": BARN, "name": "Comet (first copy)", "status": "archived",
+         "lifecycle_state": "merged", "merged_into_horse_id": "h_fenced", "owner_user_id": "owner_f"},
+        {"id": "h_dup2", "barn_id": BARN, "name": "Comet (second copy)", "status": "archived",
+         "lifecycle_state": "merged", "merged_into_horse_id": "h_dup1", "owner_user_id": "owner_f"},
+        {"id": "h_loop_a", "barn_id": BARN, "name": "Loop A", "status": "archived", "lifecycle_state": "merged",
+         "merged_into_horse_id": "h_loop_b", "owner_user_id": "owner_f"},
+        {"id": "h_loop_b", "barn_id": BARN, "name": "Loop B", "status": "archived", "lifecycle_state": "merged",
+         "merged_into_horse_id": "h_loop_a", "owner_user_id": "owner_f"}])
+    add_record(db, "stall_assignments", "stall-two-hops", {"stall_id": "S8", "horse_name": "Comet (second copy)"},
+               horse_id="h_dup2")
+    add_record(db, "stall_assignments", "stall-loop", {"stall_id": "S9", "horse_name": "Loop A"}, horse_id="h_loop_a")
+    delegate(db, "mgr_removed", "ws_d", (OPS,))
+    for response in (edit(client, "stall-map", "stall-two-hops", "ws_d", status="cancelled"),
+                     archive(client, "stall-map", "stall-two-hops", "ws_d")):
+        assert refused(response), response.text
+    assert row(db, "stall-map", "stall-two-hops").get("archived_at") is None
+    response = archive(client, "stall-map", "stall-loop", "ws_d")
+    assert response.status_code == 200, response.text
+
+
+def test_an_archive_reads_a_stamped_row_by_its_stamp_not_its_name(client, db, reach):
+    # The review of 881386f6. An archive reads the record as it stands, and a stored id decides it: a stall row stamped
+    # Dasher whose name is Comet's, and a pasture block resolved to Dasher whose name answers to no horse here, are
+    # Dasher's, which the delegator reaches. A change reads its names too, as it may store its horses again from them
+    # (see the change test above), so it is refused here even when it only sets a status: conservative, not a leak.
+    add_record(db, "stall_assignments", "stall-stamped-open", {"stall_id": "S6", "horse_name": "Comet"},
+               horse_id="h_open")
+    add_record(db, "pasture_schedules", "block-stored-open", {"pasture": "East", "horse_names": "Nobody Known"},
+               horse_ids=["h_open"])
+    delegate(db, "mgr_removed", "ws_d", (OPS,))
+    assert refused(edit(client, "stall-map", "stall-stamped-open", "ws_d", status="cancelled"))
+    for key, record_id in (("stall-map", "stall-stamped-open"), ("pasture-schedule", "block-stored-open")):
+        response = archive(client, key, record_id, "ws_d")
+        assert response.status_code == 200, (record_id, response.text)
+
+
 def test_a_horse_a_client_names_by_id_must_be_reached_too(client, db, reach):
     delegate(db, "mgr_removed", "ws_d", (OPS,))
     for extra in ({"horse_id": "h_fenced"}, {"horse_ids": ["h_open", "h_fenced"]}):
