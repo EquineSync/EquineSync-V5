@@ -302,29 +302,33 @@ def test_a_member_who_is_not_staff_in_the_needs_barn_is_not_asked(on, on_mongo):
 
 
 class _ReadsOnly:
-    """A database that answers reads and refuses anything else, however it is reached (a helper, a getattr)."""
+    """A database that answers reads and refuses anything else, however it is reached (a helper, a getattr). Every
+    refusal is also recorded, so a helper that swallows the error can't hide one."""
     READS = {"find", "find_one", "count_documents", "distinct", "aggregate"}
 
     def __init__(self, db):
-        self._db = db
+        self._db, self.refused = db, []
 
     def __getitem__(self, name):
-        return _ReadsOnlyCollection(self._db[name])
+        return _ReadsOnlyCollection(self, self._db[name])
 
     def __getattr__(self, name):
-        return _ReadsOnlyCollection(getattr(self._db, name))
+        return _ReadsOnlyCollection(self, getattr(self._db, name))
 
 
 class _ReadsOnlyCollection:
-    def __init__(self, collection):
-        self._collection = collection
+    def __init__(self, owner, collection):
+        self._owner, self._collection = owner, collection
 
     def __getattr__(self, name):
         if name not in _ReadsOnly.READS:
+            self._owner.refused.append(name)
             raise AssertionError(f"{name} is not a read")
         if name == "aggregate":
             def aggregate(pipeline, *args, **kwargs):
-                assert not any("$out" in stage or "$merge" in stage for stage in pipeline)
+                if any("$out" in stage or "$merge" in stage for stage in pipeline):
+                    self._owner.refused.append("aggregate with $out or $merge")
+                    raise AssertionError("an aggregate that writes is not a read")
                 return self._collection.aggregate(pipeline, *args, **kwargs)
             return aggregate
         return getattr(self._collection, name)
@@ -340,7 +344,9 @@ def test_the_review_resolver_only_reads(on, on_mongo):
         await db.care_instruction_reviews.insert_many([need(GROOM, "cic_a", 1, "open"),
                                                        {**need(GROOM, "cic_b", 1, "open"), "horse_id": "h_b", "barn_id": "barn-b"}])
         notes = [note("n_a", GROOM, REVIEW_NEEDED, "cic_a"), note("n_b", GROOM, REVIEW_NEEDED, "cic_b")]
-        annotated = await actions.annotate(_ReadsOnly(db), notes, GROOM)
+        reads_only = _ReadsOnly(db)
+        annotated = await actions.annotate(reads_only, notes, GROOM)
+        assert reads_only.refused == []
         assert [n["action_needed"] for n in annotated] == [True, True]   # home barn and a second barn, read only
     on_mongo(scenario)
 
