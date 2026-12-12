@@ -98,6 +98,8 @@ export class PrivateAttachmentSession {
       const bytes = await this.decrypt(row.attachment_id,'manifest',row.manifest);
       try { output.push({attachment_id:row.attachment_id,...JSON.parse(new TextDecoder().decode(bytes)),state:row.state,offline:!online}); } finally { bytes.fill(0); }
     }
+    // FF-28-R010 PR 1: an empty list read offline isn't an empty account list; say so even when no row carries it.
+    this.listedOffline = !online;
     return output;
   }
   async restore(id) {
