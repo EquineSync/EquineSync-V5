@@ -363,6 +363,36 @@ describe("through the real API client", () => {
     } finally { jest.useRealTimers(); }
   });
 
+  // The same for an error response: the second answer is saved but answered 503, and the first read lands while it is on
+  // its way, so the client refuses that error too, as belonging to an earlier session. The card goes by the client's mark
+  // on the error (lib/api.js), whichever of the two it is: no toast says it failed, and the card shows the answer.
+  test("an accept whose error response the client refuses, because an earlier accept's read of the signed-in user landed while it was on its way, shows no failure toast, and the card shows the answer", async () => {
+    jest.useFakeTimers();
+    try {
+      mountSignedIn();
+      await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may not resolve incidents"));
+      server.holdNext = 1;
+      fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+      await waitFor(() => expect(server.meQueue).toHaveLength(1));
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      const second = await screen.findByTestId("delegation-accept-d3");
+      await waitFor(() => expect(second).not.toBeDisabled());
+      server.holdAnswers = true; server.answer = "503";
+      fireEvent.click(second);
+      await waitFor(() => expect(server.answerQueue).toHaveLength(1));
+      await releaseInOrder();
+      await waitFor(() => expect(screen.getByTestId("gate")).toHaveTextContent("may resolve incidents"));
+      server.holdAnswers = false;
+      for (const release of server.answerQueue.splice(0)) { await act(async () => { release(); }); await settle(); }
+      await waitFor(() => expect(screen.getByTestId("gate2")).toHaveTextContent("may acknowledge a missed check"));
+      await waitFor(() => expect(screen.getByTestId("delegation-d3")).toHaveTextContent("live"));
+      await settle();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(server.posts).toEqual(["d2", "d3"]);
+    } finally { jest.useRealTimers(); }
+  });
+
   // The lead's follow-up to #1870 (its known limit 2): a grant sent while the card's read of the signed-in user is out
   // would have its response refused when that read lands. Offer is held until the read is done, and then goes.
   test("a delegator's Offer is held while an accept's read of the signed-in user is out, and goes once that read is done", async () => {
