@@ -336,6 +336,37 @@ def test_a_lesson_naming_that_horse_only_as_the_horse_ridden_is_refused(client, 
     assert lesson(db, "l_rode_comet") == before
 
 
+@pytest.mark.parametrize("field", ["substitute_horse_id", "actual_horse_id"])
+def test_a_horse_field_holding_a_list_is_read_for_the_horses_in_it_as_the_lessons_fence_reads_it(client, db, reach, field):
+    """The round-4 review of this slice. The lessons list leaves out a lesson whose horse field is a list holding a
+    horse the reader was removed from (``lesson_horse_fence``: ``$nin`` matches a list's elements), so the delegator
+    does not see it, and the delegate does not act on it either. A list of horses the delegator reaches goes ahead."""
+    from routes.operations import lesson_horse_fence
+    delegate(db, "tr_removed", "groom_d")
+    add_lesson(db, "l_list_comet", DASHER, _future(14), **{field: [DASHER, COMET]})
+    add_lesson(db, "l_list_swap", DASHER, _future(15), **{field: [SWAP]})
+    assert db.lessons.count_documents({"id": "l_list_comet", **lesson_horse_fence([COMET])}) == 0   # the delegator's read
+    before = lesson(db, "l_list_comet")
+    for action in ("cancel", "reschedule"):
+        assert refused(act(client, "groom_d", "l_list_comet", action)), action
+    assert lesson(db, "l_list_comet") == before
+    response = act(client, "groom_d", "l_list_swap", "cancel")
+    assert response.status_code == 200, response.text
+
+
+def test_a_sessions_substitute_holding_a_list_is_read_for_the_horses_in_it(client, db, reach):
+    delegate(db, "tr_removed", "groom_d")
+    for training_id, horses in (("t_list_comet", [COMET]), ("t_list_swap", [SWAP])):
+        db.training.insert_one({"id": training_id, "barn_id": BARN, "horse_id": DASHER, "trainer_id": "tr_other",
+                                "trainer_name": "Tr_Other", "date": _future(9)[:10], "status": "scheduled",
+                                "created_at": _iso(), "substitute_horse_id": horses})
+    before = session_row(db, "t_list_comet")
+    assert refused(act_session(client, "groom_d", "t_list_comet", "cancel"))
+    assert session_row(db, "t_list_comet") == before
+    response = act_session(client, "groom_d", "t_list_swap", "cancel")
+    assert response.status_code == 200, response.text
+
+
 def test_a_substitution_onto_that_horse_is_refused(client, db, reach):
     delegate(db, "tr_removed", "groom_d")
     before = lesson(db, "l_dasher")
