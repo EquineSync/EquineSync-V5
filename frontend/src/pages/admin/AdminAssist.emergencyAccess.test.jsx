@@ -352,6 +352,36 @@ describe("a refusal that is not about emergency access stays a toast in the serv
   });
 });
 
+describe("a refusal whose detail is not text is a toast with the page's own line, never the detail itself", () => {
+  // sonner draws what it is given: a list or an object handed to toast.error would be drawn as a React child.
+  const LIST = [{ loc: ["query", "q"], msg: "ensure this value has at least 2 characters", type: "value_error" }];
+  test.each([
+    ["a validation list", LIST],
+    ["an object with no message", { code: "unexpected" }],
+    ["an object whose message is not text", { code: "unexpected", message: { nested: true } }],
+  ])("opening a record: %s", async (_, detail) => {
+    reads["horses/h-1"] = () => Promise.reject(refused(422, detail));
+    show();
+    ask("horses", "h-1");
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not open that record."));
+    expect(toast.error.mock.calls.every(([said]) => typeof said === "string")).toBe(true);
+  });
+
+  test.each([
+    ["a validation list", LIST, "Search failed."],
+    ["an object with no message", { code: "unexpected" }, "Search failed."],
+    ["an object with a message", { code: "unexpected", message: "Search is closed." }, "Search is closed."],
+    ["a string", "Platform role required", "Platform role required"],
+  ])("searching: %s", async (_, detail, words) => {
+    reads.search = () => Promise.reject(refused(422, detail));
+    show();
+    fireEvent.change(screen.getByPlaceholderText("Email, name, or user id"), { target: { value: "juniper" } });
+    fireEvent.submit(screen.getByTestId("assist-search").querySelector("form"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(words));
+    expect(toast.error.mock.calls.every(([said]) => typeof said === "string")).toBe(true);
+  });
+});
+
 describe("an account view the server marks as limited", () => {
   beforeEach(() => { reads["accounts/own-1"] = () => Promise.resolve({ data: limitedAccountView }); });
 
