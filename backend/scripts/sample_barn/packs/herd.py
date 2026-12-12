@@ -110,6 +110,7 @@ def build(run) -> None:
         if horse.height_hh is not None:
             body["height_hands"] = horse.height_hh
         horse_id = horses[horse.name] = keeper.post("/horses", body)["id"]
+        run.made.setdefault("herd", {})[horse.name] = {"group": body["turnout_group"], "feed_plan": body["feed_plan"]}
 
         if _settled(horse.sex):
             keeper.post(f"/horses/{horse_id}/corrections", {"reason": SEX_REASON, "updates": {"sex": horse.sex}})

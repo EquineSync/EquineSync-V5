@@ -496,6 +496,10 @@
       "reason": "held for a boarder returning from layup next week"
     }
   ],
+  "parts": {
+    "sale_horse": "Aurelia",
+    "held_update_horse": "Vesper"
+  },
   "open_questions_for_the_founder": [],
   "stall_counts": "17 filled, 2 on hold (A14 for a confirmed incoming boarder, B10 for a boarder returning from layup), 5 empty (A1, A12, A13, B7, B8).",
   "consent": {

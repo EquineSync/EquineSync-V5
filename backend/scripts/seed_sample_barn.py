@@ -125,8 +125,11 @@ def _check(env, cast_path) -> int:
     with driver.open_app(app) as client:
         found = run.check(client, database, env, cast)
     reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
-    print(f"Checked {len(reads)} reads behind rows {', '.join(str(row) for row in screens.supplied_rows())} "
-          f"and the homes of {len(cast.sign_ins())} sign-ins.")
+    off = screens.reads_off(reads, env)
+    print(f"Checked {len(reads) - len(off)} reads behind rows "
+          f"{', '.join(str(row) for row in screens.supplied_rows())} and the homes of {len(cast.sign_ins())} sign-ins.")
+    for line in off:
+        print(f"  Not read (gap): {line}.")
     for problem in found:
         print(f"  {problem}")
     print("Every read answered and held what its screen shows." if not found else f"{len(found)} problems.")

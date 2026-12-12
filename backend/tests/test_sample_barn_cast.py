@@ -318,3 +318,52 @@ def test_the_second_barns_manager_has_one_spelling(sheet):
     index = _index(sheet["people"], role="second_barn_manager")
     sheet["people"][index]["role"] = "maple_hill_manager"
     assert f"people[{index}].role is not a role the seed knows" in cast.check(sheet)
+
+
+# ---- parts: which horse plays which part is said by the file, never chosen by position ---------------------
+
+def test_the_fixture_says_which_horse_plays_each_part_it_names(sheet):
+    loaded = cast.build(sheet)
+    assert sheet["parts"], "the fixture names its parts"
+    for part, name in sheet["parts"].items():
+        assert part in cast.PARTS
+        assert loaded.part_horse(part).name == name
+        assert name in [row["name"] for row in sheet["horses"]]
+
+
+def test_a_cast_without_parts_is_accepted_and_plays_none(sheet):
+    del sheet["parts"]
+    loaded = cast.build(sheet)
+    assert all(loaded.part_horse(part) is None for part in cast.PARTS)
+
+
+def test_a_part_the_file_leaves_out_is_played_by_nobody(sheet):
+    part = sorted(sheet["parts"])[0]
+    del sheet["parts"][part]
+    assert cast.build(sheet).part_horse(part) is None
+
+
+def test_asking_for_a_part_the_seed_does_not_know_is_a_mistake_in_the_code(sheet):
+    with pytest.raises(KeyError):
+        cast.build(sheet).part_horse("not_a_part")
+
+
+PARTS_WRONG = {
+    "parts is not an object": (lambda sheet: sheet.__setitem__("parts", [MARKER]), "parts is not an object"),
+    "an unknown part": (lambda sheet: sheet["parts"].__setitem__(MARKER, sheet["horses"][0]["name"]),
+                        "parts holds a part the seed does not know"),
+    "a part's horse does not exist": (lambda sheet: sheet["parts"].__setitem__(sorted(cast.PARTS)[0], MARKER),
+                                      f"parts.{sorted(cast.PARTS)[0]} does not name a horse"),
+    "a part's value is not text": (lambda sheet: sheet["parts"].__setitem__(sorted(cast.PARTS)[0], 7),
+                                   f"parts.{sorted(cast.PARTS)[0]} does not name a horse"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(PARTS_WRONG))
+def test_wrong_parts_stop_the_run_and_name_the_place(sheet, case):
+    change, expected = PARTS_WRONG[case]
+    change(sheet)
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    assert expected in stopped.value.problems
+    assert MARKER not in str(stopped.value), "neither an unknown part's name nor a value is echoed"

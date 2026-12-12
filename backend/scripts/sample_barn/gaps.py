@@ -55,6 +55,21 @@ GAPS: Tuple[Gap, ...] = (
     Gap((2,), "An update the app writes by itself exists only for a care plan change.",
         "Only POST /horse-ledger/{id}/care-plan-changes with notify_owner drafts an update; every other update is "
         "written by a person on POST /owner-updates."),
+    Gap((2,), "Every update in an owner's feed carries the day the seed ran.",
+        "The app dates an update when it is published; POST /owner-updates has no field for an earlier day.",
+        seen=True),
+    Gap((3,), "A feed that falls due after the seed has run is not ticked off, and goes overdue as the day passes.",
+        "The seed ticks off the feeds the board already calls overdue when it runs; later work is done by a "
+        "person. Seed shortly before a capture.", seen=True),
+    Gap((4,), "Activity & History lists a farrier visit older than thirty days under the day the seed ran.",
+        "The list believes a reported time only within thirty days of the entry. The farrier history and the "
+        "vet records carry each visit's own date.", seen=True),
+    Gap((4,), "A passport shows no microchip, registry number or date of birth.",
+        "The cast carries none of them, and an identity is not invented.", seen=True),
+    Gap((4,), "The sale shows the listing and the move to the second barn waiting for that barn; no change of "
+              "owner.",
+        "POST /horse-transfers needs the current owner to start it from their own account and a buyer with an "
+        "owner's account to accept it; a cast with no buyer cannot produce one."),
     Gap((5,), "No lesson package shows credits in use.",
         "A package purchase becomes active only through the payment provider's webhook."),
     Gap((5,), "A full or waitlisted lesson shows on the family's lessons page only.",

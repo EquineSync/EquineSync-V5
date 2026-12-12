@@ -8,14 +8,25 @@ screen.
 
 ``problems`` is the check itself: it signs in as every sample person a read
 names, calls the route, and reports an error answer, an empty list or a
-missing value. It names roles and routes, never a person.
+missing value. It names roles and routes, never a person. A read behind a
+switch that is off where the check runs is not made; ``reads_off`` lists it
+as a gap.
 
 Nothing here imports from the app.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from scripts.sample_barn.packs import Switch
+
+
+#: Which horses a read's ``{horse}`` stands for: every horse the signed-in
+#: person can list, each horse of the owner who signs in, or (any other
+#: word) the horse the cast names for that part.
+EVERY_HORSE = "every"
+OWN_HORSES = "own"
 
 
 @dataclass(frozen=True)
@@ -23,15 +34,24 @@ class Read:
     """One read route behind a screen.
 
     ``role`` is the cast role of the person who signs in. ``path`` is a GET
-    under ``/api``. ``present`` are dotted paths into the answer that must
-    each hold a value; ``any_of`` are paths of which at least one must. The
-    empty path is the answer itself. A value is held when it is a non-empty
-    list, object or text, a number other than zero, or true.
+    under ``/api``; where it holds ``{horse}`` the read is made once for each
+    horse ``horses`` names. ``present`` are dotted paths into the answer that
+    must each hold a value; ``any_of`` are paths of which at least one must.
+    ``at_least`` pairs a path with the fewest entries its list may hold, and
+    ``equals`` pairs a path with the value it must be. The empty path is the
+    answer itself, and a number in a path is a place in a list. A value is
+    held when it is a non-empty list, object or text, a number other than
+    zero, or true. ``needs`` are the switches the route sits behind: where
+    one is off the read cannot be made, and the check says so.
     """
     role: str
     path: str
     present: Tuple[str, ...] = ()
     any_of: Tuple[str, ...] = ()
+    at_least: Tuple[Tuple[str, int], ...] = ()
+    equals: Tuple[Tuple[str, Any], ...] = ()
+    horses: str = ""
+    needs: Tuple[Switch, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -41,6 +61,14 @@ class Screen:
     shows: str
     reads: Tuple[Read, ...] = ()
 
+
+#: An owner's feed holds at least this many updates (row 2), and every horse
+#: at least this many care entries (the capture list's own numbers).
+FEED_MINIMUM = 10
+CARE_ENTRIES_MINIMUM = 6
+#: The part whose horse row 4 is about, and the switch the passport read sits behind.
+SALE_HORSE = "sale_horse"
+PASSPORT_SWITCH = Switch("HLC_FEATURES", "passport_projection")
 
 _TASK_GROUPS = ("groups.overdue_critical", "groups.due_now", "groups.upcoming_next_4h", "groups.later_today",
                 "groups.completed_today")
@@ -53,10 +81,27 @@ SCREENS: Tuple[Screen, ...] = (
         Read("barn_manager", "/feature-modules/stall-map", present=("records",)),
         Read("barn_owner", "/dashboard/summary", present=("total_horses", "feed_today_total")),
     )),
-    Screen(2, "Owner's update feed", "ten or more updates from barn entries, one sensitive update held"),
-    Screen(3, "Task list with pending items", "today's tasks with two overdue and one urgent (data only)"),
+    Screen(2, "Owner's update feed", "ten or more updates from barn entries, one sensitive update held", (
+        Read("horse_owner", "/owner-updates", at_least=(("", FEED_MINIMUM),)),
+        Read("barn_manager", "/owner-updates?status=pending_review", present=("",)),
+    )),
+    Screen(3, "Task list with pending items", "today's tasks with two overdue and one urgent (data only)", (
+        Read("barn_manager", "/tasks/today", present=("groups.due_now",)),
+        Read("barn_staff", "/tasks/today", present=("groups.due_now",)),
+    )),
     Screen(4, "Horse passport and ledger", "18 months of care, vaccinations, Coggins, farrier, vet visits, a sale in "
-                                           "progress with its transfer step"),
+                                           "progress with its transfer step", (
+        Read("barn_manager", "/vet-records?horse_id={horse}", horses=EVERY_HORSE, at_least=(("", CARE_ENTRIES_MINIMUM),)),
+        Read("barn_manager", "/farrier-history?horse_id={horse}", horses=EVERY_HORSE, present=("",)),
+        Read("barn_manager", "/horse-ledger/{horse}", horses=SALE_HORSE,
+             present=("identity.name", "health.vet_records_recent"), equals=(("listing", "for_sale"),)),
+        Read("barn_manager", "/horse-moves", present=("",)),
+        Read("barn_manager", "/horses/{horse}/passport", horses=SALE_HORSE, present=("fields.name.value",),
+             needs=(PASSPORT_SWITCH,)),
+        Read("horse_owner", "/horse-ledger/{horse}/owner-summary", horses=OWN_HORSES, present=("summary_cards",)),
+        Read("horse_owner", "/horses/{horse}/passport", horses=OWN_HORSES, present=("fields.name.value",),
+             needs=(PASSPORT_SWITCH,)),
+    )),
     Screen(5, "Lesson calendar and show entries", "a week of lessons, some full, one waitlisted, packages with "
                                                   "credits, a show with entries, ride times, hauling and costs"),
     Screen(6, "AI suggestion awaiting review", "one proposal with Accept and Edit"),
@@ -108,12 +153,18 @@ def supplied_rows() -> List[int]:
 
 
 def value_at(answer: Any, path: str) -> Any:
-    """The value at a dotted path of an answer, or None where the path ends early."""
+    """The value at a dotted path of an answer, or None where the path ends
+    early. A number in the path is a place in a list."""
     value = answer
     for part in (path.split(".") if path else ()):
-        if not isinstance(value, dict) or part not in value:
+        if isinstance(value, list) and part.isdigit():
+            if int(part) >= len(value):
+                return None
+            value = value[int(part)]
+        elif isinstance(value, dict) and part in value:
+            value = value[part]
+        else:
             return None
-        value = value[part]
     return value
 
 
@@ -125,31 +176,92 @@ def holds(value: Any) -> bool:
     return bool(value)
 
 
-def read_problems(session, read: Read, label: str) -> List[str]:
-    """What is wrong with one read as one signed-in person."""
-    response = session.request("GET", read.path, expect=())
-    where = f"{label}: {read.role} GET {read.path}"
-    if response.status_code != 200:
-        return [f"{where} answered {response.status_code}"]
-    answer = response.json()
+def answer_problems(answer: Any, read: Read, where: str) -> List[str]:
+    """What an answer lacks of what its read asks for."""
     found = [f"{where}: {path or 'the answer'} is empty" for path in read.present if not holds(value_at(answer, path))]
     if read.any_of and not any(holds(value_at(answer, path)) for path in read.any_of):
         found.append(f"{where}: none of {', '.join(read.any_of)} holds anything")
+    for path, fewest in read.at_least:
+        value = value_at(answer, path)
+        if not isinstance(value, list) or len(value) < fewest:
+            found.append(f"{where}: {path or 'the answer'} holds fewer than {fewest}")
+    for path, wanted in read.equals:
+        if value_at(answer, path) != wanted:
+            found.append(f"{where}: {path or 'the answer'} is not {wanted}")
     return found
 
 
-def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[Tuple[str, Read]]) -> List[str]:
+def read_problems(session, read: Read, label: str, horse_id: Optional[str] = None) -> List[str]:
+    """What is wrong with one read as one signed-in person. The route is
+    named as the read writes it: a horse's id is never printed."""
+    path = read.path.replace("{horse}", horse_id) if horse_id else read.path
+    response = session.request("GET", path, expect=())
+    where = f"{label}: {read.role} GET {read.path}"
+    if response.status_code != 200:
+        return [f"{where} answered {response.status_code}"]
+    return answer_problems(response.json(), read, where)
+
+
+def _horse_ids(session, cast, read: Read) -> Tuple[List[str], Optional[str]]:
+    """The ids ``{horse}`` stands for in ``read`` for this person, or why there are none."""
+    if read.horses == OWN_HORSES:
+        answer = session.request("GET", "/owner/horses", expect=())
+        rows = (answer.json().get("items") or []) if answer.status_code == 200 else []
+        ids = [row.get("id") for row in rows if row.get("id")]
+        return ids, None if ids else "the person has no horse of their own"
+    answer = session.request("GET", "/horses", expect=())
+    rows = answer.json() if answer.status_code == 200 and isinstance(answer.json(), list) else []
+    if read.horses == EVERY_HORSE:
+        ids = [row.get("id") for row in rows if row.get("id")]
+        return ids, None if ids else "the person can list no horse"
+    horse = cast.part_horse(read.horses)
+    if horse is None:
+        return [], f"the cast names no horse for the part {read.horses}"
+    ids = [row.get("id") for row in rows if row.get("name") == horse.name and row.get("id")]
+    return ids, None if ids else f"the horse of the part {read.horses} is not among the person's horses"
+
+
+def _off(read: Read, env: Optional[Mapping[str, str]]) -> List[str]:
+    """The switches ``read`` sits behind that are off in ``env``. With no
+    environment given, none is counted off."""
+    return [] if env is None else [str(switch) for switch in read.needs if not switch.on(env)]
+
+
+def reads_off(reads: Iterable[Tuple[str, Read]], env: Mapping[str, str]) -> List[str]:
+    """The reads that cannot be made in ``env`` because a switch they sit
+    behind is off there: one line each, naming the row, the role, the route
+    and the switch. They are gaps, listed and never faked."""
+    return [f"{label}: {read.role} GET {read.path}: off or missing in this environment: {', '.join(off)}"
+            for label, read in reads for off in (_off(read, env),) if off]
+
+
+def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[Tuple[str, Read]],
+             env: Optional[Mapping[str, str]] = None) -> List[str]:
     """Sign in as every sample person each read names and check it. ``reads``
-    pairs a label (``row 1``, ``home``) with a read."""
+    pairs a label (``row 1``, ``home``) with a read. ``env`` is the
+    environment the check runs with: a read behind a switch that is off
+    there is not made (``reads_off`` lists it as a gap)."""
     found: List[str] = []
     for label, read in reads:
+        where = f"{label}: {read.role} GET {read.path}"
+        if _off(read, env):
+            continue
         people = [person for person in cast.sign_ins() if person.role == read.role]
         if not people:
             found.append(f"{label}: the cast has nobody who signs in as {read.role}")
         for person in people:
             session = (driver.as_(person.key) if driver.signed_in(person.key)
                        else driver.sign_in(person.key, person.email, password_for(person.key)))
-            found.extend(read_problems(session, read, label))
+            if "{horse}" not in read.path:
+                found.extend(read_problems(session, read, label))
+                continue
+            ids, why = _horse_ids(session, cast, read)
+            if why:
+                found.append(f"{where}: {why}")
+            for horse_id in ids:
+                for problem in read_problems(session, read, label, horse_id):
+                    if problem not in found:
+                        found.append(problem)
     return found
 
 

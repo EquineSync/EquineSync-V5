@@ -61,6 +61,17 @@ ROLES: Dict[str, Role] = {
 }
 
 
+#: The parts a horse may play. Which horse plays one is said by the cast's
+#: optional ``parts`` object (part name -> the horse's name), never chosen by
+#: position or read out of prose. A part the file leaves out is played by
+#: nobody: the pack that needs it leaves that piece out and says so. A part
+#: that is not here stops the run, like an unknown role.
+PARTS: Dict[str, str] = {
+    "sale_horse": "the horse being sold, on its way to the second barn",
+    "held_update_horse": "the horse whose sensitive owner update is held for review",
+}
+
+
 class CastError(RuntimeError):
     """The cast file is missing, unreadable or wrong. ``problems`` names each
     place that is wrong, never what was found there."""
@@ -136,6 +147,7 @@ class Cast:
     horses: Tuple[Horse, ...]
     skit_moments: Tuple[SkitMoment, ...]
     holds: Tuple[Tuple[str, str], ...]          # (stall, reason)
+    parts: Tuple[Tuple[str, str], ...] = ()     # (part, the horse's name), as the file says
     town: Optional[str] = None                  # barn.town, as written
     address: Optional[str] = None               # barn.address, where the file has one
     state: Optional[str] = None                 # barn.state, where the file has one
@@ -175,6 +187,16 @@ class Cast:
             if entry.name == name:
                 return entry
         raise KeyError(name)
+
+    def part_horse(self, part: str) -> Optional[Horse]:
+        """The horse that plays ``part``, or None where the file names none.
+        A part that is not in ``PARTS`` is a mistake in the code."""
+        if part not in PARTS:
+            raise KeyError(part)
+        for name, horse in self.parts:
+            if name == part:
+                return self.horse(horse)
+        return None
 
     def horses_of(self, owner_key: str) -> List[Horse]:
         return [entry for entry in self.horses if entry.owner == owner_key]
@@ -353,6 +375,17 @@ def check(sheet: Any) -> List[str]:
         for position, name in enumerate(horse.split(SKIT_HORSE_SEPARATOR)):
             if name not in names:
                 problems.append(f"{where}.horse names a horse that is not in horses (name {position + 1})")
+
+    parts = sheet.get("parts")
+    if parts is not None and not isinstance(parts, Mapping):
+        problems.append("parts is not an object")
+    elif parts:
+        if any(part not in PARTS for part in parts):
+            # The name is the file's own text, so it is not echoed.
+            problems.append("parts holds a part the seed does not know")
+        for part in sorted(PARTS):
+            if part in parts and (not isinstance(parts[part], str) or parts[part] not in names):
+                problems.append(f"parts.{part} does not name a horse")
     return problems
 
 
@@ -382,8 +415,10 @@ def build(sheet: Any) -> Cast:
         for row in sheet["skit_moments"])
     holds = tuple((row["stall"], _text(row.get("reason")) or "") for row in sheet["stalls_on_hold"])
     barn = sheet["barn"]
+    parts = tuple(sorted((part, name) for part, name in (sheet.get("parts") or {}).items()))
     return Cast(barn_name=barn["name"].strip(), second_barn_name=barn["second_barn"].strip(),
                 time_zone=barn["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds,
+                parts=parts,
                 town=_text(barn.get("town")), address=_text(barn.get("address")), state=_text(barn.get("state")),
                 country=_text(barn.get("country")))
 
