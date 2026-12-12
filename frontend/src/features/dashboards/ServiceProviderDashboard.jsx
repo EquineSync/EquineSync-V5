@@ -10,6 +10,7 @@ import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
+import ProviderServicesSection from "../providerServices/ProviderServicesSection";
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
 import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
@@ -217,6 +218,7 @@ function ProviderWorkspace() {
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
           <ProviderCredentialsCard />
+          <ProviderServicesSection />
           <ProviderClientsCard state={clientInvitesState} />
           <ProviderCareRemindersCard state={careRemindersState} horses={data.shared_horses || []} />
           {/* FF-26-R004: "Before the visit" lists (nothing shows without the plan, or where the switch is off). */}
