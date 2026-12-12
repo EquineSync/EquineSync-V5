@@ -201,7 +201,7 @@ const requestContextIsCurrent = (config) => {
 };
 // What came back for a request sent before the session, its identity version or the barn moved is refused here, so
 // whether the server applied that request is not known. Each such error is marked refusedOnReturn, which tells it apart
-// from a refusal before sending, for which nothing was sent (DelegationCard says no failure for it).
+// from a refusal before sending, for which nothing was sent. (DelegationCard shows no failure toast for a marked error.)
 const refusedOnReturn = (message) => Object.assign(new Error(message), { refusedOnReturn: true });
 api.interceptors.response.use(
   (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(refusedOnReturn("The response belongs to an earlier session or barn.")); return r; },
