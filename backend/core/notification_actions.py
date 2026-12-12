@@ -17,7 +17,8 @@ Resolvers work on every notification of their type at once: each reads its
 records with one ``$in`` query and at most one more for the horses it checks
 ownership against, so a page costs at most two queries per tracked type
 however many notifications it holds. (Care's instruction reviews also check
-the reader's place in each barn their needs are in: one more per barn.)
+the reader's place in each barn their needs on the page are in: up to two more
+per barn, usually one barn.)
 """
 from __future__ import annotations
 

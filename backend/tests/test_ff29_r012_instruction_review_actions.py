@@ -285,6 +285,33 @@ def test_a_second_barn_need_waits_whichever_barn_the_reader_is_in(on, on_mongo):
     on_mongo(scenario)
 
 
+def test_a_member_who_is_not_staff_in_the_needs_barn_is_not_asked(on, on_mongo):
+    """Care's review page is for staff; a membership there as an owner, say, gives nothing to review."""
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h_b", "barn_id": "barn-b"})
+        await db.account_memberships.insert_one({"user_id": "groom_a", "barn_id": "barn-b", "account_type": "facility",
+                                                 "membership_status": "active", "role": "horse_owner", "role_status": "active"})
+        await db.care_instruction_reviews.insert_one({**need(GROOM, "cic_b", 1, "open"), "horse_id": "h_b", "barn_id": "barn-b"})
+        await db.notifications.insert_one(note("n_b", GROOM, REVIEW_NEEDED, "cic_b"))
+        assert await waiting(as_(GROOM)) == []
+        await db.users.update_one({"id": "groom_a"}, {"$set": {"role": "horse_owner"}})   # and at home
+        await db.care_instruction_reviews.insert_one(need(GROOM, "cic_a", 1, "open"))
+        await db.notifications.insert_one(note("n_a", GROOM, REVIEW_NEEDED, "cic_a"))
+        assert await waiting(as_(GROOM)) == []
+    on_mongo(scenario)
+
+
+def test_action_needed_only_reads(on):
+    """Care's guard test lists this module among those naming its reviews as one that writes nothing; so do the
+    other resolvers here. Every database call in it is a read."""
+    import re
+    from pathlib import Path
+    source = (Path(actions.__file__)).read_text()
+    writes = re.findall(r"\.(insert_one|insert_many|update_one|update_many|replace_one|delete_one|delete_many|"
+                        r"find_one_and_\w+|bulk_write|create_index|drop)\(", source)
+    assert writes == []
+
+
 def test_a_guardians_copy_never_waits(on, on_mongo):
     """The worker's own notice waits; the copy sent to their guardian has nothing for the guardian to do."""
     async def scenario(db, as_):
@@ -301,7 +328,7 @@ def test_the_stay_is_counted_as_care_counts_it(on, on_mongo):
                                      {"id": "h_merged", "barn_id": "barn-a", "lifecycle_state": "merged"}])
         await db.care_instruction_reviews.insert_many([
             {**need(GROOM, "cic_same", 1, "open"), "horse_id": "h_back", "opened_at": back},   # opened as it arrived
-            {**need(GROOM, "cic_none", 1, "open"), "horse_id": "h_back", "opened_at": None},   # no time: mine() lists it
+            {**need(GROOM, "cic_none", 1, "open"), "horse_id": "h_back", "opened_at": None},   # a null time: mine() lists it
             {**need(GROOM, "cic_m", 1, "open"), "horse_id": "h_merged"}])                      # design B: still reviewed
         await db.notifications.insert_many([note(f"n_{c}", GROOM, REVIEW_NEEDED, f"cic_{c}") for c in ("same", "none", "m")])
         assert sorted(await waiting(as_(GROOM))) == ["n_m", "n_none", "n_same"]
