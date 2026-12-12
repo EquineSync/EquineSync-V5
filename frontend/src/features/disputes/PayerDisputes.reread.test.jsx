@@ -117,7 +117,7 @@ test("a case that left the list after a 409 says nothing if a later list brings 
   await waitFor(() => expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull());
   // The reader is a party to it again (who pays was changed back), and the list is read afresh after a refused intake.
   // The intake is refused because the case that comes back holds the line asked for: it had been sent from another
-  // screen (which is why this screen's Send was told the case changed), and only a sent case holds its lines
+  // screen at the same moment (this screen's Send lost to it, which is why it was told the case changed), and only a sent case holds its lines
   // (core.dispute_cases._refuse_held_lines reads disputed_amounts, the lines of cases with protective_hold).
   const sent = caseRow({ status: "submitted", version: 2, protective_hold: true });
   listAnswer = () => Promise.resolve({ data: { items: [sent], kinds: KINDS } });

@@ -2,7 +2,7 @@
 // plain text "Internal Server Error"; a gateway in front of it answers 502 or 504 with an HTML page. None of these
 // says whether the write was recorded (no dispute route sends a 5xx of its own with words), so the screen claims
 // neither that the step happened nor that nothing changed: it reads the case (or the list) again and asks the reader
-// to check before trying again.
+// to check before trying again. A 5xx that carries the server's own sentence is shown in those words, as before.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api } from "../../lib/api";
@@ -46,6 +46,11 @@ const ERRORS = [
   ["a gateway's 504 page", () => ({ response: { status: 504, data: page("504 Gateway Time-out") } })],
 ];
 const ERRORED = "An error came back, so it is not known whether this step was recorded.";
+// A 5xx that does carry the server's own sentence. lib/api answers a write's 401 by refreshing the session and sending
+// the write again; when the refresh is answered by anything but 401 or 403, the write is rejected with the refresh's
+// own error. backend/auth_security.py rotate_refresh_token answers 503 in these words when it cannot confirm the
+// rotation. The write itself was answered 401, so it was not recorded.
+const REFRESH_FAILED = "Could not confirm the session refresh. Sign in again.";
 const READ_CHECK = "The case was read again; check it before trying again.";
 const NOT_READ = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
 
@@ -84,7 +89,6 @@ describe("a step answered by a server error", () => {
     const notice = await screen.findByTestId("dispute-notice-dsp-1");
     expect(notice.textContent).toBe(`${ERRORED} ${READ_CHECK}`);
     expect(notice).toHaveClass("text-equine-clay");
-    expect(notice).not.toHaveTextContent(/refused|Nothing was changed/);
     expect(api.get).toHaveBeenCalledWith("/disputes/dsp-1", mockConfig);
     expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(SENT, "payer"));
     expect(screen.queryByTestId("dispute-submit-dsp-1")).toBeNull();   // it is sent: there is no second Send to press
@@ -112,8 +116,20 @@ describe("a step answered by a server error", () => {
     send();
     const notice = await screen.findByTestId("dispute-notice-dsp-1");
     expect(notice.textContent).toBe(`${ERRORED} ${NOT_READ}`);
-    expect(notice).not.toHaveTextContent(/was read again|refused|Nothing was changed/);
     expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(draft, "payer"));   // still as it was shown
+  });
+
+  test("a 5xx with the server's own sentence shows that sentence: the case is not read again and nothing is called not known", async () => {
+    api.post.mockRejectedValueOnce(refused(503, REFRESH_FAILED));
+    const draft = caseRow();
+    caseAnswer = () => Promise.resolve({ data: draft });   // the case as it is, were it asked for: it is not
+    await openCase(draft);
+    send();
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe(REFRESH_FAILED);
+    expect(api.get.mock.calls.some(([url]) => url === "/disputes/dsp-1")).toBe(false);
+    expect(screen.getByTestId("dispute-submit-dsp-1")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
 
   test("when the server says the reader is no longer a party (404), the case leaves the list and nothing is said", async () => {
@@ -168,9 +184,18 @@ describe("an intake answered by a server error", () => {
     // The case had been saved: the list read again brings it.
     await act(async () => { reread({ data: { items: [COMPLAINT], kinds: KINDS } }); });
     expect(id("notice").textContent).toBe(`${NOT_KNOWN} Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.`);
-    expect(id("notice")).not.toHaveTextContent(/Nothing was sent|could not be saved|did not arrive/);
     expect(screen.getByTestId("payer-dispute-dsp-new")).toBeInTheDocument();
     expect(listReads()).toBe(2);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a 5xx with the server's own sentence shows that sentence, and the list is not read again", async () => {
+    api.post.mockRejectedValueOnce(refused(503, REFRESH_FAILED));
+    await fillComplaint();
+    fireEvent.click(id("send"));
+    await waitFor(() => expect(id("notice").textContent).toBe(REFRESH_FAILED));
+    expect(listReads()).toBe(1);
+    expect(id("send")).toBeEnabled();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
@@ -180,7 +205,6 @@ describe("an intake answered by a server error", () => {
     listAnswer = () => Promise.reject(ERRORS[1][1]());
     fireEvent.click(id("send"));
     await waitFor(() => expect(id("notice").textContent).toBe(`${NOT_KNOWN.slice(0, -1)}, and your disputes could not be read again to check. Sending or saving this form again unchanged never makes a second case.`));
-    expect(id("notice")).not.toHaveTextContent(/were read again|Nothing was sent/);
     expect(id("send")).toBeEnabled();
   });
 

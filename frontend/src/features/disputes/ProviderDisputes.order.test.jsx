@@ -68,7 +68,7 @@ const acknowledgeRefused = () => {
 const held = () => { const read = {}; read.promise = new Promise((resolve, reject) => { read.resolve = resolve; read.reject = reject; }); return read; };
 const list = (items) => ({ data: { items, kinds: KINDS } });
 // The first list read brought the case as submitted (version 2). Acknowledging it makes it received (version 3).
-const RECEIVED = caseRow({ status: "received", version: 3, events: [{ step: "acknowledge", at: "2026-12-05T10:00:00Z" }] });
+const RECEIVED = caseRow({ status: "received", version: 3, events: [{ step: "received", by: "prov-1", at: "2026-12-05T10:00:00Z" }] });
 const reload = async (answer) => {
   const before = listReads();
   listAnswer = answer;
@@ -116,15 +116,19 @@ test("a list read that brings a newer case than the one shown replaces it", asyn
 });
 
 test("of two list reads out together, the one sent first changes nothing when it answers last", async () => {
+  // Between the two reads the payer sent a second dispute, on the invoice's other line. A provider's list always has
+  // every sent case they answer (core/dispute_cases.mine), so the later read brings both and the earlier one only the first.
+  const SECOND = caseRow({ id: "dsp-2", summary: "No farm call was made", created_at: "2026-12-06T10:00:00Z",
+    lines: [{ index: 1, description: "Farm call", line_amount: 270, disputed_amount: 270 }], disputed_amount: 270 });
   const first = held();
   await openCase();
   await reload(() => first.promise);
-  // The second read finds the provider is no longer the respondent of any case: the list is empty.
-  await reload(() => Promise.resolve(list([])));
-  await waitFor(() => expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull());
+  await reload(() => Promise.resolve(list([SECOND, caseRow()])));
+  expect(await screen.findByTestId("provider-dispute-dsp-2")).toBeInTheDocument();
   await act(async () => { first.resolve(list([caseRow()])); });
   await flush();
-  expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull();
+  expect(screen.getByTestId("provider-dispute-dsp-2")).toBeInTheDocument();
+  expect(screen.getByTestId("provider-dispute-dsp-1")).toBeInTheDocument();
   expect(screen.queryByTestId("provider-disputes-failed")).toBeNull();
   expect(listReads()).toBe(3);
 });
@@ -143,7 +147,9 @@ test("of two list reads out together, the one sent first failing last does not s
 
 test("a case that left the list is not put back by a list read sent before it left, and is by one sent after", async () => {
   const early = held();
-  caseAnswer = () => Promise.reject(refused(404, "Case not found"));   // the provider is no longer a party to it
+  // The 404 a provider can meet on a case they answer is the routes' own, while disputes are switched off (a
+  // respondent stays a party to a sent case). The hook goes by the status: the case leaves the list.
+  caseAnswer = () => Promise.reject(refused(404, "Not found"));
   await openCase();
   await reload(() => early.promise);
   acknowledgeRefused();
@@ -151,7 +157,7 @@ test("a case that left the list is not put back by a list read sent before it le
   await act(async () => { early.resolve(list([caseRow()])); });
   await flush();
   expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull();
-  // A list read sent after it left that brings it: the provider is a party to it again.
+  // A list read sent after it left that brings it (disputes are switched on again) puts it back.
   await reload(() => Promise.resolve(list([WITHDRAWN])));
   expect(await screen.findByTestId("provider-dispute-dsp-1")).toBeInTheDocument();
   expect(next()).toHaveTextContent(nextWords(WITHDRAWN, "provider"));
@@ -185,6 +191,47 @@ test("a list read sent before the step was refused, and answered after the re-re
   await flush();
   expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(`${STALE} ${NOT_READ}`);
   expect(screen.getByTestId("dispute-notice-dsp-1")).not.toHaveTextContent("was read again");
+});
+
+test("an earlier list read answering while a later one is out does not count as the later one: the notice waits for the later read", async () => {
+  // Read A is out; the step is refused; the case's re-read is out; read B is sent; A answers; the re-read fails. Only B
+  // was sent after the refusal, and it has not answered: the case has not been read again yet.
+  const early = held();
+  const later = held();
+  const reread = held();
+  caseAnswer = () => reread.promise;
+  await openCase();
+  await reload(() => early.promise);
+  acknowledgeRefused();
+  await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === "/disputes/dsp-1")).toBe(true));
+  await reload(() => later.promise);
+  await act(async () => { early.resolve(list([caseRow()])); });
+  await act(async () => { reread.reject(new Error("Network Error")); });
+  const notice = await screen.findByTestId("dispute-notice-dsp-1");
+  expect(notice).toHaveTextContent(`${STALE} ${NOT_READ}`);
+  expect(notice).not.toHaveTextContent("was read again");
+  await act(async () => { later.resolve(list([WITHDRAWN])); });
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(READ_AGAIN));
+  expect(next()).toHaveTextContent(nextWords(WITHDRAWN, "provider"));
+});
+
+test("a notice waiting for a fresh list is not changed by an earlier list read that answers while a later one is out", async () => {
+  // Read A is out; the step is refused and its re-read fails (the notice waits); read B is sent; A answers. A was sent
+  // before the refusal, so the notice stays; B, sent after it, changes it when it answers.
+  const early = held();
+  const later = held();
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  await openCase();
+  await reload(() => early.promise);
+  acknowledgeRefused();
+  expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent(`${STALE} ${NOT_READ}`);
+  await reload(() => later.promise);
+  await act(async () => { early.resolve(list([caseRow()])); });
+  await flush();
+  expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(`${STALE} ${NOT_READ}`);
+  expect(screen.getByTestId("dispute-notice-dsp-1")).not.toHaveTextContent("was read again");
+  await act(async () => { later.resolve(list([WITHDRAWN])); });
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(READ_AGAIN));
 });
 
 test("a list read sent while the case's re-read was out, and answered before that re-read failed, is already the case read again", async () => {

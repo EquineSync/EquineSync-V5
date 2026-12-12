@@ -1,7 +1,8 @@
 // FF-27-R008, payer side: a case opened while a list read was out. The intake's answer is the new case, put in place
 // as it arrives; a list read sent before that answer may have read the list before the case was saved, so its answer
 // does not remove the case. A list read sent after it that does not bring the case does (the reader is no longer a
-// party to it). The list is read again after a refused intake (409), and from "Try again" once a reload has failed.
+// party to it). The list is read again after a refused intake (409), after an intake whose answer never arrived, and
+// from "Try again" once a reload has failed.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api } from "../../lib/api";
@@ -38,9 +39,14 @@ const caseRow = (over = {}) => ({
 const refused = (status, detail) => ({ response: { status, data: { detail } } });
 // A sent case holds its line (protective_hold), so an intake on that line is refused (core.dispute_cases._refuse_held_lines).
 const HELD = caseRow({ status: "submitted", version: 2, protective_hold: true });
-const SECOND = caseRow({ id: "dsp-2", status: "submitted", version: 1, protective_hold: true, summary: "No farm call was made",
-  lines: [{ index: 1, description: "Farm call", line_amount: 270, disputed_amount: 270 }], disputed_amount: 270,
-  events: [{ step: "intake", at: "2026-12-06T10:00:00Z" }, { step: "submit", at: "2026-12-06T10:00:00Z" }], created_at: "2026-12-06T10:00:00Z" });
+// The invoice's other line, sent in one go (core open_case without draft: version 1, with _submitted's two events).
+const OTHER_LINE = { summary: "No farm call was made", created_at: "2026-12-06T10:00:00Z",
+  lines: [{ index: 1, description: "Farm call", line_amount: 270, disputed_amount: 270 }], disputed_amount: 270 };
+const SECOND = caseRow({ ...OTHER_LINE, id: "dsp-2", status: "submitted", version: 1, protective_hold: true,
+  events: [{ step: "intake", at: "2026-12-06T10:00:00Z" }, { step: "classify", at: "2026-12-06T10:00:00Z" },
+    { step: "protective_hold", at: "2026-12-06T10:00:00Z", amount: 270 }] });
+// The same line saved as a draft instead (core open_case with draft: true): it holds nothing.
+const DRAFT = caseRow({ ...OTHER_LINE, id: "dsp-2", events: [{ step: "intake", at: "2026-12-06T10:00:00Z" }] });
 const COVERED = refused(409, "An open dispute already covers one of these invoice lines.");
 const list = (items) => ({ data: { items, kinds: KINDS } });
 const id = (name) => screen.getByTestId(`dispute-intake-${name}-pinv-1`);
@@ -60,7 +66,7 @@ beforeEach(() => {
   });
 });
 
-test("a case opened while a list read was out stays when that read answers without it, and leaves when a later read lacks it", async () => {
+test("a draft saved while a list read was out stays when that read answers without it, and leaves when a later read lacks it", async () => {
   let early;
   render(<OwnerProviderInvoicesCard />);
   expect(await screen.findByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
@@ -73,24 +79,25 @@ test("a case opened while a list read was out stays when that read answers witho
   fireEvent.click(id("send"));
   const failed = await screen.findByTestId("payer-disputes-failed");
   await waitFor(() => expect(id("send")).toBeEnabled());
-  // Try again's read is out while the intake is sent for the other line, and saved.
+  // Try again's read is out while the form, moved to the other line, is saved as a draft.
   listAnswer = () => new Promise((resolve) => { early = resolve; });
   fireEvent.click(failed.querySelector("button"));
   await waitFor(() => expect(listReads()).toBe(3));
-  api.post.mockResolvedValueOnce({ data: SECOND });
+  api.post.mockResolvedValueOnce({ data: DRAFT });
   fireEvent.click(id("line-0"));
   fireEvent.click(id("line-1"));
-  fireEvent.click(id("send"));
+  fireEvent.click(id("draft"));
   expect(await screen.findByTestId("payer-dispute-dsp-2")).toBeInTheDocument();
-  // That read answers as the list stood before the case was saved.
+  // That read answers as the list stood before the draft was saved.
   await act(async () => { early(list([HELD])); });
   await flush();
   expect(screen.getByTestId("payer-dispute-dsp-2")).toBeInTheDocument();
   expect(screen.getByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
   expect(screen.queryByTestId("payer-disputes-failed")).toBeNull();
-  // A list read sent after the case was saved that does not bring it: the reader is no longer a party to it. (It
-  // still holds its line, so the intake that asks for that line is refused, which is what reads the list.)
-  api.post.mockRejectedValueOnce(COVERED);
+  // A list read sent after the draft was saved that does not bring it: someone else pays this invoice now. A draft is
+  // read only by its author while they pay; the horse's owner still reads the sent case (core/dispute_cases
+  // _party_given). The read is the one an intake sends when its answer never arrives.
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
   listAnswer = () => Promise.resolve(list([HELD]));
   fireEvent.click(screen.getByTestId("owner-provider-invoice-raise-pinv-1"));
   fireEvent.click(id("line-1"));
@@ -130,6 +137,40 @@ test("an intake whose own list read fails after a later list read answered says 
   await waitFor(() => expect(id("notice")).toHaveTextContent("Your disputes were read again: if it was saved, it is listed under Disputes below."));
   expect(id("notice")).not.toHaveTextContent("could not be read again");
   expect(screen.queryByTestId("payer-disputes-failed")).toBeNull();
+  expect(screen.getByTestId("payer-dispute-dsp-2")).toBeInTheDocument();
+  expect(listReads()).toBe(4);
+});
+
+test("an intake whose own list read answers after a later list read is told the disputes were read again", async () => {
+  let own;
+  render(<OwnerProviderInvoicesCard />);
+  expect(await screen.findByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
+  // As above: a refused intake whose list read fails, so "Try again" shows.
+  api.post.mockRejectedValueOnce(COVERED);
+  listAnswer = () => Promise.reject({ response: { status: 500, data: "Internal Server Error" } });
+  fireEvent.click(screen.getByTestId("owner-provider-invoice-raise-pinv-1"));
+  fireEvent.click(id("line-0"));
+  fireEvent.change(id("summary"), { target: { value: "No farm call was made" } });
+  fireEvent.click(id("send"));
+  const failed = await screen.findByTestId("payer-disputes-failed");
+  await waitFor(() => expect(id("send")).toBeEnabled());
+  // The intake for the other line gets no answer; its own list read is out.
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  listAnswer = () => new Promise((resolve) => { own = resolve; });
+  fireEvent.click(id("line-0"));
+  fireEvent.click(id("line-1"));
+  fireEvent.click(id("send"));
+  expect(await screen.findByTestId("dispute-intake-notice-pinv-1")).toHaveTextContent("The answer did not arrive. Reading your disputes again...");
+  await waitFor(() => expect(listReads()).toBe(3));
+  // Try again's read is sent after it and answers first: the case had been saved.
+  listAnswer = () => Promise.resolve(list([SECOND, HELD]));
+  fireEvent.click(failed.querySelector("button"));
+  expect(await screen.findByTestId("payer-dispute-dsp-2")).toBeInTheDocument();
+  // The intake's own read answers last, as the list stood before the case was saved. The list keeps the later read,
+  // and the form is told the disputes were read: a read sent after its own is in place.
+  await act(async () => { own(list([HELD])); });
+  await waitFor(() => expect(id("notice")).toHaveTextContent("Your disputes were read again: if it was saved, it is listed under Disputes below."));
+  expect(id("notice")).not.toHaveTextContent("could not be read again");
   expect(screen.getByTestId("payer-dispute-dsp-2")).toBeInTheDocument();
   expect(listReads()).toBe(4);
 });
