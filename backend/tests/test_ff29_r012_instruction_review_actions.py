@@ -54,6 +54,7 @@ def on_mongo(mongo_url, _require_mongo):
             db = client["es_ff29_r012_" + uuid.uuid4().hex]
             acting = {"user": GROOM}
             try:
+                await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "name": "Comet"})   # the needs' horse, here
                 app = FastAPI()
                 app.include_router(N.build_router(db, lambda: acting["user"], include_sms_webhooks=False), prefix="/api")
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
@@ -173,13 +174,13 @@ def test_the_switch_is_read_when_the_list_is_read(on_mongo, monkeypatch):
     on_mongo(scenario)
 
 
-def test_many_notices_cost_one_read(on, on_mongo):
+def test_a_page_of_both_kinds_costs_one_read_of_needs_and_one_of_horses(on, on_mongo):
     async def scenario(db, as_):
         notes = []
         for i in range(60):
             await db.care_instruction_reviews.insert_one(need(GROOM, f"cic_{i}", i, "open" if i % 3 == 0 else "reviewed"))
             notes.append(note(f"n{i}", GROOM, REVIEW_NEEDED if i % 2 else URGENT, f"cic_{i}"))
-        reads = {"count": 0}
+        reads = {}
 
         class Counting:
             def __getitem__(self, name):
@@ -187,14 +188,15 @@ def test_many_notices_cost_one_read(on, on_mongo):
 
                 class Counted:
                     def find(self, *args, **kwargs):
-                        reads["count"] += 1
+                        reads[name] = reads.get(name, 0) + 1
                         return collection.find(*args, **kwargs)
                 return Counted()
 
             def __getattr__(self, name):
                 return self[name]
         annotated = await actions.annotate(Counting(), notes, GROOM)
-        assert reads["count"] <= 2   # one batch per tracked type
+        # Both types are answered together: one read of the needs, one of their horses.
+        assert reads == {"care_instruction_reviews": 1, "horses": 1}
         assert {n["id"] for n in annotated if n["action_needed"]} == {f"n{i}" for i in range(60) if i % 3 == 0}
     on_mongo(scenario)
 
@@ -214,6 +216,30 @@ def test_an_unreadable_need_never_claims_an_action(on, on_mongo, monkeypatch):
 
 
 
+def test_a_need_left_in_an_earlier_barn_or_stay_never_waits(on, on_mongo):
+    """Care closes such a need only when that worker next reads that barn's list; until then it is still stored open,
+    and the review page of the barn the reader is in won't list it."""
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": "h_moved", "barn_id": "barn-b"},
+                                     {"id": "h_back", "barn_id": "barn-a", "moved_at": "2026-12-05T00:00:00+00:00"}])
+        await db.care_instruction_reviews.insert_many([
+            {**need(GROOM, "cic_m", 1, "open"), "horse_id": "h_moved"},     # the horse has gone to barn-b
+            {**need(GROOM, "cic_b", 1, "open"), "horse_id": "h_back"},      # opened before it came back to barn-a
+            {**need(GROOM, "cic_gone", 1, "open"), "horse_id": "h_none"},   # no such horse
+            {**need(GROOM, "cic_ok", 2, "open"), "horse_id": "h_back", "opened_at": "2026-12-06T00:00:00+00:00"}])
+        await db.notifications.insert_many([note(f"n_{c}", GROOM, REVIEW_NEEDED, f"cic_{c}") for c in ("m", "b", "gone", "ok")])
+        assert await waiting(as_(GROOM)) == ["n_ok"]
+    on_mongo(scenario)
+
+
+def test_a_manager_sent_both_notices_for_one_change_sees_it_once(on, on_mongo):
+    async def scenario(db, as_):
+        await db.care_instruction_reviews.insert_one(need(MANAGER, "cic_1", 1, "open"))
+        await db.notifications.insert_many([note("r1", MANAGER, REVIEW_NEEDED, "cic_1"), note("u1", MANAGER, URGENT, "cic_1")])
+        assert await waiting(as_(MANAGER)) == ["r1"]
+    on_mongo(scenario)
+
+
 def test_the_one_notice_helper_follows_the_switch(on_mongo, monkeypatch):
     monkeypatch.setenv("CARE_INSTRUCTION_REVIEWS_ENABLED", "true")
 
@@ -229,7 +255,7 @@ def test_the_one_notice_helper_follows_the_switch(on_mongo, monkeypatch):
 # ---------------- end to end, with Care's own writers, notices and review ----------------
 # The care-profile writer runs in the real app (Care records the change, opens the needs and sends the notices); the
 # notices are read through the real notifications route; the review runs through Care's router.
-from tests.test_care_instruction_reviews import (PROFILE, db, h, run, task)  # noqa: E402,F401  (db is a fixture)
+from tests.test_care_instruction_reviews import (PROFILE, db, h, run, task, urgent)  # noqa: E402,F401  (db is a fixture)
 
 
 @pytest.fixture
@@ -255,10 +281,53 @@ def test_with_cares_own_records_v1_stops_waiting_when_v2_lands_and_reviewing_v2_
     v2 = db.care_instruction_changes.find_one({"version": 2})["id"]
     assert {n["event_id"] for n in db.notifications.find({"user_id": "groom_a", "event_type": REVIEW_NEEDED})} == {v1, v2}
     assert waiting_for(client, "groom_a") == [(REVIEW_NEEDED, v2)]   # V1's need is superseded
-    assert waiting_for(client, "mgr_cir") == []                      # the author isn't asked
 
     async def review(as_, mdb):
         r = await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": 2})
         assert r.status_code == 200, r.text
     run(db, review)
     assert waiting_for(client, "groom_a") == []
+
+
+def test_with_cares_own_records_an_urgent_change_waits_for_the_worker_and_not_the_manager_told_of_it(client, care_on, db):
+    task(db, "t_a", user="groom_a")
+    urgent(client, user="admin_cir")
+    change = db.care_instruction_changes.find_one({"version": 1})["id"]
+    assert db.notifications.count_documents({"user_id": "mgr_cir", "event_type": URGENT, "event_id": change}) == 1
+    assert waiting_for(client, "groom_a") == [(REVIEW_NEEDED, change)]
+    assert waiting_for(client, "mgr_cir") == []   # told, but no need of their own
+
+
+def test_with_cares_own_records_a_manager_who_works_the_horse_sees_one_entry(client, care_on, db):
+    task(db, "t_m", user="mgr_cir")
+    urgent(client, user="admin_cir")
+    change = db.care_instruction_changes.find_one({"version": 1})["id"]
+    assert {n["event_type"] for n in db.notifications.find({"user_id": "mgr_cir", "event_id": change})} == {REVIEW_NEEDED, URGENT}
+    assert waiting_for(client, "mgr_cir") == [(REVIEW_NEEDED, change)]
+
+
+def test_with_cares_own_records_a_moved_horses_old_need_never_waits(client, care_on, db):
+    task(db, "t_a", user="groom_a")
+    urgent(client)
+    db.barns.insert_one({"id": "barn_cir2", "name": "Other Barn", "status": "active"})
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"barn_id": "barn_cir2"}})
+    assert db.care_instruction_reviews.find_one({"worker_id": "groom_a"})["status"] == "open"   # still stored open
+    assert waiting_for(client, "groom_a") == []
+
+
+def test_with_cares_own_records_a_worker_moved_off_stops_waiting_and_waits_again_when_back(client, care_on, db):
+    task(db, "t_a", user="groom_a")
+    assert client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}}).status_code == 200
+    change = db.care_instruction_changes.find_one({"version": 1})["id"]
+    assert waiting_for(client, "groom_a") == [(REVIEW_NEEDED, change)]
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})
+
+    def read_as(uid):
+        async def steps(as_, mdb):
+            assert (await as_(uid, "get", "/api/care/instruction-reviews/mine")).status_code == 200
+        run(db, steps)
+    read_as("groom_b")   # Care's read closes groom_a's need as unassigned
+    assert waiting_for(client, "groom_a") == []
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_a"}})
+    read_as("groom_a")   # and reopens it
+    assert waiting_for(client, "groom_a") == [(REVIEW_NEEDED, change)]
