@@ -242,10 +242,12 @@ def test_the_server_check_of_lock_one_refuses_a_server_that_holds_a_production_d
 def test_a_member_host_address_with_the_staging_name_is_refused_by_the_server():
     """The environment passes both locks; the server it reaches holds production's database, and says so."""
     assert locks.refusal(MEMBER_HOSTS) is None
-    on_the_server = ["admin", "local", "equinesync_production"]
+    on_the_server = ["admin", "local", locks.STAGING_DATABASE, "equinesync_production"]
     assert locks.server_production_refusal(on_the_server) == "the server holds a production database"
-    with pytest.raises(locks.Refused):
+    assert locks.server_target_refusal(MEMBER_HOSTS, on_the_server) is None, "only lock one's check refuses this"
+    with pytest.raises(locks.Refused) as refused:
         locks.require_server_unlocked(MEMBER_HOSTS, on_the_server)
+    assert str(refused.value) == "the server holds a production database"
 
 
 def test_a_forwarded_port_to_a_production_server_is_refused_by_the_server():
