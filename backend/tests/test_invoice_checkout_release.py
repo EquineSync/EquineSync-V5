@@ -829,17 +829,18 @@ def test_a_checkout_whose_claim_is_gone_once_its_session_is_made_offers_no_url(m
     asyncio.run(scenario(check, monkeypatch))
 
 
-def test_a_session_recorded_with_no_claim_is_released_as_its_expiry_would(monkeypatch):
-    """An open invoice can record its checkout's session with no claim, as invoices did before claims were kept: the
-    invoice is held by it (`billing_projection`) and the barn webhook's expiry accepts that shape (`webhook_matches`).
-    While Stripe reports the session open nothing is released; once Stripe reports it expired unpaid, the release writes
-    what that expiry writes, with no claim or receipt to release (CodeRabbit on #1928)."""
+@pytest.mark.parametrize("status", ["open", "overdue"])
+def test_a_session_recorded_with_no_claim_is_released_as_its_expiry_would(monkeypatch, status):
+    """An open or overdue invoice can record its checkout's session with no claim, as invoices did before claims were
+    kept: the invoice is held by it (`billing_projection`) and the barn webhook's expiry accepts that shape
+    (`webhook_matches`). While Stripe reports the session open nothing is released; once Stripe reports it expired
+    unpaid, the release writes what that expiry writes, with no claim or receipt to release (CodeRabbit on #1928)."""
     async def check(c, db, actors, actor):
         fake = _Stripe(lose_reply=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
         assert (await _checkout(c, row)).status_code == 200
         session = fake.sessions[-1]
-        await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": None}})
+        await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": None, "status": status}})
         receipts = await _receipts(db, row)
         sink = []
         capture_audit(monkeypatch, sink)
@@ -863,7 +864,9 @@ def test_a_session_recorded_with_no_claim_is_released_as_its_expiry_would(monkey
         assert await _receipts(db, row) == receipts
         [entry] = await _rows(db)
         assert (entry["hold"], entry["command_id"], entry["session_id"]) == ("session", None, session["id"])
-        assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("success", "released")]
+        [outcome] = _outcomes(sink)
+        assert (outcome["outcome"], outcome["metadata"]["verdict"]) == ("success", "released")
+        assert outcome["metadata"]["after"] == {"command_state": None, "session_id": None, "receipt_state": None}
         await _payable_again(c, db, row, fake, "card")
     asyncio.run(scenario(check, monkeypatch))
 
