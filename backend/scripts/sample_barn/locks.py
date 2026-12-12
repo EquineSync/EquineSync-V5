@@ -52,7 +52,11 @@ STAGING_DATABASE = "equinesync_gate_d_app_development"
 #: Database names that are, or have been, production's: the production
 #: database (``scripts/migrate_c72_ledger_turnout.PRODUCTION_DB``) and the
 #: names ``scripts/apg_p01a_staging_specimens.REFUSED_DB_NAMES`` refuses.
-PRODUCTION_DATABASES = frozenset({"equinesync_production", "equinesync", "equinesync_app"})
+#: Written as a set under that same name because that is the one form in
+#: which the repository's display-name guard (``scripts/check_brand_spelling``)
+#: reads the bare name as a database and not as the product's name misspelt.
+REFUSED_DB_NAMES = {"equinesync_production", "equinesync", "equinesync_app"}
+PRODUCTION_DATABASES = frozenset(REFUSED_DB_NAMES)
 
 #: The production cluster's host prefix
 #: (``scripts/migrate_c72_ledger_turnout.PRODUCTION_HOST_PREFIX``).
