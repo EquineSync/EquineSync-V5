@@ -55,6 +55,9 @@ def on_mongo(mongo_url, _require_mongo):
             acting = {"user": GROOM}
             try:
                 await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "name": "Comet"})   # the needs' horse, here
+                await db.users.insert_many([{"id": u["id"], "role": u["role"], "barn_id": u["barn_id"],   # current staff
+                                             "account_status": "active", "role_status": "active"}
+                                            for u in (GROOM, OTHER, MANAGER)])
                 app = FastAPI()
                 app.include_router(N.build_router(db, lambda: acting["user"], include_sms_webhooks=False), prefix="/api")
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
@@ -178,7 +181,7 @@ def test_the_switch_is_read_when_the_list_is_read(on_mongo, monkeypatch):
     on_mongo(scenario)
 
 
-def test_a_page_of_both_kinds_costs_one_read_of_needs_and_one_of_horses(on, on_mongo):
+def test_a_page_of_notices_costs_one_read_each_of_needs_horses_and_the_readers_place(on, on_mongo):
     async def scenario(db, as_):
         notes = []
         for i in range(60):
@@ -199,8 +202,8 @@ def test_a_page_of_both_kinds_costs_one_read_of_needs_and_one_of_horses(on, on_m
             def __getattr__(self, name):
                 return self[name]
         annotated = await actions.annotate(Counting(), notes, GROOM)
-        # Both types are answered together: one read of the needs, one of their horses.
-        assert reads == {"care_instruction_reviews": 1, "horses": 1}
+        # One read of the needs, one of their horses, and the reader's staff check once for their one barn.
+        assert reads == {"care_instruction_reviews": 1, "horses": 1, "users": 1}
         assert {n["id"] for n in annotated if n.get("action_needed")} == {f"n{i}" for i in range(60) if i % 3 == 0 and i % 2}
     on_mongo(scenario)
 
@@ -246,21 +249,48 @@ def test_a_manager_sent_both_notices_for_one_change_sees_it_once_in_every_view(o
         assert await waiting(api) == ["r1"]
         [unread] = await listed(api, "unread")   # the review notice is read: the urgent one still doesn't wait
         assert unread["id"] == "u1" and "action_needed" not in unread
-        r = await api.get("/api/notifications?limit=1")
-        assert [n.get("action_needed") for n in r.json()["items"]] in ([None], [True])
     on_mongo(scenario)
 
 
-def test_a_need_the_readers_review_page_wont_list_never_waits(on, on_mongo):
-    """The review page lists the needs of the barn the reader is in, for horses they can still see."""
+def test_a_need_the_reader_can_no_longer_review_never_waits(on, on_mongo):
+    """Care closes these only when the barn's list is next read: a horse whose owner removed the reader from it, and a
+    barn the reader is no longer staff of."""
     async def scenario(db, as_):
-        await db.horses.insert_one({"id": "h_fenced", "barn_id": "barn-a", "removed_custodian_user_ids": ["groom_a"]})
+        await db.horses.insert_many([{"id": "h_fenced", "barn_id": "barn-a", "removed_custodian_user_ids": ["groom_a"]},
+                                     {"id": "h_owned", "barn_id": "barn-a", "owner_id": "groom_a",
+                                      "removed_custodian_user_ids": ["groom_a"]},   # an owner is never fenced
+                                     {"id": "h_c", "barn_id": "barn-c"}])
         await db.care_instruction_reviews.insert_many([
-            {**need(GROOM, "cic_f", 1, "open"), "horse_id": "h_fenced"},   # the owner removed them from this horse
+            {**need(GROOM, "cic_f", 1, "open"), "horse_id": "h_fenced"},
+            {**need(GROOM, "cic_o", 1, "open"), "horse_id": "h_owned"},
+            {**need(GROOM, "cic_c", 1, "open"), "horse_id": "h_c", "barn_id": "barn-c"},   # not their barn (any more)
             need(GROOM, "cic_ok", 1, "open")])
-        await db.notifications.insert_many([note("n_f", GROOM, REVIEW_NEEDED, "cic_f"), note("n_ok", GROOM, REVIEW_NEEDED, "cic_ok")])
-        assert await waiting(as_(GROOM)) == ["n_ok"]
-        assert await waiting(as_({**GROOM, "barn_id": "barn-b"})) == []   # now in another barn, or left this one
+        await db.notifications.insert_many([note(f"n_{c}", GROOM, REVIEW_NEEDED, f"cic_{c}") for c in ("f", "o", "c", "ok")])
+        assert sorted(await waiting(as_(GROOM))) == ["n_o", "n_ok"]
+        await db.users.update_one({"id": "groom_a"}, {"$set": {"account_status": "suspended"}})
+        assert await waiting(as_(GROOM)) == []   # no longer current staff anywhere
+    on_mongo(scenario)
+
+
+def test_a_second_barn_need_waits_whichever_barn_the_reader_is_in(on, on_mongo):
+    """The bell opens a notice from another barn by switching into it, where the review page lists the need."""
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h_b", "barn_id": "barn-b"})
+        await db.account_memberships.insert_one({"user_id": "groom_a", "barn_id": "barn-b", "account_type": "facility",
+                                                 "membership_status": "active", "role": "groom", "role_status": "active"})
+        await db.care_instruction_reviews.insert_one({**need(GROOM, "cic_b", 1, "open"), "horse_id": "h_b", "barn_id": "barn-b"})
+        await db.notifications.insert_one(note("n_b", GROOM, REVIEW_NEEDED, "cic_b"))
+        assert await waiting(as_(GROOM)) == ["n_b"]                          # in barn-a, their home
+        assert await waiting(as_({**GROOM, "barn_id": "barn-b"})) == ["n_b"]  # switched into barn-b
+    on_mongo(scenario)
+
+
+def test_a_guardians_copy_never_waits(on, on_mongo):
+    """The worker's own notice waits; the copy sent to their guardian has nothing for the guardian to do."""
+    async def scenario(db, as_):
+        await db.care_instruction_reviews.insert_one(need(GROOM, "cic_1", 1, "open"))
+        await db.notifications.insert_one({**note("g1", GROOM, REVIEW_NEEDED, "cic_1"), "guardian_copy_for": "groom_minor"})
+        assert await waiting(as_(GROOM)) == []
     on_mongo(scenario)
 
 
@@ -271,10 +301,10 @@ def test_the_stay_is_counted_as_care_counts_it(on, on_mongo):
                                      {"id": "h_merged", "barn_id": "barn-a", "lifecycle_state": "merged"}])
         await db.care_instruction_reviews.insert_many([
             {**need(GROOM, "cic_same", 1, "open"), "horse_id": "h_back", "opened_at": back},   # opened as it arrived
-            {**need(GROOM, "cic_none", 1, "open"), "horse_id": "h_back", "opened_at": None},   # no time: an earlier stay
+            {**need(GROOM, "cic_none", 1, "open"), "horse_id": "h_back", "opened_at": None},   # no time: mine() lists it
             {**need(GROOM, "cic_m", 1, "open"), "horse_id": "h_merged"}])                      # design B: still reviewed
         await db.notifications.insert_many([note(f"n_{c}", GROOM, REVIEW_NEEDED, f"cic_{c}") for c in ("same", "none", "m")])
-        assert sorted(await waiting(as_(GROOM))) == ["n_m", "n_same"]
+        assert sorted(await waiting(as_(GROOM))) == ["n_m", "n_none", "n_same"]
     on_mongo(scenario)
 
 

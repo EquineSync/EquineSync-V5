@@ -13,10 +13,11 @@ is never shown as needing action (rather than guessed), and a resolver that
 cannot read its records answers no. The Action needed view considers the
 reader's 200 most recent tracked notifications.
 
-Resolvers work on every notification they answer for at once (types that share
-a resolver are answered together): each reads its records with one ``$in``
-query and at most one more for the horses it checks against, so a page costs
-at most two queries per resolver however many notifications it holds.
+Resolvers work on every notification of their type at once: each reads its
+records with one ``$in`` query and at most one more for the horses it checks
+ownership against, so a page costs at most two queries per tracked type
+however many notifications it holds. (Care's instruction reviews also check
+the reader's place in each barn their needs are in: one more per barn.)
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-# (db, the notifications this resolver answers for, reader) -> {notification id: needs action}
+# (db, notifications of one type, reader) -> {notification id: needs action}
 BatchResolver = Callable[[Any, List[Dict[str, Any]], Dict[str, Any]], Awaitable[Dict[str, bool]]]
 
 
@@ -158,32 +159,40 @@ INSTRUCTION_REVIEW_NEEDED = "care_instruction_review.review_needed"
 async def _instruction_review(db, items, user) -> Dict[str, bool]:
     """A care instruction changed (FF-08-R005): the review notice waits while the reader's own need for that change
     is open (core/care_instruction_reviews). One reviewed, one superseded by a newer version (whose own notice then
-    waits) and one closed because they no longer work the horse all answer no. Management's urgent-change notice is
-    information only and isn't tracked: a manager who works the horse is sent their own review notice.
+    waits) and one closed because they no longer work the horse all answer no, and so does a guardian's copy, which
+    has nothing for the guardian to do. Management's urgent-change notice is information only and isn't tracked: a
+    manager who works the horse is sent their own review notice.
 
-    Care closes some needs only when it next reads them, so a stored ``open`` waits only where the reader's review page
-    would list it: in the barn the reader is in, for the horse's current barn and stay as Care counts them
-    (``_needs_this_stay``), and not for a horse whose owner removed the reader from it. Only while Care's reviews are
-    on: with them off there is no page to review on. Two reads, the needs and their horses; Care's records are only
-    read."""
+    Care closes some needs only when that barn's list is next read, so a stored ``open`` also has to be one the reader
+    can still review: they are current staff of the need's barn (as Care asks people, ``_current_people``), whichever
+    barn they are in now, since the bell opens a notice by switching into its barn; the horse is still in that barn,
+    in the stay the need was opened in (as ``_close_earlier_stay`` closes them); and its owner hasn't removed the
+    reader from it. A need whose worker has merely come off the horse's work still waits until Care's next read of
+    the horse closes it, which opening the review page does. Only while Care's reviews are on: with them off there is
+    no page to review on. Reads: the needs, their horses, and the reader's place in each barn they are in; Care's
+    records are only read."""
     from core import care_instruction_reviews as cir
-    from core.tenancy import resolve_barn_id
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     if not cir.enabled():
         return {n["id"]: False for n in items}
-    barn_id = resolve_barn_id(user)
+    uid = user.get("id")
     rows = await db[cir.REVIEWS].find(
-        {"change_id": {"$in": _event_ids(items)}, "worker_id": user.get("id"), "barn_id": barn_id, "status": cir.OPEN},
+        {"change_id": {"$in": _event_ids(items)}, "worker_id": uid, "status": cir.OPEN},
         {"_id": 0, "change_id": 1, "horse_id": 1, "barn_id": 1, "opened_at": 1}).to_list(None)
     horses = await _horses(db, [r.get("horse_id") for r in rows])
+    staff_in = set()
+    for barn_id in sorted({r.get("barn_id") for r in rows if isinstance(r.get("barn_id"), str) and r.get("barn_id")}):
+        if await cir._current_people(db, barn_id, [uid], STAFF_ASSIGNMENT_TARGET_ROLES):
+            staff_in.add(barn_id)
 
-    def listed(row) -> bool:
-        horse = horses.get(row.get("horse_id"))
-        if not horse or horse.get("barn_id") != barn_id or user.get("id") in cir._removed(horse):
+    def reviewable(row) -> bool:
+        horse, barn_id = horses.get(row.get("horse_id")), row.get("barn_id")
+        if barn_id not in staff_in or not horse or horse.get("barn_id") != barn_id or uid in cir._removed(horse):
             return False
-        arrived = horse.get("moved_at")
-        return not (isinstance(arrived, str) and arrived and str(row.get("opened_at") or "") < arrived)
-    open_changes = {r["change_id"] for r in rows if listed(r)}
-    return {n["id"]: n.get("event_id") in open_changes for n in items}
+        arrived, opened = horse.get("moved_at"), row.get("opened_at")
+        return not (isinstance(arrived, str) and arrived and isinstance(opened, str) and opened < arrived)
+    open_changes = {r["change_id"] for r in rows if reviewable(r)}
+    return {n["id"]: not n.get("guardian_copy_for") and n.get("event_id") in open_changes for n in items}
 
 
 RESOLVERS: Dict[str, BatchResolver] = {
@@ -218,20 +227,19 @@ def tracked() -> frozenset:
 
 async def annotate(db, items: List[Dict[str, Any]], user: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Each tracked notification gains ``action_needed``; others are unchanged.
-    One batch per resolver (types that share one are read together); a batch whose records cannot be read answers no."""
+    One batch per tracked type; a type whose records cannot be read answers no."""
     active = resolvers()
-    by_resolver: Dict[BatchResolver, List[Dict[str, Any]]] = defaultdict(list)
+    by_type: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for n in items:
         if n.get("event_type") in active and n.get("id"):
-            by_resolver[active[n["event_type"]]].append(n)
+            by_type[n["event_type"]].append(n)
     # A tracked notification with no id cannot be answered for: it says no.
     answers: Dict[str, bool] = {}
-    for resolver, group in by_resolver.items():
+    for event_type, group in by_type.items():
         try:
-            answers.update(await resolver(db, group, user or {}))
+            answers.update(await active[event_type](db, group, user or {}))
         except Exception:
-            logger.exception("action state unreadable for %d %s notifications", len(group),
-                             ", ".join(sorted({n["event_type"] for n in group})))
+            logger.exception("action state unreadable for %d %s notifications", len(group), event_type)
             answers.update({n["id"]: False for n in group})
     return [{**n, "action_needed": bool(n.get("id") and answers.get(n["id"]))} if n.get("event_type") in active else n
             for n in items]
