@@ -118,13 +118,15 @@ def now() -> datetime:
 def window_open(started_at: str, at: datetime) -> Optional[str]:
     """Why a lost reply's claim cannot be released yet, or None: Stripe's list of the attempt's window is a complete
     answer only once the window has closed. The checkout request's own Stripe call ends within 80 seconds
-    (`core/stripe_client.py`), so no session it made can be created after the window's hour."""
+    (`core/stripe_client.py`), so no session it made can be created after the window's hour. Stripe's `created[lte]`
+    takes in the whole of the window's last second, so the window closes one second after it (the second review of
+    PR 5)."""
     _, lte = lookup.window(started_at)
-    closes = datetime.fromtimestamp(lte, tz=timezone.utc)
-    if at <= closes:
+    closes = datetime.fromtimestamp(lte + 1, tz=timezone.utc)
+    if at < closes:
         return ("Stripe's list for this attempt covers sessions created until an hour after it started, and that hour "
                 "has not ended, so a session its checkout request made may still appear; nothing was read or released. "
-                f"Run the release again after {closes.strftime('%H:%M:%S')} UTC.")
+                f"Run the release again at or after {closes.strftime('%Y-%m-%d %H:%M:%S')} UTC.")
     return None
 
 

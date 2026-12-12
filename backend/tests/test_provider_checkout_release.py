@@ -25,6 +25,7 @@ import test_provider_checkout_lookup as lookup_tests
 import test_provider_checkout_settle as settle_tests
 from audit_test_support import capture_audit
 from core.billing_projection import project_provider_invoice
+from core.invoice_checkout_lookup import window as stripe_window
 from privileged_session_support import proven_verdict
 from test_provider_checkout_lookup import (BILLING_ADMIN, WEBHOOK, _admin, _checkout, _event, _expired_days_ago, _issue,
                                            _lookup, _lose_reply)
@@ -353,6 +354,32 @@ def test_an_attempt_whose_window_has_not_closed_is_not_released(monkeypatch, min
         assert r.status_code == 409 and WINDOW_OPEN in r.json()["detail"], r.text
         assert "nothing was read or released" in r.json()["detail"], r.text
         assert world.fake.list_calls == [] and await _stored(world.db, row) == held and await _rows(world.db) == []
+    run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("instant", ["in_the_last_second_listed", "the_next_second"])
+def test_the_window_closes_once_the_last_second_stripe_lists_has_passed(monkeypatch, instant):
+    """Stripe's list takes in every session created up to its last second (`created[lte]`) and up to the end of that
+    second, so the window closes one second after it: a release in that second is refused and names, with its date,
+    when it may run; from the next second the window does not refuse it (the second review of PR 5)."""
+    async def check(c, world):
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row, age_minutes=6)
+        world.fake.sessions.clear()
+        held = await _stored(world.db, row)
+        _, lte = stripe_window(held["financial_effect"]["started_at"])
+        opens = datetime.fromtimestamp(lte + 1, tz=timezone.utc)
+        at = opens - timedelta(microseconds=1) if instant == "in_the_last_second_listed" else opens
+        monkeypatch.setattr("core.checkout_release.now", lambda: at)
+        capture_audit(monkeypatch, [])
+        r = await _release(world.db, row)
+        if instant == "in_the_last_second_listed":
+            assert r.status_code == 409 and WINDOW_OPEN in r.json()["detail"], r.text
+            assert f"Run the release again at or after {opens:%Y-%m-%d %H:%M:%S} UTC." in r.json()["detail"], r.text
+            assert world.fake.list_calls == [] and await _stored(world.db, row) == held and await _rows(world.db) == []
+        else:
+            assert r.status_code == 200, r.text
+            assert r.json()["verdict"] == "released", r.text
     run(check, monkeypatch)
 
 

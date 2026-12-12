@@ -111,9 +111,10 @@ def expiry_applies(existing: Optional[Dict[str, Any]], obj: Dict[str, Any]) -> b
 
 def expiry_already_applied(existing: Optional[Dict[str, Any]], obj: Dict[str, Any]) -> bool:
     """Whether this barn invoice already records the unpaid expiry of the session `obj` and holds nothing of that
-    session: the checkout release step (FF-33-R001 PR 5) applied it, and a delivery of the expiry afterwards finds
-    nothing to do (the first review of PR 5). The webhook asks it only with FINANCE_FEATURES=checkout_lookup on, the
-    release's switch; with it off its answer is unchanged."""
+    session: that expiry was applied (by the checkout release step, FF-33-R001 PR 5, or by an earlier delivery of it),
+    and this delivery finds nothing to do (the first and second reviews of PR 5). It does not say which applied it; the
+    provider webhook's answer to the same case reads the same. The webhook asks it only with
+    FINANCE_FEATURES=checkout_lookup on, the release's switch; with it off its answers are unchanged."""
     return bool(existing and obj.get("id") and not program_bound(existing)
                 and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid"
                 and existing.get("last_expired_checkout_session_id") == obj["id"]
@@ -425,6 +426,11 @@ def build_router(*, db) -> APIRouter:
                                                            {"$set": expiry_fields(obj)})
                     if changed.matched_count == 1:
                         await financial_commands.finish_webhook(db, existing, obj, state="expired")
+                        outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+                    elif (finance_features.enabled(finance_features.CHECKOUT_LOOKUP)
+                          and expiry_already_applied(await db.invoices.find_one({"id": invoice_id}, {"_id": 0}), obj)):
+                        # The release (or another delivery of this expiry) wrote it between this read and this write
+                        # (the second review of PR 5), as the provider webhook answers the same case.
                         outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
                     else:
                         outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id

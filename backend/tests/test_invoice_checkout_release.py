@@ -19,6 +19,7 @@ import pytest
 import stripe
 
 from audit_test_support import capture_audit
+from core.invoice_checkout_lookup import window as stripe_window
 from privileged_session_support import proven_verdict
 from test_designated_adult_payers import scenario
 from test_invoice_checkout_lookup import BILLING_ADMIN, _admin, _checkout, _event, _hooks, _lookup, _lose_reply, _setup
@@ -346,6 +347,110 @@ def test_switched_off_a_late_expiry_after_a_release_is_answered_as_before(monkey
     asyncio.run(scenario(check, monkeypatch))
 
 
+# After a release, each state in which the invoice does not simply record the expiry it applied, or the delivery is not
+# of a session expired unpaid: (the change to the invoice, the fields of the delivered session). The webhook answers
+# each as it did before PR 5 (the second review of PR 5: `expiry_already_applied` checks each).
+_NOT_APPLIED = {
+    "invoice_holds_the_session": (lambda s: {"status": "void", "stripe_checkout_session_id": s["id"]}, {}),
+    "claim_holds_the_session": (lambda s: {"status": "void", "financial_command": {
+        "id": "cmd_half_released", "kind": "checkout", "state": "provider_pending", "session_id": s["id"]}}, {}),
+    "program_bound": (lambda s: {"issuer_kind": "trainer_program"}, {}),
+    "paid": (lambda s: {}, {"payment_status": "paid"}),
+    "not_expired": (lambda s: {}, {"status": "open"}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_NOT_APPLIED))
+def test_a_late_expiry_the_invoice_does_not_record_as_applied_is_recorded_for_reconciliation(monkeypatch, case):
+    """A delivery of the session's expiry after a release is answered applied only while the invoice records that
+    expiry and holds nothing of the session, on an invoice the expiry's rule covers, for a session expired unpaid.
+    Otherwise it is recorded for reconciliation, as before, and writes nothing."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row)).status_code == 200
+        session = fake.sessions[-1]
+        _expire(session, days=31)
+        capture_audit(monkeypatch, [])
+        assert (await _release(db, row)).status_code == 200
+        change, fields = _NOT_APPLIED[case]
+        if change(session):
+            await db.invoices.update_one({"id": row["id"]}, {"$set": change(session)})
+        before = await _stored(db, row)
+        assert before["last_expired_checkout_session_id"] == session["id"], before
+        async with _hooks(db) as hooks:
+            late = await hooks.post(WEBHOOK, json=_event("evt_late", "checkout.session.expired", session, row, **{
+                "status": "expired", "payment_status": "unpaid", **fields}))
+        assert late.status_code == 200, late.text
+        recorded = await db.barn_invoice_billing_events.find_one({"id": "evt_late"}, {"_id": 0})
+        assert (recorded["processing_status"], recorded["summary"]) == (
+            "failed", f"invoice_expiry_requires_reconciliation {row['id']}"), recorded
+        assert await _stored(db, row) == before
+    asyncio.run(scenario(check, monkeypatch))
+
+
+class _ReleasedAfterRead:
+    """The invoices collection the barn webhook is given, where the release's write lands just after the webhook reads
+    the invoice and before the webhook writes (the second review of PR 5)."""
+
+    def __init__(self, collection, released):
+        self.collection, self.released = collection, released
+
+    async def find_one(self, *args, **kwargs):
+        row = await self.collection.find_one(*args, **kwargs)
+        released, self.released = self.released, None
+        if row is not None and released is not None:
+            await self.collection.replace_one({"id": released["id"]}, released)
+        return row
+
+    def __getattr__(self, name):
+        return getattr(self.collection, name)
+
+
+class _WebhookDb:
+    """The database the barn webhook is given: its invoices as above, everything else the test's own."""
+
+    def __init__(self, db, invoices):
+        self._db, self.invoices = db, invoices
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def __getitem__(self, name):
+        return self._db[name]
+
+
+@pytest.mark.parametrize("switches, recorded", [
+    ("checkout_lookup", ("ok", "invoice_checkout_expired {}")),
+    ("", ("failed", "invoice_changed_during_expiry {}")),
+], ids=["on", "off"])
+def test_a_release_that_lands_while_the_expiry_is_being_applied_is_answered_applied(monkeypatch, switches, recorded):
+    """The release commits between the webhook's read of the invoice and its write, so the webhook's write matches
+    nothing. With the barn switch on the webhook reads the invoice again, and one that now records this expiry and holds
+    nothing of the session is answered applied, as the provider webhook answers it; switched off the answer is as
+    before. Either way the webhook writes nothing."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(lose_reply=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        assert (await _checkout(c, row)).status_code == 200
+        session = fake.sessions[-1]
+        _expire(session, days=31)
+        held = await _stored(db, row)
+        capture_audit(monkeypatch, [])
+        assert (await _release(db, row)).status_code == 200
+        released = await _stored(db, row)
+        await db.invoices.replace_one({"id": row["id"]}, held)   # as the webhook reads it, before the release's write
+        monkeypatch.setenv("FINANCE_FEATURES", switches)
+        async with _hooks(_WebhookDb(db, _ReleasedAfterRead(db.invoices, released))) as hooks:
+            late = await hooks.post(WEBHOOK, json=_event("evt_late", "checkout.session.expired", session, row,
+                                                         status="expired", payment_status="unpaid"))
+        assert late.status_code == 200, late.text
+        stored = await db.barn_invoice_billing_events.find_one({"id": "evt_late"}, {"_id": 0})
+        assert (stored["processing_status"], stored["summary"]) == (recorded[0], recorded[1].format(row["id"])), stored
+        assert await _stored(db, row) == released
+    asyncio.run(scenario(check, monkeypatch))
+
+
 def test_a_recorded_session_whose_delivery_is_being_processed_is_not_released(monkeypatch):
     async def check(c, db, actors, actor):
         fake = _Stripe(lose_reply=False)
@@ -528,6 +633,33 @@ def test_a_hold_the_release_does_not_cover_is_refused_before_stripe_is_read(monk
         assert fake.list_calls == [] and fake.reads == []
         assert await _stored(db, row) == held and await _receipts(db, row) == receipts and await _rows(db) == []
         assert _outcomes(sink) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("instant", ["in_the_last_second_listed", "the_next_second"])
+def test_the_window_closes_once_the_last_second_stripe_lists_has_passed(monkeypatch, instant):
+    """Stripe's list takes in every session created up to its last second (`created[lte]`) and up to the end of that
+    second, so the window closes one second after it: a release in that second is refused and names, with its date,
+    when it may run; from the next second the window does not refuse it (the second review of PR 5)."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(make_session=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row, age_minutes=6)
+        held = await _stored(db, row)
+        _, lte = stripe_window(held["financial_command"]["started_at"])
+        opens = datetime.fromtimestamp(lte + 1, tz=timezone.utc)
+        at = opens - timedelta(microseconds=1) if instant == "in_the_last_second_listed" else opens
+        monkeypatch.setattr("core.checkout_release.now", lambda: at)
+        capture_audit(monkeypatch, [])
+        r = await _release(db, row)
+        if instant == "in_the_last_second_listed":
+            assert r.status_code == 409, r.text
+            assert WINDOW_OPEN in r.text, r.text
+            assert f"Run the release again at or after {opens:%Y-%m-%d %H:%M:%S} UTC." in r.text, r.text
+            assert fake.list_calls == [] and await _stored(db, row) == held and await _rows(db) == []
+        else:
+            assert r.status_code == 200, r.text
+            assert r.json()["verdict"] == "released", r.text
     asyncio.run(scenario(check, monkeypatch))
 
 
