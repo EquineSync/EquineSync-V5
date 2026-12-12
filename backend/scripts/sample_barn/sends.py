@@ -6,11 +6,13 @@ Three layers, each enough on its own for the case it covers:
 1. ``quiet_environment`` blanks every outside service's credentials in this
    process before the app is imported, so the app's own "not configured"
    branches are the ones that run.
-2. ``nothing_leaves`` replaces the app's mail function for the length of a
-   seed run with one that hands nothing to anybody and writes no log line
-   (the app's own unconfigured branch logs the address it would have written
-   to). It answers what that branch answers, so the rows the routes store are
-   the rows an environment without a mail service stores.
+2. ``nothing_leaves`` replaces the body of the app's mail function for the
+   length of a seed run with one that hands nothing to anybody and writes no
+   log line (the app's own unconfigured branch logs the address it would
+   have written to). It answers what that branch answers, so the rows the
+   routes store are the rows an environment without a mail service stores.
+   The body is replaced, not the name: routes keep the function in closures
+   and tables of their own, and every one of those must reach the stand-in.
 3. ``nothing_leaves`` also refuses, and counts, every outbound HTTP request
    and mail connection this process attempts, whatever library makes it. The
    app's text and push senders are plain HTTP calls, so this is where they
@@ -24,9 +26,8 @@ Nothing here imports from the app until ``nothing_leaves`` runs.
 """
 from __future__ import annotations
 
-import sys
 from contextlib import ExitStack, contextmanager
-from typing import Any, Dict, Iterator, List, MutableMapping
+from typing import Any, Dict, Iterator, List, MutableMapping, Optional
 
 #: Settings that belong to an outside service, by prefix. Blanked, never read.
 OUTSIDE_SERVICE_PREFIXES = (
@@ -48,14 +49,50 @@ class SendRefused(RuntimeError):
 class Held:
     """What a seed run stopped. ``mail`` counts calls to the app's mail
     function by template (never an address). ``attempts`` names each outbound
-    path that was tried and refused; a seed run leaves it empty."""
+    path that was tried and refused; a seed run leaves it empty.
+
+    ``letters`` keeps, in memory only, what the app would have mailed: some
+    steps only continue through a link the app sends by mail (accepting an
+    invitation, confirming an address), and the seed takes the link from
+    here. Nothing in it is ever printed, logged or stored."""
 
     def __init__(self) -> None:
         self.mail: Dict[str, int] = {}
         self.attempts: List[str] = []
+        self.letters: List[Dict[str, Any]] = []
 
     def summary(self) -> Dict[str, Any]:
         return {"mail_not_sent": dict(sorted(self.mail.items())), "refused": list(self.attempts)}
+
+    def last_letter(self, to: str, template: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """The most recent letter the app would have sent to ``to``."""
+        for letter in reversed(self.letters):
+            if (letter["to"] or "").lower() == (to or "").lower() and template in (None, letter["template"]):
+                return letter
+        return None
+
+
+_holding: Optional[Held] = None
+
+
+def _hold_mail(args: tuple, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """What the stand-in for the app's mail function does with a call."""
+    names = ("to", "subject", "template", "variables", "html", "text")
+    call = {**dict(zip(names, args)), **kwargs}
+    template = call.get("template")
+    name = template if isinstance(template, str) and template else "untemplated"
+    if _holding is not None:
+        _holding.mail[name] = _holding.mail.get(name, 0) + 1
+        _holding.letters.append({"to": call.get("to"), "template": name, "variables": dict(call.get("variables") or {}),
+                                 "html": call.get("html"), "text": call.get("text")})
+    return dict(NOT_SENT)
+
+
+async def _stand_in(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+    # This body runs in place of the app's mail function, with that function's globals: it may name nothing
+    # from this module except through an import.
+    from scripts.sample_barn import sends
+    return sends._hold_mail(args, kwargs)
 
 
 def quiet_environment(env: MutableMapping[str, str]) -> List[str]:
@@ -122,41 +159,30 @@ def _outbound_paths() -> List[tuple]:
     return paths
 
 
-def _rebind(original: Any, replacement: Any) -> List[tuple]:
-    """Point every loaded module's name for ``original`` at ``replacement``.
-    The app's modules import the mail function under their own names, so
-    replacing it in its home module alone would miss them. Returns what to
-    put back."""
-    changed = []
-    for module in list(sys.modules.values()):
-        names = getattr(module, "__dict__", None)
-        if not isinstance(names, dict):
-            continue
-        for name, value in list(names.items()):
-            if value is original:
-                names[name] = replacement
-                changed.append((names, name))
-    return changed
-
-
 @contextmanager
 def nothing_leaves() -> Iterator[Held]:
     """Until the block ends, the app's mail function sends nothing and logs
     nothing, and every outbound request this process attempts is refused and
     counted."""
+    global _holding
     import mailer
 
+    if _holding is not None:
+        raise RuntimeError("nothing_leaves is already on")
     held = Held()
-    original_send = mailer.send
+    send = mailer.send
+    saved = (send.__code__, send.__defaults__, send.__kwdefaults__)
 
-    async def not_sent(to: str = "", subject: str = "", template: Any = None, *args: Any, **kwargs: Any) -> Dict[str, Any]:
-        name = template if isinstance(template, str) and template else "untemplated"
-        held.mail[name] = held.mail.get(name, 0) + 1
-        return dict(NOT_SENT)
+    def put_back() -> None:
+        global _holding
+        send.__code__, send.__defaults__, send.__kwdefaults__ = saved
+        _holding = None
 
-    rebound = _rebind(original_send, not_sent)
     with ExitStack() as restore:
-        restore.callback(lambda: [names.__setitem__(name, original_send) for names, name in rebound])
+        _holding = held
+        restore.callback(put_back)
+        # The function object stays the one every route already holds; only what it does changes.
+        send.__code__, send.__defaults__, send.__kwdefaults__ = _stand_in.__code__, None, None
         for owner, attribute, path, asynchronous in _outbound_paths():
             original = getattr(owner, attribute)
             setattr(owner, attribute, _refusing(held, path, asynchronous=asynchronous))

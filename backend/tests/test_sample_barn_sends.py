@@ -134,37 +134,55 @@ def test_the_database_is_still_reachable(mongo_db):
 # ---- the app's mail function ------------------------------------------------------------------------------
 
 def test_the_apps_mail_function_sends_nothing_and_logs_nothing(app, caplog, monkeypatch):
-    """Modules of the app import the mail function under their own names. Every one of them is pointed at a
-    stand-in for the length of the block: the real function is never entered, so nothing is handed to a mail
-    service and no log line carries an address."""
+    """Routes hold the mail function under names, in closures and in tables of their own. What the function does
+    is replaced for the length of the block, so every one of them reaches the stand-in: nothing is handed to a mail
+    service, and no log line carries an address."""
     import mailer
     from core import lifespan
 
     real = mailer.send
     assert lifespan.send_email is real, "the app holds the mail function under a name of its own"
-    entered = []
-
-    async def spy(*args, **kwargs):          # stands where the real function's body would run
-        entered.append(kwargs.get("to"))
-        return {"status": "sent"}
-
-    monkeypatch.setattr(mailer, "send", spy)
-    monkeypatch.setattr(lifespan, "send_email", spy)
+    in_a_table = {"send": mailer.send}                  # as the notice dispatcher is handed it
+    in_a_closure = (lambda send: (lambda **kwargs: send(**kwargs)))(mailer.send)
+    monkeypatch.setenv("RESEND_API_KEY", "re_not_a_real_key")      # with a key, the real function would call out
     address = "someone" + "@" + "example.invalid"
 
     with caplog.at_level(logging.DEBUG):
         with sends.nothing_leaves() as held:
-            assert mailer.send is not spy and lifespan.send_email is mailer.send
-            first = asyncio.run(lifespan.send_email(to=address, subject="Welcome", template="welcome", variables={}))
-            second = asyncio.run(mailer.send(address, "An update", html="<p>hello</p>"))
-            from mailer import send as late_import      # a module that imports it only when it sends
-            third = asyncio.run(late_import(to=address, subject="Welcome", template="welcome"))
-    assert first == second == third == sends.NOT_SENT == {"status": "dev_logged", "dev": True}
-    assert entered == []
-    assert held.mail == {"welcome": 2, "untemplated": 1}
-    assert held.summary() == {"mail_not_sent": {"untemplated": 1, "welcome": 2}, "refused": []}
+            assert mailer.send is real and lifespan.send_email is real, "the same function, doing something else"
+            answers = [
+                asyncio.run(lifespan.send_email(to=address, subject="Welcome", template="welcome", variables={"a": 1})),
+                asyncio.run(mailer.send(address, "An update", html="<p>hello</p>")),
+                asyncio.run(in_a_table["send"](to=address, subject="Welcome", template="welcome")),
+                asyncio.run(in_a_closure(to=address, subject="Invited", template="invite", variables={"link": "x"})),
+            ]
+            assert held.last_letter(address, "invite")["variables"] == {"link": "x"}
+            assert held.last_letter(address)["template"] == "invite"
+            assert held.last_letter("nobody" + "@" + "example.invalid") is None
+    assert answers == [sends.NOT_SENT] * 4 and sends.NOT_SENT == {"status": "dev_logged", "dev": True}
+    assert held.mail == {"welcome": 2, "untemplated": 1, "invite": 1}
+    assert held.attempts == [], "the real function never reached the mail client"
+    assert held.summary() == {"mail_not_sent": {"invite": 1, "untemplated": 1, "welcome": 2}, "refused": []}
     assert address not in caplog.text and "Welcome" not in caplog.text
-    assert mailer.send is spy and lifespan.send_email is spy, "put back when the block ends"
+    assert address not in str(held.summary())
+
+    # Put back when the block ends: the real function runs again, and reaches for the mail client.
+    assert mailer.send is real
+    with sends.nothing_leaves() as second:
+        pass
+    assert second.letters == [] and second.mail == {}
+    import resend
+    reached = []
+    monkeypatch.setattr(resend.Emails, "send", lambda params: reached.append(params["to"]) or {"id": "x"})
+    assert asyncio.run(mailer.send(address, "After the block", html="<p>x</p>"))["status"] == "sent"
+    assert reached == [[address]]
+
+
+def test_the_guard_cannot_be_entered_twice():
+    with sends.nothing_leaves():
+        with pytest.raises(RuntimeError):
+            with sends.nothing_leaves():
+                pass
 
 
 def test_the_stand_in_answers_what_the_app_answers_with_no_mail_service(monkeypatch, caplog):
