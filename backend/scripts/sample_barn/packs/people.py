@@ -130,8 +130,18 @@ def _barn(run, slot: str, person, barn_name: str, address: str, facility_role: s
     return session
 
 
+def _letters_composed(run) -> None:
+    """Wait for the letters the app composes once its answer has gone. Under one of its switches
+    (``COMMS_FEATURES=minor_sender_policy``) an invitation's letter is composed only then, by a task the app
+    keeps and waits for with ``core.invite_holds.drain``. With the switch off there is nothing to wait for."""
+    from core import invite_holds
+
+    run.driver.client.portal.call(invite_holds.drain)
+
+
 def _invite(run, lead, person) -> None:
     lead.post("/invites", {"email": person.email, "full_name": person.display_name, "role": person.app_role})
+    _letters_composed(run)
     token = _letter_link(run, person, "onboarding_invite", "accept_url")
     if not token:
         raise StepFailed("POST", "/invites", 200, "the invitation letter carried no link")

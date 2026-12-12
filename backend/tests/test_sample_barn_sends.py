@@ -205,9 +205,14 @@ def _queue(database, **more):
     return row
 
 
-def test_a_notice_stored_by_the_seed_is_out_of_the_dispatchers_reach(app_client, mongo_client):
+def test_a_notice_stored_by_the_seed_is_out_of_the_dispatchers_reach(app_client, mongo_client, monkeypatch,
+                                                                     isolated_app_database):
     """The app's own dispatcher, asked to take the notice, does not get it: it is already claimed."""
     import notifications
+
+    async def no_pass(*args, **kwargs):                # the session app's own dispatcher stands still: the test
+        return 0                                       # itself asks for the unclaimed notice below
+    monkeypatch.setattr(notifications, "drain_once", no_pass)
     from core.db import db as app_db
 
     database = mongo_client[app_db.name]
@@ -248,6 +253,160 @@ def test_only_a_queued_notice_is_claimed():
     done = {"id": "n", "dispatched_at": "2026-01-01T00:00:00+00:00"}
     sends.claim_new_notice(sends.NOTICE_COLLECTION, done)
     assert "dispatch_claim" not in done
+
+
+def test_a_notice_the_app_queues_with_an_upsert_is_stored_claimed(app_client, mongo_client, monkeypatch,
+                                                                  isolated_app_database):
+    """Some routes queue a notice with an upsert (insert it unless it is there). It is claimed like any other."""
+    import notifications
+    from core.db import db as app_db
+    from scripts.sample_barn import tags
+
+    async def no_pass(*args, **kwargs):                # the session app's own dispatcher stands still: the notice
+        return 0                                       # that was already there is unclaimed, and it would take it
+    monkeypatch.setattr(notifications, "drain_once", no_pass)
+
+    database = mongo_client[app_db.name]
+    events = database[sends.NOTICE_COLLECTION]
+    events.delete_many({"id": {"$in": ["notice-upsert", "notice-there"]}})
+    events.insert_one({"id": "notice-there", "barn_id": "barn-x", "event_type": "task.created"})
+    event = {"id": "notice-upsert", "barn_id": "barn-x", "event_type": "task.created", "category": "feed",
+             "occurred_at": "2026-01-01T00:00:00+00:00"}
+
+    async def queue():
+        await app_db[sends.NOTICE_COLLECTION].update_one({"id": event["id"]}, {"$setOnInsert": dict(event)}, upsert=True)
+        await app_db[sends.NOTICE_COLLECTION].update_one(
+            {"id": "notice-there"}, {"$setOnInsert": {"category": "feed"}}, upsert=True)
+        return await notifications._claim(app_db, event["id"])
+
+    try:
+        with tags.tagging(database.name, on_insert=sends.claim_new_notice):
+            taken = app_client.portal.call(queue)
+        stored = events.find_one({"id": "notice-upsert"})
+        assert stored["dispatch_claim"]["token"] == sends.NOTICE_CLAIM_TOKEN and tags.is_tagged(stored)
+        assert taken is None, "the app's dispatcher does not get it"
+        there = events.find_one({"id": "notice-there"})
+        assert "dispatch_claim" not in there and not tags.is_tagged(there), "a notice that was already there is not claimed"
+    finally:
+        events.delete_many({"id": {"$in": ["notice-upsert", "notice-there"]}})
+
+
+RELEASES = {
+    "after an error, to try again": {"$set": {"dispatch_attempts": 1, "last_attempt_at": "2026-01-01T00:00:00+00:00"},
+                                     "$unset": {"dispatch_claim": ""}},
+    "held for quiet hours": {"$set": {"inbox_delivered_at": "2026-01-01T00:00:00+00:00", "hold_until": "2026-01-01T12:00:00+00:00"},
+                             "$unset": {"dispatch_claim": ""}},
+    "with nothing else": {"$unset": {"dispatch_claim": ""}},
+}
+
+
+@pytest.mark.parametrize("case", sorted(RELEASES))
+def test_a_notice_the_dispatcher_puts_back_stays_claimed_by_the_seed(case):
+    """The dispatcher lets go of a notice it has not finished (an error, a hold until morning). A server on the
+    same database would then take it. Under the seed the notice is put back still claimed, with a new lease."""
+    kept = sends.keep_notice_claim(sends.NOTICE_COLLECTION, RELEASES[case])
+    assert kept["$set"]["dispatch_claim"]["token"] == sends.NOTICE_CLAIM_TOKEN
+    assert "dispatch_claim" not in kept.get("$unset", {}) and kept.get("$unset", {"other": 1})
+    assert {key: value for key, value in kept["$set"].items() if key != "dispatch_claim"} == RELEASES[case].get("$set", {})
+    assert RELEASES[case]["$unset"] == {"dispatch_claim": ""}, "the app's own update is not changed in place"
+
+
+def test_a_finished_notice_gives_up_its_claim_as_the_app_means_it_to():
+    done = {"$set": {"dispatched_at": "2026-01-01T00:00:00+00:00", "dispatched_channels": ["inbox"]},
+            "$unset": {"dispatch_claim": ""}}
+    assert sends.keep_notice_claim(sends.NOTICE_COLLECTION, done) == done
+    elsewhere = {"$unset": {"dispatch_claim": ""}}
+    assert sends.keep_notice_claim("tasks", elsewhere) == elsewhere
+    assert sends.keep_notice_claim(sends.NOTICE_COLLECTION, {"$set": {"dispatch_attempts": 2}}) == {"$set": {"dispatch_attempts": 2}}
+    pipeline = [{"$set": {"dispatch_attempts": 2}}]
+    assert sends.keep_notice_claim(sends.NOTICE_COLLECTION, pipeline) is pipeline
+
+
+def test_a_notice_that_could_not_be_delivered_is_not_counted_and_stays_the_seeds(app_client, mongo_client, monkeypatch,
+                                                                                 isolated_app_database):
+    """The app's dispatcher fails once on a notice. It is not reported as delivered, it is still claimed by the
+    seed (so no server takes it), and it is counted as waiting. The next pass delivers it."""
+    import notifications
+    from core.db import db as app_db
+    from scripts.sample_barn import run as running
+    from scripts.sample_barn import tags
+    from scripts.sample_barn.driver import Driver
+
+    database = mongo_client[app_db.name]
+    events = database[sends.NOTICE_COLLECTION]
+    ids = ["notice-fails", "notice-fine"]
+    events.delete_many({"id": {"$in": ids}})
+    real = notifications._dispatch_event
+    failed = []
+
+    async def fails_once(db, event, mailer=None):
+        if event["id"] == "notice-fails" and not failed:
+            failed.append(event["id"])
+            raise RuntimeError("a moment's trouble")
+        return await real(db, event, mailer)
+
+    monkeypatch.setattr(notifications, "_dispatch_event", fails_once)
+
+    async def take(event_id):
+        return await notifications._claim(app_db, event_id)
+
+    try:
+        for suffix in ("fails", "fine"):
+            row = {"id": f"notice-{suffix}", "barn_id": "barn-nobody", "event_type": "task.created", "category": "feed",
+                   "occurred_at": "2026-01-01T00:00:00+00:00", **tags.tag_fields()}
+            sends.claim_new_notice(sends.NOTICE_COLLECTION, row)
+            events.insert_one(row)
+        driver = Driver(app_client, ())
+        with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice,
+                                                  on_update=sends.keep_notice_claim):
+            assert running.settle_notices(driver, database) == 1
+            stuck = events.find_one({"id": "notice-fails"})
+            assert "dispatched_at" not in stuck and stuck["dispatch_attempts"] == 1
+            assert stuck["dispatch_claim"]["token"] == sends.NOTICE_CLAIM_TOKEN
+            assert app_client.portal.call(take, "notice-fails") is None, "a server's dispatcher does not get it"
+            assert running.notices_waiting(database) == 1
+            assert running.settle_notices(driver, database) == 1
+        done = events.find_one({"id": "notice-fails"})
+        assert done.get("dispatched_at") and "dispatch_claim" not in done
+        assert running.notices_waiting(database) == 0
+    finally:
+        events.delete_many({"id": {"$in": ids}})
+        database.notifications.delete_many({"event_id": {"$in": ids}})
+
+
+def test_a_notice_the_app_gave_up_on_is_not_counted_as_delivered(app_client, mongo_client, monkeypatch,
+                                                                 isolated_app_database):
+    """After its last try the app's dispatcher marks a notice done with an error in place of a channel: nobody was
+    told. That is not a delivery. It is counted on its own line, and it is not waiting either."""
+    import notifications
+    from core.db import db as app_db
+    from scripts.sample_barn import run as running
+    from scripts.sample_barn import tags
+    from scripts.sample_barn.driver import Driver
+
+    database = mongo_client[app_db.name]
+    events = database[sends.NOTICE_COLLECTION]
+
+    async def always_fails(db, event, mailer=None):
+        raise RuntimeError("trouble that does not pass")
+
+    monkeypatch.setattr(notifications, "_dispatch_event", always_fails)
+    row = {"id": "notice-given-up", "barn_id": "barn-nobody", "event_type": "task.created", "category": "feed",
+           "occurred_at": "2026-01-01T00:00:00+00:00", **tags.tag_fields()}
+    sends.claim_new_notice(sends.NOTICE_COLLECTION, row)
+    events.insert_one(row)
+    driver = Driver(app_client, ())
+    with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice,
+                                              on_update=sends.keep_notice_claim):
+        counted = [running.settle_notices(driver, database) for _ in range(notifications.MAX_DISPATCH_ATTEMPTS + 1)]
+    assert counted == [0] * (notifications.MAX_DISPATCH_ATTEMPTS + 1)
+    stored = events.find_one({"id": "notice-given-up"})
+    assert stored["dispatched_at"] and stored["dispatched_channels"] == [running.NOTICE_FAILED_CHANNEL]
+    assert running.notices_waiting(database) == 0 and running.notices_failed(database) == 1
+    report = running.Report(version="v", anchor="2026-01-01", notices_settled=sum(counted),
+                            notices_failed=running.notices_failed(database))
+    assert "Notices delivered inside the app only: 0." in report.lines()
+    assert any(line.startswith("Notices the app could not deliver and gave up on: 1.") for line in report.lines())
 
 
 def test_the_quiet_preferences_are_fields_the_apps_preference_route_takes():

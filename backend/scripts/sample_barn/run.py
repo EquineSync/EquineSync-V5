@@ -13,7 +13,9 @@ Order, and why:
 2. The passwords of the people who sign in. A missing one stops the run here,
    before any write.
 3. The old sample barn is removed. A re-run builds the barn again around
-   today's anchor, so everything moves to the new day.
+   today's anchor, so everything moves to the new day. This comes before the
+   guard on sending goes up: removing a file is a request to the file store,
+   which the guard would refuse, and the removal itself sends nothing.
 4. Each pack whose switches are on is built, through the app's own routes,
    with tagging on and nothing able to leave the process.
 5. After each pack, the notices it queued are delivered inside the app only.
@@ -23,7 +25,7 @@ Order, and why:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
 from scripts.sample_barn.cast import PARTS, Cast, CastError
@@ -69,6 +71,7 @@ class Report:
     foreign: Dict[str, int] = field(default_factory=dict)          # writes that reached a row the seed did not make
     held: Dict[str, Any] = field(default_factory=dict)             # what was stopped from being sent
     notices_settled: int = 0
+    notices_failed: int = 0                                        # the app gave up on these: nobody was told
     notices_waiting: int = 0
     notes: List[str] = field(default_factory=list)
 
@@ -96,9 +99,13 @@ class Report:
         out.append(f"Sent: nothing. Mail the app would have sent and did not: {sum(mail.values())}. "
                    f"Outbound requests refused: {len(self.held.get('refused') or [])}.")
         out.append(f"Notices delivered inside the app only: {self.notices_settled}.")
+        if self.notices_failed:
+            out.append(f"Notices the app could not deliver and gave up on: {self.notices_failed}. Nobody was told "
+                       f"what these say; the teardown removes them.")
         if self.notices_waiting:
             out.append(f"Notices still queued: {self.notices_waiting}. A running server delivers them when the seed's "
-                       f"claim on them ends ({sends.NOTICE_LEASE_HOURS} hours after they were stored); the teardown removes them.")
+                       f"claim on them ends ({sends.NOTICE_LEASE_HOURS} hours after the seed last handled them); the "
+                       f"teardown removes them.")
         out.extend(self.notes)
         return out
 
@@ -110,7 +117,12 @@ def settle_notices(driver: Driver, database) -> int:
     running server has touched it. Dispatching it here with no mailer is what
     the app's own dispatcher does with a notice it has claimed where mail is
     not configured: the in-app notice is written and the notice is marked
-    done. Returns how many were delivered."""
+    done. Returns how many were delivered: a notice the dispatcher put back
+    unfinished is not one. It stays claimed by the seed
+    (``sends.keep_notice_claim``), is tried again by the next call, and is
+    counted by ``notices_waiting`` until it is done. Neither is a notice the
+    dispatcher gave up on after its last try: the app marks that one done
+    with an error in place of a channel, and ``notices_failed`` counts it."""
     import notifications
     from core.db import db
 
@@ -123,15 +135,33 @@ def settle_notices(driver: Driver, database) -> int:
             event = await db[sends.NOTICE_COLLECTION].find_one({"id": event_id}, {"_id": 0})
             if event and not event.get("dispatched_at"):
                 await notifications.dispatch_claimed(db, event, None)
-                done += 1
+                after = await db[sends.NOTICE_COLLECTION].find_one(
+                    {"id": event_id}, {"_id": 0, "dispatched_at": 1, "dispatched_channels": 1})
+                done += 1 if after and after.get("dispatched_at") and not _gave_up(after) else 0
         return done
 
     return driver.client.portal.call(settle) if waiting else 0
 
 
+def _gave_up(notice: Mapping[str, Any]) -> bool:
+    """The app's dispatcher marks a notice it could not deliver, after its
+    last try, as done through the one channel ``error``."""
+    return notice.get("dispatched_channels") == [NOTICE_FAILED_CHANNEL]
+
+
+#: What ``notifications.dispatch_claimed`` writes as the channel of a notice it gave up on.
+NOTICE_FAILED_CHANNEL = "error"
+
+
 def notices_waiting(database) -> int:
     """Notices of the seed's that are still queued."""
     return database[sends.NOTICE_COLLECTION].count_documents({**tags.TAG_FILTER, "dispatched_at": {"$exists": False}})
+
+
+def notices_failed(database) -> int:
+    """Notices of the seed's that the app gave up on: marked done, delivered to nobody."""
+    return database[sends.NOTICE_COLLECTION].count_documents(
+        {**tags.TAG_FILTER, "dispatched_channels": [NOTICE_FAILED_CHANNEL]})
 
 
 def _database_names(database) -> Any:
@@ -141,6 +171,47 @@ def _database_names(database) -> Any:
         return database.client.list_database_names()
     except Exception:       # whatever the reason, the answer is "could not be read": the run is refused
         return None
+
+
+class NotRemoved(RuntimeError):
+    """The sample barn that was there could not be removed whole: ``files``
+    of its files stayed, and so did their rows. Nothing new was built."""
+
+    def __init__(self, files: int) -> None:
+        self.files = files
+        super().__init__(f"{files} files of the sample barn that was there could not be removed; their rows were kept")
+
+
+class NoFileStore(RuntimeError):
+    """This shell's settings give the app no file store that removes a file."""
+
+
+#: What to do about files that stayed. Said by the script after a seed or a teardown that left some.
+FILES_LEFT_HINT = ("A file is removed through the app's file store as this shell's settings name it. With no store "
+                   "named, or one named incompletely, no file can be removed. Run the teardown again from a shell "
+                   "whose settings name the store the files are in.")
+
+
+def app_file_remover() -> Callable[[str], None]:
+    """A function that removes one stored file by its key, through the app's
+    own store (``storage.get_provider``): whichever store this shell's
+    settings name, which is the one a file uploaded through the app went to.
+    The store is not asked for until there is a file to remove.
+
+    Where no store is named, or a named store's settings are incomplete, the
+    app falls back without a word to its local stand-in, whose delete removes
+    nothing. That is not a removal: the function raises ``NoFileStore``, so
+    the file is counted as not removed and its row is kept."""
+    def remove(key: str) -> None:
+        import asyncio
+
+        import storage
+
+        store = storage.get_provider()
+        if isinstance(store, storage.LocalDevStorage):
+            raise NoFileStore("the app has no file store in this shell: its stand-in removes nothing")
+        asyncio.run(store.delete(key))
+    return remove
 
 
 def require_locks(env: Mapping[str, str], database) -> None:
@@ -169,21 +240,31 @@ def left_out(cast: Cast, built: List[str]) -> List[str]:
             for pack in packs.all_packs() if pack.NAME in built for part in pack.PARTS if cast.left_out(part)]
 
 
-def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -> Report:
+def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *,
+         delete_file: Optional[Callable[[str], Any]] = None) -> Report:
     """Build the sample barn in ``database`` through ``client`` (the app).
 
     ``database`` is the plain (blocking) handle on the same database the app
     writes to. Raises ``locks.Refused``, ``settings.MissingSetting``,
     ``cast.CastError`` (a part a pack needs is missing) or
     ``driver.StepFailed``; nothing is written before the first three can.
+
+    The sample barn that was there is removed first, its files through
+    ``delete_file``. Where a file cannot be removed (or no way to remove
+    one was given) its row stays, and the run stops there with
+    ``NotRemoved``: a barn is never built on top of what is left.
     """
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     require_parts(cast, env)
 
     report = Report(version=VERSION, anchor=anchor.today.isoformat(), app_env=(env.get("APP_ENV") or "").strip())
-    with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice) as tally:
-        report.removed_first = teardown.teardown(database)["rows"]
+    # Before the guard on sending: the file store is reached over the network, which the guard refuses.
+    removed = teardown.teardown(database, delete_file=delete_file)
+    report.removed_first = removed["rows"]
+    if removed["files_failed"]:
+        raise NotRemoved(removed["files_failed"])
+    with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
                   database=database, held=held)
 
@@ -208,6 +289,7 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor) -
             # A run that stops half way still delivers what it queued, in the app only.
             settle()
             report.notices_waiting = notices_waiting(database)
+            report.notices_failed = notices_failed(database)
         report.foreign = dict(tally.foreign)
         report.held = held.summary()
         report.notes = list(run.notes)
@@ -240,8 +322,7 @@ def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool =
     the reads that follow the app's clock are then not made."""
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
-    require_parts(cast, env)
-    with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice):
+    with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):
         reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
         driver = Driver(client, cast.private_words())
 

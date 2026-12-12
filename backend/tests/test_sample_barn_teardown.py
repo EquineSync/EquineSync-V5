@@ -122,6 +122,78 @@ def test_the_insert_hook_sees_each_row_with_its_tag_and_may_add_to_it(motor, mon
     assert "claimed" not in mongo_db.notices.find_one({"id": "after"}), "the hook ends with the block"
 
 
+def test_the_insert_hook_also_sees_a_row_an_upsert_would_insert(motor, mongo_db):
+    """A route can queue a row with an upsert. The hook is handed what the row will hold if the upsert inserts;
+    what it adds is stored only then, and never where the update writes that field itself."""
+    mongo_db.notices.insert_one({"id": "theirs", "kind": "x"})
+
+    def hook(collection_name, row):
+        if collection_name == "notices":
+            row.setdefault("claimed", True)
+
+    async def work(database):
+        with tags.tagging(database.name, on_insert=hook):
+            await database.notices.update_one({"id": "new"}, {"$setOnInsert": {"id": "new", "kind": "x"}}, upsert=True)
+            await database.notices.update_one({"id": "theirs"}, {"$setOnInsert": {"kind": "y"}}, upsert=True)
+            await database.notices.update_one({"id": "set"}, {"$set": {"claimed": "by the update"}}, upsert=True)
+            # Written by another operator, or under the field: storing the hook's value too would be refused by
+            # the database as two writes to one path.
+            await database.notices.update_one({"id": "inc"}, {"$inc": {"claimed": 2}}, upsert=True)
+            await database.notices.update_one({"id": "under"}, {"$set": {"claimed.by": "the update"}}, upsert=True)
+            await database.things.update_one({"id": "thing"}, {"$set": {"value": 1}}, upsert=True)
+            await database.notices.update_one({"id": "new"}, {"$set": {"kind": "z"}})         # no upsert: no hook
+
+    motor(work)
+    rows = {row["id"]: row for row in mongo_db.notices.find({})}
+    assert rows["new"]["claimed"] is True and rows["new"]["kind"] == "z" and tags.is_tagged(rows["new"])
+    assert _clean(rows["theirs"]) == {"id": "theirs", "kind": "x"}, "a row that was already there gains nothing"
+    assert rows["set"]["claimed"] == "by the update"
+    assert rows["inc"]["claimed"] == 2 and tags.is_tagged(rows["inc"])
+    assert rows["under"]["claimed"] == {"by": "the update"} and tags.is_tagged(rows["under"])
+    assert "claimed" not in mongo_db.things.find_one({"id": "thing"})
+
+
+def test_the_update_hook_may_change_an_update_of_the_seeds_own_rows_only(motor, mongo_db):
+    """The hook is handed each update that reaches only rows carrying the tag, and what it returns is what runs.
+    An update that reaches a row the seed did not make runs as the app wrote it."""
+    mongo_db.notices.insert_many([{"id": "ours", "held": True, **TAG}, {"id": "theirs", "held": True}])
+    seen = []
+
+    def hook(collection_name, update):
+        seen.append(collection_name)
+        if collection_name == "notices" and "held" in (update.get("$unset") or {}):
+            return {"$set": {**(update.get("$set") or {}), "held": "kept"}}
+        return update
+
+    async def work(database):
+        with tags.tagging(database.name, on_update=hook):
+            await database.notices.update_one({"id": "ours"}, {"$set": {"tries": 1}, "$unset": {"held": ""}})
+            await database.notices.update_one({"id": "theirs"}, {"$set": {"tries": 1}, "$unset": {"held": ""}})
+            await database.notices.update_many({}, {"$set": {"seen": True}})
+            await database.notices.find_one_and_update({"id": "ours"}, {"$set": {"found": True}})
+        await database.notices.update_one({"id": "ours"}, {"$unset": {"held": ""}})          # the hook ends with the block
+
+    motor(work)
+    rows = {row["id"]: row for row in mongo_db.notices.find({})}
+    assert seen == ["notices", "notices"], "the update that reached their row, and the one that reached both, are not handed over"
+    assert rows["theirs"]["tries"] == 1 and "held" not in rows["theirs"] and rows["theirs"]["seen"] is True
+    assert rows["ours"]["tries"] == 1 and rows["ours"]["found"] is True and "held" not in rows["ours"]
+
+
+def test_the_update_hook_kept_what_it_was_given_to_keep(motor, mongo_db):
+    mongo_db.notices.insert_one({"id": "ours", "held": True, **TAG})
+
+    def hook(collection_name, update):
+        return {"$set": {**(update.get("$set") or {}), "held": "kept"}} if "held" in (update.get("$unset") or {}) else update
+
+    async def work(database):
+        with tags.tagging(database.name, on_update=hook):
+            await database.notices.update_one({"id": "ours"}, {"$set": {"tries": 1}, "$unset": {"held": ""}})
+
+    motor(work)
+    assert mongo_db.notices.find_one({"id": "ours"})["held"] == "kept"
+
+
 def test_an_upsert_is_tagged_only_when_it_inserts(motor, mongo_db):
     mongo_db.settings.insert_one({"id": "shared", "value": 1})
 

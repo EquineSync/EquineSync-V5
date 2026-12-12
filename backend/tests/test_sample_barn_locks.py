@@ -96,6 +96,75 @@ def test_lock_one_says_nothing_about_a_non_production_environment():
     assert locks.production_refusal(_with(STAGING, **{locks.SECOND_SETTING: None})) is None
 
 
+# ---- the production cluster, however the connection spells it --------------------------------------------------
+
+@pytest.mark.parametrize("url", [
+    "mongodb+srv://%65sproduction.example.mongodb.net/",
+    "mongodb+srv://seed:not-a-real-secret@%45SPRODUCTION.example.mongodb.net/?retryWrites=true",
+    "mongodb://esproduction-shard-00-00.example.mongodb.net:27017,esproduction-shard-00-01.example.mongodb.net:27017/",
+    "mongodb://%65sproduction-shard-00-02.example.mongodb.net:27017/",
+    "mongodb+srv://esproduction-pl-0.example.mongodb.net/",
+], ids=["a seed list with an escaped letter", "a seed list with an escaped capital", "member hosts",
+        "an escaped member host", "an endpoint host"])
+def test_lock_one_refuses_the_production_cluster_however_the_connection_spells_it(url):
+    """The driver reads an escaped letter as the letter, and a cluster's members and endpoints carry its name with
+    a suffix. Lock two passes each of these (the staging name on a remote host), so only lock one refuses."""
+    env = _with(STAGING, MONGO_URL=url)
+    assert locks.second_lock_refusal(env) is None
+    assert locks.production_refusal(env) == "MONGO_URL names the production cluster"
+    with pytest.raises(locks.Refused):
+        locks.require_unlocked(env)
+
+
+@pytest.mark.parametrize("url", [
+    "mongodb+srv://esproductionx.example.mongodb.net/",
+    "mongodb+srv://not-esproduction.example.mongodb.net/",
+    "mongodb://staging.esproduction.example.net:27017/",
+], ids=["a longer first name", "the name as a suffix", "the name further along"])
+def test_lock_one_reads_the_cluster_from_the_first_part_of_the_host_name_only(url):
+    assert locks.production_refusal(_with(STAGING, MONGO_URL=url)) is None
+
+
+@pytest.mark.parametrize("url", [
+    "mongodb+srv://staging%2Fcluster.example.mongodb.net/",
+    "mongodb+srv://one.example.net,two.example.net/",
+    "mongodb+srv://staging cluster.example.net/",
+    "mongodb+srv://%zz.example.net/",
+], ids=["an escaped slash", "two names", "a space", "a broken escape"])
+def test_a_seed_list_name_that_is_not_a_plain_host_name_cannot_be_read(url):
+    env = _with(STAGING, MONGO_URL=url)
+    assert locks.second_lock_refusal(env) == "MONGO_URL could not be read"
+    with pytest.raises(locks.Refused):
+        locks.require_unlocked(env)
+
+
+@pytest.mark.parametrize("url", [
+    "mongodb://es%C2%ADproduction-shard-00-00.example.mongodb.net:27017/",
+    "mongodb://%EF%BD%85%EF%BD%93production-shard-00-00.example.mongodb.net:27017/",
+    "mongodb://esproduction-shard-00-00%E3%80%82example%E3%80%82mongodb%E3%80%82net:27017/",
+    "mongodb://staging.example.net:27017,es%C2%ADproduction-shard-00-01.example.mongodb.net:27017/",
+], ids=["a soft hyphen", "full-width letters", "a full stop that is not a dot", "one of two members"])
+def test_a_member_host_that_is_not_spelled_plainly_cannot_be_read(url):
+    """A name is looked up after the system has folded it: a soft hyphen is dropped, a full-width letter becomes a
+    plain one, an ideographic full stop becomes a dot. Each of these would be looked up as a member of the
+    production cluster while its spelling says otherwise, so the URL is not read at all."""
+    env = _with(STAGING, MONGO_URL=url)
+    assert locks._hosts(url) is None
+    assert locks.second_lock_refusal(env) == "MONGO_URL could not be read"
+    with pytest.raises(locks.Refused):
+        locks.require_unlocked(env)
+
+
+@pytest.mark.parametrize("url, hosts", [
+    ("mongodb://127.0.0.1:27017/", {"127.0.0.1"}),
+    ("mongodb://[::1]:27017/", {"::1"}),
+    ("mongodb://%2Ftmp%2Fmongodb-27017.sock", {"/tmp/mongodb-27017.sock"}),
+    ("mongodb://one.example.net:27017,two.example.net:27017/", {"one.example.net", "two.example.net"}),
+], ids=["an address", "a bracketed address", "a socket path", "two plain names"])
+def test_plainly_spelled_member_hosts_are_still_read(url, hosts):
+    assert locks._hosts(url) == hosts
+
+
 # ---- lock two: the second setting ----------------------------------------------------------------------------
 
 LOCK_TWO_CASES = {
@@ -304,3 +373,29 @@ def test_an_address_is_judged_without_its_zone(address, on_this_machine):
 def test_a_link_local_host_does_not_pass_lock_two_as_this_machine():
     env = _with(LOCAL, MONGO_URL="mongodb://[fe80::1%25eth0]:27017/")
     assert locks.second_lock_refusal(env) is not None
+
+
+# ---- a name that says it is this machine ------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["localhost", "db.localhost", "localhost.localdomain", "ip6-localhost"])
+def test_a_local_sounding_name_is_this_machine_only_where_it_leads_here(name, monkeypatch):
+    """A name is looked up, whatever it is called: one that leads to another machine is another machine. Lock two
+    then wants the staging database, and the server check wants the target to exist already."""
+    monkeypatch.setattr(locks, "_addresses", lambda name: ["203.0.113.7"])
+    env = _with(LOCAL, MONGO_URL=f"mongodb://{name}:27017/")
+    assert locks.second_lock_refusal(env) == "DB_NAME is not the staging database, and MongoDB is not on this machine"
+    assert (locks.server_target_refusal(env, ["admin", "local"])
+            == "the target database does not exist on the remote server")
+
+
+@pytest.mark.parametrize("name", ["localhost", "db.localhost"])
+def test_a_name_that_leads_only_here_is_this_machine(name, monkeypatch):
+    monkeypatch.setattr(locks, "_addresses", lambda name: ["127.0.0.1", "::1"])
+    assert locks.second_lock_refusal(_with(LOCAL, MONGO_URL=f"mongodb://{name}:27017/")) is None
+
+
+def test_a_name_that_cannot_be_looked_up_is_not_this_machine(monkeypatch):
+    def fails(name):
+        raise OSError("no such name")
+    monkeypatch.setattr(locks, "_addresses", fails)
+    assert locks.second_lock_refusal(_with(LOCAL, MONGO_URL="mongodb://db.localhost:27017/")) is not None

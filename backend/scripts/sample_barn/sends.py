@@ -27,7 +27,7 @@ Nothing here imports from the app until ``nothing_leaves`` runs.
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
-from typing import Any, Dict, Iterator, List, MutableMapping, Optional
+from typing import Any, Dict, Iterator, List, Mapping, MutableMapping, Optional
 
 #: Settings that belong to an outside service, by prefix. Blanked, never read.
 OUTSIDE_SERVICE_PREFIXES = (
@@ -211,6 +211,17 @@ NOTICE_CLAIM_TOKEN = "sample-barn-seed"
 QUIET_PREFERENCES = {"email_enabled": False, "push_enabled": False, "digest_enabled": False}
 
 
+def _claim() -> Dict[str, str]:
+    """The seed's claim on a notice, in the dispatcher's own field and form,
+    lasting ``NOTICE_LEASE_HOURS`` from now."""
+    from datetime import timedelta
+
+    import notifications
+
+    until = notifications._now() + timedelta(hours=NOTICE_LEASE_HOURS)
+    return {"token": NOTICE_CLAIM_TOKEN, "until": notifications._iso(until)}
+
+
 def claim_new_notice(collection_name: str, row: MutableMapping[str, Any]) -> None:
     """Claim a queued notice as it is stored (the ``on_insert`` hook of
     ``tags.tagging``).
@@ -220,12 +231,34 @@ def claim_new_notice(collection_name: str, row: MutableMapping[str, Any]) -> Non
     seed got to it. The dispatcher skips a notice another pass has claimed, so
     the seed stores each of its notices already claimed, in the dispatcher's
     own field and form, and then delivers it itself with no mailer
-    (``run.settle_notices``)."""
+    (``run.settle_notices``). A notice the app queues with an upsert is
+    claimed the same way, when the upsert inserts it."""
     if collection_name != NOTICE_COLLECTION or row.get("dispatched_at"):
         return
-    from datetime import timedelta
+    row.setdefault("dispatch_claim", _claim())
 
-    import notifications
 
-    until = notifications._now() + timedelta(hours=NOTICE_LEASE_HOURS)
-    row.setdefault("dispatch_claim", {"token": NOTICE_CLAIM_TOKEN, "until": notifications._iso(until)})
+def keep_notice_claim(collection_name: str, update: Any) -> Any:
+    """Keep the seed's claim on a notice the dispatcher puts back unfinished
+    (the ``on_update`` hook of ``tags.tagging``).
+
+    The app's dispatcher lets go of a notice it has not finished: after an
+    error, to try again, and when mail is held until quiet hours end. A
+    server on the same database would then take it. So where the app's own
+    update gives up the claim without marking the notice done, the update
+    that runs sets the seed's claim again instead, with a new lease, in the
+    one write. A notice the dispatcher finishes gives up its claim as the
+    app means it to. Returns the update to run; the app's own is never
+    changed in place."""
+    if collection_name != NOTICE_COLLECTION or not isinstance(update, Mapping):
+        return update
+    unset = update.get("$unset")
+    setting = update.get("$set") if isinstance(update.get("$set"), Mapping) else {}
+    if not isinstance(unset, Mapping) or "dispatch_claim" not in unset or setting.get("dispatched_at"):
+        return update
+    kept = {operator: fields for operator, fields in update.items() if operator != "$unset"}
+    others = {field: value for field, value in unset.items() if field != "dispatch_claim"}
+    if others:
+        kept["$unset"] = others
+    kept["$set"] = {**setting, "dispatch_claim": _claim()}
+    return kept
