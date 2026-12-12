@@ -413,7 +413,8 @@ function MessagingWorkspace({ user }) {
             </div>
             </fieldset>
             <p className="text-[12px]">Message text and selected file bytes are privately recoverable. Restoring them does not send the message.</p>
-            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || filesHeld || choosingCopy} aria-describedby={filesHeld ? `${fieldId}-files-held` : undefined} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
+            {choosingCopy && !filesHeld && <p id={`${fieldId}-copy`} role="status" className="text-[12px]">Opening the chosen copy…</p>}
+            <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || filesHeld || choosingCopy} aria-describedby={filesHeld ? `${fieldId}-files-held` : choosingCopy ? `${fieldId}-copy` : undefined} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
           </form>
           {blocked && (
             <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-[13px] space-y-1.5">

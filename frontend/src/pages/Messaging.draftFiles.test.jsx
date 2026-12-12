@@ -741,7 +741,7 @@ test("a copy choice that fails returns to the conflict hold, with the copies sti
   await open();
   await act(async () => { mockRecovery.become("conflict"); });
   mockRecovery.chooseFails = true;
-  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Attached", visibility: "staff_only", draft_attachment_ids: [] } } }];
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Attached", visibility: "staff_only", draft_attachment_ids: ["f1"] } } }];
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
   expect(within(screen.getByTestId("message-attachments-unavailable")).getByRole("alert")).toHaveTextContent("The files chosen for this message can't be checked right now, so it can't be sent yet.");
@@ -750,6 +750,7 @@ test("a copy choice that fails returns to the conflict hold, with the copies sti
   mockRecovery.chooseFails = false;
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
   expect(mockRecovery.chooseCalls).toBe(2);   // the failed choice left nothing holding the next one
+  expect(sendButton()).not.toBeDisabled();
 });
 
 test("files picked together that reach the cap during a restore say so once, and stop", async () => {
@@ -768,4 +769,19 @@ test("files picked together that reach the cap during a restore say so once, and
   await act(async () => { uploaded(); });
   expect(toast.error.mock.calls.filter(([m]) => m === "A message can carry at most 20 files.")).toHaveLength(1);
   expect(screen.queryByText(/y\.pdf/)).not.toBeInTheDocument();
+  expect(screen.getByTestId("message-attachment-names")).toHaveTextContent("x.pdf · Not part of this message");
+  expect(sendButton()).toBeDisabled();
+});
+
+test("while a chosen copy is written, Send says why it is held", async () => {
+  await open();
+  await act(async () => { mockRecovery.become("conflict"); });
+  let written;
+  mockRecovery.writing = new Promise((resolve) => { written = resolve; });
+  mockRecovery.copies = [{ id: "c1", label: "Saved copy", value: { form: { subject: "New", body: "Chosen", visibility: "staff_only", draft_attachment_ids: [] } } }];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review retained copies" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" })); });
+  expect(sendButton()).toHaveAccessibleDescription("Opening the chosen copy…");
+  await act(async () => { written(); });
+  expect(screen.queryByText("Opening the chosen copy…")).not.toBeInTheDocument();
 });
