@@ -560,6 +560,10 @@ def test_the_delegators_read_for_a_name_that_answers_to_no_horse_here_tells_the_
     db.delegations.update_one({"id": "dlg_clock"}, {"$set": {
         "starts_at": (wall - timedelta(hours=2)).isoformat(), "ends_at": (wall - timedelta(minutes=30)).isoformat()}})
     assert refused(create(client, "health-reminders", "bo_d", "Nobody Known"))
+    assert records_named(db, "health-reminders", "Nobody Known") == 1   # the seeded one alone
+    # The positive control (the review of ac6dab2b): by the same clock the delegation is live to the capability gate,
+    # so the refusal above is the reach's, not the gate's 403.
+    assert create(client, "health-reminders", "bo_d", "Dasher").status_code == 200
 
 
 def test_a_record_with_horse_ids_and_no_horse_id_is_read_by_its_name_too_as_the_fence_reads_it(client, db, reach):
