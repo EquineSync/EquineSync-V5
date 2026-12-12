@@ -1,5 +1,6 @@
-// FF-46-R002: the owner side's service requests, when a read answers after the person, role, barn or horse it was
-// asked for has changed. Such an answer, or failure, is not used: not a provider's menu and not the list of requests.
+// FF-46-R002: the owner side's service requests, when a read answers after the person, role or barn it was asked
+// for has changed. Such an answer, or failure, is not used: not a provider's menu and not the list of requests.
+// (A changed horse is the component's own half of the same check; OwnerProviderServices.test.jsx holds it.)
 // The session hook is stood in for by its capture alone, so nothing here resets the component: each test looks only at
 // what the late answer would have drawn. Shapes as the server returns them: GET /provider-menus/{id}
 // (core.provider_service_menu.public_menu), GET /me/provider-service-requests and the withdraw route's answer
@@ -12,7 +13,7 @@ import { api } from "../lib/api";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, fmtDate: (d) => `date:${d}` }));
 const mockConfig = {};
-let mockCurrent = true;   // false once the person, role, barn or horse is no longer the one a read was asked for
+let mockCurrent = true;   // false once the person, role or barn is no longer the one a read was asked for
 const mockCapture = () => () => mockCurrent;
 jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => ({ capture: mockCapture, requestConfig: mockConfig }) }));
 
@@ -68,7 +69,7 @@ async function openWithReadOut() {
   return read;
 }
 
-test("a menu answered after the person, role, barn or horse changed is not drawn", async () => {
+test("a menu answered after the person, role or barn changed is not drawn", async () => {
   const read = await openWithReadOut();
   mockCurrent = false;
   await act(async () => { read.resolve({ data: PUBLIC_MENU }); await settle(); });
@@ -76,14 +77,14 @@ test("a menu answered after the person, role, barn or horse changed is not drawn
   expect(screen.queryByText("Sold and provided by Dr Avery Vet, who reviews each request.")).not.toBeInTheDocument();
 });
 
-test("a menu read that fails after the person, role, barn or horse changed says nothing", async () => {
+test("a menu read that fails after the person, role or barn changed says nothing", async () => {
   const read = await openWithReadOut();
   mockCurrent = false;
   await act(async () => { read.reject(serverFailed()); await settle(); });
   expect(screen.queryByTestId("owner-provider-menu-error")).not.toBeInTheDocument();
 });
 
-// The withdrawal is saved and reads the list; that read is still out when the person, role, barn or horse changes.
+// The withdrawal is saved and reads the list; that read is still out when the person, role or barn changes.
 async function withdrawnWithListReadOut() {
   const read = held();
   render(<OwnerProviderServices horseId={HORSE} providers={[]} />);
@@ -95,7 +96,7 @@ async function withdrawnWithListReadOut() {
   return read;
 }
 
-test("a list of requests answered after the person, role, barn or horse changed is not put in place", async () => {
+test("a list of requests answered after the person, role or barn changed is not put in place", async () => {
   const read = await withdrawnWithListReadOut();
   mockCurrent = false;
   await act(async () => { read.resolve({ data: { items: [WITHDRAWN, request({ id: "psr_7" })] } }); await settle(); });
@@ -103,7 +104,7 @@ test("a list of requests answered after the person, role, barn or horse changed 
   expect(within(screen.getByTestId("owner-provider-request-psr_1")).queryByText("Withdrawn")).not.toBeInTheDocument();
 });
 
-test("a list read that fails after the person, role, barn or horse changed does not mark the list as out of date", async () => {
+test("a list read that fails after the person, role or barn changed does not mark the list as out of date", async () => {
   const read = await withdrawnWithListReadOut();
   mockCurrent = false;
   await act(async () => { read.reject(serverFailed()); await settle(); });

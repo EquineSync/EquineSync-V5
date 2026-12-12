@@ -184,8 +184,8 @@ test("Close services closes the open menu and reads nothing more", async () => {
   expect(menuReads(MENU_1)).toBe(1);
 });
 
-// Sign-up takes any string as full_name, a blank one too (routes/auth.py UserCreate), and public_menu sends it as it
-// is. Such a provider's visits carry their email as the name (core.provider_visits.plan: full_name or email).
+// A provider's sign-up takes any string as full_name, a blank one too (routes/auth.py MarketplaceSignupBody), and
+// public_menu sends it as it is. Such a provider's visits carry their email as the name (core.provider_visits.plan: full_name or email).
 const unnamed = (menu) => ({ ...menu, provider: { ...menu.provider, name: "" } });
 
 test("a menu whose provider has a blank name on file is headed by the open provider's name from its visit, not another provider's", async () => {
