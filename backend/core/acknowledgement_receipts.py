@@ -40,8 +40,8 @@ class Refused(Exception):
 
 
 def enabled() -> bool:
-    """Its own switch, and stored agreement text (core/agreement_texts, AI_FEATURES=agreement_explanation): without
-    stored text nothing could ever be offered, so the feature reads as off."""
+    """Its own switch, and the stored agreement text switch (core/agreement_texts, AI_FEATURES=agreement_explanation):
+    with that off no text can be stored or read, so nothing could ever be offered, and the feature reads as off."""
     from core import agreement_texts as texts
     return comms_features.enabled(comms_features.ACKNOWLEDGEMENT_RECEIPTS) and texts.enabled()
 
@@ -57,6 +57,19 @@ async def _adult(db, request: Dict[str, Any]) -> bool:
             {"id": request["subject_student_profile_id"], "barn_id": request["barn_id"]}, {"_id": 0})
         status = _stricter(status, minor_status_for_student(student)) if student else "unknown"
     return status == "adult" and request.get("minor_status") == "adult"
+
+
+async def _role_here(db, request: Dict[str, Any]) -> Optional[str]:
+    """The person's role in the request's own barn, as the barn switcher reads it (core/active_barn.barns_for): their
+    home role there, or an active facility membership's. None when they aren't a member of that barn."""
+    from core.active_barn import barns_for
+    subject = await db.users.find_one({"id": request["subject_user_id"]}, {"_id": 0, "password_hash": 0})
+    if not subject:
+        return None
+    for entry in await barns_for(db, subject):
+        if entry.get("barn_id") == request["barn_id"]:
+            return entry.get("role")
+    return None
 
 
 GUARDIAN = ("guardian_acknowledgement_not_available",
@@ -91,10 +104,9 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
                       "The person this is about needs an EquineSync account to answer it in the app.")
     if not await _adult(db, request):
         raise Refused(422, *GUARDIAN)
-    subject = await db.users.find_one({"id": request["subject_user_id"]}, {"_id": 0, "role": 1})
-    if (subject or {}).get("role") not in set(reader_roles):
+    if await _role_here(db, request) not in set(reader_roles):
         raise Refused(422, "acknowledgement_reader_not_available",
-                      "This person's account doesn't open My Documents, where it's read and answered, so it can't be "
+                      "This person can't open My Documents in this barn, where it's read and answered, so it can't be "
                       "offered to them in the app.")
     if (request.get(FIELD) or {}).get("offered"):
         raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")

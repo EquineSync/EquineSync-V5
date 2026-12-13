@@ -116,3 +116,37 @@ test("after responding the card stays, and focus moves to where it now stands", 
   expect(screen.queryByText("Loading documents...")).toBeNull();
   expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
 });
+
+test("if the list can't be refreshed after answering, the card stays, says the answer, and says it's out of date", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockResolvedValue({ data: { request_id: "r1", status: "completed", receipt: { decision: "accept", version: 1 } } });
+  api.get.mockImplementation(url => url === "/owner-portal/documents" ? Promise.reject(new Error("Network Error"))
+    : Promise.resolve({ data: offered(null) }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+  expect(screen.getByRole("alert")).toHaveTextContent("Your documents couldn't be refreshed, so they may be out of date.");
+  expect(screen.queryByText("Documents unavailable")).toBeNull();
+});
+
+test("an answer already given elsewhere moves focus to where it now stands", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  listed = [doc("refused")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
+});
+
+test("Refuse moves focus to the reason, and Cancel back to Refuse", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
+  expect(screen.getByLabelText("Why (optional)")).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByRole("button", { name: "Refuse" })).toHaveFocus();
+});

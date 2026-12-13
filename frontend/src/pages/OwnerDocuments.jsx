@@ -34,11 +34,13 @@ export default function OwnerDocuments() {
   const [withheld, setWithheld] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
   // A quiet reload (after an acknowledgement was answered, FF-30-R002 PR B) keeps the list on screen, so the card being
   // answered stays where it is.
   const load = useCallback(async (options) => {
-    if (!options?.quiet) setLoading(true);
+    const quiet = Boolean(options?.quiet);
+    if (!quiet) setLoading(true);
     setError(null);
     try {
       const response = await api.get("/owner-portal/documents");
@@ -46,8 +48,11 @@ export default function OwnerDocuments() {
       setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
       setBarns(response.data.contexts === true ? response.data.barns || [] : null);
       setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
+      setRefreshFailed(false);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load documents.");
+      // A quiet reload that fails keeps the list as it was (the card just answered stays), and says it may be stale.
+      if (quiet) setRefreshFailed(true);
+      else setError(err?.response?.data?.detail || "Could not load documents.");
     } finally {
       setLoading(false);
     }
@@ -110,6 +115,9 @@ export default function OwnerDocuments() {
             ? "One of your barns isn't available to you right now, so its documents aren't shown."
             : `${withheld} of your barns aren't available to you right now, so their documents aren't shown.`}
         </p>
+      )}
+      {refreshFailed && !loading && !error && (
+        <p role="alert" className="mb-4 text-[13px] text-equine-ink">Your documents couldn't be refreshed, so they may be out of date.</p>
       )}
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading documents...</div></Card>

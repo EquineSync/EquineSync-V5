@@ -365,13 +365,65 @@ def test_the_single_request_read_never_shows_the_receipt_or_who_answered(run, mo
     run(scenario)
 
 
-def test_without_stored_agreement_text_switched_on_it_is_off(run, monkeypatch):
+def test_with_stored_agreement_text_switched_off_it_reads_as_off(run, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
     async def scenario(db, api):
         rid = await new_request(api)
-        monkeypatch.delenv("AI_FEATURES", raising=False)                        # text can't be stored without it
+        monkeypatch.delenv("AI_FEATURES", raising=False)                        # text can't be stored or offered
         assert (await offer(api, rid)).status_code == 404
         managed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()
         assert managed["acknowledgement_receipts_enabled"] is False
+    run(scenario)
+
+
+async def member_elsewhere(db, uid, *, home_role, home_barn, role_here=None):
+    """Someone whose home barn is another one, with (or without) a facility membership in this barn."""
+    await db.users.insert_one({"id": uid, "role": home_role, "barn_id": home_barn, "full_name": uid.title(),
+                               "email": f"{uid}@example.test", "minor_status": "adult", "birthdate": "1980-01-01",
+                               "account_status": "active"})
+    if role_here:
+        await db.account_memberships.insert_one({"user_id": uid, "barn_id": BARN, "role": role_here,
+                                                 "membership_status": "active", "account_type": "facility"})
+
+
+@pytest.mark.parametrize("uid, home_role, role_here, offered", [
+    ("alice", "horse_owner", "trainer", False),     # an owner at home, but a trainer here: can't open My Documents here
+    ("bob", "trainer", "rider", True),              # a trainer at home, but a rider here: answers it here
+    ("zed", "horse_owner", None, False),            # not a member of this barn at all
+])
+def test_an_offer_goes_by_the_persons_role_in_the_requests_own_barn(run, monkeypatch, uid, home_role, role_here, offered):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await member_elsewhere(db, uid, home_role=home_role, home_barn="home-barn", role_here=role_here)
+        rid = await new_request(api, subject=uid)
+        r = await offer(api, rid)
+        if offered:
+            assert r.status_code == 200, r.text
+        else:
+            assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_reader_not_available", r.text
+            assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
+            assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+@pytest.mark.parametrize("profile, offered", [
+    ({"id": "sp-adult", "birthdate": "1985-01-01", "minor_status": "adult"}, True),
+    ({"id": "sp-teen", "birthdate": "2011-05-01", "minor_status": "minor_13_to_17"}, False),
+    (None, False),                                                                # named but missing: never adult
+])
+def test_a_named_student_profile_is_read_too_and_the_stricter_age_counts(run, monkeypatch, profile, offered):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        if profile:
+            await db.student_profiles.insert_one({**profile, "barn_id": BARN, "user_id": "owner", "status": "lesson_ready"})
+        await db.document_requests.update_one({"id": rid}, {"$set": {"subject_student_profile_id": (profile or {}).get("id", "sp-gone")}})
+        r = await offer(api, rid)
+        if offered:
+            assert r.status_code == 200, r.text
+        else:
+            assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_acknowledgement_not_available", r.text
     run(scenario)

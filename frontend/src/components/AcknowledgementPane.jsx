@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 // FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): an acknowledgement offered to this person in the app. They
 // read exactly the text offered (core/acknowledgement_receipts.py checks it against its hash), then accept or refuse
 // it, naming the version and hash they read. One response per acknowledgement; it is never a legal signature.
+const ANSWERED = { accept: "accepted", refuse: "refused" };
 const WORDS = {
   offered: version => `Offered to you in the app (version ${version}). Read it, then accept or refuse it.`,
   accepted: version => `You accepted version ${version} in the app. This isn't a legal signature.`,
@@ -26,7 +27,12 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const [refusing, setRefusing] = useState(false);
   const [reason, setReason] = useState("");
   const [answered, setAnswered] = useState(false);
+  const [focusOn, setFocusOn] = useState(null);
   const statusLine = useRef(null);
+  const reasonBox = useRef(null);
+  const refuseButton = useRef(null);
+  // This person's own answer, once given here, says where it stands even before (or without) the list reloading.
+  const state = ANSWERED[text?.receipt?.decision] || ack.state;
   const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/acknowledgement`;
   // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
   const scope = doc.barn_id ? { params: { barn_id: doc.barn_id } } : null;
@@ -68,6 +74,7 @@ export default function AcknowledgementPane({ doc, onDecided }) {
       // Answered elsewhere (another tab): reload, so where it stands is shown and the choice isn't offered again.
       if (err?.response?.data?.detail?.code === "acknowledgement_already_decided") {
         setText(current => ({ ...current, receipt: current.receipt || { decision: "elsewhere" } }));
+        setAnswered(true);
         await onDecided?.();
       }
     } finally {
@@ -77,15 +84,20 @@ export default function AcknowledgementPane({ doc, onDecided }) {
 
   // The buttons go once it is answered, so focus moves to the line saying where it now stands.
   useEffect(() => {
-    if (answered && ack.state !== "offered") statusLine.current?.focus();
-  }, [answered, ack.state]);
+    if (answered && state !== "offered") statusLine.current?.focus();
+  }, [answered, state]);
+  // Refuse opens the reason, and Cancel goes back: focus follows, so it isn't left on a button that went.
+  useEffect(() => {
+    if (focusOn === "reason") reasonBox.current?.focus();
+    if (focusOn === "refuse") refuseButton.current?.focus();
+  }, [focusOn, refusing]);
 
   const undecided = text && !text.receipt && ack.state === "offered";
   return (
     <div className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
-      {WORDS[ack.state] && (
+      {WORDS[state] && (
         <p ref={statusLine} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink focus:outline-none">
-          {WORDS[ack.state](ack.version)}
+          {WORDS[state](ack.version)}
         </p>
       )}
       <button type="button" onClick={toggle} aria-controls={regionId} aria-expanded={open}
@@ -115,20 +127,20 @@ export default function AcknowledgementPane({ doc, onDecided }) {
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={() => respond("accept")} disabled={busy}
                       className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">I accept this acknowledgement</button>
-                    <button type="button" onClick={() => setRefusing(true)} disabled={busy}
-                      className="btn-secondary text-[12px] py-2 px-4 min-h-11">Refuse</button>
+                    <button type="button" ref={refuseButton} onClick={() => { setRefusing(true); setFocusOn("reason"); }}
+                      disabled={busy} className="btn-secondary text-[12px] py-2 px-4 min-h-11">Refuse</button>
                   </div>
                 ) : (
                   <div className="space-y-2">
                     <label className="block text-[12.5px] text-equine-ink">
                       Why (optional)
-                      <textarea value={reason} onChange={event => setReason(event.target.value)} maxLength={500} rows={2}
+                      <textarea ref={reasonBox} value={reason} onChange={event => setReason(event.target.value)} maxLength={500} rows={2}
                         className="mt-1 block w-full rounded-md border border-equine-hairline p-2 text-[13px] text-equine-ink" />
                     </label>
                     <div className="flex flex-wrap gap-2">
                       <button type="button" onClick={() => respond("refuse")} disabled={busy}
                         className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">Refuse this acknowledgement</button>
-                      <button type="button" onClick={() => setRefusing(false)} disabled={busy}
+                      <button type="button" onClick={() => { setRefusing(false); setFocusOn("refuse"); }} disabled={busy}
                         className="btn-secondary text-[12px] py-2 px-4 min-h-11">Cancel</button>
                     </div>
                   </div>
