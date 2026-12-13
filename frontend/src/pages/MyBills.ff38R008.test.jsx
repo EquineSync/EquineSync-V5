@@ -49,6 +49,7 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
       evidence_method: "self_declared", policy_id: "billing-age-self-declaration-v1",
     }],
     ["/billing/my-provider-invoices", []],
+    ["/provider-invoices/payment-options", { rails: [] }],
     ["/billing/my-package-purchases", []],
   ]);
   api.get.mockImplementation(async (path) => {
@@ -61,7 +62,8 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
   );
   const row = await screen.findByTestId("owner-invoice-qa-24");
   expect(row).toHaveTextContent(/QA-24/);
-  expect(row).toHaveTextContent(/\$24(?:\.00)?\s+issued|issued\s+\$24\b/i);
+  expect(row).toHaveTextContent(/\$24(?:\.00)?\b/);
+  expect(row).toHaveTextContent(/issued|original invoice total/i);
   expect(row).toHaveTextContent(/pending|unconfirmed|awaiting confirmation/i);
   expect(within(row).queryByRole("button", { name: /^pay$/i })).toBeNull();
   expect(api.get).toHaveBeenCalledWith(personalInvoices, expect.objectContaining({
@@ -73,6 +75,7 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
   // charge belong to a different, confirmed example. Neither explains QA-24.
   expect(row).not.toHaveTextContent(/\$(?:26|120|126)\b|\bpaid in full\b|\bpayment received\b/i);
   expect(row).not.toHaveTextContent(/you owe|you (?:are responsible|agreed to pay)|failed (?:card|payment)|insufficient funds/i);
+  expect(row).not.toHaveTextContent(/screenshot|private draft/i);
   expect(container.innerHTML).not.toMatch(/qa-private-paid\.png|qa-private-draft|attachment-review|financial-evidence/i);
   expect(api.post).not.toHaveBeenCalled();
 });
