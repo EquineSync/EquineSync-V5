@@ -16,7 +16,7 @@ import json
 import logging
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -556,10 +556,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         }
 
     async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any],
-                          write: Optional[Request] = None) -> Dict[str, Any]:
+                          write: Optional[Request] = None) -> Tuple[Dict[str, Any], Optional[str]]:
         """FF-30-R002 PR B: a request My Documents shows this person (owner, parent or rider), scoped as sent-text is.
         ``write``: a decision's own request, so a barn other than the active one is judged by the facility gate as
-        that write made inside it (read-only stops it there too)."""
+        that write made inside it (read-only stops it there too). Returns the request and the role that admitted the
+        person to its barn."""
         from core import acknowledgement_receipts
         if not acknowledgement_receipts.enabled():
             raise HTTPException(status_code=404, detail="Not found")
@@ -567,14 +568,15 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=403, detail="Permission denied")
         clauses = _owner_document_access_clauses(user)
         from core import owner_document_contexts
-        scope = await owner_document_contexts.read_barn(database, user, barn_id, OWNER_DOCUMENT_ROLES, write=write)
+        scope, role_there = await owner_document_contexts.read_barn_and_role(database, user, barn_id,
+                                                                              OWNER_DOCUMENT_ROLES, write=write)
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
             {"id": request_id, "guardian_envelope_of": {"$exists": False}, "$or": clauses, "barn_id": scope},
             {"_id": 0},
         ) if clauses and scope else None
         if not doc:
             raise HTTPException(status_code=404, detail="Not found")
-        return doc
+        return doc, role_there
 
     @router.get("/owner-portal/documents/{request_id}/acknowledgement")
     async def owner_portal_acknowledgement(request_id: str, barn_id: Optional[str] = None,
@@ -582,7 +584,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         """FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts; 404 while off): the exact text of an
         acknowledgement offered to this person in the app, hash-checked, and their receipt once they have responded."""
         from core import acknowledgement_receipts
-        doc = await _offered_to(request_id, barn_id, user)
+        doc, _role = await _offered_to(request_id, barn_id, user)
         try:
             return await acknowledgement_receipts.read(database, request=doc, user_id=str(user.get("id") or ""))
         except acknowledgement_receipts.Refused as refused:
@@ -594,17 +596,15 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         """FF-30-R002 PR B (404 while off): accept or refuse an acknowledgement offered to this person, naming the text
         version and hash they read. One receipt per request, written once; never a legal signature."""
         from core import acknowledgement_receipts
-        doc = await _offered_to(request_id, barn_id, user, write=request)
+        doc, role_there = await _offered_to(request_id, barn_id, user, write=request)
         try:
             answer = await acknowledgement_receipts.decide(
                 database, collection=DOCUMENT_REQUESTS_COLLECTION, request=doc, user=user, decision=body.decision,
                 version_id=body.version_id, sha256=body.sha256)
         except acknowledgement_receipts.Refused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.detail())
-        # Filed in the request's own barn, under the role held there, which may not be the barn and role being worked
-        # in (owner_document_contexts).
-        from core import owner_document_contexts
-        role_there = await owner_document_contexts.role_in(database, user, doc["barn_id"], OWNER_DOCUMENT_ROLES)
+        # Filed in the request's own barn, under the role that admitted the person there, which may not be the barn and
+        # role being worked in (owner_document_contexts).
         await audit.record(action="document_request.acknowledgement_decided", user=user, request=request,
                            barn_id=doc["barn_id"], actor_role=role_there or user.get("role"),
                            resource_type="document_request", resource_id=doc["id"],

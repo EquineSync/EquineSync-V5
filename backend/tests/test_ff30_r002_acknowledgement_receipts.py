@@ -1234,3 +1234,59 @@ def test_a_racing_second_offer_audits_the_version_and_state_through_the_route(ru
         assert logged["metadata"]["version"] == 2
         assert logged["metadata"]["status"] == "sent" and logged["metadata"]["local_status"] == "sent"
     run(scenario)
+
+
+# --- CodeRabbit on #1962 -------------------------------------------------------------------------------------------------
+
+def test_telling_again_whose_told_cant_be_recorded_says_so_and_a_retry_records_it(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as ar
+    real_tell, real_mark = ar._tell, ar._mark_told
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("bell down")
+        monkeypatch.setattr(ar, "_tell", broken)
+        await offer(api, rid)
+        monkeypatch.setattr(ar, "_tell", real_tell)
+
+        async def lost(*_args, **_kwargs):
+            return False   # the notice is written; recording "told" fails
+        monkeypatch.setattr(ar, "_mark_told", lost)
+        r = await tell_again(api, rid)
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "acknowledgement_told_not_recorded", r.text
+        assert (await managed_row(api, rid))["acknowledgement"]["told"] is False
+        monkeypatch.setattr(ar, "_mark_told", real_mark)
+        again = await tell_again(api, rid)
+        assert again.status_code == 200 and again.json()["acknowledgement"]["told"] is True
+        assert await db.notifications.count_documents({"event_id": rid}) == 1
+        assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
+    run(scenario)
+
+
+def test_the_decision_audit_carries_the_role_that_admitted_it_with_no_second_read(run, monkeypatch):
+    # CodeRabbit on #1962: the role is the one the admission read found; no later read (which could fail) is made.
+    monkeypatch.setenv("COMMS_FEATURES", f"{ON},owner_document_contexts")
+    from core import owner_document_contexts as odc
+    reads = []
+    real_entries = odc._other_entries
+
+    async def counted(*args, **kwargs):
+        reads.append(1)
+        return await real_entries(*args, **kwargs)
+
+    async def scenario(db, api):
+        await rider_from_elsewhere(db, monkeypatch)   # horse owner at home, rider here
+        rid = await new_request(api, subject="bob")
+        await offer(api, rid)
+        version = await stored(db)
+        monkeypatch.setattr(odc, "_other_entries", counted)
+        r = await api.post(here(f"/api/owner-portal/documents/{rid}/acknowledgement"), headers=as_("bob"),
+                           json={"decision": "accept", "version_id": version["id"], "sha256": version["sha256"]})
+        assert r.status_code == 200, r.text
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_decided"}, {"_id": 0})
+        assert (logged["barn_id"], logged["actor_role"]) == (BARN, "rider")
+        assert len(reads) == 1   # the admission's own read, nothing after it
+    run(scenario)

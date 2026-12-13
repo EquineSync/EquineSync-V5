@@ -244,7 +244,19 @@ async def retell(db, *, collection: str, request: Dict[str, Any],
     if not told:
         raise Refused(409, "acknowledgement_notice_held",
                       "They weren't told in the app themselves: the messaging rules for minors kept the notice from them.")
-    return stands, await _mark_told(db, collection, current)
+    if await _mark_told(db, collection, current):
+        return stands, True
+    # Not recorded by this call: told already by another press at once, or the record failed (CodeRabbit on #1962).
+    # The notice is written once, so a retry is safe.
+    unrecorded = Refused(503, "acknowledgement_told_not_recorded",
+                         "They were told in the app, but that couldn't be recorded. Try again.")
+    try:
+        now = await db[collection].find_one({"id": request["id"], "barn_id": request["barn_id"]}, {"_id": 0, FIELD: 1})
+    except Exception:  # noqa: BLE001 - said, never taken as told
+        raise unrecorded
+    if (((now or {}).get(FIELD) or {}).get("offered") or {}).get("notice") == TOLD:
+        return stands, False
+    raise unrecorded
 
 
 async def _tell(db, *, request: Dict[str, Any], user_id: str, now: str) -> bool:
