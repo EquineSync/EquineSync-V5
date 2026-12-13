@@ -15,7 +15,7 @@ import pytest
 
 from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, layout, screens
-from scripts.sample_barn.packs import Switch, all_packs, group, herd, lessons, outdoors, people, show
+from scripts.sample_barn.packs import Switch, all_packs, herd, lessons, outdoors, people, show
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 
