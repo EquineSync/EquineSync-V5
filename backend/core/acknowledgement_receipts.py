@@ -78,6 +78,8 @@ async def _role_here(db, request: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+NOT_APPROVED = "This acknowledgement's template isn't approved for issuing yet, so it wasn't offered."
+
 GUARDIAN = ("guardian_acknowledgement_not_available",
             "A minor's acknowledgement is given by a guardian, which can't be offered in the app yet.")
 
@@ -98,9 +100,12 @@ def summary(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str, Any],
-                reader_roles: Iterable[str]) -> Dict[str, Any]:
+                reader_roles: Iterable[str], template: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Pin the template's newest stored text to this in-house acknowledgement request and offer it in the app, to an
-    adult whose account opens My Documents (``reader_roles``), where it is read and answered."""
+    adult whose account opens My Documents (``reader_roles``), where it is read and answered. Offering issues the
+    request (it is marked sent and the person told), so a fresh offer waits on template approval as sending does
+    (core/template_approvals, COMMS_FEATURES=approved_template_issuance; ``template`` is the request's own). An offer
+    already made answers "already offered" first, whatever that switch says."""
     from core import agreement_texts as texts
     from core.document_workflows import WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT
     if request.get("workflow_kind") != WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT:
@@ -116,6 +121,10 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
                       "offered to them in the app.")
     if (request.get(FIELD) or {}).get("offered"):
         await _already_offered(db, collection, request)
+    from core import template_approvals
+    blocked = template_approvals.refusal(template, refused=NOT_APPROVED)
+    if blocked:
+        raise Refused(409, blocked["code"], blocked["message"], dependency=blocked["dependency"])
     try:
         latest = await texts.latest(db, barn_id=request["barn_id"], template_id=str(request.get("template_id") or ""))
     except texts.AgreementTextError:

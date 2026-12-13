@@ -919,9 +919,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=404, detail="Not found")
         _require_document_manager(user)
         doc = await _load_request_or_404(database, user, request_id)
+        # Its template, for the approval gate on a fresh offer (none found reads as not approved while that is on).
+        template = await database[DOCUMENT_TEMPLATES_COLLECTION].find_one(
+            barn_filter(user, {"id": doc.get("template_id")}), {"_id": 0})
         try:
             offered = await acknowledgement_receipts.offer(database, collection=DOCUMENT_REQUESTS_COLLECTION,
-                                                           request=doc, user=user, reader_roles=OWNER_DOCUMENT_ROLES)
+                                                           request=doc, user=user, reader_roles=OWNER_DOCUMENT_ROLES,
+                                                           template=template)
         except acknowledgement_receipts.Refused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.detail())
         await audit.record(action="document_request.acknowledgement_offered", user=user, request=request,

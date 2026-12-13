@@ -577,3 +577,47 @@ def test_an_offer_already_made_is_said_so_even_when_its_templates_text_now_fails
         again = await offer(api, rid)
         assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
     run(scenario)
+
+
+def test_with_approved_template_issuance_on_a_fresh_offer_is_refused_and_nothing_is_written(run, monkeypatch):
+    """CodeRabbit on #1950: offering issues the request (it is marked sent and the person told), so with
+    approved_template_issuance on it waits on template approval as sending does (#1944). A request made before that
+    switch went on is refused at offer, with the gate's own answer, and nothing is written or told."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)                     # made while the approval switch was off
+        monkeypatch.setenv("COMMS_FEATURES", ON + ",approved_template_issuance")
+        r = await offer(api, rid)
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert detail["code"] == "approval_profile_needed" and detail["dependency"] == "template_approval_policy"
+        assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert (await db.document_requests.find_one({"id": rid}))["status"] == "draft"
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+def test_with_approved_template_issuance_on_an_offer_made_before_still_says_already_offered_and_tells_once(run, monkeypatch):
+    """An offer made before the approval switch went on stands: a retry answers "already offered" (never the approval
+    refusal), and sends the notice the first offer couldn't."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import in_app_notices
+    real, failed = in_app_notices.update_one, []
+
+    async def fails_first(*args, **kwargs):
+        if not failed:
+            failed.append(1)
+            raise RuntimeError("the notice couldn't be written")
+        return await real(*args, **kwargs)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        monkeypatch.setattr(in_app_notices, "update_one", fails_first)
+        assert (await offer(api, rid)).status_code == 200
+        assert await db.notifications.count_documents({}) == 0
+        monkeypatch.setenv("COMMS_FEATURES", ON + ",approved_template_issuance")
+        again = await offer(api, rid)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+    run(scenario)

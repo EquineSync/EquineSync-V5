@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
@@ -37,24 +37,29 @@ export default function OwnerDocuments() {
   const [refreshFailed, setRefreshFailed] = useState(false);
 
   // A quiet reload (after an acknowledgement was answered, FF-30-R002 PR B) keeps the list on screen, so the card being
-  // answered stays where it is.
+  // answered stays where it is. Reads can overlap (two cards answered in turn): only the one started last may change
+  // the page, so an older read landing late never undoes a newer one.
+  const latestLoad = useRef(0);
   const load = useCallback(async (options) => {
     const quiet = Boolean(options?.quiet);
+    const mine = ++latestLoad.current;
     if (!quiet) setLoading(true);
     setError(null);
     try {
       const response = await api.get("/owner-portal/documents");
+      if (mine !== latestLoad.current) return;
       setDocuments(response.data.documents || []);
       setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
       setBarns(response.data.contexts === true ? response.data.barns || [] : null);
       setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
       setRefreshFailed(false);
     } catch (err) {
+      if (mine !== latestLoad.current) return;
       // A quiet reload that fails keeps the list as it was (the card just answered stays), and says it may be stale.
       if (quiet) setRefreshFailed(true);
       else setError(err?.response?.data?.detail || "Could not load documents.");
     } finally {
-      setLoading(false);
+      if (mine === latestLoad.current) setLoading(false);
     }
   }, []);
 

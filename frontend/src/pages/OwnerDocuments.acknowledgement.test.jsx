@@ -675,3 +675,31 @@ test("someone whose focus goes into another card is never pulled back by this on
   await act(async () => { answers.r2({ data: { request_id: "r2", receipt: { decision: "refuse", version: 1 } } }); });
   expect(within(cardOf("r1")).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
+
+// CodeRabbit on #1950: two cards answered in turn, their quiet reloads overlapping. Only the list read last decides:
+// an older read landing after a newer one never puts a newer answer back to "sent".
+test("an older list read landing after a newer one never undoes the newer one", async () => {
+  const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
+  const initial = [doc("offered"), second];
+  const reads = [];
+  api.get.mockImplementation(url => {
+    if (url !== "/owner-portal/documents") return Promise.resolve({ data: offered(null) });
+    if (!reads.length && !initial.used) { initial.used = true; return Promise.resolve({ data: { documents: initial, live_signing_enabled: false } }); }
+    return new Promise(resolve => { reads.push(resolve); });
+  });
+  await show();
+  const cardOf = id => screen.getByTestId(`owner-document-card-${id}`);
+  for (const id of ["r1", "r2"]) {
+    await act(async () => { fireEvent.click(within(cardOf(id)).getByRole("button", { name: "Read the acknowledgement" })); });
+  }
+  api.post.mockImplementation(url => Promise.resolve({ data: { request_id: url.includes("/r1/") ? "r1" : "r2",
+    receipt: { decision: "accept", version: 1 } } }));
+  await act(async () => { fireEvent.click(within(cardOf("r1")).getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(within(cardOf("r2")).getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(reads).toHaveLength(2);
+  const completed = d => ({ ...d, status: "completed", acknowledgement: { state: "accepted", version: 1 } });
+  await act(async () => { reads[1]({ data: { documents: [completed(doc("offered")), completed(second)], live_signing_enabled: false } }); });
+  await act(async () => { reads[0]({ data: { documents: [completed(doc("offered")), second], live_signing_enabled: false } }); });
+  expect(within(cardOf("r2")).getByText("completed")).toBeInTheDocument();
+  expect(within(cardOf("r2")).queryByText("sent")).not.toBeInTheDocument();
+});
