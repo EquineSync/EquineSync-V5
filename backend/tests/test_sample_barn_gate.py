@@ -96,6 +96,17 @@ def _ask(session, method, path, body=None):
     return _answer(session.request(method, path, expect=(), **({"json": body} if body is not None else {})))
 
 
+def _asked(session, cast, read, database):
+    """The read's route as the person would ask it. Where it holds ``{horse}``: a horse the read is about, as the
+    person's own session lists it; where that listing is refused, any sample horse, so that what answers is the
+    route itself and not a horse that is missing."""
+    if "{horse}" not in read.path:
+        return read.path
+    ids, _ = screens._horse_ids(session, cast, read)
+    horse_id = ids[0] if ids else database.horses.find_one(tags.TAG_FILTER, {"id": 1})["id"]
+    return read.path.replace("{horse}", horse_id)
+
+
 def _signup_body(cast, person, role):
     """The sign-up a sample person would send in ``role``: every value the cast's, no plan named."""
     country, state = people.where(cast, person)
@@ -230,7 +241,7 @@ def gated(app_client, mongo_client):
                     me = session.get("/auth/me")
                     seen.barn_exists[person.key] = SimpleNamespace(
                         role=person.role, app_role=me.get("role"), asked_to_pay=me.get("payment_required"),
-                        reads=[_ask(session, "GET", read.path) for _, read in reads
+                        reads=[_ask(session, "GET", _asked(session, cast, read, database)) for _, read in reads
                                if read.role == person.role and not screens.reads_off([("", read)], env)])
                 # People with no account (an owner on record, a child rider's profile) are made in the manager's
                 # session: what that session is answered when it tries.
@@ -256,7 +267,8 @@ def gated(app_client, mongo_client):
                 swap.setattr(people, "barn_and_owner", another_way)
                 seen.other_way = running.seed(app_client, database, env, cast, clock.Anchor(ANCHOR))
             seen.handed = handed
-            seen.other_way_problems = running.check(app_client, database, env, cast)
+            # Seeded for the pinned day, not the day this runs: the reads that follow the app's clock are not made.
+            seen.other_way_problems = running.check(app_client, database, env, cast, today=False)
             seen.other_way_barns = {row["id"]: row for row in database.barns.find(
                 {**tags.TAG_FILTER, "source": "self_serve_signup"})}
             yield seen

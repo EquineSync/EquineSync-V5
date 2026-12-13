@@ -97,6 +97,8 @@ def seeded(app_client, mongo_client):
         # The switch the places pack names, on in the app for the whole module; each run is told separately
         # whether it is on in "the target".
         patch.setenv("FACILITY_FEATURES", "locations")
+        # The switch the sale horse's and the owners' passport reads sit behind, on in both runs.
+        patch.setenv(screens.PASSPORT_SWITCH.setting, screens.PASSPORT_SWITCH.feature)
         # The app's staff-notes routes are off in both runs, whatever the shell says: care quirks are not recorded.
         patch.delenv(quirks.SETTING, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
@@ -244,8 +246,8 @@ def test_each_person_who_signs_in_reaches_their_home(seeded, hands):
 
 
 def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands):
-    """With the packs' family switches on (the first run) each read of each supplied row is made and holds what it
-    shows. With the facility map's switch off (the second run) its reads are listed as not made, and the rest still
+    """With the packs' family switches and the passport's on (the first run) each read of each supplied row is made
+    and holds what it shows. With the facility map's switch off (the second run) its reads are listed as not made, and the rest still
     hold. The app's staff-notes routes are off in both runs, so the one read of a horse's staff notes is listed as
     not made in both."""
     assert screens.supplied_rows() == [1, 2, 3, 4, 12]
