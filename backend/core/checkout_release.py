@@ -131,10 +131,10 @@ def unconfirmed(release_id: str) -> str:
 
 
 def barn_hold(invoice: Dict[str, Any], receipt: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """A barn invoice's hold as a refused release's audit note records it, read again once the release found the invoice
-    or its claim receipt changed (CodeRabbit round 2 on #1928, and its review): the invoice's status, its claim's state
-    and session, the session the invoice records, its settlement status, and the claim receipt's state and session
-    (`receipt`, the release's claim's receipt as it is now, or None)."""
+    """A barn invoice's hold as a refused release's or lookup's audit note records it, read again once the write found
+    the invoice or its claim receipt changed (CodeRabbit round 2 on #1928, and its review): the invoice's status, its
+    claim's state and session, the session the invoice records, its settlement status, and the claim receipt's state and
+    session (`receipt`, the claim's receipt as it is now, or None)."""
     command = invoice.get("financial_command") or {}
     return {"status": invoice.get("status"), "command_state": command.get("state"),
             "command_session_id": command.get("session_id"), "session_id": invoice.get("stripe_checkout_session_id"),
@@ -143,8 +143,8 @@ def barn_hold(invoice: Dict[str, Any], receipt: Optional[Dict[str, Any]] = None)
 
 
 def provider_hold(invoice: Dict[str, Any], receipt: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """A provider invoice's hold as a refused release's audit note records it, as `barn_hold`; its claim lives on the
-    invoice, so there is no receipt."""
+    """A provider invoice's hold as a refused release's or lookup's audit note records it, as `barn_hold`; its claim
+    lives on the invoice, so there is no receipt."""
     return {"status": invoice.get("status"), "claim_state": (invoice.get("financial_effect") or {}).get("state"),
             "session_id": invoice.get("stripe_checkout_session_id"),
             "settlement_status": invoice.get("settlement_status")}
