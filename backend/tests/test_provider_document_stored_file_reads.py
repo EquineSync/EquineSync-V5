@@ -183,7 +183,9 @@ def test_an_attach_whose_file_is_discarded_after_its_check_is_refused_before_any
     (recovery_attachments.discard), so a discard can land between the check and that write. The discard here is the
     real one, run right after the command's own check has read the file (the read is wrapped to make that order
     certain; the first read is the preflight's). The command then refuses in the check's own words: no document
-    row, no upload recorded, and the discarded file is left as the discard made it."""
+    row, no upload recorded, and the discarded file is left as the discard made it. The refusal is recorded on the
+    command's receipt as saving nothing (module_action_not_applied), so the dashboard releases the attempt, and the
+    same request again answers the same refusal from that receipt, never "not yet confirmed"."""
     from core import provider_editor_commands as commands
     from core import recovery_attachments
 
@@ -203,8 +205,13 @@ def test_an_attach_whose_file_is_discarded_after_its_check_is_refused_before_any
         monkeypatch.setattr(commands, "manifest", read_then_discard)
         made = await c.post(ATTACH, json=body)
         assert reads_of_the_file == [attachment, attachment]
-        assert made.status_code == 409, made.text
-        assert "Preserve the complete file in this provider editor first" in made.text
+        assert made.status_code == 200, made.text
+        said = made.json()
+        assert (said["state"], said.get("rejection_code"), said.get("requires_source_review")) == (
+            "rejected", "module_action_not_applied", True), said
+        assert said["message"] == "Preserve the complete file in this provider editor first"
+        again = await c.post(ATTACH, json=body)
+        assert again.status_code == 200 and again.json() == said, again.text
         assert await db.provider_documents.count_documents({}) == 0
         assert uploads(record) == []
         _, _, item = await real(db, actor, draft, attachment)
