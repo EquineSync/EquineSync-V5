@@ -133,6 +133,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     def _filter_view(collection, raw):
         view = rx.report_view(collection, raw)
+        if collection == "document_requests":
+            # The fields the report adds (project, below) are matched as they are released.
+            from core import acknowledgement_receipts   # call time: harnesses stub core modules
+            if acknowledgement_receipts.enabled():
+                view = {**view, **acknowledgement_receipts.report_fields(raw)}
         shown = _PROJECTED.get(collection)
         return view if shown is None else {k: v for k, v in view.items() if k in shown}
 

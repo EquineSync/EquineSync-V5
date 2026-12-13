@@ -228,3 +228,14 @@ test("an offer whose notice failed says so in the line focus moves to", async ()
   await waitFor(() => expect(line).toHaveFocus());
   expect(line).toHaveTextContent(NOT_TOLD);
 });
+
+// Review 3: an offer that failed here and then turns out to have been made says so, without the old failure beside it.
+test("a failed offer's words go once the reload shows it was offered", async () => {
+  api.post.mockRejectedValue(new Error("timeout"));
+  const { update } = mount();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Offer in the app: Arena rules" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("It couldn't be offered. Try again.");
+  await act(async () => { update({ request: told }); });
+  expect(screen.getByRole("status")).toHaveTextContent(LINE);
+  expect(screen.queryByRole("alert")).toBeNull();
+});

@@ -124,7 +124,7 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
     if not request.get("subject_user_id"):
         raise Refused(422, "acknowledgement_account_required",
                       "The person this is about needs an EquineSync account to answer it in the app.")
-    cannot = await _cannot_answer(db, request, reader_roles)
+    cannot = await _cannot_answer(db, request, reader_roles, telling=False)
     if cannot:
         raise cannot
     from core import template_approvals
@@ -151,15 +151,19 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
     return offered
 
 
-async def _cannot_answer(db, request: Dict[str, Any], reader_roles: Iterable[str]) -> Optional[Refused]:
+async def _cannot_answer(db, request: Dict[str, Any], reader_roles: Iterable[str],
+                         telling: bool = True) -> Optional[Refused]:
     """Why the person can't answer it in the app now (read again: a minor's acknowledgement is a guardian's, and they
-    must open My Documents in the request's barn), or None."""
+    must open My Documents in the request's barn), or None. Worded for offering it, or for telling them again."""
     if not await _adult(db, request):
+        if telling:
+            return Refused(422, GUARDIAN[0], "This person now reads as a minor, whose acknowledgement is given by a "
+                                             "guardian, so they can't be told about it in the app.")
         return Refused(422, *GUARDIAN)
     if await _role_here(db, request) not in set(reader_roles):
         return Refused(422, "acknowledgement_reader_not_available",
-                       "This person can't open My Documents in this barn, where it's read and answered, so it can't be "
-                       "offered to them in the app.")
+                       "This person can't open My Documents in this barn, where it's read and answered, so they can't be "
+                       + ("told about it in the app." if telling else "offered it in the app."))
     return None
 
 
@@ -173,7 +177,7 @@ async def _already_offered(db, collection: str, request: Dict[str, Any], reader_
     earlier = (current or {}).get(FIELD) or {}
     # Only someone who can still answer it is told (review 2 of the follow-up): never a person who now reads as a minor
     # or has left the barn.
-    if earlier.get("offered") and not earlier.get("receipt") and not await _cannot_answer(db, request, reader_roles):
+    if earlier.get("offered") and not earlier.get("receipt") and not await _cannot_answer(db, request, reader_roles, telling=False):
         await _tell_if_possible(db, collection, request=request, now=_now())
     raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
 
@@ -191,15 +195,19 @@ async def _tell_if_possible(db, collection: str, *, request: Dict[str, Any], now
         await _mark_told(db, collection, request)
 
 
-async def _mark_told(db, collection: str, request: Dict[str, Any]) -> None:
-    """Records that the notice is written. If this write fails, the offer still reads "not told": telling again is safe,
+async def _mark_told(db, collection: str, request: Dict[str, Any]) -> bool:
+    """Records that the notice is written, once: True only for the call that moved it from "not told" to "told" (so two
+    presses at once audit one telling). If this write fails, the offer still reads "not told": telling again is safe,
     since the notice is written once."""
     try:
-        await db[collection].update_one({"id": request["id"], "barn_id": request["barn_id"], f"{FIELD}.offered": {"$exists": True}},
-                                        {"$set": {f"{FIELD}.offered.notice": TOLD}})
+        changed = await db[collection].update_one(
+            {"id": request["id"], "barn_id": request["barn_id"], f"{FIELD}.offered.notice": NOT_TOLD},
+            {"$set": {f"{FIELD}.offered.notice": TOLD}})
     except Exception as failure:  # noqa: BLE001 - the notice itself is written
         logger.warning("acknowledgement notice for request %s not recorded as told: %s", request.get("id"),
                        type(failure).__name__)
+        return False
+    return changed.modified_count == 1
 
 
 async def retell(db, *, collection: str, request: Dict[str, Any],
@@ -217,7 +225,7 @@ async def retell(db, *, collection: str, request: Dict[str, Any],
     stands = {"state": "offered", "version": ack["offered"].get("version"), "told": True}
     if ack["offered"].get("notice") != NOT_TOLD:
         return stands, False
-    cannot = await _cannot_answer(db, current, reader_roles)
+    cannot = await _cannot_answer(db, current, reader_roles, telling=True)
     if cannot:
         raise cannot
     try:
@@ -228,9 +236,8 @@ async def retell(db, *, collection: str, request: Dict[str, Any],
                       "They couldn't be told in the app just now. Nothing else changed. Try again.")
     if not told:
         raise Refused(409, "acknowledgement_notice_held",
-                      "They weren't told in the app: the notice to them was held under the messaging rules for minors.")
-    await _mark_told(db, collection, current)
-    return stands, True
+                      "They weren't told in the app themselves: the messaging rules for minors kept the notice from them.")
+    return stands, await _mark_told(db, collection, current)
 
 
 async def _tell(db, *, request: Dict[str, Any], user_id: str, now: str) -> bool:

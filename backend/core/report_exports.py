@@ -125,6 +125,21 @@ ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
                                     "required_signer_count", "status", "purpose", "due_at", "expires_at",
                                     "acknowledgement_state", "acknowledgement_version"),
 }
+# Fields a source carries only while a switch is on (added by the export route); off, they aren't offered as columns.
+def _switched_fields() -> Dict[str, Tuple[Tuple[str, ...], bool]]:
+    from core import acknowledgement_receipts   # call time: harnesses stub core modules
+    return {"document_requests": (("acknowledgement_state", "acknowledgement_version"), acknowledgement_receipts.enabled())}
+
+
+def allowed_now(collection: Optional[str]) -> Optional[Tuple[str, ...]]:
+    """``ALLOWED_FIELDS`` for a source, less the fields its switch keeps out while off."""
+    allowed = ALLOWED_FIELDS.get(collection or "")
+    if allowed is None:
+        return None
+    fields, on = _switched_fields().get(collection or "", ((), True))
+    return allowed if on else tuple(f for f in allowed if f not in fields)
+
+
 # What a dose correction shows on screen: when, what, why, and the values before and after; not who (an account id).
 CORRECTION_FIELDS = ("at", "action", "reason", "before", "after")
 # Fields only the server writes, kept beside a record's ``data``. A same-named key a client typed into ``data`` never
